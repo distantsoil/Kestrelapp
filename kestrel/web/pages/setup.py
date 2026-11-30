@@ -40,7 +40,7 @@ from kestrel.services.setting_overrides import load_settings_with_db
 from kestrel.web.auth import LOCAL_ONLY
 from kestrel.web.deps import sessionmaker, templates
 from kestrel.web.errors import fixed_reason, plain_error
-from kestrel.web.flash import flash_redirect, flash_text
+from kestrel.web.flash import flash_code, flash_redirect, flash_text
 
 log = structlog.get_logger()
 router = APIRouter()
@@ -130,8 +130,10 @@ async def setup_page():
 
 @router.get("/settings/system", response_class=HTMLResponse)
 async def system_panel(request: Request):
-    msg = flash_text(request.query_params.get("msg"))  # a known code only, never the raw text
-    return await _system_partial(request, await setup_state(), message=msg)
+    key = request.query_params.get("msg")
+    # A known key only, never the raw text; the sentence and its code from the one entry.
+    msg, code = flash_text(key), flash_code(key)
+    return await _system_partial(request, await setup_state(), message=msg, message_code=code)
 
 
 @router.get("/setup/steps", response_class=HTMLResponse)

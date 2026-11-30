@@ -92,24 +92,33 @@ _CHECK_JS = """() => {
   }
 
   // 2. Clipped text: an element with its own text whose content is wider than its box and that
-  // hides the rest (overflow hidden/clip or an ellipsis), outside any scrolling container.
+  // hides the rest (overflow hidden/clip or an ellipsis), wherever it sits. Inside a scrolling
+  // container too (#211 hatch 1): the element hides its own text, so scrolling its container
+  // never shows the rest. Text that simply runs on inside a scroller does not hide itself and is
+  // not reported (tests/test_layout_crawl_cases_browser.py).
   const texty = [];
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   for (let n = walker.nextNode(); n; n = walker.nextNode()) {
     if (n.textContent.trim() && n.parentElement) texty.push(n);
   }
+  // Each rule has its own budget, and reaching it is a finding of its own, never silent (#211).
+  const CAP = 40;
+  const capped = rule => out.push({rule: 'cap-reached', selector: rule,
+    detail: 'rule ' + rule + ' stopped after ' + CAP + ' findings on this view'});
+  let clipped = 0;
   const seen = new Set();
   for (const n of texty) {
     const el = n.parentElement;
     if (seen.has(el)) continue;
     seen.add(el);
     if (['SCRIPT', 'STYLE', 'OPTION', 'TEXTAREA'].includes(el.tagName)) continue;
-    if (!shown(el) || scrollable(el)) continue;
+    if (!shown(el)) continue;
     const s = style(el);
     if (s.display === 'inline') continue;
     if (el.clientWidth <= 2) continue;  // visually hidden helpers
     const hides = ['hidden', 'clip'].includes(s.overflowX) || s.textOverflow === 'ellipsis';
     if (hides && el.scrollWidth > el.clientWidth + 1) {
+      if (++clipped > CAP) { capped('clipped-text'); break; }
       out.push({rule: 'clipped-text', selector: sel(el),
         detail: 'scrollWidth ' + el.scrollWidth + ' > clientWidth ' + el.clientWidth + ': "' +
           n.textContent.trim().slice(0, 40) + '"'});
@@ -123,28 +132,96 @@ _CHECK_JS = """() => {
   // text, never an overlap; pairs inside the dialog, and a dialog shown inline in page flow
   // (the showModal fallback), are still checked (#199).
   const modal = e => e.closest('dialog:modal');
+  // A fixed or sticky layer (the phone bottom bar, a sticky header) over page text covers it; the
+  // text scrolls out from under it, so a pair split between such a layer and the page is covered
+  // text, like the modal split. Pairs inside one layer are still checked (#195).
+  const layer = e => {
+    for (let x = e; x && x.nodeType === 1; x = x.parentElement) {
+      if (['fixed', 'sticky'].includes(style(x).position)) return x;
+    }
+    return null;
+  };
+  // Each line is measured on its glyphs (#195): the line box trimmed to the text's own ascent
+  // and descent, from the font's metrics. A large number at line-height 1 over its label touches
+  // line boxes by a few pixels while the letters are apart; letters that meet are still caught.
+  const pen = document.createElement('canvas').getContext('2d');
+  // The painted text: CSS text-transform changes the letters, so it changes their height
+  // (lowercase "xxxx" painted as "XXXX" has cap-height ascent, Codex review of #195).
+  const painted = (s, text) => {
+    const t = s.textTransform;
+    if (t === 'uppercase') return text.toUpperCase();
+    if (t === 'lowercase') return text.toLowerCase();
+    if (t === 'capitalize') {
+      return text.split(' ').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
+    }
+    return text;
+  };
+  const glyphs = (el, text) => {
+    const s = style(el);
+    text = painted(s, text);
+    pen.font = s.font || (s.fontWeight + ' ' + s.fontSize + ' ' + s.fontFamily);
+    const m = pen.measureText(text);
+    const fa = m.fontBoundingBoxAscent, fd = m.fontBoundingBoxDescent;
+    const ga = m.actualBoundingBoxAscent, gd = m.actualBoundingBoxDescent;
+    if (![fa, fd, ga, gd].every(Number.isFinite)) return null;
+    return {fa, fd, ga, gd};
+  };
+  // A line hidden by its own element's clip box or a clipping ancestor (the lines past a
+  // line-clamp, text scrolled out of a box) is not painted, so it overlaps nothing (#195).
+  // The part of a line box left after its element's clip box and its clipping ancestors cut it
+  // (null when nothing is left). A partly painted line keeps its painted part (Codex review).
+  const visiblePart = (el, box) => {
+    let {l, r, t, b} = box;
+    for (let a = el; a && a !== document.body; a = a.parentElement) {
+      const s = style(a);
+      if (s.overflowX === 'visible' && s.overflowY === 'visible') continue;
+      const c = a.getBoundingClientRect();
+      l = Math.max(l, c.left); r = Math.min(r, c.right);
+      t = Math.max(t, c.top); b = Math.min(b, c.bottom);
+      if (r - l < 1 || b - t < 1) return null;
+    }
+    return {l, r, t, b};
+  };
   const boxes = [];
   for (const n of texty) {
     const el = n.parentElement;
     if (!shown(el) || ['SCRIPT', 'STYLE', 'OPTION', 'TEXTAREA'].includes(el.tagName)) continue;
     const range = document.createRange();
     range.selectNodeContents(n);
+    const g = glyphs(el, n.textContent.trim());
     for (const r of range.getClientRects()) {
       if (r.width < 3 || r.height < 3) continue;
-      if (r.bottom < 0 || r.top > window.innerHeight * 6) continue;
-      boxes.push({el, l: r.left, r: r.right, t: r.top + window.scrollY,
-                  b: r.bottom + window.scrollY, txt: n.textContent.trim().slice(0, 30)});
+      // Only lines in this view: the crawl checks the page at scroll stops (#211 hatch 8).
+      if (r.bottom < 0 || r.top > window.innerHeight) continue;
+      let t = r.top, b = r.bottom;
+      if (g) {
+        // The rect is the font's content area; its baseline sits fa below the top, scaled to
+        // the rect's height in case the browser's content area differs from the canvas font.
+        const k = r.height / (g.fa + g.fd);
+        const base = r.top + g.fa * k;
+        t = Math.max(r.top, base - g.ga * k);
+        b = Math.min(r.bottom, base + g.gd * k);
+      }
+      if (b - t < 1) continue;
+      const v = visiblePart(el, {l: r.left, r: r.right, t, b});
+      if (!v) continue;
+      boxes.push({el, l: v.l, r: v.r, t: v.t + window.scrollY,
+                  b: v.b + window.scrollY, txt: n.textContent.trim().slice(0, 30)});
     }
   }
   boxes.sort((a, b) => a.l - b.l);
   const reported = new Set();
-  for (let i = 0; i < boxes.length && out.length < 40; i++) {
+  let overlaps = 0;
+  overlap: for (let i = 0; i < boxes.length; i++) {
     const a = boxes[i];
     for (let j = i + 1; j < boxes.length; j++) {
       const b = boxes[j];
       if (b.l >= a.r - 2) break;
       if (a.el === b.el || a.el.contains(b.el) || b.el.contains(a.el)) continue;
       if (modal(a.el) !== modal(b.el)) continue;
+      // Only page text under a layer is covered; two layers colliding with each other (two fixed
+      // controls) are still an overlap (Codex review of #195).
+      if ((layer(a.el) === null) !== (layer(b.el) === null)) continue;
       const w = Math.min(a.r, b.r) - Math.max(a.l, b.l);
       const h = Math.min(a.b, b.b) - Math.max(a.t, b.t);
       if (w <= 2 || h <= 2) continue;
@@ -156,6 +233,7 @@ _CHECK_JS = """() => {
       const key = sel(a.el) + '|' + sel(b.el);
       if (reported.has(key)) continue;
       reported.add(key);
+      if (++overlaps > CAP) { capped('overlapping-text'); break overlap; }
       out.push({rule: 'overlapping-text', selector: sel(a.el) + '  <>  ' + sel(b.el),
         detail: '"' + a.txt + '" and "' + b.txt + '" overlap ' + Math.round(w) + 'x' +
           Math.round(h) + 'px'});
@@ -164,6 +242,284 @@ _CHECK_JS = """() => {
   return out;
 }"""
 
+
+
+MAX_STEPS = 40  # scroll stops per page view; reaching it is a finding (#211 hatch 7)
+CAP = 40  # findings per rule per page view; reaching it is a finding (#211)
+
+# The whole page view: the single-view check at every scroll stop down the page (R1), then the
+# rules that need the stops or the page as a whole (rules 4, 6, 7 and 8). Each rule has its own
+# budget; a cap reached is reported, never silent. Called with {maxSteps}. The page is left
+# scrolled to the top with nothing focused. Returns [{rule, selector, detail}].
+_CRAWL_JS = """async ({maxSteps}) => {
+  const check = __CHECK__;
+  const CAP = __CAP__;
+  const frame = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+  const style = el => getComputedStyle(el);
+  const sel = el => {
+    if (!el || el.nodeType !== 1) return '(none)';
+    const parts = [];
+    for (let e = el, i = 0; e && e.nodeType === 1 && i < 4; e = e.parentElement, i++) {
+      let p = e.tagName.toLowerCase();
+      const tid = e.getAttribute('data-testid');
+      if (e.id) { parts.unshift(p + '#' + e.id); break; }
+      if (tid) { parts.unshift(p + '[data-testid=' + tid + ']'); break; }
+      const cls = (e.getAttribute('class') || '').split(/\\s+/).filter(Boolean).slice(0, 2);
+      if (cls.length) p += '.' + cls.join('.');
+      parts.unshift(p);
+    }
+    return parts.join(' > ');
+  };
+  const shown = el => {
+    let child = null;
+    for (let e = el; e && e.nodeType === 1; child = e, e = e.parentElement) {
+      if (e.tagName === 'DETAILS' && !e.open && child && child.tagName !== 'SUMMARY') return false;
+      const s = style(e);
+      if (s.display === 'none' || s.visibility === 'hidden' || +s.opacity === 0) return false;
+      if (e.hasAttribute('hidden') || e.getAttribute('aria-hidden') === 'true') return false;
+      if (e.getAttribute('role') === 'tooltip') return false;
+    }
+    const r = el.getBoundingClientRect();
+    return r.width > 2 && r.height > 2;
+  };
+  const out = [];
+  const keys = new Set();
+  const per = {};
+  const push = f => {
+    const k = f.rule + '|' + f.selector;
+    if (keys.has(k)) return;
+    per[f.rule] = (per[f.rule] || 0) + 1;
+    if (per[f.rule] > CAP) {
+      if (per[f.rule] === CAP + 1) out.push({rule: 'cap-reached', selector: f.rule,
+        detail: 'rule ' + f.rule + ' stopped after ' + CAP + ' findings on this page view'});
+      return;
+    }
+    keys.add(k);
+    out.push(f);
+  };
+  const modalOpen = () => document.querySelector('dialog:modal');
+  const inModalScope = el => { const m = modalOpen(); return !m || m.contains(el); };
+  // A layer that does not take the pointer (pointer-events: none) still covers what is under it
+  // (#211 hatch 3): while checking, such positioned layers are made hit-testable.
+  const lifted = [];
+  for (const el of document.body.querySelectorAll('*')) {
+    const s = style(el);
+    if (s.pointerEvents === 'none' && ['fixed', 'absolute', 'sticky'].includes(s.position)
+        && s.visibility !== 'hidden' && +s.opacity > 0) {
+      lifted.push([el, el.style.getPropertyValue('pointer-events'),
+                   el.style.getPropertyPriority('pointer-events')]);
+      el.style.setProperty('pointer-events', 'auto', 'important');
+    }
+  }
+  // A point is on screen for an element when it is in the window and inside every ancestor
+  // that clips or scrolls (text scrolled out of a box is not seen there).
+  const inView = (el, x, y) => {
+    if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) return false;
+    // From the element itself: the lines past a line-clamp sit outside its own clip box.
+    for (let a = el; a && a !== document.body; a = a.parentElement) {
+      const s = style(a);
+      if (s.overflowX === 'visible' && s.overflowY === 'visible') continue;
+      const r = a.getBoundingClientRect();
+      if (x < r.left || x > r.right || y < r.top || y > r.bottom) return false;
+    }
+    return true;
+  };
+  // Rule 4: text is readable at some stop. Each line's start is probed at every stop it is in
+  // view; a line that was in view but always under something else (a fixed bar over the last
+  // content, an overlay, a settled cue) is covered text (#211 hatches 3, 4, 5).
+  // Keyed by the text node itself and the line's index in it: two equal lines under the same
+  // selector are two lines, never one (Codex review).
+  const lines = new Map();
+  const sample = () => {
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      const el = n.parentElement;
+      if (!el || !n.textContent.trim()) continue;
+      if (['SCRIPT', 'STYLE', 'OPTION', 'TEXTAREA', 'NOSCRIPT'].includes(el.tagName)) continue;
+      if (!inModalScope(el) || !shown(el)) continue;
+      const range = document.createRange();
+      range.selectNodeContents(n);
+      let i = 0;
+      for (const r of range.getClientRects()) {
+        if (r.width < 3 || r.height < 3) continue;
+        if (!lines.has(n)) lines.set(n, []);
+        const per = lines.get(n);
+        if (!per[i]) per[i] = {el, seen: false, clear: false, by: null,
+                               txt: n.textContent.trim().slice(0, 40)};
+        const st = per[i];
+        i++;
+        const x = r.left + Math.min(r.width / 2, 12), y = r.top + r.height / 2;
+        if (!inView(el, x, y)) continue;
+        st.seen = true;
+        const top = document.elementFromPoint(x, y);
+        if (!top || el.contains(top) || top.contains(el)) st.clear = true;
+        else st.by = top;
+      }
+    }
+  };
+  const se = document.scrollingElement || document.documentElement;
+  se.scrollTop = 0;
+  await frame();
+  let stops = 0;
+  for (;;) {
+    for (const f of check()) push(f);
+    sample();
+    const before = se.scrollTop;
+    if (before + innerHeight >= se.scrollHeight - 1) break;
+    if (++stops >= maxSteps) {
+      push({rule: 'scroll-cap-reached', selector: 'html',
+            detail: 'stopped after ' + maxSteps + ' stops at ' + Math.round(before) + ' of ' +
+                    se.scrollHeight + 'px; the rest of the page was not checked'});
+      break;
+    }
+    se.scrollTop = before + Math.max(1, Math.floor(innerHeight * 0.8));
+    await frame();
+    if (se.scrollTop <= before) break;
+  }
+  // Two covered lines under one selector are both counted: the key names the line.
+  let nth = 0;
+  for (const per of lines.values()) {
+    for (const st of per) {
+      if (!st || !st.seen || st.clear) continue;
+      push({rule: 'covered-text', selector: sel(st.el) + ' (line ' + (++nth) + ')',
+            detail: '"' + st.txt + '" is under ' + sel(st.by) + ' at every scroll stop'});
+    }
+  }
+  // Rule 6: a live message (a toast, a status line) shown while a modal dialog is open must be
+  // above the dialog's backdrop, or nobody can read it (#211 hatch 2).
+  const m = modalOpen();
+  if (m) {
+    for (const el of document.querySelectorAll('[role=status], [role=alert], [aria-live]')) {
+      if (m.contains(el) || !el.textContent.trim() || !shown(el)) continue;
+      const r = el.getBoundingClientRect();
+      const x = r.left + r.width / 2, y = r.top + r.height / 2;
+      if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) continue;
+      const top = document.elementFromPoint(x, y);
+      if (top && !el.contains(top)) push({rule: 'live-message-under-modal', selector: sel(el),
+        detail: '"' + el.textContent.trim().slice(0, 40) + '" is under the open dialog'});
+    }
+  }
+  // Rule 7: a field, once focused, is wholly in the window and not under anything (#211 hatch
+  // 6). Every corner is checked, not only the first look.
+  const fields = [...document.querySelectorAll(
+    'input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=range])' +
+    ':not([type=file]):not([type=color]), textarea, select')]
+    .filter(f => !f.disabled && inModalScope(f) && shown(f));
+  const FIELDS = 30;
+  if (fields.length > FIELDS) out.push({rule: 'cap-reached', selector: 'focused-field-hidden',
+    detail: 'rule focused-field-hidden checked ' + FIELDS + ' of ' + fields.length +
+            ' fields on this page view'});
+  for (const f of fields.slice(0, FIELDS)) {
+    f.focus();
+    await frame();
+    if (document.activeElement !== f) continue;
+    const r = f.getBoundingClientRect();
+    const corners = [[r.left + 2, r.top + 2], [r.right - 2, r.top + 2],
+                     [r.left + 2, r.bottom - 2], [r.right - 2, r.bottom - 2]];
+    const bad = corners.filter(([x, y]) => {
+      if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) return true;
+      const top = document.elementFromPoint(x, y);
+      return !top || !(f.contains(top) || top.contains(f));
+    });
+    if (bad.length) push({rule: 'focused-field-hidden', selector: sel(f),
+      detail: bad.length + ' of 4 corners off the window or covered when focused'});
+    f.blur();
+  }
+  // Rule 8: a control is not cut away by a box that clips it (#211 hatch 9). What shows is its
+  // content box (its padding may run past an edge while its words are inside) cut by every
+  // ancestor whose overflow is not visible; a collapsed fold (under 2 px) hides on purpose and a
+  // transformed ancestor (a sliding drawer) is parked, not cut. A control under half shown that
+  // a scrolling ancestor can bring into view is reachable: that is measured, not modelled. Every
+  // ancestor's scroll position (and the window's) is saved, the control is scrolled into view
+  // the nearest way, it is measured again, and every position is put back (owner, item 75).
+  const shownPart = c => {
+    const cs = style(c);
+    const b0 = c.getBoundingClientRect();
+    const px = k => parseFloat(cs[k]) || 0;
+    const r = {left: b0.left + px('borderLeftWidth') + px('paddingLeft'),
+               right: b0.right - px('borderRightWidth') - px('paddingRight'),
+               top: b0.top + px('borderTopWidth') + px('paddingTop'),
+               bottom: b0.bottom - px('borderBottomWidth') - px('paddingBottom')};
+    const area = (r.right - r.left) * (r.bottom - r.top);
+    if (!(area >= 1)) return null;
+    let {left, right, top, bottom} = r;
+    let by = null, least = Infinity;
+    for (let a = c.parentElement; a && a !== document.body; a = a.parentElement) {
+      const s = style(a);
+      if (s.transform && s.transform !== 'none') return null;
+      if (s.overflowX === 'visible' && s.overflowY === 'visible') continue;
+      const b = a.getBoundingClientRect();
+      if (b.width < 2 || b.height < 2) return null;
+      if (s.overflowX !== 'visible') {
+        left = Math.max(left, b.left); right = Math.min(right, b.right);
+      }
+      if (s.overflowY !== 'visible') {
+        top = Math.max(top, b.top); bottom = Math.min(bottom, b.bottom);
+      }
+      const now = Math.max(0, right - left) * Math.max(0, bottom - top);
+      if (now < least) { least = now; by = a; }
+    }
+    return {frac: Math.max(0, right - left) * Math.max(0, bottom - top) / area, by};
+  };
+  // Every ancestor's scroll position, and whether a person can scroll it (overflow auto or
+  // scroll, with something to scroll). scrollIntoView also moves boxes a person cannot scroll
+  // (overflow hidden), so those are put back before measuring: only a person's scroll counts.
+  const scrollers = c => {
+    const out = [];
+    for (let a = c.parentElement; a && a !== document.body; a = a.parentElement) {
+      const s = style(a);
+      const user = (['auto', 'scroll'].includes(s.overflowX) && a.scrollWidth > a.clientWidth + 1)
+        || (['auto', 'scroll'].includes(s.overflowY) && a.scrollHeight > a.clientHeight + 1);
+      out.push([a, a.scrollLeft, a.scrollTop, user]);
+    }
+    return out;
+  };
+  const controls = [...document.querySelectorAll(
+    'a[href], button, input:not([type=hidden]), select, textarea, summary, [role=button]')]
+    .filter(c => inModalScope(c) && shown(c));
+  for (const c of controls) {
+    const first = shownPart(c);
+    if (!first || first.frac >= 0.5) continue;
+    let best = first;
+    const saved = scrollers(c);
+    const canScroll = saved.some(x => x[3]);
+    if (canScroll) {
+      const wx = window.scrollX, wy = window.scrollY;
+      // A scroller with scroll snapping moves a "nearest" scroll to its nearest snap point,
+      // which can leave the control out again while a person's swipe stops on the snap point
+      // that shows it (the Applications board at 390, #195). So the control is also tried by
+      // bringing its snap-aligned ancestor (a board column) to the start, and the best counts.
+      const tries = [[c, 'nearest']];
+      for (let a = c.parentElement; a && a !== document.body; a = a.parentElement) {
+        const al = style(a).scrollSnapAlign;
+        if (al && al !== 'none') { tries.push([a, 'start']); break; }
+      }
+      for (const [el, inline] of tries) {
+        el.scrollIntoView({block: 'nearest', inline: inline, behavior: 'instant'});
+        for (const [a, l, t, user] of saved) if (!user) { a.scrollLeft = l; a.scrollTop = t; }
+        const again = shownPart(c);
+        if (again && again.frac > best.frac) best = again;
+        for (const [a, l, t] of saved) { a.scrollLeft = l; a.scrollTop = t; }
+        window.scrollTo(wx, wy);
+      }
+    }
+    if (best.frac < 0.5) {
+      push({rule: 'clipped-control', selector: sel(c),
+        detail: Math.round(100 * best.frac) + '% of it shows inside ' + sel(best.by) +
+                (canScroll ? ', even scrolled into view' : '')});
+    }
+  }
+  for (const [el, v, pr] of lifted) {
+    if (v) el.style.setProperty('pointer-events', v, pr);
+    else el.style.removeProperty('pointer-events');
+  }
+  if (document.activeElement && document.activeElement !== document.body) {
+    document.activeElement.blur();
+  }
+  se.scrollTop = 0;
+  await frame();
+  return out;
+}""".replace("__CHECK__", _CHECK_JS).replace("__CAP__", str(CAP))
 
 def _open_update_dialog(page) -> None:
     """#199: the release-notes dialog, open, with the direct download and Show details expanded."""
@@ -259,12 +615,14 @@ def _group_params():
 
 
 @pytest.mark.parametrize("group", _group_params())
-def test_layout_crawl(group):
+def test_layout_crawl(group, monkeypatch):
     from playwright.sync_api import sync_playwright
 
     from kestrel.web.serve import running_server
+    from tests import today_seed
 
     _name, seed, pages_for = next(g for g in _groups() if g[0] == group)
+    today_seed.pin_today(monkeypatch)  # the seed's day stays today across midnight (D-TEST-880)
     ids = seed()
     pages = pages_for(ids)
     failures: list[str] = []
@@ -293,7 +651,7 @@ def test_layout_crawl(group):
                         if opener:
                             opener[0](page)
                             wait_for_layout(page)
-                        found = page.evaluate(_CHECK_JS)
+                        found = page.evaluate(_CRAWL_JS, {"maxSteps": MAX_STEPS})
                     except Exception as exc:  # noqa: BLE001 (report, keep crawling)
                         failures.append(f"{where} rule=page-did-not-load: "
                                         f"{str(exc).splitlines()[0][:160]}")

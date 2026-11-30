@@ -563,6 +563,54 @@ def _captured(url: str) -> tuple[int, int | None] | None:
         con.close()
 
 
+_MENU_SEEN = """() => {
+  // Each capture menu item: fully inside the popup (#app, the popup window's content), and its
+  // corners are the item itself on screen, not something drawn over it or a clipping edge.
+  const pop = document.getElementById('app').getBoundingClientRect();
+  return [...document.querySelectorAll(".menu[role='menu'] [role='menuitem']")].map(el => {
+    const r = el.getBoundingClientRect();
+    const inside = r.width > 0 && r.height > 0 && r.left >= pop.left - 0.5
+      && r.right <= pop.right + 0.5 && r.top >= pop.top - 0.5 && r.bottom <= pop.bottom + 0.5;
+    const corners = [[r.left + 3, r.top + 3], [r.right - 3, r.bottom - 3]];
+    const shown = corners.every(([x, y]) => el.contains(document.elementFromPoint(x, y)));
+    return {text: el.firstChild.textContent.trim(), inside, shown,
+            box: [r.left, r.top, r.right, r.bottom],
+            pop: [pop.left, pop.top, pop.right, pop.bottom]};
+  });
+}"""
+
+
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_the_capture_menu_shows_both_items_whole(live, scheme, tmp_path):
+    """The store screenshot found it (#269): on the short capture screen the More ways to capture
+    menu was cut off by the popup's scrolling body, so neither item showed. Both items must be
+    whole and inside the popup, at the popup's own size (its window is the size of #app)."""
+    helper, _ = _ext_page(live, "options.html")
+    _store(helper, {"port": live["port"], "secret": KEY})
+    _features(helper, live["port"], waiting=False)
+    url = _fresh_posting(live)
+    tab, page, errors = _popup_for(live, url, scheme, "capture menu whole")
+    try:
+        page.locator("button.primary.main").wait_for()
+        page.click("button[aria-label='More ways to capture']")
+        page.locator(".menu[role='menu']").wait_for()
+        page.wait_for_timeout(450)  # the menu's open animation ends
+        got = page.evaluate(_MENU_SEEN)
+        assert [g["text"] for g in got] == [
+            "Capture this role", "Paste it in Kestrel instead"], got
+        assert all(g["inside"] and g["shown"] for g in got), got
+        _no_overlap(page, "capture menu whole")
+        _shot(page, f"popup-capture-menu-whole-{scheme}")
+        assert not errors
+    except Exception:
+        _failure_artifacts(page, f"popup-capture-menu-whole-{scheme}", tmp_path)
+        raise
+    finally:
+        _features(helper, live["port"], waiting=True)
+        helper.close()
+        tab.close()
+
+
 @pytest.mark.parametrize("scheme", ["light", "dark"])
 def test_capture_scores_now_by_default(live, scheme, tmp_path):
     """Issue #269: the main button is Capture and score now; the menu still offers a plain
@@ -604,6 +652,60 @@ def test_capture_scores_now_by_default(live, scheme, tmp_path):
         tab.close()
 
 
+
+# ------------------------------------------------------------------ open in the app (item 74)
+@contextlib.contextmanager
+def _app_window():
+    """Stand in for the desktop shell: the in-process server's open handler records each path
+    the extension asked the app window to show (kestrel.web.desktop_bridge)."""
+    from kestrel.web import desktop_bridge
+
+    asked: list[str] = []
+    desktop_bridge.set_open_handler(asked.append)
+    try:
+        yield asked
+    finally:
+        desktop_bridge.set_open_handler(None)
+
+
+@contextlib.contextmanager
+def _no_new_tab(live):
+    """Fail if anything opens a page (a tab or a window) while the block runs."""
+    opened: list[str] = []
+
+    def note(p) -> None:
+        opened.append(p.url)
+
+    live["ctx"].on("page", note)
+    try:
+        yield opened
+    finally:
+        live["ctx"].remove_listener("page", note)
+    assert opened == [], f"a tab opened: {opened}"
+
+
+def _wait_for(cond, what, timeout_s: float = 15.0) -> None:
+    """Poll a condition the page's request makes true, bounded; never a fixed sleep."""
+    import time
+
+    end = time.monotonic() + timeout_s
+    while time.monotonic() < end:
+        if cond():
+            return
+        time.sleep(0.05)
+    raise AssertionError(f"condition never held: {what!r}")
+
+
+def _link_on_its_own_line(page) -> None:
+    """Issue #270: Open in Kestrel sits on its own line under the result, never squeezed beside
+    it, and lines up with the result's left edge."""
+    line = page.locator("#confirm p.confirm").bounding_box()
+    link = page.locator("#confirm").get_by_role("button", name="Open in Kestrel ↗").bounding_box()
+    assert line and link, (line, link)
+    assert link["y"] >= line["y"] + line["height"] - 1, ("link beside the result", line, link)
+    assert abs(link["x"] - line["x"]) <= 4, ("link not under the result", line, link)
+
+
 @pytest.mark.parametrize("plain", [False, True], ids=["score-now", "plain"])
 def test_capture_ends_with_a_link_to_the_role(live, plain, tmp_path):
     """Issue #270: either capture ends with its result and Open in Kestrel, which opens the role
@@ -625,15 +727,14 @@ def test_capture_ends_with_a_link_to_the_role(live, plain, tmp_path):
         assert got is not None, "the capture stored no role"
         link = page.locator("#confirm").get_by_role("button", name="Open in Kestrel ↗")
         link.wait_for()
-        with live["ctx"].expect_page() as opened:
-            link.click()
-        role = opened.value
-        want = f"{live['base']}/opportunities/{got[0]}"
-        role.wait_for_url(want, wait_until="commit")
-        assert role.url == want, role.url
-        role.close()
+        _link_on_its_own_line(page)
         _no_overlap(page, "capture link")
         _shot(page, f"popup-capture-link-{'plain' if plain else 'score-now'}")
+        # Owner, item 74 ("Always open in the app; never a tab"): the link asks the app to
+        # show its window on the role, and no browser tab opens (D-EXT-996).
+        with _app_window() as asked, _no_new_tab(live):
+            link.click()
+            _wait_for(lambda: asked == [f"/opportunities/{got[0]}"], asked)
         assert not errors
     except Exception:
         _failure_artifacts(page, f"popup-capture-link-{plain}", tmp_path)
@@ -679,6 +780,130 @@ def test_a_refused_capture_says_what_went_wrong(live, scheme, tmp_path):
         _features(helper, live["port"], waiting=True)
         helper.close()
         tab.close()
+
+
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_open_in_kestrel_opens_the_app_window_never_a_tab(live, scheme, tmp_path):
+    """Owner, item 74 ("Always open in the app; never a tab"): the role summary's Open in
+    Kestrel asks the running app to show that role; with no app window (headless serve, or
+    the app gone) the popup says so, and in neither case does a browser tab open."""
+    helper, _ = _ext_page(live, "options.html")
+    _store(helper, {"port": live["port"], "secret": KEY})
+    helper.close()
+    url = f"http://127.0.0.1:{live['board']}/jobs/101"
+    tab, page, errors = _popup_for(live, url, scheme, "open in app")
+    try:
+        page.wait_for_selector("text=Warehouse Planner")
+        link = page.locator("header").get_by_role("button", name="Open in Kestrel ↗")
+        with _no_new_tab(live):
+            link.click()  # no window registered: nothing to show
+            note = page.locator("[role='alert']").get_by_text(
+                "Open Kestrel on this computer, then try again.")
+            note.wait_for()
+        _no_overlap(page, "open in app, no window")
+        _shot(page, f"popup-open-no-window-{scheme}")
+        page.set_viewport_size({"width": 320, "height": 600})
+        _no_overlap(page, "open in app, no window, narrow")
+        _shot(page, f"popup-open-no-window-narrow-{scheme}")
+        with _app_window() as asked, _no_new_tab(live):
+            link.click()
+            _wait_for(lambda: asked == [f"/opportunities/{live['ids']['scored']}"], asked)
+        assert not errors
+    except Exception:
+        _failure_artifacts(page, f"popup-open-in-app-{scheme}", tmp_path)
+        raise
+    finally:
+        if not page.is_closed():
+            page.close()
+        tab.close()
+
+
+def test_a_recovered_copy_button_only_opens_the_app(live, tmp_path):
+    """Review round 1 (item 74): when Copy text could not get the document, its button turns
+    into Open Kestrel. Every later click only asks the app to show the role: it never fetches
+    the document again and never writes the clipboard, even once Kestrel could hand it over."""
+    helper, _ = _ext_page(live, "options.html")
+    _store(helper, {"port": live["port"], "secret": KEY})
+    helper.close()
+    url = f"http://127.0.0.1:{live['board']}/jobs/101"
+    tab = live["ctx"].new_page()
+    tab.goto(url)
+    helper, _ = _ext_page(live, "options.html")
+    tid = _tab_id(helper, url)
+    helper.close()
+    fetched: list[str] = []
+
+    def summary(route) -> None:
+        # The seeded role has no tailored resume; the popup is told it has one, so it offers
+        # Copy text. Everything else in the answer is Kestrel's own.
+        body = route.fetch().json()
+        body["documents"]["resume"] = {"available": True, "updated": "2026-11-02",
+                                       "render_id": 1, "pdf_path": "/renders/1/download"}
+        route.fulfill(json=body)
+
+    def resume_text(route) -> None:
+        fetched.append(route.request.url)
+        if len(fetched) == 1:  # Kestrel could not hand it over the first time
+            route.fulfill(status=409, json={"error": "needs_pick", "message": "Pick again."})
+        else:  # and could afterwards
+            route.fulfill(status=200, body="Invented resume line.", content_type="text/plain")
+
+    page = live["ctx"].new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    try:
+        page.route("**/api/extension/roles/*/summary", summary)
+        page.route("**/api/extension/roles/*/documents/resume.txt", resume_text)
+        page.goto(f"chrome-extension://{live['id']}/popup.html?tab={tid}")
+        page.wait_for_selector("text=Warehouse Planner")
+        page.evaluate("""() => { window.__clip = [];
+            navigator.clipboard.writeText = async (t) => { window.__clip.push(t); }; }""")
+        page.get_by_role("button", name="Documents").click()
+        page.get_by_role("button", name="Copy text").click()
+        again = page.locator(".doc").get_by_role("button", name="Open Kestrel", exact=True)
+        again.wait_for()
+        assert len(fetched) == 1
+        want = f"/opportunities/{live['ids']['scored']}"
+        with _app_window() as asked, _no_new_tab(live):
+            page.evaluate("() => { window.close = () => {}; }")  # keep the popup to click again
+            again.click()
+            _wait_for(lambda: asked == [want], asked)
+            again.click()
+            _wait_for(lambda: asked == [want, want], asked)
+        assert len(fetched) == 1, f"the document was fetched again: {fetched}"
+        assert page.evaluate("window.__clip") == []
+        assert not errors
+    except Exception:
+        _failure_artifacts(page, "popup-recovered-copy", tmp_path)
+        raise
+    finally:
+        page.close()
+        tab.close()
+
+
+def test_options_help_opens_in_the_app_window_never_a_tab(live, tmp_path):
+    """The options page's Help opens Kestrel's help in the app window; with no window it says
+    so and opens no tab (owner, item 74)."""
+    page, errors = _ext_page(live, "options.html", width=1100, height=800)
+    try:
+        _store(page, {"port": live["port"], "secret": KEY})
+        page.goto(f"chrome-extension://{live['id']}/options.html#about")
+        page.wait_for_selector("#about.on")
+        help_btn = page.get_by_role("button", name="Help", exact=True)
+        with _no_new_tab(live):
+            help_btn.click()
+            page.locator("#help-msg").get_by_text(
+                "Open Kestrel on this computer, then try again.").wait_for()
+        _shot(page, "options-help-no-window")
+        with _app_window() as asked, _no_new_tab(live):
+            help_btn.click()
+            _wait_for(lambda: asked == ["/help"], asked)
+        assert not errors
+    except Exception:
+        _failure_artifacts(page, "options-help-open", tmp_path)
+        raise
+    finally:
+        page.close()
 
 
 def _background(live, helper):

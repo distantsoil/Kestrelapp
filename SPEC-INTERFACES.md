@@ -2354,6 +2354,15 @@ because comp below floor, flagged as a likely ghost job.
 This is quietly the most useful feature in the whole application. It puts the system's judgment
 directly into the moment of browsing, which is where the operator actually loses time.
 
+**Open in Kestrel (owner, item 74: "Always open in the app; never a tab").** Every button in the
+extension that opens one of Kestrel's pages (the popup's Open in Kestrel and Open Kestrel, the
+options page's Help) asks the running app to show its own window on that page, with
+`POST /api/extension/open {"path": "/x"}` under the same connection key as every other extension
+route. The path is Kestrel's own, `/x` only, never `//host`. The desktop shell shows the window
+(unhiding the app on macOS) and loads the page in it. The extension never opens a browser tab for
+these. With no app window to show (Kestrel not running, or the headless `kestrel serve`), it says
+"Open Kestrel on this computer, then try again." and opens nothing.
+
 **Options page:** API port and shared secret, which boards to badge, badge style.
 
 **Privacy:** the extension talks only to `127.0.0.1` (or the configured LAN host). It sends

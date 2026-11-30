@@ -8,7 +8,9 @@ test: mapping (apply link, attribution fields, pay periods, expiry, region), pag
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -20,6 +22,8 @@ from kestrel import paths
 from kestrel.config import get_settings
 from kestrel.db.models import Opportunity, Source
 from kestrel.ingest.adapters import get_adapter
+from kestrel.ingest.adapters import himalayas as him_module
+from kestrel.ingest.adapters import weworkremotely as wwr_module
 from kestrel.ingest.adapters.arbeitnow import ArbeitnowAdapter
 from kestrel.ingest.adapters.arbeitnow import to_posting as an_posting
 from kestrel.ingest.adapters.himalayas import HimalayasAdapter
@@ -31,6 +35,7 @@ from kestrel.ingest.adapters.weworkremotely import to_posting as wwr_posting
 from kestrel.ingest.base import AdapterError, SourceConfigError
 from kestrel.ingest.http import HttpClient
 from kestrel.ingest.runner import run_source
+from tests import clock_seed
 
 FIX = Path(__file__).parent / "fixtures"
 HIM = json.loads((FIX / "himalayas_search.json").read_text(encoding="utf-8"))
@@ -40,6 +45,16 @@ JOBS = HIM["jobs"]
 HIM_API = "https://himalayas.app/jobs/api/search"
 WWR_FEED = "https://weworkremotely.com/remote-jobs.rss"
 NOW = 1_793_400_000.0  # shortly after the capture; the edited "archived" job expired in 2023
+
+
+@pytest.fixture(autouse=True)
+def _boards_clock_at_capture(monkeypatch):
+    """Both fixtures expire (WWR's live items on 2026-11-28, Himalayas' on 2026-12-28), so every
+    test here reads the adapters' own clocks frozen at NOW, shortly after the capture; the real
+    date never decides which items count as expired (D-TEST-891)."""
+    monkeypatch.setattr(him_module, "time", SimpleNamespace(time=lambda: NOW))
+    monkeypatch.setattr(wwr_module, "datetime",
+                        clock_seed.frozen_datetime(datetime.fromtimestamp(NOW, UTC)))
 
 AN = json.loads((FIX / "arbeitnow_page1.json").read_text(encoding="utf-8"))
 AN_JOBS = AN["data"]

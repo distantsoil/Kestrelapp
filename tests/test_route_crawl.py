@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import shutil
 import subprocess
 
 import pytest
@@ -82,7 +81,10 @@ def blocked_side_effects(monkeypatch):
 
 def crawl_world(world_template, mode, monkeypatch):
     home, ids = world_template
-    shutil.copytree(home, paths.data_home(), dirs_exist_ok=True)
+    from kestrel.db.engine import forget_engine
+
+    forget_engine()  # no engine from before this test answers for the copy (D-TEST-570)
+    cs.copy_world(home, paths.data_home())
     cs.repoint_files(home, paths.data_home())
     cs.apply_mode(mode)
     # Both reads cache in-process; clear them so what a route sends does not depend on which

@@ -595,3 +595,30 @@ def test_a_chosen_resume_name_is_bold_and_larger_and_resets(live, tmp_path, them
         assert not errors, errors
     finally:
         ctx.close()
+
+
+# ---- #174 batch D: the wizard shows a refused save's code under its sentence (DAT-006)
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("width", [420, 1280])
+def test_a_refused_about_you_save_shows_its_code(live, theme, width, monkeypatch):
+    from playwright.sync_api import expect
+
+    from kestrel.services import profile_edit as pe
+    from tests.error_code_layout import assert_code_under, shot
+
+    ctx, page, errors = _open(live, theme, width, "about")
+    try:
+        def refuse(*_a, **_k):
+            raise pe.ProfileEditError("Kestrel could not save that change. Try again.")
+
+        monkeypatch.setattr(pe, "save_section", refuse)
+        page.locator("#ob-about").evaluate("f => f.requestSubmit()")
+        problem = page.locator('[data-testid="ob-nav-problem"]')
+        expect(problem.locator('[data-testid="error-code"]')).to_have_text("Code DAT-006")
+        problem.scroll_into_view_if_needed()
+        wait_for_layout(page)
+        assert_code_under(page, '[data-testid="ob-nav-problem"] > span', "DAT-006")
+        shot(page, f"onboarding-about-dat006-{theme}-{width}")
+        assert not errors
+    finally:
+        ctx.close()

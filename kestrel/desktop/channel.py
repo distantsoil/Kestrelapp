@@ -83,7 +83,9 @@ class Channel:
 
 # What each page may be told, and what it may ask the shell to do (WindowApi method names).
 SPLASH_EVENTS = frozenset({"say", "fail", "ready", "note", "cancelBtn"})
-APP_EVENTS = frozenset({"state", "closing", "open_update"})
+# "capture": the extension just stored a new role, so the page claims its notice now instead of
+# at the next status rail poll (issue #267, D-EXT-997).
+APP_EVENTS = frozenset({"state", "closing", "open_update", "capture"})
 WINDOW_CALLS = frozenset({
     "window_info", "window_minimize", "window_toggle_maximize", "window_close_intent",
     "window_close", "window_set_theme", "window_set_frame_color", "window_start_drag",

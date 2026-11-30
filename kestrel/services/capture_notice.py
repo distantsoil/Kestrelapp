@@ -20,6 +20,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import structlog
 from sqlalchemy import and_, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -108,3 +109,20 @@ async def claim(session: AsyncSession) -> dict[str, Any] | None:
     if row.opportunity_id:
         toast["href"] = f"/opportunities/{row.opportunity_id}"
     return toast
+
+
+def tell_the_window() -> None:
+    """Tell the desktop window a notice is waiting, so it claims it now rather than at the next
+    status rail poll (every 10 s; issue #267, D-EXT-997). Only the desktop window has this event
+    channel; a browser tab (`kestrel serve`, the browser fallback, a phone on the LAN) still
+    learns of it from the rail poll. Best effort: no window, or a channel that refuses, costs
+    only the early toast, never the capture."""
+    from kestrel.web import desktop_bridge
+
+    channel = desktop_bridge.window_channel()
+    if channel is None:
+        return
+    try:
+        channel.post("capture")
+    except ValueError as exc:  # a channel without the event name: the rail still carries it
+        structlog.get_logger(__name__).warning("capture_notice_event_refused", error=str(exc))

@@ -495,11 +495,12 @@ async def restore_from_upload(request: Request):
             try:
                 # Extraction, validation and the database write are blocking I/O on a path
                 # shared with every request on uvicorn's one loop, so they run in a thread.
+                # D-QUEUE-21: the setup loop's task-row writes wait while it runs.
                 if restore_local:  # D-SEC-11: only the ticked box passes the opt-in
-                    result = await asyncio.to_thread(
-                        backup_mod.restore_backup, tmp_zip, restore_local_settings=True)
+                    result = await backup_mod.restore_while_running(
+                        tmp_zip, restore_local_settings=True)
                 else:
-                    result = await asyncio.to_thread(backup_mod.restore_backup, tmp_zip)
+                    result = await backup_mod.restore_while_running(tmp_zip)
             except (InvalidBackupError, OSError, zipfile.BadZipFile, sqlite3.Error) as exc:
                 return refused(exc)
             # Process caches that would otherwise answer from the data just replaced (the

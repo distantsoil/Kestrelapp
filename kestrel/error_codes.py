@@ -117,6 +117,63 @@ _ALL: tuple[ErrorCode, ...] = (
         "Choose Try again to start Kestrel, or Quit to close it.",
     ),
     # ---- DAT, Your data, backup and restore.
+    _code(
+        "DAT-001",
+        "Backup file not usable",
+        "The file chosen for restore is not a Kestrel backup that Kestrel can read. Nothing "
+        "was changed.",
+        "Choose a backup that Kestrel made, from Settings, Your data. If the file came from "
+        "another computer, copy it again and retry.",
+        "0.7.8",
+    ),
+    _code(
+        "DAT-002",
+        "Data file not copied",
+        "Kestrel's data file is a link, is not a plain file, or has a second name, so the "
+        "backup did not copy it.",
+        "If you moved or linked Kestrel's data folder, put it back where Kestrel made it, "
+        "then try again. Otherwise save diagnostics from Settings and report it.",
+        "0.7.8",
+    ),
+    _code(
+        "DAT-003",
+        "Kestrel was busy",
+        "A run, a restore or another reset was in progress, so nothing was deleted.",
+        "Wait for the current work to finish, then try again.",
+        "0.7.8",
+    ),
+    _code(
+        "DAT-004",
+        "Backup before reset failed",
+        "Kestrel always makes a backup before a reset. That backup could not be made, so "
+        "nothing was deleted.",
+        "Check that the computer has free disk space, then try again. If it fails again, save "
+        "diagnostics from Settings and report it.",
+        "0.7.8",
+    ),
+    _code(
+        "DAT-005",
+        "Learning key not usable",
+        "Kestrel could not use the key that protects what it learned from your choices. It "
+        "left the key as it was.",
+        "Restart Kestrel. If this comes back, save diagnostics from Settings and report it.",
+        "0.7.8",
+    ),
+    _code(
+        "DAT-006",
+        "Profile change not saved",
+        "Kestrel could not save that change, so your profile stays as it was.",
+        "Check the fields the page points to, then save again.",
+        "0.7.8",
+    ),
+    _code(
+        "DAT-007",
+        "Nothing to undo",
+        "There is no earlier version of your profile to go back to, or it could not be read. "
+        "Nothing changed.",
+        "Make the change yourself on the Profile page.",
+        "0.7.8",
+    ),
     # ---- MDL, AI models.
     _code(
         "MDL-001",
@@ -322,6 +379,83 @@ _ALL: tuple[ErrorCode, ...] = (
         "Do nothing. The search runs again on the next run.",
     ),
     # ---- IMP, Importing files.
+    _code(
+        "IMP-001",
+        "File type not supported",
+        "Kestrel cannot read this type of file.",
+        "Save the file as PDF, DOCX or plain text, then import that copy.",
+        "0.7.8",
+    ),
+    _code(
+        "IMP-002",
+        "File too large",
+        "The file is over the 10 MB Kestrel reads for an import.",
+        "Save a copy without images or extra pages, then import that.",
+        "0.7.8",
+    ),
+    _code(
+        "IMP-003",
+        "No text in the file",
+        "The file has no text Kestrel can read. A scanned page is a picture, not text.",
+        "Import a copy with selectable text, or paste the text instead.",
+        "0.7.8",
+    ),
+    _code(
+        "IMP-004",
+        "File could not be read",
+        "Kestrel could not read this file.",
+        "Open the file to check it is complete, save a new copy, then import that.",
+        "0.7.8",
+    ),
+    _code(
+        "IMP-005",
+        "Import did not pass its check",
+        "What Kestrel read from the file did not pass its own check, so nothing was saved.",
+        "Try the import again. If it fails again, add the text by hand on Documents.",
+        "0.7.8",
+    ),
+    _code(
+        "IMP-006",
+        "Unknown track",
+        "The import named a track Kestrel does not have, so nothing was imported.",
+        "Choose one of the tracks the page offers, then import again.",
+        "0.7.8",
+    ),
+    _code(
+        "IMP-007",
+        "Proof points not saved",
+        "The resume was saved, but its proof points could not be added to your profile.",
+        "Add the proof points on the Profile page.",
+        "0.7.8",
+    ),
+    _code(
+        "IMP-008",
+        "Profile file not usable",
+        "The profile file is not one Kestrel can read, so your current profile stays in place.",
+        "Fix the line the message names, or export the profile from Kestrel again, then import it.",
+        "0.7.8",
+    ),
+    _code(
+        "IMP-009",
+        "Spreadsheet not readable",
+        "Kestrel could not read this spreadsheet.",
+        "Save it as a CSV file, then import that.",
+        "0.7.8",
+    ),
+    _code(
+        "IMP-010",
+        "Connections file not readable",
+        "The file is not a connections export Kestrel can read.",
+        "Export your connections again and import the CSV file you get.",
+        "0.7.8",
+    ),
+    _code(
+        "IMP-011",
+        "Photo not kept",
+        "Kestrel could not keep that photo.",
+        "Use a PNG, JPG, WebP or GIF picture smaller than the size the page shows.",
+        "0.7.8",
+    ),
     # ---- DOC, Documents and PDFs.
     # ---- NET, Other devices and access.
     # ---- MCP, The MCP server.

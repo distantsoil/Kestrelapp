@@ -77,13 +77,18 @@
   // aborted because of invalid state". Marking them handled changes nothing else: the promises
   // settle as before and the navigation goes on. navCommit does the same for its own transition
   // (kestrel-ui.js).
-  window.addEventListener('pageswap', function (e) {
+  // D-UI-948: the arriving page's side too. pagereveal hands the new page the same transition;
+  // when it is skipped there (the Reduce motion switch below, or the browser's own skip) its
+  // promises reject in this page: "Uncaught (in promise) AbortError: Transition was skipped".
+  function settleTransition(e) {
     var vt = e.viewTransition;
     if (!vt) return;
     [vt.ready, vt.finished, vt.updateCallbackDone].forEach(function (pr) {
       if (pr && pr.catch) pr.catch(function () { /* the load goes on */ });
     });
-  });
+  }
+  window.addEventListener('pageswap', settleTransition);
+  window.addEventListener('pagereveal', settleTransition);
   // The outgoing side of the same record (D-UI-209): Chromium decides here whether the page
   // being left gets a transition, so note what this page was doing when it decided.
   if (document.documentElement.getAttribute('data-k-desktop') === '1') {

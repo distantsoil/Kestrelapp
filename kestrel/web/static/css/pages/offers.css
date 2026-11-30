@@ -328,3 +328,12 @@
 }
 
 /* "More about this" reads with a chevron (mockup help links). */
+
+/* Phone width (issue 195 cause 6): the comparison keeps a readable width per offer and scrolls
+   sideways inside its own box (the page does not), and its cells and the offer cards' role line
+   wrap instead of cutting the facts to a few letters. */
+@media (max-width: 700px) {
+  .of-cmp { overflow-x: auto; grid-template-columns: 180px repeat(var(--of-cols), minmax(150px, 1fr)); }
+  .of-cell b, .of-src, .of-cmp__who b, .of-cmp__who span, .of-card__role {
+    white-space: normal; overflow-wrap: anywhere; }
+}

@@ -252,3 +252,65 @@ def test_the_rail_poll_only_reads():
         assert c.post(CLAIM).status_code == 200
         assert [n.delivered_channels for n in _notices()] == [["toast"]]
         assert f'hx-post="{CLAIM}"' not in c.get("/status/rail").text
+
+
+# ------------------------------------------------------------------ the app window hears it at once
+class _AppChannel:
+    """The desktop window's event channel, as the shell registers it (desktop_bridge)."""
+
+    def __init__(self) -> None:
+        from kestrel.desktop.channel import APP_EVENTS, Channel
+
+        self.channel = Channel(APP_EVENTS)
+
+    def events(self) -> list[str]:
+        _seq, events = self.channel.after(0, 0)
+        return [e[0] for e in events]
+
+
+@pytest.fixture
+def app_window():
+    from kestrel.web import desktop_bridge
+
+    win = _AppChannel()
+    desktop_bridge.set_window_api(object(), win.channel)
+    yield win
+    desktop_bridge.set_window_api(None, None)
+
+
+def test_a_new_capture_tells_the_app_window_at_once(app_window):
+    """Closure check on #267: the rail poll comes every 10 s, so the desktop window is told
+    on its event channel as soon as the notice is stored, and claims it then (D-EXT-997)."""
+    _add(Setting(key=auth.SETTING_KEY, value=KEY))
+    with _client() as c:
+        _capture(c)
+        assert app_window.events() == ["capture"]
+        # The page's answer to the event is the same claim the rail poll would make: once.
+        claimed = c.post(CLAIM)
+        assert json.loads(claimed.headers["HX-Trigger"])["k-toast"]["message"] == NOTICE
+        assert _toast(c) is None
+
+
+def test_no_notice_means_no_event(app_window):
+    """A capture without the key, or of a role Kestrel already has, stores no notice, so the
+    window is told nothing."""
+    _add(Setting(key=auth.SETTING_KEY, value=KEY))
+    with _client() as c:
+        _capture(c, key=None)
+        assert app_window.events() == []
+        _capture(c, url="https://jobs.example.test/depot-other")
+        assert app_window.events() == ["capture"]
+        _capture(c, url="https://jobs.example.test/depot-other")  # already in Kestrel
+        assert app_window.events() == ["capture"]
+
+
+def test_without_an_app_window_a_capture_still_answers():
+    """Headless serve and browser tabs have no window channel: the capture answers as before
+    and the rail poll carries the notice (the documented limit)."""
+    from kestrel.web import desktop_bridge
+
+    desktop_bridge.set_window_api(None, None)
+    _add(Setting(key=auth.SETTING_KEY, value=KEY))
+    with _client() as c:
+        _capture(c)
+        assert _toast(c)["message"] == NOTICE

@@ -330,9 +330,23 @@ def _browser_evidence_gate(junit: Path, files: list[str]) -> bool:
         print(f"Not ready to push: the browser test report is not valid XML ({exc}).")
         return False
     for path, problem in sorted(problems.items()):
-        print(f"Not ready to push: {path}: {problem}. Install Edge or Chromium, or set "
-              "KESTREL_BROWSER_PATH, and re-run.")
+        print(f"Not ready to push: {path}: {problem}. {_evidence_hint(problem)}")
     return not problems
+
+
+# An opt-in variable a skip reason asks for, other than the one every browser stage sets.
+_OPT_IN = re.compile(r"\b(KESTREL_(?!LIVE_BROWSER\b)[A-Z0-9_]+=1)\b")
+
+
+def _evidence_hint(problem: str) -> str:
+    """What to do about a browser file with no passed test (D-CI-627). A skip reason that names
+    an opt-in variable (the soak tier's KESTREL_LAYOUT_CRAWL=1) is the real cause, so the hint
+    names that variable instead of asking for a browser that is already installed."""
+    if match := _OPT_IN.search(problem):
+        return (f"Its tests skip because the file needs the opt-in variable {match.group(1)}, "
+                "which the gate does not set; a soak-tier file belongs in [soak] in "
+                "tests/browser_map.toml and runs with scripts/soak.py, not in the gate.")
+    return "Install Edge or Chromium, or set KESTREL_BROWSER_PATH, and re-run."
 
 
 def _coverage_step(
@@ -669,8 +683,21 @@ def _changed_selection() -> tuple[list[str], list[str]]:
     texts = stress.read_test_texts(diff_gate.ROOT)
     tests = stress.affected_test_files(names, texts, stress.read_texts("kestrel", diff_gate.ROOT))
     tests = [t for t in tests if (diff_gate.ROOT / t).is_file()]
-    live = sorted(n for n in names if is_browser_test(n) and (diff_gate.ROOT / n).is_file())
+    changed = sorted(n for n in names if is_browser_test(n) and (diff_gate.ROOT / n).is_file())
+    soak = set(diff_gate.load_map().soak)
+    live = [n for n in changed if PurePosixPath(n).name not in soak]
+    _report_soak_not_run([n for n in changed if PurePosixPath(n).name in soak])
     return tests, live
+
+
+def _report_soak_not_run(files: list[str]) -> None:
+    """A changed soak-tier browser file is never run live by the gate (D-CI-627): its tests skip
+    without their own opt-in variable, and D-UI-937 keeps the crawl soak only. Say so by name,
+    with the command that does run it, so the change is not mistaken for gated."""
+    for path in files:
+        print(f"==> changed browser test file NOT RUN in the gate (soak tier only, D-UI-937): "
+              f"{path}. Run it with KESTREL_LAYOUT_CRAWL=1 KESTREL_LIVE_BROWSER=1 "
+              f"uv run --extra dev pytest {path}, or scripts/soak.py --only crawl", flush=True)
 
 
 def _junit_path(args: argparse.Namespace, key: str, fallback: Path | None) -> Path | None:

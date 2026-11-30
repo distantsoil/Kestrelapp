@@ -308,3 +308,35 @@ def test_a_chosen_resume_name_is_bold_and_larger_on_profile_documents(live, tmp_
         assert not errors, errors
     finally:
         ctx.close()
+
+
+# ---- #174 batch D: a refused upload shows its code under the sentence (IMP-001)
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("width", [420, 1280])
+def test_a_refused_upload_shows_its_code_under_the_sentence(live, theme, width, tmp_path):
+    from playwright.sync_api import expect
+
+    from tests.error_code_layout import assert_code_under, shot
+
+    base, browser, master_id = live
+    ctx = browser.new_context(viewport={"width": width, "height": 900}, color_scheme=theme)
+    page = ctx.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    try:
+        page.goto(f"{base}/documents?master_id={master_id}")
+        page.wait_for_selector("#import-form")
+        wait_for_layout(page)
+        odd = tmp_path / "notes.xyz"
+        odd.write_text("hello", encoding="utf-8")
+        page.set_input_files('#import-form input[type=file]', str(odd))
+        page.locator("#import-form").evaluate("f => f.requestSubmit()")
+        problem = page.locator('[data-testid="import-error"]')
+        expect(problem.locator('[data-testid="error-code"]')).to_have_text("Code IMP-001")
+        problem.scroll_into_view_if_needed()
+        wait_for_layout(page)
+        assert_code_under(page, '[data-testid="import-error"]', "IMP-001")
+        shot(page, f"documents-import-imp001-{theme}-{width}")
+        assert not errors, errors
+    finally:
+        ctx.close()

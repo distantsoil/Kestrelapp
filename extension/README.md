@@ -56,6 +56,7 @@ Kestrel's own port:
 | You click Capture or Read | The page's address, title and visible text |
 | You open the popup | The open tab's address, to see if Kestrel knows it |
 | You click I've applied | That role's ID, to record the status in Kestrel |
+| You click Open in Kestrel, Open Kestrel or Help | The Kestrel page to show, so the Kestrel app opens it in its own window (never a browser tab) |
 
 The extension's Content Security Policy allows no connection to any other host, and it loads no
 remote code, fonts or analytics. The font (Manrope, SIL Open Font License) is bundled.

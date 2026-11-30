@@ -114,10 +114,15 @@ def test_chips_and_groups_in_light_dark_and_narrow(live, theme, width):
                 "r => { const c = r.querySelector('.pl-chip').getBoundingClientRect();"
                 " const e = r.querySelector('.pl-end').getBoundingClientRect();"
                 " const t = r.querySelector('.pl-title__t').getBoundingClientRect();"
-                " return {h: c.height, cl: c.left, cr: c.right, el: e.left, tr: t.right,"
+                " return {h: c.height, cl: c.left, cr: c.right, el: e.left, er: e.right,"
+                " et: e.top, eb: e.bottom, tr: t.right,"
                 " ct: c.top, cb: c.bottom, tt: t.top, tb: t.bottom}; }")
             assert box["h"] < 30, box
-            assert box["cr"] <= box["el"] + 1, box  # clear of the score column
+            # Clear of the score column on both axes (D-TEST-902): under 700 px the score moves
+            # to its own line below the role (D-UI-918), where it may share x with the chip.
+            across = box["cl"] < box["er"] - 1 and box["cr"] > box["el"] + 1
+            down = box["ct"] < box["eb"] - 1 and box["cb"] > box["et"] + 1
+            assert not (across and down), box
             same_line = box["ct"] < box["tb"] and box["cb"] > box["tt"]
             assert not (same_line and box["cl"] < box["tr"] - 1), box
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")

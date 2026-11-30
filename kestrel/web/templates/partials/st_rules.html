@@ -1,6 +1,7 @@
 {# Rules that hide roles. Each row: a plain name, a switch, "Hides N" from the last 200 roles,
    and See them. The pay, titles, level and places are edited in Profile. Swaps itself. #}
 {% import "partials/st_macros.html" as st with context %}
+{% import "ui/macros.html" as ui %}
 <section class="k-card st-card" id="st-rules" data-testid="st-rules" data-track="{{ track }}">
   {% set seen = (rule_rows | map(attribute='of_n') | max) if rule_rows else 0 %}
   {{ st.head('Rules that hide roles', 'list', sub='Each rule hides roles before any scoring. Counts come from ' ~ ('only ' ~ seen ~ (' role' if seen == 1 else ' roles') ~ ' so far, too few to tell much.' if seen < 5 else 'your last ' ~ seen ~ ' roles.')) }}
@@ -15,7 +16,7 @@
         {% else %}{{ r.def.name }}{% endif %}</b>
       <span class="st-dsm">{{ r.line }}{% if r.def.in_profile %} <a class="k-link" href="/profile?tab={{ 'employment' if track == 'employment' else 'consulting' }}&track={{ track }}">Change in Profile</a>{% endif %}</span>
       {% if r.has_pay_note %}<span class="st-dsm st-mgnote">Roles a little under your minimum: set in <a class="k-link" href="/profile?tab={{ track }}&track={{ track }}">Profile</a> (Keep near-floor roles).</span>{% endif %}
-      {% if r.error %}<span class="st-err" role="alert" data-testid="st-num-error">{{ st.sic('warn', 'k-ic--sm') }}{{ r.error }}</span>{% endif %}
+      {% if r.error %}<span class="st-err" role="alert" data-testid="st-num-error">{{ st.sic('warn', 'k-ic--sm') }}<span>{{ r.error }}{{ ui.err_code(r.error_code) }}</span></span>{% endif %}
     </div>
     <span class="k-pill{% if r.on and r.n %} k-pill--info{% endif %}" data-testid="st-rule-chip-{{ r.def.key }}">{% if not r.on %}Off{% else %}Hides {{ r.n }}{% endif %}</span>
     <button type="button" class="k-link st-see" data-testid="st-see-{{ r.def.key }}" hx-get="/settings/roles/see?track={{ track }}&key={{ r.def.key }}" hx-target="#st-dialog" hx-swap="innerHTML"{% if not r.on or not r.total %} disabled{% endif %}>See them</button>

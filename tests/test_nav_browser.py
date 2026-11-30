@@ -60,11 +60,12 @@ _SHELL_LISTENERS_JS = """(() => {
 
 
 @pytest.fixture
-def live():
+def live(monkeypatch):
     from playwright.sync_api import sync_playwright
 
     from kestrel.web.serve import running_server
 
+    today_seed.pin_today(monkeypatch)  # the seed's day stays today (D-TEST-880)
     asyncio.run(today_seed.seed())
     with running_server(worker=False) as base, sync_playwright() as p:
         browser = launch_sync(p)
@@ -97,16 +98,27 @@ def _go(page, href: str, name: str) -> dict:
 def _fresh_sheets(live, path: str) -> list[str]:
     """The stylesheets a full load of the page applies, in order: the head's, then any the page's
     own content brings (the profile page's phone field), which an in-place change hoists into the
-    head as a page load applies them at the same place (kestrel-ui.js navSheets, D-UI-811)."""
+    head as a page load applies them at the same place (kestrel-ui.js navSheets, D-UI-811).
+
+    Read from the page's own HTML, the same input the in-place change reads, never from the live
+    document: a card the page fetches after it loads (Today's update disclosure, hx-trigger "load")
+    brings its own stylesheet link into the content, and a live read counted it only when the card
+    happened to land first (D-TEST-885). A sheet listed twice is applied once."""
     base, browser = live
     ctx = browser.new_context()
     try:
-        p = ctx.new_page()
-        p.goto(f"{base}{path}")
-        return p.evaluate(
-            "() => Array.from(document.querySelectorAll("
-            "'head link[rel=stylesheet], #main main.container link[rel=stylesheet]'))"
-            ".map(l => new URL(l.href).pathname)")
+        html = ctx.request.get(f"{base}{path}", headers={"Accept": "text/html"}).text()
+        return ctx.new_page().evaluate(
+            """([html, base]) => {
+              const d = new DOMParser().parseFromString(html, 'text/html');
+              const out = [];
+              d.querySelectorAll('head link[rel=stylesheet][href],'
+                + ' #main main.container link[rel=stylesheet][href]').forEach(l => {
+                const p = new URL(l.getAttribute('href'), base).pathname;
+                if (!out.includes(p)) out.push(p);
+              });
+              return out;
+            }""", [html, base])
     finally:
         ctx.close()
 
@@ -227,6 +239,59 @@ def test_classic_page_loads_and_data_k_reload_load_a_new_document(live):
         ctx.close()
 
 
+def test_a_full_load_with_reduce_motion_on_leaves_no_rejection(live):
+    """D-UI-948: with the app's Reduce motion switch on, the arriving page skips the browser's
+    cross-fade (k-head.js pagereveal). A skipped transition rejects its promises in the new
+    page, which must mark them handled as pageswap does (D-UI-872)."""
+    from tests.test_install_id_browser import _seed_reduce_motion
+
+    _seed_reduce_motion(True)
+    try:
+        ctx, page, errors = _open(live, "/")
+        try:
+            assert page.get_attribute("html", "data-reduce-motion") == "1"
+            page.evaluate("document.querySelector('#sidebar .mainnav > a[href=\"/profile\"]')"
+                          ".setAttribute('data-k-reload', '')")
+            page.click('#sidebar .mainnav > a[href="/profile"]')
+            page.wait_for_function(
+                "() => !window.__doc && window.KUI && window.KUI.page.current() === 'profile'")
+            page.wait_for_timeout(300)  # a rejection nobody caught is reported on the next turns
+            assert not errors, errors
+        finally:
+            ctx.close()
+    finally:
+        _seed_reduce_motion(False)
+
+
+def test_a_revealed_page_catches_its_transition_promises(live):
+    """D-UI-948: the pagereveal side of D-UI-872. A pagereveal event carrying three rejecting
+    promises: each counts the catch handlers attached to it, so the test shows that the listener
+    ran and that nothing reached the page's error handler."""
+    ctx, page, errors = _open(live, "/")
+    try:
+        page.evaluate(
+            """() => {
+              window.__caught = 0;
+              const rejected = () => {
+                const p = Promise.reject(new DOMException('Transition was skipped', 'AbortError'));
+                const attach = p.catch.bind(p);
+                p.catch = (handler) => { window.__caught += 1; return attach(handler); };
+                return p;
+              };
+              const e = new Event('pagereveal');
+              Object.defineProperty(e, 'viewTransition', { value: {
+                ready: rejected(), finished: rejected(), updateCallbackDone: rejected(),
+                skipTransition() {} } });
+              window.dispatchEvent(e);
+            }"""
+        )
+        assert page.evaluate("window.__caught") == 3, "the pagereveal listener did not catch all"
+        page.wait_for_timeout(300)
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
 def test_a_reply_that_is_not_a_kestrel_page_is_loaded_the_classic_way(live):
     """A missing role answers with a bare 404 page, not a page of the app: the window loads it
     as a new document rather than swapping half a page in."""
@@ -236,6 +301,106 @@ def test_a_reply_that_is_not_a_kestrel_page_is_loaded_the_classic_way(live):
         page.wait_for_url("**/opportunities/987654321")
         page.wait_for_load_state("load")
         assert page.evaluate("() => window.__doc || null") is None
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+def test_a_reply_that_is_not_html_is_loaded_the_classic_way(live):
+    """D-UI-947: a JSON answer is not a page either. It loads as a new document with no
+    rejection left in it."""
+    ctx, page, errors = _open(live, "/")
+    try:
+        page.evaluate("window.KUI.go('/api/status')")
+        page.wait_for_url("**/api/status")
+        page.wait_for_load_state("load")
+        assert page.evaluate("() => window.__doc || null") is None
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+def test_a_download_keeps_the_page_and_leaves_no_rejection(live):
+    """D-UI-947: a file is a classic load that leaves this page where it is, with no rejection,
+    and the next page change still happens in place."""
+    base, browser = live
+    ctx = browser.new_context(viewport={"width": 1400, "height": 950}, accept_downloads=True)
+    page = ctx.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    try:
+        page.goto(f"{base}/analytics")
+        page.wait_for_function("() => window.KUI && window.KUI.page.current()")
+        wait_for_layout(page)
+        page.evaluate("window.__doc = 'first'")
+        with page.expect_download():
+            page.evaluate("window.KUI.go('/analytics/export/numbers.csv')")
+        page.wait_for_function("() => !document.documentElement.classList.contains('k-going')")
+        assert page.evaluate("() => window.__doc") == "first"
+        _go(page, "/opportunities", "pipeline")
+        assert page.evaluate("() => window.__doc") == "first"
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+_REVEAL_JS = ("window.__vt = 'unrevealed'; addEventListener('pagereveal', e => {"
+              " window.__vt = !!e.viewTransition; });")
+
+
+def _full_load_to_profile(page):
+    """A full load of a Kestrel page that does not go through KUI.go (a data-k-reload link, as
+    the Consulting track switch is). Returns what the arriving page's pagereveal saw: True for a
+    cross-fade, False for none, 'unrevealed' when the browser never revealed it."""
+    # A DOM click, not page.click: in a browser that never reveals the page it leaves for, the
+    # next page may never paint, and Playwright's click waits for a painted, stable target.
+    page.evaluate("""() => { const a = document.querySelector(
+      '#sidebar .mainnav > a[href="/profile"]');
+      a.setAttribute('data-k-reload', ''); a.click(); }""")
+    page.wait_for_function(
+        "() => !window.__doc && window.KUI && window.KUI.page.current() === 'profile'",
+        polling=100)
+    return page.evaluate("() => window.__vt")
+
+
+def test_after_a_download_the_next_full_load_of_a_kestrel_page_still_fades(live):
+    """D-UI-947 (review round 1): the cross-fade skipped for a file's load belongs to that one
+    load. D-TEST-898: whether this browser runs a cross-document transition at all is measured
+    in the same context first, by the same full load with no download before it (Edge and
+    Chromium under Playwright's default flags, RenderDocument off, never reveal such a page).
+    Where it does, the full load after the download must still fade. Everywhere, the page's own
+    decision (KUI.skipsFade, the one the pageswap listener asks) must skip the file's address
+    and nothing else."""
+    base, browser = live
+    ctx = browser.new_context(viewport={"width": 1400, "height": 950}, accept_downloads=True)
+    ctx.add_init_script(_REVEAL_JS)
+    page = ctx.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    try:
+        page.goto(f"{base}/analytics")
+        page.wait_for_function("() => window.KUI && window.KUI.page.current()", polling=100)
+        page.evaluate("window.__doc = 'first'")
+        control = _full_load_to_profile(page)
+        assert control in (True, "unrevealed"), f"a plain full load revealed {control!r}"
+        fades = control is True
+
+        page.goto(f"{base}/analytics")
+        page.wait_for_function("() => window.KUI && window.KUI.page.current()", polling=100)
+        page.evaluate("window.__doc = 'first'")
+        with page.expect_download():
+            page.evaluate("window.KUI.go('/analytics/export/numbers.csv')")
+        page.wait_for_function("() => !document.documentElement.classList.contains('k-going')",
+                               polling=100)
+        assert page.evaluate("() => window.__doc") == "first"
+        assert page.evaluate("() => KUI.skipsFade('/analytics/export/numbers.csv')") is True
+        assert page.evaluate("() => KUI.skipsFade('/profile')") is False
+        after = _full_load_to_profile(page)
+        # Where transitions run, the full load keeps its cross-fade (True); where they do not,
+        # it is as unrevealed as the control.
+        want = True if fades else "unrevealed"
+        assert after == want and type(after) is type(want), (
+            f"the full load lost its cross-fade: revealed {after!r}, the control {control!r}")
         assert not errors, errors
     finally:
         ctx.close()

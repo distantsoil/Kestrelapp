@@ -29,6 +29,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from kestrel.db.enums import STAGES
 from kestrel.db.models import Opportunity, Org, Setting
+from kestrel.errors import error_code
 from kestrel.pipeline.profile import load_profile
 from kestrel.services import hidden_orgs, pursuit_undo, tier0_override
 from kestrel.services import tracks as tracks_svc
@@ -89,7 +90,8 @@ async def _rules_off(session, track: str) -> list[str]:
     return [str(x) for x in value] if isinstance(value, list) else []
 
 
-async def rules_ctx(request: Request, track: str, *, error: dict | None = None) -> dict:
+async def rules_ctx(request: Request, track: str, *, error: dict | None = None,
+                    error_code_for: dict | None = None) -> dict:
     async with sessionmaker()() as s:
         settings = await load_settings_with_db(s)
         counts = await sv.rule_counts(
@@ -112,6 +114,7 @@ async def rules_ctx(request: Request, track: str, *, error: dict | None = None) 
             "label": sv.NUMBER_LABEL.get(d.number or "", ""),
             "limits": sv.NUMBER_LIMITS.get(d.number or "", (0, 0)),
             "error": (error or {}).get(d.key),
+            "error_code": (error_code_for or {}).get(d.key),
             "has_pay_note": d.key in ("pay", "rate"),
         })
     return {
@@ -216,8 +219,11 @@ async def rule_number(request: Request):
             pe.save_section("consulting", "consulting", {"consulting_terms": {
                 "min_engagement_days": days}})
         except (pe.ProfileEditError, OSError) as exc:
+            # The sentence and its code from the same failure, side by side (KF-038).
             err = {d.key: f"Could not save that: {plain_error(exc)}"}
-            return _rules_card(request, await rules_ctx(request, track, error=err))
+            code = {d.key: error_code(exc)}
+            return _rules_card(request, await rules_ctx(request, track, error=err,
+                                                        error_code_for=code))
         from kestrel.db.engine import get_sessionmaker
         from kestrel.pipeline import recheck
 
@@ -251,7 +257,9 @@ async def weeks_undo(request: Request):
         # sentences (the file is not valid YAML at line N; the saved profile could not be
         # loaded, the previous file was kept), else a fixed one; never the exception's text.
         log.warning("weeks_undo_failed", error_type=type(exc).__name__, error=str(exc))
-        return io.refuse(authored_error(exc, pe.SAVE_REFUSALS, io.SAVE_FAILED))
+        code = error_code(exc)  # with the sentence, from the same failure (KF-038)
+        return io.refuse(authored_error(exc, pe.SAVE_REFUSALS, io.SAVE_FAILED),
+                         **({"code": code} if code else {}))
     return io.reply("Put back.")
 
 

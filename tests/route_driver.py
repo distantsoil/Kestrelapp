@@ -74,6 +74,7 @@ UNSERVED: dict[tuple[str, str], tuple[int, str, str]] = {
     ("PUT", "/api/extension/features"): (400, BODY, "a JSON body of feature switches"),
     ("POST", "/api/extension/roles/{opp_id}/description"):
         (400, BODY, "a JSON body with the description text"),
+    ("POST", "/api/extension/open"): (400, BODY, "a JSON body with one of Kestrel's own pages"),
     ("GET", "/auth"): (401, STATE, "the key prompt answers 401 by design"),
     ("GET", "/api/window/events"):
         (404, STATE, "only while the desktop shell has registered its window (#212)"),

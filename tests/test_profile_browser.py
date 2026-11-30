@@ -1180,6 +1180,185 @@ def test_remove_folds_the_card_away_and_undo_puts_it_back_in_place(live):
         ctx.close()
 
 
+def test_remove_is_sent_even_when_the_page_is_left_at_once(live):
+    """#229: Remove sent its request from the fold's 420 ms page timer, and leaving the page
+    clears every page timer, so a Remove followed at once by another page folded the card and
+    removed nothing. The request now goes with the click."""
+    ctx, page, errors = _open(live, "corrections", "light", 1280)
+    try:
+        card = _card(page, corrections_seed.REQ_LEAN)
+        card.locator("[data-pf-cr-edit]").click()
+        card.locator('[data-testid="pf-cr-remove"]').wait_for()
+        with page.expect_response(lambda r: r.url.endswith("/remove")) as answer:
+            sent = card.evaluate("""c => {
+              let began = false;
+              const seen = () => { began = true; };
+              document.addEventListener('htmx:beforeRequest', seen);
+              c.querySelector('[data-pf-cr-remove]').click();
+              KUI.page.unmount();  // what an in-place page change does, in the same task
+              document.removeEventListener('htmx:beforeRequest', seen);
+              return began;
+            }""")
+            assert sent, "Remove sent nothing before the page was left"
+        assert answer.value.status == 200
+        page.reload()
+        page.wait_for_selector(".pf-tabs")
+        assert page.evaluate("document.querySelectorAll('.pf-cr').length") == 3
+        assert corrections_seed.REQ_LEAN not in _shown(page)
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+def test_remove_is_sent_once_however_often_it_is_pressed(live):
+    """#229 review: two Enter presses while the card folded sent two removals (200, then 404 with
+    a "Could not remove it" toast for a correction that was removed). Remove is one-shot per
+    card."""
+    ctx, page, errors = _open(live, "corrections", "light", 1280)
+    try:
+        sent: list[str] = []
+        page.on("request", lambda r: sent.append(r.url) if r.url.endswith("/remove") else None)
+        card = _card(page, corrections_seed.REQ_LEAN)
+        card.locator("[data-pf-cr-edit]").click()
+        rm = card.locator('[data-testid="pf-cr-remove"]')
+        rm.focus()
+        with page.expect_response(lambda r: r.url.endswith("/remove")) as first:
+            page.keyboard.press("Enter")
+            page.keyboard.press("Enter")
+        assert first.value.status == 200
+        page.wait_for_function("() => document.querySelectorAll('.pf-cr').length === 3")
+        page.wait_for_selector(".k-toast__undo")
+        assert len(sent) == 1, sent
+        toasts = page.evaluate(
+            "Array.from(document.querySelectorAll('.k-toast')).map(t => t.textContent)")
+        assert not any("Could not remove" in t for t in toasts), toasts
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+def _leave_in_place_for_help(page) -> None:
+    """Go to Help with the in-place page change (D-UI-210) and check that it stayed in place. The
+    window falls back to a full page load when the next page's stylesheets and scripts are not
+    ready within 8 s (kestrel-ui.js navigate), which on a loaded machine can happen; a new
+    document keeps no toast by design, so a test of the Undo needs the in-place path and says so
+    plainly instead of failing on a page that is still loading."""
+    page.evaluate("window.__kSameDoc = 1")
+    page.click('#sidebar a[href="/help"]')
+    page.wait_for_function(
+        "() => !window.__kSameDoc || (window.KUI && KUI.page.current() === 'help')")
+    assert page.evaluate("window.__kSameDoc === 1"), (
+        "the page change fell back to a full page load (the 8 s safety timeout in kestrel-ui.js "
+        "navigate); this test needs the in-place page change")
+
+
+def test_remove_keeps_its_undo_when_the_page_is_left_while_it_is_answered(live):
+    """#229 review: a Remove still on its way when the person moves to another page was cancelled
+    with the page, after the server had removed the correction, so no Undo was shown anywhere.
+    A toast and its Undo belong to the window, not the page (D-UI-210)."""
+    ctx, page, errors = _open(live, "corrections", "light", 1280)
+    try:
+        held = []
+        page.route("**/profile/corrections/*/remove", lambda route: held.append(route))
+        card = _card(page, corrections_seed.REQ_LEAN)
+        card.locator("[data-pf-cr-edit]").click()
+        card.locator('[data-testid="pf-cr-remove"]').click()
+        page.wait_for_function("() => document.querySelector('[data-pf-cr-remove][disabled]')"
+                               " !== null || document.querySelector('.pf-cr.is-out') !== null")
+        _leave_in_place_for_help(page)
+        assert len(held) == 1
+        held[0].continue_()  # the answer arrives after the page it was sent from has gone
+        page.wait_for_selector(".k-toast__undo")
+        page.click(".k-toast__undo")
+        page.wait_for_selector('.k-toast:has-text("Undone. It is back as it was.")')
+        page.goto(_url(live[0], "corrections", live[2]))
+        page.wait_for_selector(".pf-tabs")
+        assert page.evaluate("document.querySelectorAll('.pf-cr').length") == 4
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+def test_remove_keeps_its_undo_when_the_page_is_left_before_its_card_is_swapped(live):
+    """#229 review round 2: the answer arrived while Profile was still there, and the page was
+    left while the swap still waited for the fold; the event htmx raised after the swap went to a
+    page that had gone, so no Undo showed anywhere. The toast now comes with the answer."""
+    ctx, page, errors = _open(live, "corrections", "light", 1280)
+    try:
+        held = []
+        page.route("**/profile/corrections/*/remove", lambda route: held.append(route))
+        card = _card(page, corrections_seed.REQ_LEAN)
+        card.locator("[data-pf-cr-edit]").click()
+        card.locator('[data-testid="pf-cr-remove"]').click()
+        page.wait_for_function("() => document.querySelector('.pf-cr.is-out') !== null")
+        # The fold's end, pushed out so the page change surely comes before the swap.
+        card.evaluate("c => c.setAttribute('data-fold-end', String(performance.now() + 8000))")
+        assert len(held) == 1
+        held[0].continue_()
+        page.wait_for_function(  # the answer is in: htmx marks the card while the swap waits
+            "() => document.querySelector('.pf-cr.htmx-swapping') !== null")
+        _leave_in_place_for_help(page)
+        page.wait_for_selector(".k-toast__undo")
+        page.click(".k-toast__undo")
+        page.wait_for_selector('.k-toast:has-text("Undone. It is back as it was.")')
+        page.goto(_url(live[0], "corrections", live[2]))
+        page.wait_for_selector(".pf-tabs")
+        assert page.evaluate("document.querySelectorAll('.pf-cr').length") == 4
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+def test_a_remove_shows_its_toast_exactly_once(live):
+    """The answer shows the toast and the event after the swap must not show it again."""
+    ctx, page, errors = _open(live, "corrections", "light", 1280)
+    try:
+        page.evaluate("""() => { window.__toasts = 0;
+          new MutationObserver(recs => recs.forEach(r => r.addedNodes.forEach(n => {
+            if (n.classList && n.classList.contains('k-toast')
+                && n.textContent.indexOf('Correction removed') >= 0) window.__toasts += 1;
+          }))).observe(document.body, { childList: true, subtree: true }); }""")
+        card = _card(page, corrections_seed.REQ_LEAN)
+        card.locator("[data-pf-cr-edit]").click()
+        card.locator('[data-testid="pf-cr-remove"]').click()
+        page.wait_for_function("() => document.querySelectorAll('.pf-cr').length === 3")
+        page.wait_for_selector(".k-toast__undo")
+        assert page.inner_text('.pf-tabs a[data-tab="corrections"] .pf-tabs__n') == "3"
+        assert page.evaluate("window.__toasts") == 1
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+def test_remove_card_leaves_only_after_its_fold(live):
+    """#229: the request goes at the click, but the card stays in place until its fold has
+    run, however fast the answer comes, so it never vanishes mid-motion."""
+    ctx, page, errors = _open(live, "corrections", "light", 1280)
+    try:
+        card = _card(page, corrections_seed.REQ_LEAN)
+        card.locator("[data-pf-cr-edit]").click()
+        card.locator('[data-testid="pf-cr-remove"]').wait_for()
+        card.evaluate("""c => {
+          window.__rm = {};
+          const list = c.parentNode;
+          document.addEventListener('htmx:beforeRequest', () => {
+            window.__rm.folding = c.classList.contains('is-folding'); }, { once: true });
+          new MutationObserver((recs, obs) => {
+            if (!c.isConnected) { window.__rm.gone = performance.now(); obs.disconnect(); }
+          }).observe(list, { childList: true });
+          window.__rm.click = performance.now();
+          c.querySelector('[data-pf-cr-remove]').click();
+        }""")
+        page.wait_for_function("() => window.__rm.gone !== undefined")
+        rm = page.evaluate("window.__rm")
+        assert rm["folding"] is True, rm  # sent with the click, while the card still folds
+        assert rm["gone"] - rm["click"] >= 400, rm  # the 420 ms fold ran before the swap
+        assert page.evaluate("document.querySelectorAll('.pf-cr').length") == 3
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
 def test_remove_holds_still_while_the_panel_opens(live):
     """#229: the panel's clip box must not scroll. Bringing Remove into view while the panel is
     still opening (as a click or a Tab does) once scrolled that box, so the button slid down with
@@ -1281,5 +1460,53 @@ def test_corrections_panel_open_no_overlap_and_screenshots(live, theme, width):
         page.wait_for_timeout(450)
         _shot(page, f"profile-corrections-{suffix}-nomatch")
         assert not errors, errors
+    finally:
+        ctx.close()
+
+
+# ---- #174 batch D: the code under a refused save's sentence (DAT-006)
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("width", [420, 1280])
+def test_a_refused_save_shows_its_code_under_the_sentence(live, theme, width):
+    from playwright.sync_api import expect
+
+    from tests.error_code_layout import assert_code_under, shot
+
+    ctx, page, errors = _open(live, "employment", theme, width)
+    try:
+        page.fill("#pe-cfloor", "abc")
+        page.click('[data-pf-savebar] button[type=submit]')
+        problem = page.locator('[data-testid="profile-problem"]')
+        expect(problem).to_contain_text("whole number")
+        expect(problem.locator('[data-testid="error-code"]')).to_have_text("Code DAT-006")
+        problem.scroll_into_view_if_needed()
+        wait_for_layout(page)
+        assert_code_under(page, '[data-testid="profile-problem"]', "DAT-006")
+        shot(page, f"profile-save-dat006-{theme}-{width}")
+        assert not errors
+    finally:
+        ctx.close()
+
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("width", [420, 1280])
+def test_a_refused_photo_shows_its_code_under_the_sentence(live, theme, width, tmp_path):
+    from playwright.sync_api import expect
+
+    from tests.error_code_layout import assert_code_under, shot
+
+    ctx, page, errors = _open(live, "about", theme, width)
+    try:
+        bad = tmp_path / "me.png"
+        bad.write_bytes(b"not a picture")
+        page.set_input_files("#pf-photo-file", str(bad))
+        problem = page.locator('[data-testid="photo-problem"]')
+        expect(problem.locator('[data-testid="error-code"]')).to_have_text("Code IMP-011")
+        problem.scroll_into_view_if_needed()
+        wait_for_layout(page)
+        assert_code_under(page, '[data-testid="photo-problem"]', "IMP-011")
+        shot(page, f"profile-photo-imp011-{theme}-{width}")
+        assert not errors
     finally:
         ctx.close()

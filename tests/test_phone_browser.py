@@ -5,6 +5,7 @@ Gated: KESTREL_LIVE_BROWSER=1. KESTREL_SHOT_DIR also writes screenshots."""
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -308,9 +309,18 @@ def test_a_country_change_never_brings_back_the_old_number_over_newly_typed_text
     page.route("**/api/phone/format", lambda route: held.append(route))  # replies arrive late
     page.fill("#pa-phone", "+44 20 7946 0123")
     page.keyboard.press("Tab")  # to the country selector, which blurs the field
-    page.keyboard.press("ArrowDown")  # and changes the country before any reply lands
-    while len(held) < 2:
+    assert page.evaluate("document.activeElement.matches('[data-phone-country]')")
+    # D-TEST-896: then change the country before any reply lands. ArrowDown on a focused closed
+    # select changes the value on Windows and Linux but opens the popup on macOS, so the next
+    # country is chosen the same way on every system: the option after the current one.
+    after = page.evaluate(
+        "() => { const s = document.querySelector('[data-phone-country]');"
+        " return s.options[s.selectedIndex + 1].value; }")
+    page.locator("[data-phone-country]").select_option(after)
+    deadline = time.monotonic() + 15
+    while len(held) < 2 and time.monotonic() < deadline:
         page.wait_for_timeout(50)
+    assert len(held) >= 2, f"expected the blur and the country requests, saw {len(held)}"
     for route in held:
         route.continue_()
     page.wait_for_function("document.querySelector('[data-phone-e164]').value === '+442079460123'")

@@ -30,6 +30,7 @@ from sqlalchemy import func, select
 
 from kestrel.db.base import utcnow_iso
 from kestrel.db.models import DocMaster, Setting, Source
+from kestrel.errors import error_code
 from kestrel.llm import providers as prov
 from kestrel.services import onboarding as ob
 from kestrel.services import profile_edit as pe
@@ -817,6 +818,7 @@ async def onboarding_save_about(request: Request):
             typed[extra] = str(form.get(extra) or "").strip()
     pstate = pe.load_state()
     problem: str | None = None
+    problem_code: str | None = None
     if not typed["first_name"]:
         problem = "Add your first name first. Kestrel greets you by it."
     elif not picked:
@@ -824,23 +826,25 @@ async def onboarding_save_about(request: Request):
     elif pstate.problem:
         problem = pstate.problem
     tracks = tuple(picked)
+    wrote: list[str] = []
     if problem is None:
         try:
             for track in tracks:
                 values = pe.section_from_form(
                     "about", _merged(track, "about", pstate, typed), pstate.tracks.get(track))
-                pe.save_section(track, "about", values)
+                _write(wrote, track, "about", values)
             async with sessionmaker()() as s:
                 await tracks_svc.save_enabled(s, list(tracks))
                 await s.commit()
             await _save_everywhere(tracks)
         except pe.ProfileEditError as exc:
-            problem = plain_error(exc)
+            # The code says the profile stays as it was: true only when nothing was written.
+            problem, problem_code = plain_error(exc), None if wrote else error_code(exc)
         except OSError as exc:
             log.warning("profile_write_failed", error_type=type(exc).__name__, error=str(exc))
             problem = f"Could not write profile.yml: {plain_error(exc)}"
     if problem is not None:
-        ctx = await _ctx(request, "about", nav_problem=problem)
+        ctx = await _ctx(request, "about", nav_problem=problem, nav_code=problem_code)
         ctx["a"] = {**ctx["a"], **typed}
         # The pin and the region the text was read under come from the server's own record, the
         # same decision the save makes, never from the selector the failed form posted.
@@ -878,6 +882,7 @@ async def onboarding_save_wants(request: Request):
     # Choosing Remote as a work style implies remote roles are included.
     remote = _on(form, "remote_ok") or _on(form, "mode_remote")
     problem: str | None = None
+    problem_code: str | None = None
     if "employment" in tracks and not titles:
         problem = "Add a job title first."
     elif not places and not remote:
@@ -886,17 +891,19 @@ async def onboarding_save_wants(request: Request):
         problem = pstate.problem
     elif not pstate.exists or any(t not in pstate.present for t in tracks):
         problem = "Add your first name under About you first."
+    wrote: list[str] = []
     if problem is None:
         try:
-            _save_wants(form, tracks, pstate, titles, places, remote)
+            _save_wants(form, tracks, pstate, titles, places, remote, wrote)
             await _save_everywhere(tracks)
         except pe.ProfileEditError as exc:
-            problem = plain_error(exc)
+            # The code says the profile stays as it was: true only when nothing was written.
+            problem, problem_code = plain_error(exc), None if wrote else error_code(exc)
         except OSError as exc:
             log.warning("profile_write_failed", error_type=type(exc).__name__, error=str(exc))
             problem = f"Could not write profile.yml: {plain_error(exc)}"
     if problem is not None:
-        ctx = await _ctx(request, "wants", nav_problem=problem)
+        ctx = await _ctx(request, "wants", nav_problem=problem, nav_code=problem_code)
         ctx.update(w_titles=titles, w_places=places, w_remote=remote,
                    w_pay=str(form.get("comp_floor_usd") or ""),
                    w_deal=_chip_lines(form, "must_avoid"),
@@ -910,9 +917,17 @@ async def onboarding_save_wants(request: Request):
     return _render_step(request, await _ctx(request, nxt))
 
 
+def _write(wrote: list[str], track: str, section: str, values: dict) -> None:
+    """Save one section and note that it was written, so a refusal later in the same request
+    knows part of the profile changed: its code (DAT-006, "your profile stays as it was") then
+    would not be true, and none is shown (#174 review, KF-038)."""
+    pe.save_section(track, section, values)
+    wrote.append(f"{track}:{section}")
+
+
 def _save_wants(
     form: Any, tracks: tuple[str, ...], pstate: pe.ProfileState, titles: list[str],
-    places: list[str], remote: bool,
+    places: list[str], remote: bool, wrote: list[str],
 ) -> None:
     if "employment" in tracks:
         posted = {
@@ -927,7 +942,7 @@ def _save_wants(
         for key, _label in pe.WORK_MODES:
             if _on(form, f"mode_{key}"):
                 posted[f"mode_{key}"] = "on"
-        pe.save_section("employment", "employment", pe.section_from_form(
+        _write(wrote, "employment", "employment", pe.section_from_form(
             "employment", _merged("employment", "employment", pstate, posted)))
     if "consulting" in tracks:
         weeks = str(form.get("engagement_weeks") or "").strip()
@@ -944,7 +959,7 @@ def _save_wants(
                 raise pe.ProfileEditError(
                     "The project length must be a whole number of weeks."
                 ) from exc
-        pe.save_section("consulting", "consulting", pe.section_from_form(
+        _write(wrote, "consulting", "consulting", pe.section_from_form(
             "consulting", _merged("consulting", "consulting", pstate, posted)))
     for track in tracks:
         existing = _terms(pstate, track, "geo_rules")
@@ -960,12 +975,12 @@ def _save_wants(
         merged = _merged(track, "location", pstate, posted)
         if not remote:
             merged.pop("remote_ok", None)
-        pe.save_section(track, "location", pe.section_from_form("location", merged))
+        _write(wrote, track, "location", pe.section_from_form("location", merged))
     # Deal-breakers read by the scoring model (must avoid), on every track in use.
     avoid = _chip_lines(form, "must_avoid")
     for track in tracks:
         if track in pstate.present:
-            pe.save_section(track, "about", {"must_avoid": avoid})
+            _write(wrote, track, "about", {"must_avoid": avoid})
 
 
 @router.post("/onboarding/models/mode", response_class=HTMLResponse, dependencies=[LOCAL_ONLY])

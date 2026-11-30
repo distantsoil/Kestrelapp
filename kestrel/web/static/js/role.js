@@ -42,6 +42,12 @@
     ink.style.left = on.offsetLeft + 'px';
     ink.style.width = on.offsetWidth + 'px';
     if (instant) { void ink.offsetWidth; ink.style.transition = ''; }
+    // At phone width the strip scrolls sideways (#195): keep the active tab inside it. Only the
+    // strip's own scrollLeft moves (the page never scrolls), at once (never a smooth scroll),
+    // and not at all when the tab is already in view, which it always is on a wide window.
+    var l = on.offsetLeft, r = l + on.offsetWidth;
+    if (l < tabs.scrollLeft) tabs.scrollLeft = l;
+    else if (r > tabs.scrollLeft + tabs.clientWidth) tabs.scrollLeft = r - tabs.clientWidth;
   }
   function onInkResize() { placeInk(true); }
 

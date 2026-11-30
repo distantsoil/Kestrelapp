@@ -619,3 +619,18 @@ html[data-reduce-motion="1"] .cl-tick.is-on { animation: none; opacity: 1; }
 
 /* "I applied" in the decision panel: the shared block from applied_block.html, styled in
    components.css (.oa-block) because the Pipeline side panel shows it too (issue 129). */
+/* Phone width (issue 195 cause 13): a card header's link (Open the company page) takes its own line
+   under the heading instead of running over it. */
+@media (max-width: 700px) {
+  .rl-card .k-sec-head { flex-wrap: wrap; }
+  .rl-card .k-sec-head > .k-link { flex-basis: 100%; padding-left: 50px; }
+}
+/* Phone width (issue 195): the five tabs are wider than the window, so the strip scrolls sideways in
+   its own box on one row (as the Offers comparison does) instead of the last tab running past
+   the edge where the page's main area cuts it off. The ink sits inside the box's bottom edge. */
+@media (max-width: 700px) {
+  .rl-tabs { overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+  .rl-tabs::-webkit-scrollbar { display: none; }
+  .rl-tabs a { flex: none; white-space: nowrap; }
+  .rl-tabs__ink { bottom: 0; }
+}

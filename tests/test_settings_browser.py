@@ -927,3 +927,113 @@ def test_a_key_holder_sees_disabled_controls_and_the_sentence_without_overlap(
 
 
 SHOTS = pathlib.Path(os.environ.get("KESTREL_SHOT_DIR") or tempfile.gettempdir())
+
+
+# ---- #174 batch D: a refused backup's toast carries its code (DAT-002)
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("width", [420, 1280])
+def test_a_refused_backup_toast_shows_its_code_under_the_sentence(live, theme, width,
+                                                                  monkeypatch):
+    from playwright.sync_api import expect
+
+    from kestrel.services import backup as bs
+    from tests.error_code_layout import assert_code_under, shot
+
+    def refuse(*_a, **_k):
+        raise bs.DatabaseRefused("link")
+
+    monkeypatch.setattr(bs, "create_backup_to_temp", refuse)
+    ctx, page, errors = _page(live, theme, width, "#data")
+    try:
+        page.click('[data-testid="st-backup"]')
+        toast = page.locator(".k-toast", has_text="Could not make the backup.")
+        expect(toast.locator('[data-testid="toast-code"]')).to_have_text("Code DAT-002")
+        wait_for_layout(page)
+        assert_code_under(page, ".k-toast > span", "DAT-002")
+        shot(page, f"settings-backup-dat002-{theme}-{width}")
+        assert not errors
+    finally:
+        ctx.close()
+
+
+def test_a_failure_toast_shows_a_code_only_in_a_codes_shape(live):
+    ctx, page, errors = _page(live, "light", 1280)
+    try:
+        shown = page.evaluate("""() => ['DAT-002', 'DAT-002<b>', 'x', ''].map(c => {
+          const t = window.KUI.toast('Something went wrong.', {code: c});
+          const el = t.el.querySelector('[data-testid="toast-code"]');
+          t.dismiss();
+          return el ? el.textContent : null; })""")
+        assert shown == ["Code DAT-002", None, None, None]
+        assert not errors
+    finally:
+        ctx.close()
+
+
+# ---- #174 batch D: an import refusal shows its code under the sentence (IMP-009, IMP-010)
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("width", [420, 1280])
+def test_import_refusals_show_their_codes_under_the_sentence(live, theme, width, monkeypatch,
+                                                             tmp_path):
+    from playwright.sync_api import expect
+
+    from kestrel.services import xlsx_text
+    from tests.error_code_layout import assert_code_under, shot
+
+    def refuse(_data):
+        raise xlsx_text.SpreadsheetError("Kestrel could not read this spreadsheet.")
+
+    monkeypatch.setattr(xlsx_text, "looks_like_xlsx", lambda _data: True)
+    monkeypatch.setattr(xlsx_text, "to_csv", refuse)
+    sheet = tmp_path / "apps.xlsx"
+    sheet.write_bytes(b"PK")
+    contacts = tmp_path / "c.csv"
+    contacts.write_text("just,some\nother,columns\n", encoding="utf-8")
+    ctx, page, errors = _page(live, theme, width, "#applied")
+    try:
+        page.wait_for_selector('[data-testid="st-imp-file"]', state="attached")
+        page.set_input_files('[data-testid="st-imp-file"]', str(sheet))
+        problem = page.locator('[data-testid="st-imp-error"]')
+        expect(problem.locator('[data-testid="error-code"]')).to_have_text("Code IMP-009")
+        problem.scroll_into_view_if_needed()
+        wait_for_layout(page)
+        assert_code_under(page, '[data-testid="st-imp-error"]', "IMP-009")
+        shot(page, f"settings-import-imp009-{theme}-{width}")
+        page.wait_for_selector('[data-testid="st-ct-file"]', state="attached")
+        page.set_input_files('[data-testid="st-ct-file"]', str(contacts))
+        problem = page.locator('[data-testid="st-ct-error"]')
+        expect(problem.locator('[data-testid="error-code"]')).to_have_text("Code IMP-010")
+        problem.scroll_into_view_if_needed()
+        wait_for_layout(page)
+        assert_code_under(page, '[data-testid="st-ct-error"]', "IMP-010")
+        shot(page, f"settings-contacts-imp010-{theme}-{width}")
+        assert not errors
+    finally:
+        ctx.close()
+
+
+# ---- #174 batch D4: a failure notice shows its code under the sentence (DAT-003)
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("width", [420, 1280])
+def test_a_failure_notice_shows_its_code_under_the_sentence(live, theme, width):
+    from playwright.sync_api import expect
+
+    from tests.error_code_layout import assert_code_under, shot
+
+    base, browser = live
+    ctx = browser.new_context(viewport={"width": width, "height": 1000}, color_scheme=theme)
+    page = ctx.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    try:
+        for path, name in (("/settings?msg=reset_busy", "settings"),
+                           ("/pursuits?msg=reset_busy", "pursuits")):
+            page.goto(base + path)
+            note = page.locator('[data-testid="flash"]').first
+            expect(note.locator('[data-testid="error-code"]')).to_have_text("Code DAT-003")
+            wait_for_layout(page)
+            assert_code_under(page, '[data-testid="flash"]', "DAT-003")
+            shot(page, f"{name}-flash-dat003-{theme}-{width}")
+        assert not errors, errors
+    finally:
+        ctx.close()

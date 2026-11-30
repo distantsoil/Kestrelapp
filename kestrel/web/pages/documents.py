@@ -30,8 +30,9 @@ from kestrel.db.models import (
     SelectionOverride,
 )
 from kestrel.docs import convert as convert_mod
+from kestrel.errors import error_code
 from kestrel.web.deps import sessionmaker, templates
-from kestrel.web.errors import fixed_reason, plain_error
+from kestrel.web.errors import code_html, fixed_reason, plain_error
 from kestrel.web.retry_words import is_held, plain_reason
 from kestrel.web.uploads import closing_upload
 
@@ -1598,6 +1599,7 @@ async def _read_source(form) -> dict:
     ctx: dict = {"ob": form.get("ob") == "1",  # in the setup wizard (D-UI-65)
                  "proposal": None, "markdown": "", "track": track, "doc_kind": doc_kind,
                  "warnings": [], "source_format": None, "filename": None, "error": None,
+                 "error_code": None,  # shown under `error` (#174), set with it
                  "reason": None}  # reason: a fixed code for the import log, never text
     upload = form.get("file")
     filename = str(getattr(upload, "filename", "") or "")
@@ -1616,7 +1618,8 @@ async def _read_source(form) -> dict:
                     convert_mod.convert_to_markdown, data, filename=filename
                 )
             except ConvertError as exc:
-                ctx["error"] = plain_error(exc)  # authored; the library text is in the log
+                # Authored; the library text is in the log. The code is the same kind's (KF-038).
+                ctx["error"], ctx["error_code"] = plain_error(exc), error_code(exc)
                 ctx["reason"] = _convert_reason(exc)
                 return ctx
             except Exception as exc:  # a parser crash on a hostile file is a message, not a 500
@@ -2092,10 +2095,13 @@ async def import_accept(request: Request):
         # its text: the log goes into the diagnostics bundle. The page gets one fixed sentence
         # (D-SEC-4) and the log only that a rejection happened.
         log.warning("import_accept_rejected", error_type=type(exc).__name__)
-        return HTMLResponse(f'<div class="warnbox">{escape(IMPORT_REJECTED)}</div>')
+        return HTMLResponse(
+            f'<div class="warnbox">{escape(IMPORT_REJECTED)}{code_html(error_code(exc))}</div>')
     except ImportTrackRefused as exc:
         log.warning("import_accept_track_refused", error_type=type(exc).__name__)
-        return HTMLResponse(f'<div class="warnbox">{escape(IMPORT_TRACK_REFUSED)}</div>')
+        return HTMLResponse(
+            f'<div class="warnbox">{escape(IMPORT_TRACK_REFUSED)}'
+            f"{code_html(error_code(exc))}</div>")
     except ProofPointsNotSaved as exc:
         # The resume is saved; only the profile.yml write failed. One authored sentence plus a
         # fixed reason (D-SEC-4), never the exception text.
@@ -2103,6 +2109,7 @@ async def import_accept(request: Request):
             '<div class="warnbox" data-testid="proof-points-not-saved">Your resume was saved, but '
             f"its proof points could not be added to your profile: {escape(exc.reason)}. "
             "Add them from the Documents tab once that is fixed."
+            f"{code_html(error_code(exc))}"
             f' <a class="btn" href="/documents?master_id={exc.master_id}">Open the resume</a></div>'
         )
     except Exception as exc:  # bad/absent proposal JSON, or a DB error

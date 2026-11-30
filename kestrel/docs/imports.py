@@ -1216,14 +1216,20 @@ async def propose_import(
 class ImportRejected(UserFacingError, ValueError):
     """accept_import refused because the proposal did not pass its own re-validation."""
 
+    code = "IMP-005"
+
 
 class ImportTrackRefused(UserFacingError, ValueError):
     """accept_import was given a track Kestrel does not have. Nothing is written."""
+
+    code = "IMP-006"
 
 
 class ProofPointsNotSaved(UserFacingError):
     """The resume is saved, but its proof points could not be written to profile.yml. Carries
     the cause on `__cause__`; the page shows `reason`, one of Kestrel's own sentences."""
+
+    code = "IMP-007"
 
     def __init__(self, master_id: int, reason: str) -> None:
         super().__init__(reason)

@@ -203,15 +203,18 @@ def test_not_connected_yet_before_the_extension_has_called(live):
     ctx, page, errors = _open(live, "light", 1280)
     try:
         assert page.inner_text('[data-testid="xt-status"]') == "Not connected yet"
-        # The Chrome listing is live and opens in the browser; Firefox opens Help (D-EXT-960).
+        # Both listings are live and open in the browser (D-EXT-960, D-EXT-1000).
         chrome = '[data-testid="xt-get-chrome"]'
         assert page.get_attribute(chrome, "href") == (
             "https://chromewebstore.google.com/detail/kestrel-capture/"
             "fdnolbohdjgelmfbhkbedlbjckfebaib")
         assert page.get_attribute(chrome, "target") == "_blank"
         assert page.get_attribute(chrome, "rel") == "noopener noreferrer"
-        assert page.get_attribute('[data-testid="xt-get-firefox"]', "href") == "/help"
-        assert page.get_attribute('[data-testid="xt-get-firefox"]', "target") is None
+        firefox = '[data-testid="xt-get-firefox"]'
+        assert page.get_attribute(firefox, "href") == (
+            "https://addons.mozilla.org/en-US/firefox/addon/kestrel-capture/")
+        assert page.get_attribute(firefox, "target") == "_blank"
+        assert page.get_attribute(firefox, "rel") == "noopener noreferrer"
         assert not errors, errors
     finally:
         ctx.close()

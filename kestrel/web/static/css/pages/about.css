@@ -101,7 +101,8 @@
 .ab-frow:first-of-type { border-top: 0; }
 .ab-frow__l { display: flex; gap: 8px; align-items: center; }
 .ab-frow__l b { flex: 1; font-size: 13.5px; }
-.ab-frow code { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+/* A folder path wraps: the person reads or copies all of it (issue 195 cause 7). */
+.ab-frow code { display: block; overflow-wrap: anywhere; white-space: normal;
   font: 12.5px var(--mono); background: var(--soft); border-radius: 7px; padding: 5px 9px; }
 .ab-lnk { display: flex; gap: 10px; align-items: center; padding: 8px 0;
   border-top: 1px solid var(--line); }

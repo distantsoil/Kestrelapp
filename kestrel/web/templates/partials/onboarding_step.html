@@ -29,7 +29,7 @@
     {% endfor %}
   </nav>
   <div class="ob-body">
-    {% if nav_problem %}<div class="ob-problem" role="alert" data-testid="ob-nav-problem">{{ ui.icon('alert') }}<span>{{ nav_problem }}</span></div>{% endif %}
+    {% if nav_problem %}<div class="ob-problem" role="alert" data-testid="ob-nav-problem">{{ ui.icon('alert') }}<span>{{ nav_problem }}{{ ui.err_code(nav_code) }}</span></div>{% endif %}
     <section class="ob-pane" data-step="{{ key }}">
       <header class="ob-title"><h1>{{ info.title }}</h1><p>{{ info.sub }}</p></header>
       <div class="ob-main">

@@ -24,6 +24,7 @@ h1 { font-size: var(--fs-xl); margin: 0 0 12px; }
 .sw input:checked + .track::after { transform: translateX(16px); }
 .sw input:focus-visible + .track { outline: 2px solid var(--focus); outline-offset: 2px; }
 .sites { list-style: none; padding: 0; margin: 0; } .sites li { display: flex; justify-content: space-between; align-items: center; padding: 6px 0; gap: 8px; overflow-wrap: anywhere; }
+#help-msg:empty { display: none; }
 .links { display: flex; gap: 16px; flex-wrap: wrap; } .links a { color: var(--link-ink); font-weight: 600; }
 ul.plain { margin: 0 0 12px; padding-left: 18px; } ul.plain li { margin: 0 0 6px; }
 @media (max-width: 640px) {

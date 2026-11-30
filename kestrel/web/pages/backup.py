@@ -19,10 +19,11 @@ from fastapi.responses import FileResponse, HTMLResponse, Response
 from starlette.background import BackgroundTask
 
 from kestrel import paths
+from kestrel.errors import error_code
 from kestrel.services import backup as backup_service
 from kestrel.web.auth import LOCAL_DOWNLOAD, LOCAL_ONLY
 from kestrel.web.deps import templates
-from kestrel.web.errors import authored_error, fixed_reason
+from kestrel.web.errors import authored_error, code_html, fixed_reason
 from kestrel.web.uploads import closing_upload
 
 log = structlog.get_logger()
@@ -59,7 +60,8 @@ async def download_backup():
     except backup_service.DatabaseRefused as exc:
         return HTMLResponse(
             f'<div class="warnbox">Could not build the backup: '
-            f"{html.escape(backup_service.database_refused_reason(exc))}.</div>",
+            f"{html.escape(backup_service.database_refused_reason(exc))}."
+            f"{code_html(error_code(exc))}</div>",
             status_code=409,
         )
     except OSError as exc:
@@ -126,7 +128,8 @@ async def import_profile(request: Request):
     except backup_service.InvalidProfileError as exc:
         # One of the service's own sentences, or the fallback; never the exception's text (D-SEC-4).
         said = authored_error(exc, backup_service.PROFILE_REFUSALS, backup_service.PROFILE_FALLBACK)
-        return HTMLResponse(f'<div class="warnbox">{html.escape(said)}</div>')
+        return HTMLResponse(
+            f'<div class="warnbox">{html.escape(said)}{code_html(error_code(exc))}</div>')
     except OSError as exc:
         log.warning("profile_import_failed", error_type=type(exc).__name__, error=str(exc))
         return HTMLResponse(

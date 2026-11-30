@@ -205,6 +205,6 @@ async def test_spreadsheet_conversion_runs_outside_request_thread(monkeypatch) -
         return "Title\nPlanner\n"
 
     monkeypatch.setattr(xlsx_text, "to_csv", convert)
-    text, name, error = await settings_data._file_text(SimpleNamespace(form=form))
-    assert (text, name, error) == ("Title\nPlanner\n", "tracker.xlsx", "")
+    text, name, error, code = await settings_data._file_text(SimpleNamespace(form=form))
+    assert (text, name, error, code) == ("Title\nPlanner\n", "tracker.xlsx", "", None)
     assert len(converted_threads) == 1 and converted_threads[0] != request_thread

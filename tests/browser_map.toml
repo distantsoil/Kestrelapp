@@ -21,6 +21,7 @@ files = [
   "test_surfaces_browser.py",
   "test_busy_idle_browser.py",
   "test_csp_browser.py",
+  "test_search_button_fit_browser.py",
 ]
 
 [soak]
@@ -207,6 +208,7 @@ files = [
   "test_role_browser.py", "test_cover_letter_browser.py", "test_rescoring_browser.py",
   "test_not_scored_browser.py", "test_research_jobs_browser.py",
   "test_extension_origin_browser.py", "test_score_ring_fit_browser.py",
+  "test_role_tabs_scroll_browser.py",
 ]
 
 [[rule]]
@@ -558,6 +560,16 @@ files = ["test_surfaces_browser.py", "test_deferred_schemes_browser.py"]
 
 # tests/test_layout_crawl_browser.py is a soak-tier file (D-TEST-8): it runs only with
 # KESTREL_LAYOUT_CRAWL=1 (nightly or on demand) and is deliberately not mapped into the gate.
+
+# ---- The crawl's own rules and escape-hatch cases (#195, #211): its check script run on invented
+# pages. These need only a browser, not the soak tier, so a change to the crawl's script runs them
+# in the gate.
+[[rule]]
+patterns = ["tests/test_layout_crawl_browser.py"]
+files = [
+  "test_layout_crawl_cases_browser.py", "test_layout_crawl_precision_browser.py",
+  "test_layout_crawl_rules_browser.py",
+]
 
 # ---- The install ID (D-INST-1): shared by About and Settings > Your data ------------------------
 [[rule]]

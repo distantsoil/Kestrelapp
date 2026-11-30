@@ -59,6 +59,8 @@ MATCH_NONE = "none"
 class ConnectionsFileError(UserFacingError, ValueError):
     """The file is not a LinkedIn connections export Kestrel can read."""
 
+    code = "IMP-010"
+
 
 # ---------------------------------------------------------------------------------- parsing
 @dataclass(frozen=True)

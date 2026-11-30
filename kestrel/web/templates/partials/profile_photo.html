@@ -18,6 +18,6 @@
               hx-post="/profile/photo/delete?track={{ track }}" hx-params="none" hx-target="#pf-photo" hx-swap="outerHTML">Remove</button>{% endif %}
     </div>
     <small class="pf-hint">Shows in Kestrel only. It stays on this computer and never goes on a resume.</small>
-    {% if photo_problem %}<small class="pf-problem" role="alert" data-testid="photo-problem">{{ photo_problem }}</small>{% endif %}
+    {% if photo_problem %}<small class="pf-problem" role="alert" data-testid="photo-problem">{{ photo_problem }}{{ ui.err_code(photo_code) }}</small>{% endif %}
   </div>
 </div>

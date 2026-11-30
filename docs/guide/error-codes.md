@@ -17,6 +17,18 @@ This page is generated from Kestrel's list of codes by `scripts/error_codes_tabl
 | <a id="sta-007"></a>STA-007 | **The last session is still closing.** A relaunch waited a minute, but the last Kestrel session had not finished closing. | Wait a moment, then choose Try again. |
 | <a id="sta-008"></a>STA-008 | **The start was canceled.** You chose Cancel while Kestrel was starting, so it stopped on purpose. | Choose Try again to start Kestrel, or Quit to close it. |
 
+## Your data, backup and restore (DAT)
+
+| Code | What happened | What to do |
+|---|---|---|
+| <a id="dat-001"></a>DAT-001 | **Backup file not usable.** The file chosen for restore is not a Kestrel backup that Kestrel can read. Nothing was changed. | Choose a backup that Kestrel made, from Settings, Your data. If the file came from another computer, copy it again and retry. |
+| <a id="dat-002"></a>DAT-002 | **Data file not copied.** Kestrel's data file is a link, is not a plain file, or has a second name, so the backup did not copy it. | If you moved or linked Kestrel's data folder, put it back where Kestrel made it, then try again. Otherwise save diagnostics from Settings and report it. |
+| <a id="dat-003"></a>DAT-003 | **Kestrel was busy.** A run, a restore or another reset was in progress, so nothing was deleted. | Wait for the current work to finish, then try again. |
+| <a id="dat-004"></a>DAT-004 | **Backup before reset failed.** Kestrel always makes a backup before a reset. That backup could not be made, so nothing was deleted. | Check that the computer has free disk space, then try again. If it fails again, save diagnostics from Settings and report it. |
+| <a id="dat-005"></a>DAT-005 | **Learning key not usable.** Kestrel could not use the key that protects what it learned from your choices. It left the key as it was. | Restart Kestrel. If this comes back, save diagnostics from Settings and report it. |
+| <a id="dat-006"></a>DAT-006 | **Profile change not saved.** Kestrel could not save that change, so your profile stays as it was. | Check the fields the page points to, then save again. |
+| <a id="dat-007"></a>DAT-007 | **Nothing to undo.** There is no earlier version of your profile to go back to, or it could not be read. Nothing changed. | Make the change yourself on the Profile page. |
+
 ## AI models (MDL)
 
 | Code | What happened | What to do |
@@ -66,6 +78,22 @@ This page is generated from Kestrel's list of codes by `scripts/error_codes_tabl
 | <a id="run-001"></a>RUN-001 | **The run did not run.** No search could run, so the run ended without checking any source. | Do nothing. Nothing was lost and the searches run again. Choose Run now to try sooner. |
 | <a id="run-002"></a>RUN-002 | **Kestrel closed before the run ended.** Kestrel was closed or stopped while this run was still going. | Do nothing. Nothing was lost. Choose Run now to start a new one. |
 | <a id="run-003"></a>RUN-003 | **A search was cut off.** Kestrel was closed while this search was still going, so it did not finish. | Do nothing. The search runs again on the next run. |
+
+## Importing files (IMP)
+
+| Code | What happened | What to do |
+|---|---|---|
+| <a id="imp-001"></a>IMP-001 | **File type not supported.** Kestrel cannot read this type of file. | Save the file as PDF, DOCX or plain text, then import that copy. |
+| <a id="imp-002"></a>IMP-002 | **File too large.** The file is over the 10 MB Kestrel reads for an import. | Save a copy without images or extra pages, then import that. |
+| <a id="imp-003"></a>IMP-003 | **No text in the file.** The file has no text Kestrel can read. A scanned page is a picture, not text. | Import a copy with selectable text, or paste the text instead. |
+| <a id="imp-004"></a>IMP-004 | **File could not be read.** Kestrel could not read this file. | Open the file to check it is complete, save a new copy, then import that. |
+| <a id="imp-005"></a>IMP-005 | **Import did not pass its check.** What Kestrel read from the file did not pass its own check, so nothing was saved. | Try the import again. If it fails again, add the text by hand on Documents. |
+| <a id="imp-006"></a>IMP-006 | **Unknown track.** The import named a track Kestrel does not have, so nothing was imported. | Choose one of the tracks the page offers, then import again. |
+| <a id="imp-007"></a>IMP-007 | **Proof points not saved.** The resume was saved, but its proof points could not be added to your profile. | Add the proof points on the Profile page. |
+| <a id="imp-008"></a>IMP-008 | **Profile file not usable.** The profile file is not one Kestrel can read, so your current profile stays in place. | Fix the line the message names, or export the profile from Kestrel again, then import it. |
+| <a id="imp-009"></a>IMP-009 | **Spreadsheet not readable.** Kestrel could not read this spreadsheet. | Save it as a CSV file, then import that. |
+| <a id="imp-010"></a>IMP-010 | **Connections file not readable.** The file is not a connections export Kestrel can read. | Export your connections again and import the CSV file you get. |
+| <a id="imp-011"></a>IMP-011 | **Photo not kept.** Kestrel could not keep that photo. | Use a PNG, JPG, WebP or GIF picture smaller than the size the page shows. |
 
 ## Health checks (CHK)
 

@@ -130,6 +130,20 @@
     return { ok: r.ok, status: r.status, body: parsed, found };
   }
 
+  // Open in Kestrel: the running app shows its own window on one of Kestrel's pages. Never a
+  // browser tab (owner, item 74: "Always open in the app; never a tab"). Only a path on Kestrel
+  // itself: "/x", never "//host" or "@host" (D-EXT-769). Resolves true when the app showed it;
+  // false when Kestrel is not running, has no window (headless serve) or refused the request.
+  async function openInApp(path) {
+    if (typeof path !== "string" || !/^\/(?![/\\])/.test(path)) return false;
+    try {
+      const r = await call("/api/extension/open", { method: "POST", body: { path } });
+      return Boolean(r.ok && r.body && r.body.opened === true);
+    } catch (e) {
+      return false;
+    }
+  }
+
   // The page the person has open: its URL, title and visible text, read once when they click.
   // The function runs in the page and returns plain strings; it changes nothing there.
   function isLinkedIn(url) {
@@ -169,6 +183,6 @@
 
   root.KestrelApi = {
     PORT_LADDER, LOCAL_HOSTS, settings, resolve, forget, call, readTab, hostOf,
-    isLinkedIn, session,
+    isLinkedIn, session, openInApp,
   };
 })(typeof self !== "undefined" ? self : globalThis);

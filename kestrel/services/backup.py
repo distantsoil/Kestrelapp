@@ -87,6 +87,8 @@ class InvalidBackupError(UserFacingError, ValueError):
     """A zip that does not look like (or safely extract as) a Kestrel backup. Raised before any
     write to the real data directory, so refusing it leaves nothing touched."""
 
+    code = "DAT-001"
+
 
 # Every sentence restore_backup refuses with, as a closed list (D-SEC-4). The Settings restore
 # page shows one of these, or a fallback, picked by kestrel.web.errors.authored_error; it never
@@ -461,6 +463,16 @@ class DatabaseRefused(UserFacingError, PermissionError):
     """The database file is not one a backup copies (paths.database_refusal). Raised before
     migrations run, so nothing is written through a link either."""
 
+    code = "DAT-002"
+
+
+class DatabaseUnchecked(DatabaseRefused):
+    """The database file's details could not be read (paths.DATABASE_UNCHECKED), so the backup
+    did not copy it. Refused the same way, but it is not proven to be one of DAT-002's cases (a
+    link, a second name, not a plain file), so it shows no code (#174 review, KF-038)."""
+
+    code = None
+
 
 # What the backup says when it stops at the database, one sentence per paths.database_refusal
 # reason, so the page shows the true reason and never a generic "permission was denied".
@@ -486,7 +498,9 @@ def _refuse_a_linked_database(db: Path) -> None:
     why = paths.database_refusal(db)
     if why is not None:
         log.warning("backup_database_refused", reason=why)
-        raise DatabaseRefused(DATABASE_REFUSED[why])
+        # Same refusal either way; only the kind, and so the code shown, differs.
+        kind = DatabaseUnchecked if why == paths.DATABASE_UNCHECKED else DatabaseRefused
+        raise kind(DATABASE_REFUSED[why])
 
 
 def create_backup_to_temp() -> Path:
@@ -523,6 +537,8 @@ class InvalidProfileError(UserFacingError, ValueError):
     """An uploaded profile that is not UTF-8 YAML with at least one track block that
     `load_profile` accepts. Raised before (or, for the final load check, rolled back after) any
     change to the real profile.yml, so a refused import leaves the previous profile in place."""
+
+    code = "IMP-008"
 
 
 # The sentences import_profile refuses with, a closed list for the same reason as BACKUP_REFUSALS.
@@ -1808,6 +1824,47 @@ def _backup_current_db(db: Path) -> Path | None:
     return pre
 
 
+# D-QUEUE-21 (#184 N2): the task types the restore carries from the LIVE database into the new
+# one, so a model download or build running in the setup loop (which a restore does not stop)
+# keeps its row. Equal to model_tasks.TYPES; a test holds them together.
+CARRIED_TASK_TYPES: tuple[str, ...] = ("ollama_pull", "ollama_create")
+
+
+def _carry_model_tasks(live: sqlite3.Connection, new: sqlite3.Connection) -> int:
+    """Copy every LIVE row of CARRIED_TASK_TYPES (the whole batch, any status, with its own id)
+    into NEW, the database about to be written into the live one. Returns how many were copied.
+
+    INVARIANT: the carried rows come from the live database only, never from the backup: any row
+    of these types already in NEW is deleted first (the import brings none; this makes it so by
+    construction). The rows NEW does hold (the imported follow-up drafts) are moved above every
+    carried id first, in order, so no id collides; nothing refers to a draft by its id. Only NEW
+    is written, so a failure here leaves the live database as it was."""
+    marks = ", ".join("?" for _ in CARRIED_TASK_TYPES)
+    cols = [r[1] for r in new.execute("PRAGMA table_info(task)")]
+    have = {r[1] for r in live.execute("PRAGMA table_info(task)")}
+    cols = [c for c in cols if c in have]
+    if not cols:
+        return 0
+    listing = ", ".join(_q(c) for c in cols)
+    rows = live.execute(
+        f"SELECT {listing} FROM task WHERE type IN ({marks}) ORDER BY id",  # noqa: S608  identifiers are code constants, values are bound
+        CARRIED_TASK_TYPES,
+    ).fetchall()
+    with new:
+        new.execute(f"DELETE FROM task WHERE type IN ({marks})", CARRIED_TASK_TYPES)  # noqa: S608  identifiers are code constants, values are bound
+        if not rows:
+            return 0
+        top = max(r[cols.index("id")] for r in rows)
+        here = new.execute("SELECT MAX(id) FROM task").fetchone()[0] or 0
+        # Shifted by more than the largest id on either side, so no step of the UPDATE collides.
+        new.execute("UPDATE task SET id = id + ?", (max(top, here),))
+        new.executemany(
+            f"INSERT INTO task ({listing}) VALUES ({', '.join('?' for _ in cols)})",  # noqa: S608  identifiers are code constants, values are bound
+            rows,
+        )
+    return len(rows)
+
+
 def _write_into_live(staged: Path, db: Path) -> None:
     """Replace the live database's contents with the staged one, THROUGH SQLite.
 
@@ -1837,6 +1894,8 @@ def _write_into_live(staged: Path, db: Path) -> None:
                     "restore_refused", why="page_size", backup_page=src_page, this_page=dst_page
                 )
                 raise InvalidBackupError(PAGE_SIZE_DIFFERS)
+            # D-QUEUE-21: the model downloads and builds this computer is running go across.
+            _carry_model_tasks(target, source)
             source.backup(target)
             # Best effort: fold the restored pages back into the main file now. PASSIVE never waits
             # on a reader, so an open read transaction elsewhere cannot stall the restore.
@@ -1918,6 +1977,36 @@ def check_backup(path: str | Path) -> None:
         migrate.run_migrations(fresh)
         work, _ignored = _work_copy(staging / DB_NAME, tmp / "work", _schema_names(fresh))
         _import_rows(work, fresh)
+
+
+async def restore_while_running(
+    path: str | Path, *, restore_local_settings: bool = False
+) -> RestoreResult:
+    """`restore_backup` as the running app calls it: in a thread (blocking I/O), with the setup
+    loop's task-row writes held for its whole length (D-QUEUE-21, round 1 review), so a Cancel,
+    a completion or a new download on Setup lands before the carry reads the rows or after the
+    new database is written, never in between where the write would revert it. A held write
+    waits; nothing is refused or lost."""
+    import asyncio
+
+    from kestrel.services import model_tasks
+
+    loop = asyncio.get_running_loop()
+    started = loop.create_future()
+
+    def run() -> RestoreResult:
+        return restore_backup(path, restore_local_settings=restore_local_settings)
+
+    async def in_thread() -> RestoreResult:
+        await started  # only once the gate is held
+        return await asyncio.to_thread(run)
+
+    work = asyncio.ensure_future(in_thread())
+    await model_tasks.hold_writes_until_done(work)
+    started.set_result(None)
+    # Shielded: a cancelled caller (a quit) leaves the restore to finish with the gate held,
+    # released by the restore's own end (round 2 review), never here.
+    return await asyncio.shield(work)
 
 
 def restore_backup(path: str | Path, *, restore_local_settings: bool = False) -> RestoreResult:

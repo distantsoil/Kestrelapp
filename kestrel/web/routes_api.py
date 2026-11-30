@@ -290,6 +290,8 @@ async def opportunities_ingest(request: Request):
         except SQLAlchemyError as exc:
             structlog.get_logger(__name__).warning(
                 "capture_notice_failed", opp_id=answer["id"], error=type(exc).__name__)
+        else:
+            capture_notice.tell_the_window()
     return answer
 
 

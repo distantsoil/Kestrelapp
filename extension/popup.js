@@ -138,11 +138,30 @@
     chrome.tabs.create({ url });
   }
 
-  // Kestrel's own pages, on this computer only: the base comes from the probe, the path is ours.
-  function openKestrel(path) {
+  // Kestrel's own pages open in the Kestrel app's window, never in a browser tab (owner,
+  // item 74: "Always open in the app; never a tab", D-EXT-996). When the app cannot show
+  // them (not running, or no window), the popup says so and opens nothing.
+  async function openKestrel(path) {
     // Only a path on Kestrel itself: "/x", never "//host" or "@host" (D-EXT-769).
-    if (!state.found || typeof path !== "string" || !/^\/(?!\/)/.test(path)) return;
-    chrome.tabs.create({ url: state.found.base + path });
+    if (typeof path !== "string" || !/^\/(?![/\\])/.test(path)) return;
+    closeMenus();
+    if (await Api.openInApp(path)) {
+      window.close(); // the app's window is in front now
+      return;
+    }
+    openNote("Open Kestrel on this computer, then try again.");
+  }
+
+  // One note under the header of the current screen, replaced rather than stacked.
+  function openNote(text) {
+    const view = app.querySelector(".view");
+    if (!view) return;
+    const old = view.querySelector(".open-note");
+    if (old) old.remove();
+    const note = h("div", { class: "box warn open-note", role: "alert", text });
+    const head = view.querySelector("header");
+    if (head) head.after(note);
+    else view.prepend(note);
   }
 
   // ------------------------------------------------------------------ setup (5.2.3)
@@ -226,7 +245,7 @@
     const body = h("div", { class: "body" },
       h("h1", { text: "Kestrel doesn't read LinkedIn pages" }),
       h("p", { class: "muted", text: "Copy the posting's text and paste it in Kestrel instead." }),
-      h("button", { class: "primary full", type: "button", text: "Open Kestrel", onclick: () => openKestrel("/pipeline") }));
+      h("button", { class: "primary full", type: "button", text: "Open Kestrel", onclick: () => openKestrel("/opportunities") }));
     show(h("section", { class: "view" }, header(), body));
   }
 
@@ -300,7 +319,7 @@
       const menu = h("div", { class: "menu", role: "menu" },
         h("button", { role: "menuitem", type: "button", onclick: () => { closeMenus(); capture(false, main); } },
           "Capture this role", h("small", { text: "New roles are scored in Kestrel's next run." })),
-        h("button", { role: "menuitem", type: "button", onclick: () => openKestrel("/pipeline") },
+        h("button", { role: "menuitem", type: "button", onclick: () => openKestrel("/opportunities") },
           "Paste it in Kestrel instead", h("small", { text: "For pages the extension can't read well." })));
       menu.style.setProperty("right", "0");
       wrap.append(menu);
@@ -567,8 +586,10 @@
   async function copyText(id, kind, button) {
     const r = await Api.call(`/api/extension/roles/${id}/documents/${kind}.txt`, { raw: true });
     if (!r.ok || !r.response) {
-      button.textContent = "Open Kestrel";
-      button.addEventListener("click", () => openKestrel(state.summaryPath), { once: true });
+      // A fresh button that only opens Kestrel, like Get PDF's: the old one still carries its
+      // Copy text listener, which would fetch again and write the clipboard on every click.
+      const open = h("button", { type: "button", text: "Open Kestrel", onclick: () => openKestrel(state.summaryPath) });
+      button.replaceWith(open);
       return;
     }
     await navigator.clipboard.writeText(await r.response.text());

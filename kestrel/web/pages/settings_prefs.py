@@ -25,6 +25,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from kestrel import ui_settings as u
 from kestrel.config import UI_SCHEMES
+from kestrel.errors import error_code
 from kestrel.services import alert_sound, profile_photo, ui_state
 from kestrel.services import tracks as tracks_svc
 from kestrel.services.setting_overrides import load_settings_with_db
@@ -409,7 +410,9 @@ async def avatar_photo(request: Request) -> Response:
         await profile_photo.save_async(data)
     except profile_photo.PhotoError as exc:
         log.info("profile_photo_refused", error=str(exc))
-        return io.refuse(authored_error(exc, profile_photo.REFUSALS, PHOTO_REFUSED))
+        # The sentence and its kind's code from the same refusal (KF-038).
+        return io.refuse(authored_error(exc, profile_photo.REFUSALS, PHOTO_REFUSED),
+                         code=error_code(exc))
     async with sessionmaker()() as s:
         prev = await io.read(s, "ui.avatar")
         await ui_state.set_value(s, "ui.avatar", "photo")

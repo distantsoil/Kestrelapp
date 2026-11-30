@@ -236,6 +236,19 @@
 @container kwin (max-width: 1000px) {
   .rn-stages { grid-template-columns: 1fr 1fr; }
 }
+/* The title row (Runs, the chip, How it works) has no clearance of its own for the band art, which
+   is min(620px, 70% of the main column) wide at the window's right edge and draws from about a
+   tenth of its width in (the winter scene in dark). Above 1100px, where the art is at full
+   strength, the chip gets what is left: the window (100cqw of kwin) less the sidebar, the content
+   padding, nine tenths of the art and about 230px for the heading, the button and the gaps; never
+   more than the caps above, never under 120px so "Running" and the start of the step show
+   (D-UI-953). At 1100px or less the art is dimmed and the caps above apply unchanged. */
+@container kwin (min-width: 1101px) {
+  .rn-chip {
+    max-width: min(520px, max(120px, calc(100cqw - var(--side-w-now) - var(--content-pad)
+      - 0.9 * min(620px, 0.7 * (100cqw - var(--side-w-now))) - 230px)));
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .rn-hdr, .rn-live-in { transition: none; }
   .rn-feed li.is-in, .rn-feed li.is-out, .rn-stg .rn-bar i, .k-btn.is-stopping { animation: none !important; transition: none; }
@@ -267,3 +280,9 @@
    these sentences to a few letters a line. */
 .rn-bodies { margin-top: 4px; min-width: 16em; overflow-wrap: break-word; }
 .rn-bodies .rn-note { margin: 6px 0 0; padding: 6px 10px; font-size: var(--fs-sm); }
+/* Phone width (issue 195 cause 10): the model, sources and time tiles stack one per row and their
+   values wrap, instead of three tiles squeezing each value to a few letters. */
+@media (max-width: 700px) {
+  .rn-minis, .rn-minis--4 { grid-template-columns: minmax(0, 1fr); }
+  .rn-mini b, .rn-mini__s { white-space: normal; overflow-wrap: anywhere; }
+}

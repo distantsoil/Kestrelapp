@@ -126,8 +126,11 @@
     say("port-msg", "Saved.", "good");
     showFeatures(await refreshConnection());
   });
-  $("help").addEventListener("click", () => {
-    if (found) chrome.tabs.create({ url: `${found.base}/help` });
+  // Kestrel's help opens in the Kestrel app's window, never a browser tab (owner, item 74,
+  // D-EXT-996); when the app cannot show it, the page says so.
+  $("help").addEventListener("click", async () => {
+    $("help-msg").textContent = "";
+    if (!(await Api.openInApp("/help"))) say("help-msg", "Open Kestrel on this computer, then try again.");
   });
 
   $("ver").textContent = chrome.runtime.getManifest().version;

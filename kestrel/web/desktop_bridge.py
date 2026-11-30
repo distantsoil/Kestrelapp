@@ -5,6 +5,8 @@ path no handler is registered, so a focus request is simply a no-op."""
 
 from __future__ import annotations
 
+import re
+import unicodedata
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -148,6 +150,50 @@ def request_open_folder(path: Path) -> bool:
     except Exception as exc:  # a file-manager quirk must not fail the request
         log.warning("open_folder_failed", error_type=type(exc).__name__,
                     errno=getattr(exc, "errno", None), winerror=getattr(exc, "winerror", None))
+        return False
+
+
+# A path on Kestrel itself: "/x", never "//host" or "/\host" (a browser reads both as another
+# host), with no whitespace, control character or backslash, and of a sane length (D-EXT-996).
+_APP_PATH = re.compile(r"/(?![/\\])[^\x00-\x20\x7f\\]*")
+APP_PATH_MAX = 2048
+# Unicode categories no page path holds: controls, invisible format characters (zero-width
+# space, bidi overrides, U+FEFF) and every space or line break (no-break space, U+2028).
+_NOT_IN_A_PATH = frozenset({"Cc", "Cf", "Zs", "Zl", "Zp"})
+
+_open_handler: Callable[[str], bool | None] | None = None
+
+
+def is_app_path(path: object) -> bool:
+    """Whether `path` names one of Kestrel's own pages, for the app window to show."""
+    return (isinstance(path, str) and len(path) <= APP_PATH_MAX
+            and _APP_PATH.fullmatch(path) is not None
+            and not any(unicodedata.category(ch) in _NOT_IN_A_PATH for ch in path))
+
+
+def set_open_handler(fn: Callable[[str], bool | None] | None) -> None:
+    """The shell registers a handler that shows its window on one of Kestrel's pages (owner,
+    item 74: "Always open in the app; never a tab"). Headless serve and the browser fallback
+    register nothing, so the extension is told there is no window instead of a tab opening."""
+    global _open_handler
+    _open_handler = fn
+
+
+def can_open_in_window() -> bool:
+    return _open_handler is not None
+
+
+def request_open(path: str) -> bool:
+    """Show the app window on `path`. Returns whether the shell took the request. Refuses any
+    path that is not Kestrel's own, whoever calls. Call it from a worker thread, never the
+    event loop: pywebview's load_url waits for the window before it dispatches. Never raises."""
+    handler = _open_handler
+    if handler is None or not is_app_path(path):
+        return False
+    try:
+        return handler(path) is not False
+    except Exception as exc:  # noqa: BLE001 (a backend quirk must not fail the request; logged)
+        log.warning("open_in_window_failed", error_type=type(exc).__name__)
         return False
 
 
