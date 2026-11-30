@@ -72,6 +72,40 @@ _cycle_idle.set()
 _held_cycle: dict[str, runlog.CycleRun | None] = {"cycle": None}
 
 
+# D-QUEUE-22: the cycle that may have a Run row open and not finished yet (set when the cycle is
+# made, before its row is written; unlike _held_cycle, cleared only once the row's own close has
+# returned), and the rows of cycles a cancel cut off, as (run id or None, start time). The start
+# time is known before the row is written, so a cancel that lands after the row's INSERT commits
+# but before its id comes back still finds it. The loop's exit only moves one to the other, with
+# no database work; the stop's bounded release step closes them.
+_open_cycle: dict[str, runlog.CycleRun | None] = {"cycle": None}
+_cut_off_runs: list[tuple[int | None, str]] = []
+
+
+def _note_cut_off_cycle() -> None:
+    """The worker loop has ended: remember the row of the cycle it was in, if any. Synchronous,
+    no database work (the session close would wait behind SQLite's busy timeout, past the stop's
+    cancel wait, and a restore would be refused after the loops stopped: D-QUEUE-20)."""
+    cycle, _open_cycle["cycle"] = _open_cycle["cycle"], None
+    if cycle is not None:
+        _cut_off_runs.append((cycle.run_id, cycle.started_at))
+
+
+async def _close_cut_off_runs(sm: Any) -> int:
+    """Close every row a cut-off cycle left running (D-QUEUE-22); a row that fails stays for the
+    next start's sweep. Returns how many were closed."""
+    from kestrel.pipeline import runlog
+
+    closed = 0
+    while _cut_off_runs:
+        run_id, started_at = _cut_off_runs.pop(0)
+        try:
+            closed += await runlog.close_cut_off_run(sm, run_id, started_at)
+        except Exception as exc:  # noqa: BLE001 - the next start's sweep closes it instead
+            log.warning("cut_off_run_close_failed", run=run_id, error_type=type(exc).__name__)
+    return closed
+
+
 def held_run_id() -> int | None:
     cycle = _held_cycle["cycle"]
     return cycle.run_id if cycle is not None else None
@@ -430,6 +464,7 @@ async def _worker_task(stop: asyncio.Event) -> None:
     finally:
         _held_cycle["cycle"] = None
         _release_run()
+        _note_cut_off_cycle()  # closed by the stop's release step, never awaited here
 
 
 async def _worker_loop(stop: asyncio.Event) -> None:
@@ -542,6 +577,7 @@ async def _worker_loop(stop: asyncio.Event) -> None:
                 # loop does; an idle cycle writes nothing.
                 cycle, carried = carried or runlog.CycleRun(sm, mode=settings.llm.mode), None
                 _held_cycle["cycle"] = cycle
+                _open_cycle["cycle"] = cycle
                 # The hold covers the whole cycle from its start: the settings are held the
                 # moment its run opens, whether work was waiting at the start or only appears
                 # once this cycle's own scrape ran (0.7.6 review). An idle cycle opens no run
@@ -667,6 +703,7 @@ async def _worker_loop(stop: asyncio.Event) -> None:
                     _held_cycle["cycle"] = None
                     _release_run()
                     await cycle.finish("stopping" if stop.is_set() else "done")
+                    _open_cycle["cycle"] = None
                 # The #154 churn measurement, kept permanent: `held` is what the worker's own
                 # drains (scrapes, Tier 1, Tier 2) leased and then deferred in this cycle (zero
                 # is the healthy state now that held tasks are not leased); `deferred` is every
@@ -700,6 +737,7 @@ async def _worker_loop(stop: asyncio.Event) -> None:
                         await cycle.finish("failed", notes=task_failure_text(exc))
                     except Exception as close_exc:  # the restart sweep closes it instead
                         log.warning("cycle_run_close_failed", error=str(close_exc))
+                _open_cycle["cycle"] = None
             finally:
                 end_engine_cycle()
                 _cycle_idle.set()
@@ -714,6 +752,7 @@ async def _worker_loop(stop: asyncio.Event) -> None:
                 await carried.finish("stopping")
             except Exception as close_exc:  # the restart sweep closes it instead
                 log.warning("cycle_run_close_failed", error=str(close_exc))
+        _open_cycle["cycle"] = None
 
 
 DB_BUSY_MESSAGE = "Kestrel is busy saving something else. Nothing changed; try again in a moment."
@@ -850,10 +889,23 @@ async def _graceful_worker_shutdown(
     except Exception as exc:  # noqa: BLE001 - whatever failed, the leases are still handed back
         log.warning("worker_stop_error", error=f"{type(exc).__name__}: {exc}")
     finally:
+        async def _release_and_close() -> int:
+            from kestrel.services import model_tasks
+
+            sm = get_sessionmaker()
+            # The hand-back can reach the setup loop's rows (a quit keeps none), so it takes the
+            # setup task gate: a restore holding it would otherwise put a handed-back row back
+            # to leased (D-QUEUE-21, round 2 review). The wait counts inside RELEASE_WAIT_S.
+            async with model_tasks.writes_held():
+                n = await TaskQueue(sm).release_all_leased(keep_worker_ids=keep_leases)
+            # D-QUEUE-22: a cycle the cancel cut off closes its Run row here, inside the same
+            # bound, in the database the stop belongs to (before a restore writes the new one).
+            await _close_cut_off_runs(sm)
+            return n
+
         try:
             released = await asyncio.wait_for(
-                asyncio.shield(TaskQueue(get_sessionmaker()).release_all_leased(
-                    keep_worker_ids=keep_leases)),
+                asyncio.shield(_release_and_close()),
                 timeout=RELEASE_WAIT_S,
             )
             if released:

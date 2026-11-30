@@ -175,6 +175,8 @@ def _route_calls(opp_id: int):
         ("GET", f"/api/extension/roles/{opp_id}/summary", None),
         ("POST", f"/api/extension/roles/{opp_id}/applied", None),
         ("PUT", "/api/extension/features", {"badges": True}),
+        # Opens the app window, never a tab (D-EXT-996); with no window it answers opened: false.
+        ("POST", "/api/extension/open", {"path": "/opportunities"}),
     ]
 
 

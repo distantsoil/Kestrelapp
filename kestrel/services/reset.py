@@ -47,10 +47,14 @@ class ResetResult:
 class ResetBusy(UserFacingError, RuntimeError):
     """A worker cycle is still running; nothing was deleted."""
 
+    code = "DAT-003"
+
 
 class ResetBackupFailed(UserFacingError, RuntimeError):
     """The backup that must precede a reset could not be made, so nothing was deleted. The
     underlying error (it can name a path) is logged, never carried in the message."""
+
+    code = "DAT-004"
 
     def __init__(self) -> None:
         super().__init__("The backup before the reset failed, so nothing was deleted.")
@@ -165,14 +169,20 @@ def _forget_caches() -> None:
 
 async def _empty_tables(sessionmaker) -> int:
     """Delete every row of every table except alembic_version, children first, in one
-    transaction: either all of it goes or none of it does."""
+    transaction: either all of it goes or none of it does. The model downloads and builds this
+    computer is running keep their task rows (D-QUEUE-21): the setup loop runs through a reset,
+    and its models are this computer's, not the person's data."""
     from kestrel.db import models as _models  # noqa: F401  (registers every table)
     from kestrel.db.base import Base
+    from kestrel.services.model_tasks import TYPES as MODEL_TASK_TYPES
 
     tables = list(reversed(Base.metadata.sorted_tables))
     async with sessionmaker() as s:
         for table in tables:
-            await s.execute(table.delete())
+            if table.name == "task":
+                await s.execute(table.delete().where(table.c.type.not_in(MODEL_TASK_TYPES)))
+            else:
+                await s.execute(table.delete())
         await s.commit()
     return len(tables)
 

@@ -139,27 +139,30 @@ def test_the_help_cards_say_the_exact_words():
         "Open it in your browser, then use Read in the extension to fill it in.")
 
 
-# The Chrome listing is live; Firefox stays empty until it is approved (D-EXT-960). The exact
-# string is pinned: a query, another host or another path is a different link and must fail here.
+# Both listings are live: Chrome (D-EXT-960) and Firefox (D-EXT-1000). The exact strings are
+# pinned: a query, another host or another path is a different link and must fail here.
 CHROME_LISTING = ("https://chromewebstore.google.com/detail/kestrel-capture/"
                   "fdnolbohdjgelmfbhkbedlbjckfebaib")
+FIREFOX_LISTING = "https://addons.mozilla.org/en-US/firefox/addon/kestrel-capture/"
 
 
 def _pins_the_listings(urls: dict[str, str]) -> None:
-    assert urls == {"chrome": CHROME_LISTING, "firefox": ""}
+    assert urls == {"chrome": CHROME_LISTING, "firefox": FIREFOX_LISTING}
 
 
 def _store_anchor(frag: str, browser: str) -> str:
     return frag.split(f'data-testid="xt-get-{browser}"')[0].rsplit("<a", 1)[1]
 
 
-def test_the_store_urls_are_exactly_the_chrome_listing_and_no_firefox():
+def test_the_store_urls_are_exactly_the_chrome_and_firefox_listings():
     from kestrel.services import extension as ext
 
-    assert ext.STORE_URLS == {"chrome": CHROME_LISTING, "firefox": ""}
+    assert ext.STORE_URLS == {"chrome": CHROME_LISTING, "firefox": FIREFOX_LISTING}
     assert ext.STORE_URLS["chrome"] == (
         "https://chromewebstore.google.com/detail/kestrel-capture/"
         "fdnolbohdjgelmfbhkbedlbjckfebaib")
+    assert ext.STORE_URLS["firefox"] == (
+        "https://addons.mozilla.org/en-US/firefox/addon/kestrel-capture/")
 
 
 @pytest.mark.parametrize("chrome", [
@@ -173,16 +176,27 @@ def test_the_store_urls_are_exactly_the_chrome_listing_and_no_firefox():
 ])
 def test_a_store_url_with_a_query_or_another_host_fails_the_pin(chrome):
     with pytest.raises(AssertionError):
-        _pins_the_listings({"chrome": chrome, "firefox": ""})
+        _pins_the_listings({"chrome": chrome, "firefox": FIREFOX_LISTING})
 
 
-def test_a_firefox_url_before_its_approval_fails_the_pin():
+@pytest.mark.parametrize("firefox", [
+    FIREFOX_LISTING + "?src=kestrel",
+    FIREFOX_LISTING + "?utm_source=kestrel",
+    FIREFOX_LISTING.rstrip("/"),
+    FIREFOX_LISTING.replace("https://", "http://"),
+    FIREFOX_LISTING.replace("/en-US", ""),
+    FIREFOX_LISTING.replace("/en-US", "/de"),
+    FIREFOX_LISTING.replace("kestrel-capture", "kestrel"),
+    "https://addons.mozilla.org/firefox/addon/kestrel/",
+    FIREFOX_LISTING.replace("addons.mozilla.org", "addons.example.test"),
+    "",
+])
+def test_a_firefox_url_with_a_query_or_another_path_fails_the_pin(firefox):
     with pytest.raises(AssertionError):
-        _pins_the_listings({"chrome": CHROME_LISTING,
-                            "firefox": "https://addons.mozilla.org/firefox/addon/kestrel/"})
+        _pins_the_listings({"chrome": CHROME_LISTING, "firefox": firefox})
 
 
-def test_chrome_opens_its_listing_outside_and_firefox_still_opens_help():
+def test_chrome_and_firefox_open_their_listings_outside():
     from kestrel.services import extension as ext
 
     _pins_the_listings(ext.STORE_URLS)
@@ -194,8 +208,11 @@ def test_chrome_opens_its_listing_outside_and_firefox_still_opens_help():
     assert 'target="_blank"' in chrome and 'rel="noopener noreferrer"' in chrome
     assert re.search(r"\son[a-z]+\s*=", chrome, re.IGNORECASE) is None  # no inline handler
     assert frag.count("chromewebstore.google.com") == 1
-    assert 'href="/help"' in firefox
-    assert "target=" not in firefox and "rel=" not in firefox
+    assert f'href="{FIREFOX_LISTING}"' in firefox
+    assert 'target="_blank"' in firefox and 'rel="noopener noreferrer"' in firefox
+    assert re.search(r"\son[a-z]+\s*=", firefox, re.IGNORECASE) is None  # no inline handler
+    assert frag.count("addons.mozilla.org") == 1
+    assert 'href="/help"' not in chrome and 'href="/help"' not in firefox
     assert "k-btn--primary" in chrome and "k-btn--primary" not in firefox
     assert "Edge, Brave and Arc use the Chrome version." in frag
 
@@ -212,7 +229,7 @@ def test_the_store_buttons_open_help_while_there_is_no_listing(monkeypatch):
     firefox = _store_anchor(frag, "firefox")
     assert 'href="/help"' in chrome and 'href="/help"' in firefox
     assert "target=" not in chrome and "target=" not in firefox
-    assert "chromewebstore" not in frag
+    assert "chromewebstore" not in frag and "addons.mozilla.org" not in frag
     assert "k-btn--primary" in chrome and "k-btn--primary" not in firefox
 
 

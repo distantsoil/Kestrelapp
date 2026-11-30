@@ -8,10 +8,11 @@ was killed mid-cycle) is closed as `interrupted` at the next start (hard rule 5)
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import structlog
 from sqlalchemy import delete, func, select, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from kestrel.db.base import utcnow_iso
@@ -184,6 +185,36 @@ async def close_orphaned_runs(
     if n:
         log.info("runs_marked_interrupted", count=n)
     return n
+
+
+async def close_cut_off_run(
+    sm: async_sessionmaker[AsyncSession], run_id: int | None, started_at: str, *,
+    name: str = APP_RUN_NAME,
+) -> bool:
+    """Close the Run row of a worker cycle a quit, a restore or a reset cut off, as `interrupted`
+    (D-QUEUE-22). Never deleted: a cut-off stage may have scored roles before its record ran.
+    Only that row, and only while it still reads running: the start time must match too, so after
+    a restore the same id naming another run is left alone. RUN_ID None: the cancel came before
+    the row's id was handed back (its INSERT may have committed); the cycle's start time, written
+    into the row, finds it. No note: the Runs page words an interrupted run itself. True when the
+    row was closed."""
+    where = [Run.name == name, Run.status == "running", Run.started_at == started_at]
+    async with sm() as s:
+        if run_id is None:
+            # Exactly one row, or none: two rows sharing the start time are both left for the
+            # next start's sweep rather than closing one that is not this cycle's (round 2).
+            found = list((await s.execute(select(Run.id).where(*where).limit(2))).scalars())
+            if len(found) != 1:
+                if found:
+                    log.warning("cut_off_run_ambiguous", started_at=started_at)
+                return False
+            run_id = found[0]
+        result = await s.execute(
+            update(Run).where(Run.id == run_id, *where)
+            .values(status=INTERRUPTED, finished_at=utcnow_iso())
+        )
+        await s.commit()
+    return cast(CursorResult, result).rowcount == 1
 
 
 async def has_pipeline_work(

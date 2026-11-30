@@ -49,6 +49,13 @@ ISSUED: tuple[str, ...] = (
     "STA-007",
     "STA-008",
     # ---- DAT
+    "DAT-001",
+    "DAT-002",
+    "DAT-003",
+    "DAT-004",
+    "DAT-005",
+    "DAT-006",
+    "DAT-007",
     # ---- MDL
     "MDL-001",
     "MDL-002",
@@ -84,6 +91,17 @@ ISSUED: tuple[str, ...] = (
     "RUN-002",
     "RUN-003",
     # ---- IMP
+    "IMP-001",
+    "IMP-002",
+    "IMP-003",
+    "IMP-004",
+    "IMP-005",
+    "IMP-006",
+    "IMP-007",
+    "IMP-008",
+    "IMP-009",
+    "IMP-010",
+    "IMP-011",
     # ---- DOC
     # ---- NET
     # ---- MCP
@@ -141,6 +159,13 @@ FROZEN_TITLES: dict[str, str] = {
     "STA-007": "The last session is still closing",
     "STA-008": "The start was canceled",
     # ---- DAT
+    "DAT-001": "Backup file not usable",
+    "DAT-002": "Data file not copied",
+    "DAT-003": "Kestrel was busy",
+    "DAT-004": "Backup before reset failed",
+    "DAT-005": "Learning key not usable",
+    "DAT-006": "Profile change not saved",
+    "DAT-007": "Nothing to undo",
     # ---- MDL
     "MDL-001": "The AI request did not finish",
     "MDL-002": "The local AI stopped while loading",
@@ -176,6 +201,17 @@ FROZEN_TITLES: dict[str, str] = {
     "RUN-002": "Kestrel closed before the run ended",
     "RUN-003": "A search was cut off",
     # ---- IMP
+    "IMP-001": "File type not supported",
+    "IMP-002": "File too large",
+    "IMP-003": "No text in the file",
+    "IMP-004": "File could not be read",
+    "IMP-005": "Import did not pass its check",
+    "IMP-006": "Unknown track",
+    "IMP-007": "Proof points not saved",
+    "IMP-008": "Profile file not usable",
+    "IMP-009": "Spreadsheet not readable",
+    "IMP-010": "Connections file not readable",
+    "IMP-011": "Photo not kept",
     # ---- DOC
     # ---- NET
     # ---- MCP
@@ -498,3 +534,60 @@ def test_table_script_writes_the_rendered_table(tmp_path):
     out = tmp_path / "table.md"
     assert module.main([str(out)]) == 0
     assert out.read_bytes() == render_table().encode("utf-8")
+
+
+# ---- #174 batch D5: the JSON export the website reads
+EXPORT = ROOT / "docs" / "guide" / "error-codes.json"
+EXPORT_FIELDS = ["code", "area", "title", "what_happened", "what_to_do"]
+
+
+def _table_script():
+    spec = importlib.util.spec_from_file_location(
+        "error_codes_table", ROOT / "scripts" / "error_codes_table.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_export_lists_every_live_code_with_only_its_public_fields():
+    import json
+
+    data = json.loads(_table_script().render_json())
+    assert data["areas"] == AREAS
+    rows = data["codes"]
+    assert [r["code"] for r in rows] == sorted(CODES, key=lambda c: (list(AREAS).index(c[:3]), c))
+    for row in rows:
+        e = CODES[row["code"]]
+        assert list(row) == EXPORT_FIELDS
+        assert (row["area"], row["title"], row["what_happened"], row["what_to_do"]) == (
+            e.area, e.title, e.meaning, e.fix)
+    assert data["retired"] == []
+
+
+def test_the_export_names_no_class_and_no_em_dash():
+    import ast
+    import re
+
+    names: set[str] = set()
+    for path in (ROOT / "kestrel").rglob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        names |= {n.name for n in ast.walk(tree) if isinstance(n, ast.ClassDef)}
+    text = _table_script().render_json()
+    assert "—" not in text
+    words = set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", text))
+    assert not {n for n in names if len(n) > 3 and n[0].isupper() and any(
+        c.isupper() for c in n[1:])} & words
+
+
+def test_committed_export_matches_the_registry():
+    assert EXPORT.read_bytes() == _table_script().render_json().encode("utf-8"), (
+        "run scripts/error_codes_table.py")
+
+
+def test_table_script_writes_the_export_beside_the_table(tmp_path):
+    module = _table_script()
+    out = tmp_path / "table.md"
+    assert module.main([str(out)]) == 0
+    assert (tmp_path / "table.json").read_bytes() == module.render_json().encode("utf-8")

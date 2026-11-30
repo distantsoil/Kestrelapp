@@ -389,3 +389,13 @@
   transition: background var(--dur-1), color var(--dur-1); }
 .pl-tag--ok:hover { background: var(--soft); }
 .pl-notice--good { background: var(--good-bg); border-color: transparent; }
+
+/* Phone width (issue 195 cause 3): the score and menu column moves under the role, so the role's
+   column has the row's width, and the meta line (company, place, work mode) wraps instead of
+   being cut to a few words. The status chip wraps too. */
+@media (max-width: 700px) {
+  .pl-row { grid-template-columns: 22px 36px minmax(0, 1fr); }
+  .pl-end { grid-column: 3; justify-self: start; }
+  .pl-meta { white-space: normal; overflow-wrap: anywhere; }
+  .pl-chip { white-space: normal; }
+}

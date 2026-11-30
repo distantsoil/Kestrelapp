@@ -61,17 +61,9 @@ def _overlaps(a, b) -> bool:
 def live(monkeypatch):
     from playwright.sync_api import sync_playwright
 
-    from kestrel.web import queries
     from kestrel.web.serve import running_server
 
-    # The page's "today" is the day the world was seeded on (D-TEST-876): a test that crosses
-    # local midnight would otherwise find the roles seeded as found today turned into
-    # yesterday's. Taken before seeding, so a midnight during the seed still counts its roles
-    # (they are kept at or after the new day's start, which is later than this one).
-    day = queries.local_day_start_iso()
-    real_day_start = queries.local_day_start_iso
-    monkeypatch.setattr(queries, "local_day_start_iso",
-                        lambda now=None: day if now is None else real_day_start(now))
+    today_seed.pin_today(monkeypatch)  # the page's "today" is the seed's day (D-TEST-876)
     ids = asyncio.run(today_seed.seed())
     with running_server(worker=False) as base, sync_playwright() as p:
         browser = launch_sync(p)

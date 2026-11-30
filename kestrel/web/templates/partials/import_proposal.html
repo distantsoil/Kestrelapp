@@ -14,7 +14,7 @@
   </div>
 {% endif %}
 {% if error %}
-  <div class="warnbox u-mt-08" data-testid="import-error">{{ error }}</div>
+  {% import "ui/macros.html" as ui %}<div class="warnbox u-mt-08" data-testid="import-error">{{ error }}{{ ui.err_code(error_code) }}</div>
   {% if retryable and markdown %}
     {# Retry on the text already read: no re-upload, no re-conversion. Same processing panel. #}
     {% include "partials/import_processing.html" %}

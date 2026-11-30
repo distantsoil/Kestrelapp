@@ -6,6 +6,7 @@ caller logs the real exception (structlog, with context) and shows this instead.
 from __future__ import annotations
 
 import errno
+import html
 import sqlite3
 import zipfile
 from collections.abc import Iterable
@@ -119,3 +120,22 @@ def authored_error(exc: BaseException, sentences: Iterable[str], fallback: str) 
             if digits.isascii() and digits.isdigit() and len(digits) <= 6:
                 return f"{head}{int(digits)}{tail}"
     return fallback
+
+
+# The response header that carries an error's code to a page that shows its own sentence (a
+# fetch, or htmx's failure toast): kestrel-ui.js reads it and adds the code line under the toast.
+CODE_HEADER = "X-Error-Code"
+
+
+def code_headers(code: str | None) -> dict[str, str]:
+    """The header naming `code`, or none: pass the code chosen with the sentence (KF-038)."""
+    return {CODE_HEADER: code} if code else {}
+
+
+def code_html(code: str | None) -> str:
+    """The code line shown under an error's sentence in server-built markup, or "" when there is
+    none. The same markup as the `ui.err_code` macro (templates/ui/macros.html)."""
+    if not code:
+        return ""
+    return f'<span class="k-err-code" data-testid="error-code">Code {html.escape(code)}</span>'
+

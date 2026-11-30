@@ -55,6 +55,9 @@ button.icon svg { width: 18px; height: 18px; fill: none; stroke: currentColor; s
 .menu button small { display: block; font-weight: 400; color: var(--muted); }
 .menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
 .wrap-rel { position: relative; }
+/* The capture menu sits in the popup's scrolling body, which would clip a floating menu on the
+   short capture screen (#269, D-EXT-999): there it opens in place and the popup grows to hold it. */
+.body .wrap-rel > .menu { position: static; margin-top: 6px; }
 input[type="text"], input[type="search"], input[type="password"] { font: inherit; width: 100%; padding: 9px 10px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--paper); color: var(--ink); min-height: 40px; }
 label.lbl { display: block; font-weight: 700; margin: 0 0 4px; }
 .step { display: flex; gap: 10px; margin: 0 0 14px; }
@@ -63,6 +66,8 @@ label.lbl { display: block; font-weight: 700; margin: 0 0 4px; }
 .step .c { flex: 1; min-width: 0; }
 .done-mark { width: 44px; height: 44px; border-radius: 50%; background: var(--good-bg); color: var(--good-ink); display: grid; place-items: center; margin: 6px 0 10px; }
 .done-mark svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2.5; }
+/* Open in Kestrel could not reach the app's window (D-EXT-996): a note under the header. */
+.open-note { flex: none; margin: 10px 12px 0; animation: k-view var(--dur-2) var(--ease); }
 .confirm { display: flex; align-items: center; gap: 8px; font-weight: 700; color: var(--good-ink); animation: k-view var(--dur-2) var(--ease); }
 /* Role summary */
 /* Issue #271: the inner circle is wide enough for the score and "out of 5" to sit inside it

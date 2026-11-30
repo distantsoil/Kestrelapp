@@ -2,6 +2,7 @@
    signs in to LinkedIn and never looks anyone up; you download the file yourself. The email
    column is never read. Steps: Choose file, Review, Done. Nothing is stored until Apply. #}
 {% import "partials/st_macros.html" as st with context %}
+{% import "ui/macros.html" as ui %}
 {% set LINE = "Because you imported these connections from LinkedIn, their details may not be public. Kestrel keeps them on this computer only and never shares them." %}
 <section class="k-card st-card" id="st-ct" data-testid="st-ct" data-step="{{ ct_step }}">
   {{ st.head('Your contacts', 'users') }}
@@ -12,7 +13,7 @@
     {% endfor %}
   </ol>
   {% endif %}
-  {% if ct_error %}<p class="st-note st-note--bad" role="alert" data-testid="st-ct-error">{{ ct_error }}</p>{% endif %}
+  {% if ct_error %}<p class="st-note st-note--bad" role="alert" data-testid="st-ct-error">{{ ct_error }}{{ ui.err_code(ct_code) }}</p>{% endif %}
   {% if ct_notice %}<p class="st-note st-note--good" role="status" data-testid="st-ct-notice">{{ ct_notice }}</p>{% endif %}
 
   {% if ct_step == 'review' %}

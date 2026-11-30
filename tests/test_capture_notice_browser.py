@@ -80,3 +80,89 @@ def test_a_capture_shows_a_toast_that_opens_the_role(live, theme, width):
         assert not errors, errors
     finally:
         ctx.close()
+
+
+def _rail_poll_s() -> float:
+    """The status rail's poll interval, from the template that sets it (base.html #rail)."""
+    import re
+
+    html = pathlib.Path("kestrel/web/templates/base.html").read_text(encoding="utf-8")
+    m = re.search(r'hx-get="/status/rail" hx-trigger="load, every (\d+)s"', html)
+    assert m, "base.html no longer polls the rail the way this test reads it"
+    return float(m.group(1))
+
+
+class _Api:
+    """The WindowApi calls a page in the desktop window makes as it starts (D-SEC-61)."""
+
+    def window_info(self):
+        return {"os": "win", "maximized": False}
+
+    def bridge_check(self):
+        return True
+
+    def window_set_frame_color(self, color=None):
+        return None
+
+    def window_set_theme(self, *a):
+        return None
+
+
+def test_in_the_app_window_a_capture_shows_its_toast_within_a_few_seconds(live):
+    """Closure check on #267 (D-EXT-997): in the desktop window the capture's toast appears
+    at once (the window's event channel), not at the next rail poll (every 10 s). The window
+    is the real page with a registered app channel, reached through the real /api/window
+    routes."""
+    import time
+
+    from kestrel.desktop.channel import APP_EVENTS, Channel
+    from kestrel.web import desktop_bridge
+
+    base, browser = live
+    channel = Channel(APP_EVENTS)
+    desktop_bridge.set_quit_handler(lambda: None)
+    desktop_bridge.set_window_frame(True)
+    desktop_bridge.set_window_api(_Api(), channel)
+    ctx = browser.new_context(viewport={"width": 1280, "height": 900})
+    page = ctx.new_page()
+    page.add_init_script("window.pywebview = {};")  # pywebview's marker on its own pages
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    try:
+        page.goto(f"{base}/about")
+        page.wait_for_selector("h1")
+        # The page's long poll of the window channel is open before the capture.
+        deadline = time.monotonic() + 15
+        while channel.last_fetch is None and time.monotonic() < deadline:
+            page.wait_for_timeout(50)
+        assert channel.last_fetch is not None, "the page never opened the window channel"
+        page.wait_for_timeout(300)  # the first rail poll (at load) has answered: nothing waits
+        key = page.request.post(f"{base}/settings/extension/key").json()["key"]
+        seen: list[str] = []
+        page.on("request", lambda q: seen.append(q.url.split(base, 1)[-1]))
+        started = time.monotonic()
+        r = page.request.post(f"{base}/api/opportunities/ingest",
+                              headers={"X-Kestrel-Key": key},
+                              data={"url": "https://jobs.example.test/depot-window",
+                                    "text": TEXT, "title": "Depot Scheduler",
+                                    "score_now": True})
+        assert r.ok, r.status
+        link = page.locator(".k-toast a", has_text=NOTICE)
+        link.wait_for(timeout=15_000)  # long enough to measure a miss, not to pass one
+        took = time.monotonic() - started
+        print(f"capture toast in the app window after {took:.2f} s")
+        # The window's event, not the rail: the claim went out before any rail poll did.
+        claims = [i for i, u in enumerate(seen) if u.startswith("/notifications/captured/claim")]
+        rails = [i for i, u in enumerate(seen) if u.startswith("/status/rail")]
+        assert claims, seen
+        assert not rails or claims[0] < rails[0], ("the rail poll carried it", seen)
+        # And well inside one rail interval (bounded by the code's own setting, D-PROC-22).
+        assert took < _rail_poll_s() / 2, f"the toast took {took:.2f} s"
+        assert link.get_attribute("href") == f"/opportunities/{r.json()['id']}"
+        page.screenshot(path=str(_SHOTS / "capture-notice-window.png"))
+        assert not errors, errors
+    finally:
+        desktop_bridge.set_window_api(None, None)
+        desktop_bridge.set_window_frame(False)
+        desktop_bridge.set_quit_handler(None)
+        ctx.close()

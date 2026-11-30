@@ -446,3 +446,25 @@
   /* The buttons sit at the left here: open the menu under Not now, toward the strip's right. */
   .td-qr__menu { right: auto; left: 0; }
 }
+
+/* Phone width (issue 195 cause 5): a Today list row gives its text the row's width and wraps it;
+   the score and buttons move to the line under it. The row's leave animation keeps working with
+   a taller cap. */
+@media (max-width: 700px) {
+  .td-item { flex-wrap: wrap; max-height: 260px; }
+  .td-item .k-grow { flex: 1 1 100%; }
+  .td-item__t, .td-item .td-o { white-space: normal; overflow-wrap: anywhere; }
+}
+
+/* issue 195 cause 11: on a phone-width window the last-run line wraps, the status pill moving under
+   the time when they do not fit side by side, and the fader keeps room for the taller face (its
+   faces are stacked absolutely, so its own height must hold the tallest). */
+@media (max-width: 700px) {
+  .td-k--row { flex-wrap: wrap; row-gap: 2px; }
+  .td-k--row .td-kt { white-space: normal; overflow-wrap: anywhere; }
+  .td-fader { min-height: 76px; }
+  .td-seg[data-seg="run"] { padding-block: 8px; }
+}
+/* issue 195 cause 12: the model segment's detail (model name and where it runs) wraps rather than
+   losing its end when the three segments share a wide row. It is not in a fader. */
+.td-seg[data-seg="model"] .td-v { white-space: normal; overflow-wrap: anywhere; }

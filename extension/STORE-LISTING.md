@@ -23,11 +23,12 @@ on your own computer (kestrelapp.co). It works only on the page you already have
 when you click.
 
 What it does:
-- Capture: send the job posting you are reading to Kestrel, which scores it on your computer.
+- Capture and score now: send the job posting you are reading to Kestrel, which scores it right away on your computer. The arrow beside the button offers a plain Capture this role, which Kestrel scores in its next run.
 - Read into a role: when Kestrel found a role but could not read its description, open the posting
   in your browser and click Read. Kestrel shows you what it will save first.
 - Role summary: on a posting Kestrel knows, see its score, why it fits, the gaps, and your tailored
   resume and cover letter, ready to download or copy, so you can apply yourself.
+- Open in Kestrel: opens the role in the Kestrel app on your computer, never in a browser tab.
 - Badges: on supported job boards (Greenhouse, Lever, Ashby, Workday, SmartRecruiters, Indeed and
   Glassdoor), a small badge shows Kestrel's score, Applied, No description yet, Likely ghost or
   Closed next to postings Kestrel already knows. You can turn badges off everywhere or per site.
@@ -41,6 +42,7 @@ What this extension can see and do:
   to see whether Kestrel knows that posting and which waiting roles come from that site.
 - It shows what Kestrel already knows about a role: its score, why it fits, and your documents
   for it.
+- When you click Open in Kestrel, it asks Kestrel on this computer to show that page in its own window.
 
 What it never does:
 - It never applies, fills in a form, clicks or submits anything for you.
@@ -68,7 +70,7 @@ and show what Kestrel already knows about postings on job boards.
 |---|---|
 | `activeTab` | Gives access to the tab the person is on only after they click the toolbar icon or the right-click item. Opening the popup sends that tab's address to Kestrel to look it up; Capture or Read also reads its title and text. |
 | `scripting` | Run a one-time function in that tab that returns its address, title and visible text. It changes nothing on the page. |
-| `contextMenus` | Adds "Capture this page into Kestrel" to the right-click menu. |
+| `contextMenus` | Adds "Capture this page into Kestrel" to the right-click menu. It captures the page and scores it right away, like the popup's main button. |
 | `storage` | In this browser only: `storage.local` keeps the connection key, Kestrel's port and the sites where the person hid badges; `storage.session` (cleared when the browser closes) keeps Kestrel's port for this session, its three switches and the list of hosts with waiting roles, for the toolbar count. |
 | Host `http://127.0.0.1/*`, `http://localhost/*` | Kestrel is a desktop app that listens on this computer. These are the only hosts the extension talks to. |
 | Content scripts on the named job boards | Draw the badges next to posting links Kestrel already knows. The script reads the posting link addresses on the page and sends them to Kestrel on this computer to look them up; it writes nothing into the page outside its own closed shadow roots. |

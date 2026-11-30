@@ -34,12 +34,13 @@ LAST_SEEN_KEY = "extension.last_seen"
 LAST_SEEN_EVERY_S = 60  # write the note at most once a minute
 
 # The store pages (scope 4.5). A listing that is not live yet stays empty, and its button opens the
-# Help page that explains loading the extension by hand. The Chrome listing is live (D-EXT-960);
-# the value is the exact listing URL with no query, pinned by tests/test_settings_extension.py.
+# Help page that explains loading the extension by hand. The Chrome (D-EXT-960) and Firefox
+# (D-EXT-1000) listings are live; each value is the exact listing URL with no query, pinned by
+# tests/test_settings_extension.py.
 STORE_URLS: dict[str, str] = {
     "chrome": ("https://chromewebstore.google.com/detail/kestrel-capture/"
                "fdnolbohdjgelmfbhkbedlbjckfebaib"),
-    "firefox": "",
+    "firefox": "https://addons.mozilla.org/en-US/firefox/addon/kestrel-capture/",
 }
 
 # ---------------------------------------------------------------------------- check pages

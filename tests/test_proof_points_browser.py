@@ -73,3 +73,38 @@ def test_cancel_closes_the_diff_without_a_policy_violation(live, theme, width):
         assert not errors, errors
     finally:
         ctx.close()
+
+
+# ---- #174 batch D: a refused narrative save shows its code under the sentence (DAT-006)
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("width", [420, 1280])
+def test_a_refused_narrative_save_shows_its_code_under_the_sentence(live, theme, width,
+                                                                     monkeypatch):
+    from playwright.sync_api import expect
+
+    from kestrel.services import profile_edit as pe
+    from tests.error_code_layout import assert_code_under, shot
+
+    base, browser = live
+    ctx = browser.new_context(viewport={"width": width, "height": 1100}, color_scheme=theme)
+    page = ctx.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    try:
+        page.goto(base + "/profile?tab=documents&track=employment")
+        wait_for_layout(page)
+
+        def refuse(*_a, **_k):
+            raise pe.ProfileEditError("Kestrel could not save that change. Try again.")
+
+        monkeypatch.setattr(pe, "save_section", refuse)
+        page.locator('[data-testid="pf-pp-narrative-form"]').evaluate("f => f.requestSubmit()")
+        problem = page.locator('[data-testid="pf-pp-problem"]')
+        expect(problem.locator('[data-testid="error-code"]')).to_have_text("Code DAT-006")
+        problem.scroll_into_view_if_needed()
+        wait_for_layout(page)
+        assert_code_under(page, '[data-testid="pf-pp-problem"]', "DAT-006")
+        shot(page, f"profile-proofpoints-dat006-{theme}-{width}")
+        assert not errors, errors
+    finally:
+        ctx.close()

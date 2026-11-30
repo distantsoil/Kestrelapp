@@ -11,6 +11,7 @@ from __future__ import annotations
 import glob
 import os
 import re
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -38,13 +39,16 @@ def _browser_roots() -> list[Path]:
 
 def fallback_chromium() -> str | None:
     """A Chromium executable other than Edge: KESTREL_BROWSER_PATH if it names a file, else the
-    newest chromium-*/ build in the Playwright browsers dir. None when there is none."""
+    newest chromium-*/ build in the Playwright browsers dir (on macOS that build is Chrome for
+    Testing, in chrome-mac-arm64 or chrome-mac-x64). None when there is none."""
     explicit = os.environ.get(BROWSER_PATH_ENV)
     if explicit and Path(explicit).is_file():
         return explicit
     patterns = ("chromium-*/chrome-linux/chrome", "chromium-*/chrome-linux64/chrome",
                 "chromium-*/chrome-win/chrome.exe", "chromium-*/chrome-win64/chrome.exe",
-                "chromium-*/chrome-mac/Chromium.app/Contents/MacOS/Chromium")
+                "chromium-*/chrome-mac/Chromium.app/Contents/MacOS/Chromium",
+                *(f"chromium-*/chrome-mac-{arch}/Google Chrome for Testing.app/Contents/MacOS/"
+                  "Google Chrome for Testing" for arch in ("arm64", "x64")))
     for root in _browser_roots():
         for pattern in patterns:
             hits = sorted(glob.glob(str(root / pattern)))
@@ -70,6 +74,32 @@ def use_browser_fallback(monkeypatch: pytest.MonkeyPatch) -> str | None:
         pytest.skip(f"{SKIP_PREFIX}: no Edge, no {BROWSER_PATH_ENV}, no Playwright Chromium")
     monkeypatch.setenv(BROWSER_PATH_ENV, path)
     return path
+
+
+# Playwright's own --disable-features list (its chromiumSwitches), copied so it can be passed
+# again without RenderDocument. tests/test_browser_launch_order.py fails when the installed
+# Playwright's list differs from this copy.
+PLAYWRIGHT_DISABLED_FEATURES = (
+    "AvoidUnnecessaryBeforeUnloadCheckSync", "BoundaryEventDispatchTracksNodeRemoval",
+    "DestroyProfileOnBrowserClose", "DialMediaRouteProvider", "GlobalMediaControls",
+    "HttpsUpgrades", "LensOverlay", "MediaRouter", "PaintHolding",
+    "ThirdPartyStoragePartitioning", "Translate", "AutoDeElevate", "RenderDocument",
+    "OptimizationHints", "msForceBrowserSignIn", "msEdgeUpdateLaunchServicesPreferredVersion",
+)
+
+
+def launch_args(platform: str | None = None) -> list[str]:
+    """Extra Chromium switches for the shared launch. On macOS, Playwright's default
+    --disable-features=...RenderDocument... makes Chromium 149 stop drawing after a cross-document
+    view transition (components.css @view-transition), so every full page load in a test froze
+    with requestAnimationFrame never firing. Chrome as people run it keeps RenderDocument and
+    does not freeze (checked by hand on Chrome for Testing 149). A later --disable-features
+    replaces Playwright's, so this passes its list again without RenderDocument. Other platforms
+    launch as Playwright does."""
+    if (platform or sys.platform) != "darwin":
+        return []
+    keep = [f for f in PLAYWRIGHT_DISABLED_FEATURES if f != "RenderDocument"]
+    return ["--disable-features=" + ",".join(keep)]
 
 
 TEST_BROWSER_ENV = "KESTREL_TEST_BROWSER"
@@ -379,7 +409,7 @@ def launch_sync(playwright: Any, monkeypatch: pytest.MonkeyPatch | None = None) 
     errors: list[str] = []
     for kwargs in _launch_kwargs():
         try:
-            browser = playwright.chromium.launch(headless=True, **kwargs)
+            browser = playwright.chromium.launch(headless=True, args=launch_args(), **kwargs)
         except Exception as exc:  # Playwright Error: missing channel/executable
             errors.append(str(exc).splitlines()[0][:120])
             continue
@@ -394,7 +424,8 @@ async def launch_async(playwright: Any, monkeypatch: pytest.MonkeyPatch | None =
     errors: list[str] = []
     for kwargs in _launch_kwargs():
         try:
-            browser = await playwright.chromium.launch(headless=True, **kwargs)
+            browser = await playwright.chromium.launch(headless=True, args=launch_args(),
+                                                     **kwargs)
         except Exception as exc:
             errors.append(str(exc).splitlines()[0][:120])
             continue

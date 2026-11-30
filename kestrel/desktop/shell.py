@@ -268,6 +268,43 @@ def show_window() -> None:
             pass
 
 
+def open_in_window(path: str) -> bool:
+    """Show the window on one of Kestrel's pages, for the extension's Open in Kestrel (owner,
+    item 74: "Always open in the app; never a tab", D-EXT-996). show_window unhides a macOS
+    app first. load_url is called on the caller's worker thread: pywebview waits there for the
+    window and hands the load to its GUI thread itself (6.2.1: cocoa AppHelper.callAfter,
+    winforms Invoke, gtk idle_add); queueing it onto the macOS main thread would make that
+    thread wait on its own event. No window means nothing to show, and never a tab."""
+    from kestrel.web.desktop_bridge import is_app_path
+
+    if window is None or not is_app_path(path):
+        return False
+    show_window()
+    window.load_url(f"http://127.0.0.1:{_port}{path}")
+    _activate_app()
+    return True
+
+
+def _activate_app() -> None:
+    """Bring Kestrel in front of the browser the person clicked in (macOS only). pywebview's
+    show activates too, but the Mac mini check saw the first open after launch load the page
+    with the browser still in front; macOS 14's cooperative activation can decline the older
+    call, so both the NSApp call and NSRunningApplication's are made, on the main thread,
+    after the load is handed over. Off macOS there is no AppKit import."""
+    if not IS_MACOS:
+        return
+    import importlib
+
+    appkit = importlib.import_module("AppKit")
+
+    def activate() -> None:
+        appkit.NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
+        appkit.NSRunningApplication.currentApplication().activateWithOptions_(
+            appkit.NSApplicationActivateIgnoringOtherApps)
+
+    _on_tray_thread(activate)
+
+
 def _unhide_app() -> None:
     """Undo NSApp.hide_ (macOS only): the Dock bounce hides a frontmost app, and until the
     app is unhidden no window.show() is visible. Like every AppKit call here, unhide_ runs
@@ -1961,6 +1998,7 @@ def _boot_steps(busy: bool) -> None:
     from kestrel.web.desktop_bridge import (
         set_focus_handler,
         set_folder_handler,
+        set_open_handler,
         set_quit_handler,
         set_reveal_handler,
     )
@@ -1968,6 +2006,7 @@ def _boot_steps(busy: bool) -> None:
     # Registered only once the app is up, so a second launch (or a Quit) never finds it half
     # started. Saved files go to Downloads and open in Explorer (D-UI-41).
     set_focus_handler(show_window)
+    set_open_handler(open_in_window)  # the extension's Open in Kestrel, never a tab (D-EXT-996)
     set_quit_handler(do_quit)  # the in-app "Quit Kestrel" (D-UI-27)
     set_reveal_handler(reveal_file)
     set_folder_handler(_open_folder)  # About's Open buttons for the data and logs folders

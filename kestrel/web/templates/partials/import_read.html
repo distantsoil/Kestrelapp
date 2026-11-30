@@ -1,6 +1,6 @@
 {# Step one of the import: what was read, then the processing step, which starts on load. #}
 {% if error %}
-  <div class="warnbox u-mt-08" data-testid="import-error">{{ error }}</div>
+  {% import "ui/macros.html" as ui %}<div class="warnbox u-mt-08" data-testid="import-error">{{ error }}{{ ui.err_code(error_code) }}</div>
 {% else %}
   {% if filename or warnings %}
     <div class="panel u-mt-08 u-p-1" data-testid="import-extracted">

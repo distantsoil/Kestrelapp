@@ -49,17 +49,25 @@ _DOC_HELP = (
 class ConvertError(UserFacingError, ValueError):
     """Base for every conversion failure the operator should see as a message, never a 500."""
 
+    code = "IMP-004"  # any other conversion failure; each kind below names its own
+
 
 class UnsupportedFormat(ConvertError):
     """The extension is not one the importer reads, or .doc without LibreOffice available."""
+
+    code = "IMP-001"
 
 
 class FileTooLarge(ConvertError):
     """Over MAX_BYTES. Checked before parsing so a hostile file never reaches a parser."""
 
+    code = "IMP-002"
+
 
 class NoExtractableText(ConvertError):
     """A PDF with no text layer (scanned). OCR is deliberately not part of this stack."""
+
+    code = "IMP-003"
 
 
 @dataclass

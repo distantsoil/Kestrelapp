@@ -1,0 +1,636 @@
+{
+  "areas": {
+    "STA": "Starting Kestrel",
+    "DAT": "Your data, backup and restore",
+    "MDL": "AI models",
+    "ONL": "Online models and consent",
+    "SRC": "Job sources and searches",
+    "RUN": "Runs and scoring",
+    "IMP": "Importing files",
+    "DOC": "Documents and PDFs",
+    "NET": "Other devices and access",
+    "MCP": "The MCP server",
+    "UPD": "Updates",
+    "CHK": "Health checks",
+    "APP": "Anything else"
+  },
+  "codes": [
+    {
+      "code": "STA-001",
+      "area": "STA",
+      "title": "The last start is still closing",
+      "what_happened": "Kestrel's local server from the last attempt was still closing, so Kestrel did not start a second one.",
+      "what_to_do": "Wait a moment, then choose Try again."
+    },
+    {
+      "code": "STA-002",
+      "area": "STA",
+      "title": "Kestrel did not start twice in a row",
+      "what_happened": "Kestrel could not start the last two times.",
+      "what_to_do": "Choose Start with optional features off. Your roles, settings and files stay as they are."
+    },
+    {
+      "code": "STA-003",
+      "area": "STA",
+      "title": "Your data is from a newer version",
+      "what_happened": "Your data was saved by a newer version of Kestrel than the one you opened.",
+      "what_to_do": "Choose Download latest and install it, then open Kestrel again. Your data stays as it is."
+    },
+    {
+      "code": "STA-004",
+      "area": "STA",
+      "title": "Kestrel could not open your data",
+      "what_happened": "Kestrel could not open your data on this computer while it was starting.",
+      "what_to_do": "Choose Try again. If it stops again, choose Show details to see the step that stopped, and include the log file from Open logs folder when you ask for help."
+    },
+    {
+      "code": "STA-005",
+      "area": "STA",
+      "title": "Another app is using the connection",
+      "what_happened": "Another app was using the connection Kestrel needs on this computer.",
+      "what_to_do": "Close other apps, then choose Try again."
+    },
+    {
+      "code": "STA-006",
+      "area": "STA",
+      "title": "The local server did not answer",
+      "what_happened": "Kestrel's local server did not answer in time, or stopped while it was starting.",
+      "what_to_do": "If the card says the server did not answer in time, choose Try again. If it says the server stopped while starting, fix the cause named in Show details first, then choose Try again."
+    },
+    {
+      "code": "STA-007",
+      "area": "STA",
+      "title": "The last session is still closing",
+      "what_happened": "A relaunch waited a minute, but the last Kestrel session had not finished closing.",
+      "what_to_do": "Wait a moment, then choose Try again."
+    },
+    {
+      "code": "STA-008",
+      "area": "STA",
+      "title": "The start was canceled",
+      "what_happened": "You chose Cancel while Kestrel was starting, so it stopped on purpose.",
+      "what_to_do": "Choose Try again to start Kestrel, or Quit to close it."
+    },
+    {
+      "code": "DAT-001",
+      "area": "DAT",
+      "title": "Backup file not usable",
+      "what_happened": "The file chosen for restore is not a Kestrel backup that Kestrel can read. Nothing was changed.",
+      "what_to_do": "Choose a backup that Kestrel made, from Settings, Your data. If the file came from another computer, copy it again and retry."
+    },
+    {
+      "code": "DAT-002",
+      "area": "DAT",
+      "title": "Data file not copied",
+      "what_happened": "Kestrel's data file is a link, is not a plain file, or has a second name, so the backup did not copy it.",
+      "what_to_do": "If you moved or linked Kestrel's data folder, put it back where Kestrel made it, then try again. Otherwise save diagnostics from Settings and report it."
+    },
+    {
+      "code": "DAT-003",
+      "area": "DAT",
+      "title": "Kestrel was busy",
+      "what_happened": "A run, a restore or another reset was in progress, so nothing was deleted.",
+      "what_to_do": "Wait for the current work to finish, then try again."
+    },
+    {
+      "code": "DAT-004",
+      "area": "DAT",
+      "title": "Backup before reset failed",
+      "what_happened": "Kestrel always makes a backup before a reset. That backup could not be made, so nothing was deleted.",
+      "what_to_do": "Check that the computer has free disk space, then try again. If it fails again, save diagnostics from Settings and report it."
+    },
+    {
+      "code": "DAT-005",
+      "area": "DAT",
+      "title": "Learning key not usable",
+      "what_happened": "Kestrel could not use the key that protects what it learned from your choices. It left the key as it was.",
+      "what_to_do": "Restart Kestrel. If this comes back, save diagnostics from Settings and report it."
+    },
+    {
+      "code": "DAT-006",
+      "area": "DAT",
+      "title": "Profile change not saved",
+      "what_happened": "Kestrel could not save that change, so your profile stays as it was.",
+      "what_to_do": "Check the fields the page points to, then save again."
+    },
+    {
+      "code": "DAT-007",
+      "area": "DAT",
+      "title": "Nothing to undo",
+      "what_happened": "There is no earlier version of your profile to go back to, or it could not be read. Nothing changed.",
+      "what_to_do": "Make the change yourself on the Profile page."
+    },
+    {
+      "code": "MDL-001",
+      "area": "MDL",
+      "title": "The AI request did not finish",
+      "what_happened": "A request to an AI model did not finish, and Kestrel could not tell the exact cause from the kind of failure.",
+      "what_to_do": "Try again. If it keeps happening, run the checks on the Models page and include the details when you ask for help."
+    },
+    {
+      "code": "MDL-002",
+      "area": "MDL",
+      "title": "The local AI stopped while loading",
+      "what_happened": "The AI engine on this computer stopped while it was loading the model.",
+      "what_to_do": "Restart Ollama, then try again. If it keeps happening, pick a smaller model on the Models page."
+    },
+    {
+      "code": "MDL-003",
+      "area": "MDL",
+      "title": "The AI took too long to answer",
+      "what_happened": "A request to an AI model waited longer than Kestrel allows, so Kestrel stopped waiting.",
+      "what_to_do": "Try again. A large model on a busy computer can be slow, and a smaller model on the Models page answers sooner."
+    },
+    {
+      "code": "MDL-004",
+      "area": "MDL",
+      "title": "Kestrel could not reach the AI",
+      "what_happened": "Kestrel could not connect to the service that runs the AI model.",
+      "what_to_do": "If you use models on this computer, open Ollama. If you use an online model, check that this computer is online. Then try again."
+    },
+    {
+      "code": "MDL-005",
+      "area": "MDL",
+      "title": "The AI service asked Kestrel to slow down",
+      "what_happened": "The service that runs the model said it had too many requests and asked Kestrel to wait.",
+      "what_to_do": "Wait a minute, then try again."
+    },
+    {
+      "code": "MDL-006",
+      "area": "MDL",
+      "title": "A model download or build stalled",
+      "what_happened": "The AI engine on this computer sent no progress on a model download or build for a long time, so Kestrel stopped waiting.",
+      "what_to_do": "Choose Try again. If it stalls again, check that this computer is online and that Ollama is still open."
+    },
+    {
+      "code": "MDL-007",
+      "area": "MDL",
+      "title": "The local AI engine reported an error",
+      "what_happened": "The AI engine on this computer answered a model download or build with an error of its own.",
+      "what_to_do": "Read the message beside the code, check the model name and the free disk space, then choose Try again."
+    },
+    {
+      "code": "ONL-001",
+      "area": "ONL",
+      "title": "The online service did not accept the key",
+      "what_happened": "The online service said the API key Kestrel sent is not valid or not allowed.",
+      "what_to_do": "Check the key for that service under Settings, Hosted, then try again."
+    },
+    {
+      "code": "ONL-002",
+      "area": "ONL",
+      "title": "The online account cannot pay for this request",
+      "what_happened": "The online service said the account is out of credit, over its limit, or short of the credit this request needs.",
+      "what_to_do": "Add credit or raise the limit with the provider, then try again."
+    },
+    {
+      "code": "ONL-003",
+      "area": "ONL",
+      "title": "Nothing was sent: the send was not confirmed",
+      "what_happened": "Kestrel sent nothing online because the dialog that says what will be sent was not confirmed.",
+      "what_to_do": "Open the dialog again, read what would be sent, tick the box and confirm."
+    },
+    {
+      "code": "ONL-004",
+      "area": "ONL",
+      "title": "Nothing was sent: the destination changed",
+      "what_happened": "Kestrel sent nothing online because the model or online service changed after the dialog opened.",
+      "what_to_do": "Press the button again to see what would be sent now, then confirm."
+    },
+    {
+      "code": "ONL-005",
+      "area": "ONL",
+      "title": "Nothing was sent: confidential mode held it",
+      "what_happened": "Kestrel sent nothing online because confidential mode is on and no current employer is chosen.",
+      "what_to_do": "Choose your current employer in Settings, then try again."
+    },
+    {
+      "code": "ONL-006",
+      "area": "ONL",
+      "title": "Nothing was sent: Hosted mode is off",
+      "what_happened": "Kestrel sent nothing online because online models need Hosted mode, which is off.",
+      "what_to_do": "Turn on Hosted mode under Settings, Hosted, or pick a model on this computer."
+    },
+    {
+      "code": "SRC-001",
+      "area": "SRC",
+      "title": "This source's setup is not valid",
+      "what_happened": "Kestrel could not use how this source is set up, so it did not check it.",
+      "what_to_do": "Open the source, fix its setup, then check it again. Remove it and add it again if you are not sure what is wrong."
+    },
+    {
+      "code": "SRC-002",
+      "area": "SRC",
+      "title": "The site asked Kestrel to slow down",
+      "what_happened": "The site said it was getting too many requests, so this check stopped early.",
+      "what_to_do": "Do nothing. Kestrel tries again on the next check and waits longer between requests."
+    },
+    {
+      "code": "SRC-003",
+      "area": "SRC",
+      "title": "The site had a server problem",
+      "what_happened": "The site answered with a server error, so this check stopped early.",
+      "what_to_do": "Do nothing. Kestrel tries again on the next check. If it keeps happening, the site may be down."
+    },
+    {
+      "code": "SRC-004",
+      "area": "SRC",
+      "title": "The site took too long to answer",
+      "what_happened": "The site did not answer in time, so this check stopped early.",
+      "what_to_do": "Do nothing. Kestrel tries again on the next check. Check your internet connection if every source does this."
+    },
+    {
+      "code": "SRC-005",
+      "area": "SRC",
+      "title": "The site does not allow reading this page",
+      "what_happened": "The site's rules ask programs not to read this page, so Kestrel did not open it.",
+      "what_to_do": "Open the posting in your browser instead, or turn this source off."
+    },
+    {
+      "code": "SRC-006",
+      "area": "SRC",
+      "title": "This source needs a key of your own",
+      "what_happened": "This board needs a key of your own, and it is missing or the board turned it down.",
+      "what_to_do": "Open Sources, find the board under Sources that need your own key, and save a key the board accepts."
+    },
+    {
+      "code": "SRC-007",
+      "area": "SRC",
+      "title": "The daily limit for this source is used",
+      "what_happened": "This source allows only a few checks a day, and today's are used.",
+      "what_to_do": "Do nothing. Kestrel checks again tomorrow."
+    },
+    {
+      "code": "SRC-008",
+      "area": "SRC",
+      "title": "The page was not found",
+      "what_happened": "Kestrel could not find this page or board at the saved address. It may have moved.",
+      "what_to_do": "Open the site in your browser and add the source again from its current address."
+    },
+    {
+      "code": "SRC-009",
+      "area": "SRC",
+      "title": "Part of the check did not finish",
+      "what_happened": "This check stopped before it read everything the source offered.",
+      "what_to_do": "Do nothing. Kestrel tries again on the next check."
+    },
+    {
+      "code": "SRC-010",
+      "area": "SRC",
+      "title": "Kestrel could not read this source",
+      "what_happened": "The last check of this source did not work.",
+      "what_to_do": "Do nothing. Kestrel tries again on the next check. If it keeps failing, remove the source and add it again."
+    },
+    {
+      "code": "SRC-011",
+      "area": "SRC",
+      "title": "A posting could not be saved",
+      "what_happened": "Kestrel read a posting from this source but could not save it.",
+      "what_to_do": "Do nothing. Kestrel tries again on the next check. The other postings were saved."
+    },
+    {
+      "code": "SRC-012",
+      "area": "SRC",
+      "title": "A source hit a problem Kestrel did not expect",
+      "what_happened": "Something unexpected stopped the check of this source.",
+      "what_to_do": "Do nothing. Kestrel tries again on the next check. If it keeps happening, use Show details when you ask for help."
+    },
+    {
+      "code": "SRC-013",
+      "area": "SRC",
+      "title": "A search has no job boards left",
+      "what_happened": "This search named only a board that Kestrel does not search, so it was turned off.",
+      "what_to_do": "Open the search and choose Use Kestrel's default boards."
+    },
+    {
+      "code": "SRC-014",
+      "area": "SRC",
+      "title": "No posting could be saved",
+      "what_happened": "Kestrel read the postings from this source but could not save any of them.",
+      "what_to_do": "Do nothing. Kestrel tries again on the next check. If it keeps happening, use Show details when you ask for help."
+    },
+    {
+      "code": "RUN-001",
+      "area": "RUN",
+      "title": "The run did not run",
+      "what_happened": "No search could run, so the run ended without checking any source.",
+      "what_to_do": "Do nothing. Nothing was lost and the searches run again. Choose Run now to try sooner."
+    },
+    {
+      "code": "RUN-002",
+      "area": "RUN",
+      "title": "Kestrel closed before the run ended",
+      "what_happened": "Kestrel was closed or stopped while this run was still going.",
+      "what_to_do": "Do nothing. Nothing was lost. Choose Run now to start a new one."
+    },
+    {
+      "code": "RUN-003",
+      "area": "RUN",
+      "title": "A search was cut off",
+      "what_happened": "Kestrel was closed while this search was still going, so it did not finish.",
+      "what_to_do": "Do nothing. The search runs again on the next run."
+    },
+    {
+      "code": "IMP-001",
+      "area": "IMP",
+      "title": "File type not supported",
+      "what_happened": "Kestrel cannot read this type of file.",
+      "what_to_do": "Save the file as PDF, DOCX or plain text, then import that copy."
+    },
+    {
+      "code": "IMP-002",
+      "area": "IMP",
+      "title": "File too large",
+      "what_happened": "The file is over the 10 MB Kestrel reads for an import.",
+      "what_to_do": "Save a copy without images or extra pages, then import that."
+    },
+    {
+      "code": "IMP-003",
+      "area": "IMP",
+      "title": "No text in the file",
+      "what_happened": "The file has no text Kestrel can read. A scanned page is a picture, not text.",
+      "what_to_do": "Import a copy with selectable text, or paste the text instead."
+    },
+    {
+      "code": "IMP-004",
+      "area": "IMP",
+      "title": "File could not be read",
+      "what_happened": "Kestrel could not read this file.",
+      "what_to_do": "Open the file to check it is complete, save a new copy, then import that."
+    },
+    {
+      "code": "IMP-005",
+      "area": "IMP",
+      "title": "Import did not pass its check",
+      "what_happened": "What Kestrel read from the file did not pass its own check, so nothing was saved.",
+      "what_to_do": "Try the import again. If it fails again, add the text by hand on Documents."
+    },
+    {
+      "code": "IMP-006",
+      "area": "IMP",
+      "title": "Unknown track",
+      "what_happened": "The import named a track Kestrel does not have, so nothing was imported.",
+      "what_to_do": "Choose one of the tracks the page offers, then import again."
+    },
+    {
+      "code": "IMP-007",
+      "area": "IMP",
+      "title": "Proof points not saved",
+      "what_happened": "The resume was saved, but its proof points could not be added to your profile.",
+      "what_to_do": "Add the proof points on the Profile page."
+    },
+    {
+      "code": "IMP-008",
+      "area": "IMP",
+      "title": "Profile file not usable",
+      "what_happened": "The profile file is not one Kestrel can read, so your current profile stays in place.",
+      "what_to_do": "Fix the line the message names, or export the profile from Kestrel again, then import it."
+    },
+    {
+      "code": "IMP-009",
+      "area": "IMP",
+      "title": "Spreadsheet not readable",
+      "what_happened": "Kestrel could not read this spreadsheet.",
+      "what_to_do": "Save it as a CSV file, then import that."
+    },
+    {
+      "code": "IMP-010",
+      "area": "IMP",
+      "title": "Connections file not readable",
+      "what_happened": "The file is not a connections export Kestrel can read.",
+      "what_to_do": "Export your connections again and import the CSV file you get."
+    },
+    {
+      "code": "IMP-011",
+      "area": "IMP",
+      "title": "Photo not kept",
+      "what_happened": "Kestrel could not keep that photo.",
+      "what_to_do": "Use a PNG, JPG, WebP or GIF picture smaller than the size the page shows."
+    },
+    {
+      "code": "CHK-001",
+      "area": "CHK",
+      "title": "Python is the wrong version",
+      "what_happened": "Kestrel's check found a Python version it does not support.",
+      "what_to_do": "Install the Python version the check names, then run the check again."
+    },
+    {
+      "code": "CHK-002",
+      "area": "CHK",
+      "title": "The uv tool was not found",
+      "what_happened": "The check could not find the tool Kestrel uses to install its parts.",
+      "what_to_do": "Install uv from its own website, then run the check again."
+    },
+    {
+      "code": "CHK-003",
+      "area": "CHK",
+      "title": "A settings or rules file is not valid",
+      "what_happened": "The check could not read one of Kestrel's settings or rules files.",
+      "what_to_do": "Fix the line the check names, or restore the file from a backup, then run the check again."
+    },
+    {
+      "code": "CHK-004",
+      "area": "CHK",
+      "title": "Your profile is missing or incomplete",
+      "what_happened": "The check could not find a finished profile.",
+      "what_to_do": "Open Profile and fill in the missing parts, then run the check again."
+    },
+    {
+      "code": "CHK-005",
+      "area": "CHK",
+      "title": "The AI engine is not running",
+      "what_happened": "The check could not reach the AI engine on this computer.",
+      "what_to_do": "Start Ollama, then run the check again."
+    },
+    {
+      "code": "CHK-006",
+      "area": "CHK",
+      "title": "A model is not downloaded",
+      "what_happened": "The check found a model that Kestrel needs but this computer does not have.",
+      "what_to_do": "Open Models and download the missing model, then run the check again."
+    },
+    {
+      "code": "CHK-007",
+      "area": "CHK",
+      "title": "A model has too little room to read",
+      "what_happened": "A model is set up to read less text than a step needs, so long postings would be cut short.",
+      "what_to_do": "Open Models and choose Fix it, or pick a model with more room."
+    },
+    {
+      "code": "CHK-008",
+      "area": "CHK",
+      "title": "A model failed the room-to-read test",
+      "what_happened": "A model did not find a word hidden near the end of a long posting, so long postings may be cut short.",
+      "what_to_do": "Open Models and choose Fix it, then run the check again."
+    },
+    {
+      "code": "CHK-009",
+      "area": "CHK",
+      "title": "A model does not turn thinking off",
+      "what_happened": "A model keeps thinking before it answers, which slows every role.",
+      "what_to_do": "Open Models and choose Fix it, or pick a different model."
+    },
+    {
+      "code": "CHK-010",
+      "area": "CHK",
+      "title": "A model does not answer in the right format",
+      "what_happened": "A model did not return data in the shape Kestrel needs.",
+      "what_to_do": "Open Models and choose Fix it, or pick a different model."
+    },
+    {
+      "code": "CHK-011",
+      "area": "CHK",
+      "title": "No browser was found for PDFs",
+      "what_happened": "The check could not find a browser that Kestrel can use to make PDFs.",
+      "what_to_do": "Install Microsoft Edge or Google Chrome, then run the check again."
+    },
+    {
+      "code": "CHK-012",
+      "area": "CHK",
+      "title": "The connector port is in use",
+      "what_happened": "Another program is using the port that Kestrel's AI connector wants.",
+      "what_to_do": "Close the other program, or change the connector port in Kestrel's settings."
+    },
+    {
+      "code": "CHK-013",
+      "area": "CHK",
+      "title": "An Ollama setting could be better",
+      "what_happened": "An Ollama setting is not what Kestrel works best with, which can slow scoring.",
+      "what_to_do": "Follow the suggestion beside the check, then restart Ollama."
+    },
+    {
+      "code": "CHK-014",
+      "area": "CHK",
+      "title": "The AI address is not on this computer",
+      "what_happened": "Kestrel is set to use an AI engine that is not on this computer.",
+      "what_to_do": "Open Models and point Kestrel back at the engine on this computer."
+    },
+    {
+      "code": "CHK-015",
+      "area": "CHK",
+      "title": "Ollama listens beyond this computer",
+      "what_happened": "Ollama accepts connections from other computers, not only this one.",
+      "what_to_do": "Set Ollama to listen only on this computer, then restart it."
+    },
+    {
+      "code": "CHK-016",
+      "area": "CHK",
+      "title": "A cloud-hosted model is installed",
+      "what_happened": "Ollama has a model that runs on someone else's computer, not yours.",
+      "what_to_do": "Remove that model in Ollama, or keep it if you chose it on purpose."
+    },
+    {
+      "code": "CHK-017",
+      "area": "CHK",
+      "title": "Ollama made a connection you did not expect",
+      "what_happened": "During the check, Ollama connected to something besides this computer.",
+      "what_to_do": "Open the details of the check to see what it was. Turn off Ollama's cloud features if you did not choose them."
+    },
+    {
+      "code": "CHK-018",
+      "area": "CHK",
+      "title": "A model is not one Kestrel tested",
+      "what_happened": "A model on this computer differs from the version Kestrel tested.",
+      "what_to_do": "Download the model again from Models, or keep it if you chose it on purpose."
+    },
+    {
+      "code": "CHK-019",
+      "area": "CHK",
+      "title": "No contact is set for reading job sites",
+      "what_happened": "The contact line Kestrel sends to the sites it reads is still a placeholder.",
+      "what_to_do": "Add your real contact email to the contact line in Kestrel's settings, then run the check again."
+    },
+    {
+      "code": "CHK-020",
+      "area": "CHK",
+      "title": "A company page did not look as expected",
+      "what_happened": "The check read a company page and found it laid out differently than Kestrel expects.",
+      "what_to_do": "Check that source on Sources, or remove it and add it again."
+    },
+    {
+      "code": "CHK-021",
+      "area": "CHK",
+      "title": "Your data could not be fully checked",
+      "what_happened": "The check could not confirm that Kestrel's data is up to date.",
+      "what_to_do": "Close and reopen Kestrel. If it keeps happening, make a backup in Settings before anything else."
+    },
+    {
+      "code": "CHK-022",
+      "area": "CHK",
+      "title": "An online model is not set up fully",
+      "what_happened": "The check found an online model choice that is missing a setting or a key.",
+      "what_to_do": "Open Models and finish setting up the online model, or switch back to this computer."
+    },
+    {
+      "code": "CHK-023",
+      "area": "CHK",
+      "title": "The search model is not ready",
+      "what_happened": "The model Kestrel uses to compare roles is not set up or is not available.",
+      "what_to_do": "Follow the suggestion beside the check, then run it again."
+    },
+    {
+      "code": "CHK-024",
+      "area": "CHK",
+      "title": "Your saved settings could not be read",
+      "what_happened": "The check could not read the settings you changed in the app, so it used the defaults.",
+      "what_to_do": "Close and reopen Kestrel. Make a backup in Settings if it keeps happening."
+    },
+    {
+      "code": "CHK-025",
+      "area": "CHK",
+      "title": "Model tests were skipped during a run",
+      "what_happened": "The check skipped its model tests because a run is in progress.",
+      "what_to_do": "Run the check again when the run has finished."
+    },
+    {
+      "code": "CHK-026",
+      "area": "CHK",
+      "title": "A model may be too large for this computer",
+      "what_happened": "The largest model a profile uses may not fit in this computer's memory, so it could run slowly or fail to load.",
+      "what_to_do": "Follow the suggestion beside the check: pick a smaller model or a lighter profile."
+    },
+    {
+      "code": "CHK-027",
+      "area": "CHK",
+      "title": "The check could not run",
+      "what_happened": "The check could not finish, so it does not say whether anything is wrong.",
+      "what_to_do": "Run the check again. If it keeps happening, use Show details when you ask for help."
+    },
+    {
+      "code": "CHK-028",
+      "area": "CHK",
+      "title": "A model has not been built",
+      "what_happened": "Kestrel's version of a model has not been built on this computer yet.",
+      "what_to_do": "Open Models and choose Fix it, or download and build the missing model."
+    },
+    {
+      "code": "CHK-029",
+      "area": "CHK",
+      "title": "Your profile file could not be read",
+      "what_happened": "Kestrel found your profile file but could not read it, so roles are scored against an empty profile.",
+      "what_to_do": "Open Profile and choose Start fresh. Your old file is kept."
+    },
+    {
+      "code": "CHK-030",
+      "area": "CHK",
+      "title": "A browser path you set points at nothing",
+      "what_happened": "A browser location you set does not exist, so Kestrel ignores it and tries the usual browsers.",
+      "what_to_do": "Fix the browser location in Kestrel's settings, or remove it."
+    },
+    {
+      "code": "CHK-031",
+      "area": "CHK",
+      "title": "Your data needs updating",
+      "what_happened": "Kestrel's data is not at the version this app expects.",
+      "what_to_do": "Close and reopen Kestrel so it can update the data. If it says the data is from a newer version, install the newest Kestrel."
+    },
+    {
+      "code": "APP-001",
+      "area": "APP",
+      "title": "Something went wrong on this page",
+      "what_happened": "Kestrel could not load a page because of a problem it did not expect.",
+      "what_to_do": "Choose Try again. If it keeps happening, choose Show details and include those details when you ask for help."
+    }
+  ],
+  "retired": []
+}

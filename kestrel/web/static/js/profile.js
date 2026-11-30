@@ -143,6 +143,14 @@
     problem.setAttribute('role', 'alert');
     problem.setAttribute('data-testid', 'profile-problem');
     problem.textContent = 'Not saved: ' + e.detail.message;
+    // The code the server chose with the sentence (#174), on its own line under it.
+    if (/^[A-Z]{3}-\d{3}$/.test(String(e.detail.code || ''))) {
+      var code = doc.createElement('span');
+      code.className = 'k-err-code';
+      code.setAttribute('data-testid', 'error-code');
+      code.textContent = 'Code ' + e.detail.code;
+      problem.appendChild(code);
+    }
     msg.replaceChildren(problem);
   }
 
@@ -461,8 +469,8 @@
   var UNDO_FAILED = 'Could not undo. Your saved profile is unchanged.';
   var STALE = 'Undo is no longer available';
 
-  function say(message) {
-    if (root.KUI && root.KUI.toast) root.KUI.toast(message, { tone: 'bad' });
+  function say(message, code) {
+    if (root.KUI && root.KUI.toast) root.KUI.toast(message, { tone: 'bad', code: code });
   }
   function undo(detail) {
     var body = new root.URLSearchParams();
@@ -473,7 +481,9 @@
     }).then(function (r) {
       if (r.ok) { root.location.reload(); return null; }
       return r.text().then(function (t) {
-        say(r.status === 409 && t.indexOf(STALE) === 0 ? t : UNDO_FAILED);
+        // The refusal's code (#174) rides in its header, chosen with the refusal on the server.
+        say(r.status === 409 && t.indexOf(STALE) === 0 ? t : UNDO_FAILED,
+            root.KUI && root.KUI.answerCode ? root.KUI.answerCode(r) : '');
       });
     }).catch(function () { say(UNDO_FAILED); });
   }
@@ -510,6 +520,8 @@
     return l ? Array.prototype.slice.call(l.querySelectorAll(':scope > .pf-cr')) : [];
   }
   // Fold a card's height away (hide) or back (show). Reduced motion is instant.
+  var CR_FOLD_MS = 420;
+  function crNow() { return root.performance ? root.performance.now() : Date.now(); }
   function crFold(card, hide, done) {
     if (crReduced()) {
       if (!done) card.classList.toggle('is-filtered', hide);
@@ -527,11 +539,11 @@
       card.style.maxHeight = card.offsetHeight + 'px';
       void card.offsetWidth;
       card.classList.add(done ? 'is-out' : 'is-filtered');
-      cx.after(420, end);
+      cx.after(CR_FOLD_MS, end);
     } else {
       card.classList.remove('is-filtered', 'is-in');
       card.style.maxHeight = card.scrollHeight + 'px';
-      cx.after(420, end);
+      cx.after(CR_FOLD_MS, end);
     }
   }
   function crSync() {
@@ -607,6 +619,7 @@
     if (!card) return;
     card.classList.remove('is-out');
     card.style.maxHeight = '';
+    card.removeAttribute('data-fold-end');
     if (root.KUI && root.KUI.toast) root.KUI.toast('Could not remove it. Nothing changed.', { tone: 'warn' });
   }
   function onCrClick(e) {
@@ -622,10 +635,18 @@
     }
     if ((n = t.closest('[data-pf-cr-cancel]'))) { crOpenPanel(n.closest('.pf-cr'), false); return; }
     if ((n = t.closest('[data-pf-cr-remove]'))) {
-      // Fold the card away first, then send the request; a failure unfolds it again.
+      // The request goes with the click (#229): a page timer is cleared when the page is left,
+      // so a request sent from the fold's end could be lost. The card folds away meanwhile, its
+      // answer is swapped in when the fold has run (onCrBefore), and a failure unfolds it again.
       var c2 = n.closest('.pf-cr');
+      // One removal per card: a second press while it folds (two Enters) would send a second
+      // request, answered "already gone" with a failure toast for a removal that worked.
+      if (c2.hasAttribute('data-fold-end')) return;
       c2.classList.remove('is-open');
-      crFold(c2, true, function () { if (root.htmx) root.htmx.trigger(n, 'pf-go'); });
+      n.addEventListener('htmx:beforeOnLoad', crAnswer, { once: true });
+      c2.setAttribute('data-fold-end', String(crReduced() ? 0 : crNow() + CR_FOLD_MS));
+      crFold(c2, true, function () {});
+      if (root.htmx) root.htmx.trigger(n, 'pf-go');
       return;
     }
     if ((n = t.closest('[data-pf-cr-dismiss]'))) {
@@ -636,6 +657,38 @@
         if (strip.parentNode) strip.parentNode.removeChild(strip);
       });
     }
+  }
+  /* A Remove's toast and Undo are raised when its answer arrives, whatever happens after (D-UI-917,
+     owner item 72): the swap waits for the fold, and the person may leave the page before the
+     fold ends or before the answer comes. The toast belongs to the window (D-UI-210), but the
+     event htmx raises after the swap is the page's own (pf-corr-saved), heard only while the page
+     is there. So the answer's toast is shown here, from a listener on the Remove button itself
+     (it outlives the page), and its Undo token is remembered so the event after the swap
+     (onCrSaved) does not show it a second time. When the page has already gone the swap is
+     stopped too: there is no card left to swap. */
+  var crRaised = {};  // Undo tokens whose toast the answer already showed (module-wide)
+  function crAnswer(e) {
+    var xhr = e.detail && e.detail.xhr;
+    if (!xhr || xhr.status !== 200) return;
+    var parsed = null;
+    try { parsed = JSON.parse(xhr.getResponseHeader('HX-Trigger-After-Swap') || 'null'); }
+    catch (err) { parsed = null; }
+    var d = parsed && parsed['pf-corr-saved'];
+    if (!d || typeof d !== 'object') return;
+    crRaise(d);
+    if (!e.target.isConnected) { e.preventDefault(); return; }
+    if (d.undo) crRaised[d.undo] = true;
+  }
+  /* Leaving the page cancels the page's open requests (kestrel-ui.js, in-place navigation). A
+     Remove already sent is let through: the server acts on it either way, and only its answer
+     carries the toast and Undo, which belong to the window and outlive the page (D-UI-210).
+     htmx cancels a request from its listener on the body, so stopping the event on its way down
+     keeps this one; every other request of the page is cancelled as before. */
+  function onCrAbort(e) {
+    var t = e.target;
+    if (!t || !t.matches || !t.matches('[data-pf-cr-remove]')) return;
+    var card = t.closest('.pf-cr');
+    if (card && card.hasAttribute('data-fold-end')) e.stopPropagation();
   }
   function onCrKey(e) {
     if (e.key !== 'Escape' || !e.target.closest) return;
@@ -648,6 +701,15 @@
   function onCrBefore(e) {
     var t = e.detail && e.detail.target;
     if (!t || !t.classList || !t.classList.contains('pf-cr')) return;
+    // detail.elt is the swap target here (htmx sets it to the element the event fires on);
+    // the element that sent the request is requestConfig.elt.
+    var src = e.detail.requestConfig && e.detail.requestConfig.elt;
+    if (src && src.matches && src.matches('[data-pf-cr-remove]')) {
+      // A Remove answered before its card has folded away waits for the fold (htmx's own swap
+      // delay, which no page change clears), so the card never vanishes mid-motion.
+      var wait = Math.ceil(Number(t.getAttribute('data-fold-end') || 0) - crNow());
+      if (wait > 0) e.detail.swapOverride = 'outerHTML swap:' + wait + 'ms';
+    }
     var a = doc.activeElement;
     crFocus = a && t.contains(a) && !(a.matches && a.matches('[data-pf-cr-remove]')) ? t.id : '';
   }
@@ -722,12 +784,17 @@
     }).catch(function () { say(UNDO_CORR); });
   }
   var UNDO_CORR = 'Could not undo. Nothing changed.';
-  function onCrSaved(e) {
-    var d = e.detail || {};
+  function crRaise(d) {
     if (!root.KUI || !root.KUI.toast) return;
     if (crToast) crToast.dismiss();
     crToast = root.KUI.toast(d.message || 'Saved', { undo: function () { crUndo(d); } });
     crToast.el.setAttribute('data-testid', 'pf-cr-toast');
+  }
+  function onCrSaved(e) {
+    var d = e.detail || {};
+    if (!root.KUI || !root.KUI.toast) return;
+    if (d.undo && crRaised[d.undo]) delete crRaised[d.undo];  // its answer showed it already
+    else crRaise(d);
     var card = d.id ? doc.getElementById('pf-cr-' + d.id) : null;
     if (card && d.kind === 'change') root.KUI.saved(card, { tick: false });
     crSync();
@@ -906,6 +973,7 @@
     ctx.on(doc, 'pf-saved', onSaved);
     ctx.on(doc, 'htmx:afterRequest', onStorySaved);
     ctx.on(doc, 'click', onCrClick);
+    ctx.on(doc, 'htmx:abort', onCrAbort, true);
     ctx.on(doc, 'input', onCrInput);
     ctx.on(doc, 'submit', onCrSubmit);
     ctx.on(doc, 'keydown', onCrKey);

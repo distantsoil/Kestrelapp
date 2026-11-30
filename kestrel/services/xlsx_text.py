@@ -32,6 +32,8 @@ _EPOCH = date(1899, 12, 30)
 class SpreadsheetError(UserFacingError, ValueError):
     """The file is not a spreadsheet Kestrel can read."""
 
+    code = "IMP-009"
+
 
 def looks_like_xlsx(data: bytes) -> bool:
     return data[:4] == b"PK\x03\x04"

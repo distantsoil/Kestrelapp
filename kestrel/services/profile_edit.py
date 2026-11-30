@@ -189,6 +189,8 @@ class ProfileEditError(UserFacingError, ValueError):
     """A save that must not happen: the form was unusable, or the written file failed the
     loader (in which case the previous file is back in place)."""
 
+    code = "DAT-006"
+
 
 # The two ways Undo can be refused, one subclass and one sentence each. The Undo route answers
 # from the sentence of the class it caught, never from the exception it holds, so the page text
@@ -201,9 +203,13 @@ EARLIER_VERSION_UNREADABLE = "The earlier version could not be loaded; nothing w
 class NoEarlierVersion(ProfileEditError):
     """Undo was asked for and no profile.yml.bak exists."""
 
+    code = "DAT-007"
+
 
 class EarlierVersionUnreadable(ProfileEditError):
     """profile.yml.bak exists but the loader would not read it; the current file was kept."""
+
+    code = "DAT-007"
 
 
 # The sentences a save of profile.yml can refuse with that are Kestrel's own and a closed list

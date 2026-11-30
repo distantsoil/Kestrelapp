@@ -96,6 +96,8 @@ class SigningKeyUnavailable(UserFacingError, PermissionError):
     """The key cannot be used and was left as it is (a read error, or a secrets folder out of
     place). Its message is one of KEY_UNUSABLE_SENTENCES."""
 
+    code = "DAT-005"
+
 
 def key_problem() -> str:
     """"" when the key is usable or there is none yet (one is made on first use), else the

@@ -116,6 +116,7 @@
   .pp-ready { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .pp-tile--ring { grid-column: 1 / -1; }
 }
+.pp-themes { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 @container kwin (max-width: 1300px) {
   .pp-themes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
@@ -150,7 +151,8 @@
 .pp-story { display: inline-flex; align-items: center; gap: 6px; margin-top: 7px; font: inherit;
   font-size: 12.5px; font-weight: 700; border: 0; border-radius: var(--r-sm); padding: 4px 9px;
   background: var(--good-bg); color: var(--good-ink); cursor: pointer; max-width: 100%; }
-.pp-story span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The story chip holds the person's own story title: it wraps, never cut (issue 195 cause 9). */
+.pp-story span { min-width: 0; overflow-wrap: anywhere; text-align: left; }
 .pp-story.is-none { background: var(--warn-bg); color: var(--warn-ink); cursor: default; }
 .pp-story[aria-expanded="true"] .k-ic:last-child { transform: rotate(180deg); }
 .pp-storyln { display: table; margin-top: 4px; font-size: 12.5px; font-weight: 700;
@@ -272,7 +274,9 @@
 .pp-tools .k-btn { white-space: nowrap; }
 .pp-status { margin: 8px 0 0; font-size: 13px; }
 .pp-cov { font-weight: 600; font-size: 12.5px; }
-.pp-themes { margin-bottom: 12px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+/* The column count is set above, before the narrow-window container rule (issue 195): declared here,
+   after it, the four columns won over the two and squeezed the theme names at phone width. */
+.pp-themes { margin-bottom: 12px; display: grid; gap: 10px; }
 .pp-th { border: 1px solid var(--line); border-radius: var(--r-md); padding: 12px; background: var(--paper);
   display: flex; flex-direction: column; gap: 6px; text-align: left; font: inherit; color: var(--ink);
   min-width: 0; }

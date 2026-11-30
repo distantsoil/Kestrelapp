@@ -22,6 +22,7 @@ import structlog
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse
 
+from kestrel.errors import error_code
 from kestrel.services import profile_edit as pe
 from kestrel.services import proof_refresh as pr
 from kestrel.web.deps import sessionmaker, templates
@@ -100,7 +101,7 @@ async def apply(request: Request):
     try:
         await asyncio.to_thread(pe.save_section, track, "proof_points", {"proof_points": new})
     except pe.ProfileEditError as exc:
-        return await _card(request, track, pp_problem=plain_error(exc))
+        return await _card(request, track, pp_problem=plain_error(exc), pp_code=error_code(exc))
     from kestrel.services.profile_readiness import mark_proof_points_changed
 
     async with sessionmaker()() as s:
@@ -123,7 +124,7 @@ async def narrative(request: Request):
     try:
         await asyncio.to_thread(pe.save_section, track, "narrative", {"narrative": text})
     except pe.ProfileEditError as exc:
-        return await _card(request, track, pp_problem=plain_error(exc))
+        return await _card(request, track, pp_problem=plain_error(exc), pp_code=error_code(exc))
     from kestrel.services.profile_readiness import mark_proof_points_changed
 
     async with sessionmaker()() as s:

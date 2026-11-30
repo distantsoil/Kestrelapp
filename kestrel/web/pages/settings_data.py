@@ -46,6 +46,7 @@ from kestrel.db.models import (
     Setting,
     StatusEvent,
 )
+from kestrel.errors import error_code
 from kestrel.research import connections as cx
 from kestrel.services import applied_import as svc
 from kestrel.services import backup as backup_service
@@ -56,7 +57,7 @@ from kestrel.web import settings_io as io
 from kestrel.web.attachment import attachment_disposition
 from kestrel.web.auth import LOCAL_DOWNLOAD
 from kestrel.web.deps import sessionmaker, templates
-from kestrel.web.errors import fixed_reason, plain_error
+from kestrel.web.errors import code_headers, fixed_reason, plain_error
 from kestrel.web.pages.settings_roles import trigger
 from kestrel.web.uploads import UploadTooLarge, large_form, read_upload
 
@@ -142,9 +143,11 @@ async def backup_download():
     try:
         archive = await asyncio.to_thread(backup_service.create_backup_to_temp)
     except backup_service.DatabaseRefused as exc:
+        # The sentence and its code from the same refusal (KF-038); settings.js shows the code.
+        said, code = backup_service.database_refused_reason(exc), error_code(exc)
         return Response(
-            f"Could not build the backup: {backup_service.database_refused_reason(exc)}.",
-            status_code=409, media_type="text/plain")
+            f"Could not build the backup: {said}." + (f"\nCode {code}" if code else ""),
+            status_code=409, media_type="text/plain", headers=code_headers(code))
     except OSError as exc:
         log.warning("backup_build_failed", error_type=type(exc).__name__, error=str(exc))
         return Response(f"Could not build the backup: {fixed_reason(exc)}", status_code=500,
@@ -192,26 +195,28 @@ def _imp_base(**extra: Any) -> dict:
             "labels": APPLIED_LABELS, **extra}
 
 
-async def _file_text(request: Request) -> tuple[str, str, str]:
-    """(text, file name, error) from the chosen file or the sample. A spreadsheet is read as its
-    first sheet; every other file is read as text (UTF-8, a BOM tolerated)."""
+async def _file_text(request: Request) -> tuple[str, str, str, str | None]:
+    """(text, file name, error, the error's code) from the chosen file or the sample. A
+    spreadsheet is read as its first sheet; every other file is read as text (UTF-8, a BOM
+    tolerated)."""
     form = await large_form(request, max(svc.MAX_ROWS, cx.MAX_ROWS))
     if form.get("sample"):
-        return _SAMPLE_APPLIED, "sample-applications.csv", ""
+        return _SAMPLE_APPLIED, "sample-applications.csv", "", None
     upload = form.get("file")
     if upload is None or not hasattr(upload, "read") or not getattr(upload, "filename", ""):
-        return "", "", "Choose a file first."
+        return "", "", "Choose a file first.", None
     name = str(upload.filename)[:120]
     try:
         data = await read_upload(upload, limit=MAX_FILE, too_large=UploadTooLarge)
     except UploadTooLarge:
-        return "", name, "That file is larger than 25 MB, which is more than a tracker needs."
+        return ("", name, "That file is larger than 25 MB, which is more than a tracker needs.",
+                None)
     if xlsx_text.looks_like_xlsx(data):
         try:
-            return await asyncio.to_thread(xlsx_text.to_csv, data), name, ""
+            return await asyncio.to_thread(xlsx_text.to_csv, data), name, "", None
         except xlsx_text.SpreadsheetError as exc:
-            return "", name, plain_error(exc)
-    return data.decode("utf-8-sig", errors="replace"), name, ""
+            return "", name, plain_error(exc), error_code(exc)
+    return data.decode("utf-8-sig", errors="replace"), name, "", None
 
 
 @router.get("/settings/data/applied", response_class=HTMLResponse)
@@ -222,9 +227,9 @@ async def applied_card(request: Request):
 @router.post("/settings/data/applied/read", response_class=HTMLResponse)
 async def applied_read(request: Request):
     """Step 1 to 2: read the file and show how each column matches. Nothing is stored."""
-    text, name, error = await _file_text(request)
+    text, name, error, code = await _file_text(request)
     if error:
-        return _imp_card(request, _imp_base(error=error))
+        return _imp_card(request, _imp_base(error=error, error_code=code))
     try:
         headers, rows, _fmt = await asyncio.to_thread(svc.parse_table, text)
     except ValueError as exc:
@@ -707,7 +712,8 @@ async def contacts_read(request: Request):
     try:
         parsed = cx.parse_connections_csv(text)
     except cx.ConnectionsFileError as exc:
-        return _ct_card(request, {**_ct_base(ct_error=plain_error(exc)), **base})
+        return _ct_card(request, {**_ct_base(ct_error=plain_error(exc), ct_code=error_code(exc)),
+                                  **base})
     async with sessionmaker()() as s:
         prev = await cx.preview_import(s, parsed)
         sure = [c for c in prev.companies if c.match in (cx.MATCH_SURE, cx.MATCH_MANUAL)]

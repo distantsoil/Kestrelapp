@@ -1227,6 +1227,7 @@ SWEEP_REFUSES = {
     "/api/window/call/{name}": REFUSES_NO_WINDOW,
     "/api/diag/page": REFUSES_FORM,
     "/api/extension/features": REFUSES_KEY,
+    "/api/extension/open": REFUSES_KEY,
     "/api/extension/roles/{opp_id}/applied": REFUSES_KEY,
     "/api/extension/roles/{opp_id}/description": REFUSES_KEY,
     "/api/learning/calibration/{cal_id}/accept": REFUSES_NO_ROW,

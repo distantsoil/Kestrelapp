@@ -69,8 +69,9 @@
 /* A name inside running text (a header, an environment variable): inline, one line, wraps as a
    unit. Never .st-mono, which is the 26px monogram badge on a service tile. */
 .st-code { font-family: var(--mono); font-size: 12.5px; white-space: nowrap; }
-.st-path { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis;
-  white-space: nowrap; color: var(--muted); background: var(--bg); border: 1px solid var(--line);
+/* A folder path wraps instead of ellipsizing: the person reads or copies all of it (issue 195 cause 7). */
+.st-path { display: block; max-width: 100%; overflow-wrap: anywhere;
+  white-space: normal; color: var(--muted); background: var(--bg); border: 1px solid var(--line);
   border-radius: var(--r-sm); padding: 3px 8px; margin-top: 4px; }
 .st-use { color: var(--muted); font-size: 13px; white-space: nowrap; }
 .st-ro { font-weight: 700; }

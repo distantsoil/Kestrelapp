@@ -890,6 +890,7 @@ def _reset_desktop_bridge():
     desktop_bridge.set_quit_handler(None)
     desktop_bridge.set_reveal_handler(None)
     desktop_bridge.set_folder_handler(None)
+    desktop_bridge.set_open_handler(None)
     desktop_bridge.set_window_frame(False)
 
 

@@ -38,6 +38,7 @@ import asyncio
 import contextlib
 import json
 import uuid
+import weakref
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -206,6 +207,78 @@ def create_body(name: str, modelfile: str) -> dict[str, Any]:
     return body
 
 
+# ============================================================================ the write gate
+class _WriteGate:
+    """Every write this module makes to its task rows takes this gate, and a restore inside the
+    running app holds it across the carry of these rows and the write of the new database
+    (D-QUEUE-21, round 1 review): a Cancel, a completion or a new download committed in between
+    was reverted by the write. One lock per event loop (the app has one; tests run several)."""
+
+    def __init__(self) -> None:
+        self._locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
+            weakref.WeakKeyDictionary())
+        self.waiting = 0
+
+    def _lock(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        lock = self._locks.get(loop)
+        if lock is None:
+            lock = self._locks[loop] = asyncio.Lock()
+        return lock
+
+    async def acquire(self) -> asyncio.Lock:
+        """Take the gate; returns the lock to release (on this loop)."""
+        lock = self._lock()
+        self.waiting += 1
+        try:
+            await lock.acquire()
+        finally:
+            self.waiting -= 1
+        return lock
+
+    @contextlib.asynccontextmanager
+    async def held(self):
+        lock = await self.acquire()
+        try:
+            yield
+        finally:
+            lock.release()
+
+
+_writes = _WriteGate()
+
+
+def writes_held():
+    """Hold every task-row write of the setup loop and the Setup buttons until the block ends.
+    Not re-entrant: nothing inside the block may call a write of this module."""
+    return _writes.held()
+
+
+async def hold_writes_until_done(work: asyncio.Future) -> asyncio.Future:
+    """Take the gate, then hand it to WORK (already started, e.g. a thread's future): it is let
+    go when WORK ends, whatever happens to the caller. A caller cancelled while WORK still runs
+    (a quit during a restore) must not open the gate under a restore thread that has not
+    written yet (D-QUEUE-21, round 2 review)."""
+    try:
+        lock = await _writes.acquire()
+    except BaseException:
+        work.cancel()
+        raise
+
+    def _done(fut: asyncio.Future) -> None:
+        lock.release()
+        if not fut.cancelled():
+            fut.exception()  # retrieved here; the caller, if still waiting, sees it too
+
+    work.add_done_callback(_done)
+    return work
+
+
+def held_writes_waiting() -> int:
+    """How many writes are waiting on the gate now (read by a test)."""
+    return _writes.waiting
+
+
 # =================================================================================== enqueue
 async def live_tasks(session: AsyncSession) -> list[Task]:
     rows = await session.execute(
@@ -216,6 +289,11 @@ async def live_tasks(session: AsyncSession) -> list[Task]:
 
 async def queue_pulls(session: AsyncSession, tags: list[str]) -> int:
     """One pull task per tag that has no live task yet. Commits. Returns how many were queued."""
+    async with writes_held():
+        return await _queue_pulls(session, tags)
+
+
+async def _queue_pulls(session: AsyncSession, tags: list[str]) -> int:
     live = {str((t.payload or {}).get("tag")) for t in await live_tasks(session)
             if t.type == PULL_TYPE}
     batch = uuid.uuid4().hex[:12]
@@ -242,6 +320,11 @@ async def queue_builds(session: AsyncSession, profile: str, reason: str = "") ->
     """One create task per derived model, carrying the Modelfile text rendered now. The same
     files are written to the models folder so the commands under Show details stay true. The
     profile is recorded once every task of the batch is done. Commits."""
+    async with writes_held():
+        return await _queue_builds(session, profile, reason)
+
+
+async def _queue_builds(session: AsyncSession, profile: str, reason: str = "") -> int:
     if any(t.type == CREATE_TYPE for t in await live_tasks(session)):
         return 0
     from kestrel import setup as setup_cli
@@ -352,16 +435,17 @@ async def finish_owed_recheck(sm: async_sessionmaker[AsyncSession]) -> bool:
 async def cancel_all(session: AsyncSession) -> int:
     """Mark every live pull and build cancelled; a running one stops at its next stream line.
     Commits. Returns how many rows were cancelled."""
-    ids = [t.id for t in await live_tasks(session)]
-    if not ids:
-        return 0
-    await session.execute(
-        update(Task)
-        .where(Task.id.in_(ids), Task.status.in_(LIVE))
-        .values(status="cancelled", last_error=CANCELLED_NOTE, worker_id=None,
-                lease_until=None, updated_at=utcnow_iso())
-    )
-    await session.commit()
+    async with writes_held():
+        ids = [t.id for t in await live_tasks(session)]
+        if not ids:
+            return 0
+        await session.execute(
+            update(Task)
+            .where(Task.id.in_(ids), Task.status.in_(LIVE))
+            .values(status="cancelled", last_error=CANCELLED_NOTE, worker_id=None,
+                    lease_until=None, updated_at=utcnow_iso())
+        )
+        await session.commit()
     _cancelled.update(ids)
     for tid in ids:
         ev = _cancel_events.get(tid)
@@ -382,7 +466,7 @@ async def release_stale(sm: async_sessionmaker[AsyncSession]) -> int:
     attempt that lease took is given back: a restart is not a failure (finding 6)."""
     from kestrel.queue.queue import _refunded_attempts
 
-    async with sm() as s:
+    async with writes_held(), sm() as s:
         res = await s.execute(
             update(Task)
             .where(Task.type.in_(TYPES), Task.status == "leased")
@@ -521,7 +605,9 @@ async def _renew(sm: async_sessionmaker[AsyncSession], task_id: int) -> None:
     while True:
         await asyncio.sleep(RENEW_S)
         try:
-            if not await queue.heartbeat(task_id, WORKER_ID, lease_seconds=LEASE_S):
+            async with writes_held():
+                renewed = await queue.heartbeat(task_id, WORKER_ID, lease_seconds=LEASE_S)
+            if not renewed:
                 return
         except Exception as exc:  # noqa: BLE001 - a missed renewal must not kill the download
             log.warning("setup_task_renew_failed", task=task_id, error=str(exc))
@@ -561,7 +647,8 @@ async def drain_once(
     from kestrel.services import setup_state as ss
 
     queue = TaskQueue(sm)
-    task = await queue.lease(WORKER_ID, types=list(TYPES), lease_seconds=LEASE_S)
+    async with writes_held():
+        task = await queue.lease(WORKER_ID, types=list(TYPES), lease_seconds=LEASE_S)
     if task is None:
         return False
     payload = dict(task.payload or {})
@@ -590,8 +677,9 @@ async def drain_once(
         prog.error = reason
         from kestrel.errors import coded_record
 
-        status = await queue.fail(
-            task.id, coded_record(reason, code, exc), worker_id=WORKER_ID, retry=True)
+        async with writes_held():
+            status = await queue.fail(
+                task.id, coded_record(reason, code, exc), worker_id=WORKER_ID, retry=True)
         log.warning("setup_task_failed", task=task.id, kind=kind, target=target,
                     error=reason, error_code=code, now=status)
         if status == "pending":
@@ -607,7 +695,9 @@ async def drain_once(
         if own:
             await client.aclose()
         ss.forget_ollama_probe()  # the tags changed; the next page render asks again
-    if await queue.complete(task.id, worker_id=WORKER_ID):
+    async with writes_held():
+        completed = await queue.complete(task.id, worker_id=WORKER_ID)
+    if completed:
         prog.status = "success"
         log.info("setup_task_done", task=task.id, kind=kind, target=target)
         if task.type == CREATE_TYPE:

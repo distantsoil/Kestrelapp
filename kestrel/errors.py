@@ -16,8 +16,23 @@ class UserFacingError(Exception):
 
     Subclass it alongside the stdlib type callers already catch (`class X(UserFacingError,
     ValueError)`), so existing `except ValueError` clauses keep working. Never build the message
-    from `str(other_exception)`; log that and say what happened in your own words."""
+    from `str(other_exception)`; log that and say what happened in your own words.
 
+    `code` is the error's registered code (kestrel/error_codes.py, SPEC-INTERFACES 2.7), set by
+    each subclass for its kind of error; None means it shows no code yet. A subclass that keeps
+    None is listed, with its reason, in tests/test_user_facing_codes.py (#174 task D)."""
+
+    code: str | None = None
+
+
+
+def error_code(exc: BaseException) -> str | None:
+    """The code a person sees for `exc`: the code its kind of error carries (UserFacingError.code)
+    when that code is registered, live or retired, else None. A surface shows it under the
+    sentence it chose from the same exception, in the same statement (KF-038), so the two never
+    drift; any other exception shows no code."""
+    code = exc.code if isinstance(exc, UserFacingError) else None
+    return code if code is not None and lookup(code) is not None else None
 
 ROBOTS_SENTENCE = (
     "That site's robots.txt disallows reading this page, so Kestrel did not open it."

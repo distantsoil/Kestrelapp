@@ -80,7 +80,7 @@
           .then(function (r) { return r.json(); })
           .catch(function () { return { ok: false, message: 'This can no longer be undone.' }; })
           .then(function (res) {
-            toast(res.ok ? (res.message || 'Put back.') : res.message);
+            toast(res.ok ? (res.message || 'Put back.') : res.message, res.ok ? {} : { code: res.code });
             if (!res.ok) return;
             if (res.reload) { root.location.reload(); return; }
             if (refresh && refresh.refresh && root.htmx) {
@@ -633,7 +633,7 @@
       .catch(function () { return { ok: false, message: 'Could not save the photo. Try again.' }; })
       .then(function (res) {
         input.value = '';
-        if (!res.ok) { toast(res.message); return; }
+        if (!res.ok) { toast(res.message, { code: res.code }); return; }
         say(res.message, res.undoUrl);
         refreshPane('preferences', initPrefs);
         refreshTopAvatar();
@@ -645,8 +645,10 @@
     var label = btn.innerHTML;
     btn.disabled = true;
     btn.textContent = 'Preparing…';
+    var failCode = '';
     root.fetch('/settings/data/backup', { credentials: 'same-origin' }).then(function (r) {
-      if (!r.ok) throw new Error('backup ' + r.status);
+      // A refusal's code (#174) rides in its header; the toast keeps its own sentence.
+      if (!r.ok) { failCode = root.KUI && root.KUI.answerCode ? root.KUI.answerCode(r) : ''; throw new Error('backup ' + r.status); }
       var cd = r.headers.get('Content-Disposition') || '';
       var m = /filename="?([^";]+)"?/.exec(cd);
       return r.blob().then(function (b) { return { blob: b, name: m ? m[1] : 'kestrel-backup.zip' }; });
@@ -662,7 +664,7 @@
       var last = $('#st-lastbk'); if (last) last.textContent = 'Last backup: just now';
       toast('Backup saved: ' + f.name);
     }).catch(function () {
-      toast('Could not make the backup. Try again.');
+      toast('Could not make the backup. Try again.', { code: failCode });
     }).then(function () { btn.disabled = false; btn.innerHTML = label; });
   }
 

@@ -1,25 +1,43 @@
 """One-line notices carried by a redirect as `?msg=<code>` (WP-08, #21).
 
 The query string is attacker-controllable (a crafted LAN link), so the page never prints it. The
-code is looked up here and the authored sentence is shown; an unknown code shows nothing."""
+code is looked up here and the authored sentence is shown; an unknown code shows nothing.
+
+A notice that reports a failure with an error code (#174) carries that code in its own entry, so
+the sentence and the code are one decision (KF-038); the page shows it under the sentence."""
 
 from __future__ import annotations
 
+from typing import NamedTuple
 from urllib.parse import quote
 
 from fastapi.responses import RedirectResponse
 
-FLASH_MESSAGES: dict[str, str] = {
+from kestrel.error_codes import lookup
+
+
+class Notice(NamedTuple):
+    """A notice's sentence and, for a failure that has one, its error code."""
+
+    text: str
+    code: str | None = None
+
+
+FLASH: dict[str, str | Notice] = {
     "reset_confirm_needed": "Nothing was cleared: type RESET in the box to confirm.",
     "reset_stopped": (
         "The reset stopped part way. Your backup is in the Kestrel-backups folder beside your "
         "data folder."
     ),
-    "reset_busy": (
+    # The codes of the errors these two report (kestrel.services.reset ResetBusy and
+    # ResetBackupFailed); tests/test_error_code_surfaces.py holds them equal.
+    "reset_busy": Notice(
         "Kestrel is busy with a run, a restore or another reset. Nothing was deleted. Try "
-        "again in a minute."
+        "again in a minute.",
+        "DAT-003",
     ),
-    "reset_backup_failed": "The backup before the reset failed, so nothing was deleted.",
+    "reset_backup_failed": Notice(
+        "The backup before the reset failed, so nothing was deleted.", "DAT-004"),
     "reset_files_in_use": (
         "Kestrel was reset, but some files were in use and stayed. Close them and they can be "
         "deleted by hand."
@@ -44,12 +62,25 @@ FLASH_MESSAGES: dict[str, str] = {
 }
 
 
+# The sentence of every notice, by its key.
+FLASH_MESSAGES: dict[str, str] = {
+    k: v.text if isinstance(v, Notice) else v for k, v in FLASH.items()
+}
+
 _KNOWN_CODES: dict[str, str] = {k: k for k in FLASH_MESSAGES}
 
 
 def flash_text(code: str | None) -> str | None:
     """The authored sentence for a known code, else None (unknown codes are ignored silently)."""
     return FLASH_MESSAGES.get(code or "")
+
+
+def flash_code(key: str | None) -> str | None:
+    """The error code a known notice reports, from its own entry, when it is registered; else
+    None (an unknown key, or a notice that is not a coded failure)."""
+    entry = FLASH.get(key or "")
+    code = entry.code if isinstance(entry, Notice) else None
+    return code if code is not None and lookup(code) is not None else None
 
 
 def flash_redirect(path: str, code: str, anchor: str = "") -> RedirectResponse:

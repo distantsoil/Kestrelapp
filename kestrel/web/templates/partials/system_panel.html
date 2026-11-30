@@ -6,7 +6,7 @@
   <h2>System</h2>
   <p class="muted u-mt-0">How Kestrel runs on this machine: {{ st.hardware_line }}.
     Everything here acts on this machine only (Ollama pulls and builds, the preflight check).</p>
-  {% if message %}<div class="card msg muted" role="status">{{ message }}</div>{% endif %}
+  {% if message %}<div class="card msg muted" role="status">{{ message }}{% if message_code %}<span class="k-err-code" data-testid="error-code">Code {{ message_code }}</span>{% endif %}</div>{% endif %}
   {% if st.low_spec_warning %}
   <div class="warnbox msg" role="alert" data-testid="low-spec-warning">
     <b>{{ st.low_spec_warning }}</b>

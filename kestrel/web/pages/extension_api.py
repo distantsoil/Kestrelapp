@@ -14,6 +14,7 @@ ingest.normalize.attach_description the app's paste form uses. No route here cre
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Literal
 
 import structlog
@@ -26,6 +27,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from kestrel import __version__
 from kestrel.db.models import DocRender, Opportunity, Pursuit, Setting, Task
 from kestrel.services import extension as ext
+from kestrel.web import desktop_bridge
 from kestrel.web.auth import current_key, key_is_valid
 from kestrel.web.deps import sessionmaker
 
@@ -90,6 +92,13 @@ class DescriptionBody(BaseModel):
     page_url: str | None = None
     page_title: str | None = None
     dry_run: bool = True
+
+
+class OpenBody(BaseModel):
+    """Open in Kestrel: one path on Kestrel itself, nothing else (D-EXT-996)."""
+
+    model_config = ConfigDict(extra="forbid")
+    path: str
 
 
 class FeaturesBody(BaseModel):
@@ -473,3 +482,20 @@ async def waiting_count(s) -> int:
         (await s.execute(select(func.count(Opportunity.id)).where(ext.waiting_clause())))
         .scalar_one()
     )
+
+
+# ---------------------------------------------------------------------------- 8. open in the app
+@router.post("/open")
+async def open_in_app(request: Request):
+    """Show the running app's window on one of Kestrel's pages (owner, item 74: "Always open
+    in the app; never a tab", D-EXT-996). With no window to show (headless `kestrel serve`, the
+    browser fallback) the answer is opened: false and the extension says so; nothing here or
+    there opens a browser tab. The shell is called from a worker thread: pywebview's load_url
+    waits for its window before it hands the load to the GUI thread."""
+    body = await _body(request, OpenBody)
+    if not isinstance(body, OpenBody):
+        return body
+    if not desktop_bridge.is_app_path(body.path):
+        return _error("bad_request", "Kestrel opens only its own pages.", 400)
+    opened = await asyncio.to_thread(desktop_bridge.request_open, body.path)
+    return {"opened": opened}

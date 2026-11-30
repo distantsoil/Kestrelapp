@@ -348,3 +348,11 @@
   padding: 12px 0; text-align: center; }
 .ap-pager .k-btn[disabled] { opacity: .5; pointer-events: none; }
 @media (prefers-reduced-motion: reduce) { .ap-card.htmx-added { animation: none; } .ap-closedmore { transition: none; } }
+
+/* Phone width (issue 195 cause 5): the rail's follow-ups and interviews wrap their role and company
+   lines instead of cutting them to a few letters. */
+@media (max-width: 700px) {
+  .ap-fu .ap-v, .ap-clip { white-space: normal; overflow-wrap: anywhere; }
+  .ap-fu { flex-wrap: wrap; }
+  .ap-fu .k-grow { flex: 1 1 60%; }
+}

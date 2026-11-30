@@ -54,8 +54,8 @@ FEATURE_TEXT: dict[str, tuple[str, str, str]] = {
                       "The toolbar icon will show a count.",
                       "The toolbar icon will no longer show a count."),
 }
-# While a store listing is empty (Firefox until it is approved) its button opens Help, which
-# explains loading it by hand; a live listing's button opens the store page (D-EXT-960).
+# While a store listing is empty its button opens Help, which explains loading it by hand; a live
+# listing's button opens the store page (D-EXT-960, D-EXT-1000).
 HELP_HREF = "/help"
 NEW_KEY_SAID = "New key made. Paste it into the extension again."
 NOT_SAVED = "Could not save that. Try again."

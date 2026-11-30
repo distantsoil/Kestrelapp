@@ -100,6 +100,13 @@
 <svg class="k-ic {{ cls }}" viewBox="0 0 24 24" aria-hidden="true" focusable="false">{{ (ICONS.get(name) or ICONS['info'])|safe }}</svg>
 {%- endmacro %}
 
+{# The code line under an error's sentence (#174), or nothing. `code` is chosen with the sentence,
+   from the same exception (kestrel.errors.error_code); kestrel/web/errors.py code_html is the same
+   markup for server-built answers. #}
+{% macro err_code(code) -%}
+{%- if code %}<span class="k-err-code" data-testid="error-code">Code {{ code }}</span>{% endif -%}
+{%- endmacro %}
+
 {# A button. kind: '' | primary | quiet | danger. Pass href for a link that looks like one. #}
 {% macro button(label, kind='', small=False, href='', attrs={}, icon_name='') -%}
 {%- set cls = 'k-btn' ~ (' k-btn--' ~ kind if kind else '') ~ (' k-btn--sm' if small else '') -%}

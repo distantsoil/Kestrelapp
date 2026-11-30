@@ -591,6 +591,7 @@ async def api_reject(cal_id: int):
 @router.post("/api/learning/train")
 async def api_train(request: Request):
     track = active_track(request)
+    from kestrel.errors import error_code
     from kestrel.learning import signing
     from kestrel.web.errors import authored_error
 
@@ -602,8 +603,8 @@ async def api_train(request: Request):
             log.warning("train_signing_key_unusable")
             said = authored_error(exc, signing.KEY_UNUSABLE_SENTENCES, signing.KEY_UNUSABLE.format(
                 problem=signing.KEY_PROBLEMS["unreadable"]))
-            return JSONResponse({"track": track, "promoted": False, "reason": said},
-                                status_code=409)
+            return JSONResponse({"track": track, "promoted": False, "reason": said,
+                                 "code": error_code(exc)}, status_code=409)
     return {
         "track": result.track,
         "n_labeled": result.n_labeled,

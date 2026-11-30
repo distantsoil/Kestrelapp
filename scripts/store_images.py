@@ -30,7 +30,13 @@ ICON = ROOT / "kestrel" / "web" / "static" / "icon.svg"
 # (screenshot, headline, line). The headline says what the person gets; the line, how.
 SLIDES = (
     (
-        "known-role-light.png",
+        "popup-capture-menu-light.png",
+        "Capture a posting, scored right away",
+        "Capture and score now is the main button. The arrow offers a plain capture for Kestrel's "
+        "next run.",
+    ),
+    (
+        "known-role-dark.png",
         "Everything you need to apply, by hand",
         "On a posting Kestrel knows: the score, why it fits, the gaps and your tailored documents.",
     ),
@@ -43,11 +49,6 @@ SLIDES = (
         "board-badges-light.png",
         "See Kestrel's score on job boards",
         "A small badge next to postings Kestrel already knows. It never changes the page.",
-    ),
-    (
-        "popup-not-a-job-posting-light.png",
-        "Never past a check page",
-        'A "verify you are human" page is refused. Finish the check yourself.',
     ),
     (
         "options-about-light.png",

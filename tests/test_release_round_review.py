@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from datetime import date, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -34,7 +35,12 @@ from kestrel.services import profile_edit as pe
 
 ROOT = Path(__file__).resolve().parents[1]
 PKG = ROOT / "kestrel"
-_RECENT = "2026-10-14"
+
+
+def _recent() -> str:
+    """Two days before today on the same local date `age_days` reads, so a posting is never
+    stale whatever the run date (a fixed date aged past the 45-day rule, D-TEST-891)."""
+    return (date.today() - timedelta(days=2)).isoformat()
 
 
 def _client() -> TestClient:
@@ -95,7 +101,7 @@ def test_1_a_freshly_saved_default_profile_passes_seattle_onsite_and_account_exe
     def passes(**kw) -> bool:
         opp = SimpleNamespace(
             description_md="Own the weekly report.", comp_max=None, comp_source="none",
-            date_posted=_RECENT, event_date=None, seen_count=1, ghost_score=0.1, url=None,
+            date_posted=_recent(), event_date=None, seen_count=1, ghost_score=0.1, url=None,
             trigger_data=None, employment_type=None, is_remote=None, country="US", **kw)
         return evaluate_tier0(opp=opp, org=None, profile=profile, source=None,
                               settings=get_settings(), filters=filters,

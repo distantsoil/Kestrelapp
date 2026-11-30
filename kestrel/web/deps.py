@@ -23,7 +23,7 @@ from kestrel.date_display import format_display
 from kestrel.db.engine import get_sessionmaker
 from kestrel.intelligence.liveness import closed_reason_text
 from kestrel.web.fit import UNSCORED_LABEL, scoring_chip
-from kestrel.web.flash import flash_text
+from kestrel.web.flash import flash_code, flash_text
 from kestrel.web.words import PLAIN, words
 
 log = structlog.get_logger()
@@ -513,6 +513,7 @@ def templates() -> Jinja2Templates:
         t.env.globals["unscored_action"] = action_for
         t.env.globals["empty_posting_why"] = EMPTY_POSTING_WHY
         t.env.globals["flash_text"] = flash_text
+        t.env.globals["flash_code"] = flash_code
         t.env.globals["closed_reason_text"] = closed_reason_text
         from kestrel.ingest.generated import US_NOTE
 

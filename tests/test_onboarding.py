@@ -1214,3 +1214,41 @@ def test_onboarding_loads_the_phone_assets_exactly_once():
     body = c.get("/onboarding").text
     assert body.count("js/phone.js") == 1 and body.count("css/pages/phone.css") == 1
     assert "data-linkedin-input" in body and "data-phone-input" in body
+
+
+def test_a_refusal_after_part_of_what_you_want_was_saved_claims_no_code():
+    """#174 review: the employment terms are written before the consulting weeks are read, so a
+    refused weeks value comes after a save. DAT-006 says the profile stays as it was, which is not
+    true then: the sentence shows with no code."""
+    import yaml
+
+    c = _app()
+    _two_tracks_and_a_name(c, ("employment", "consulting"))
+    _jump("wants")
+    r = c.post("/onboarding/save/wants",
+               data={"target_titles": "Operations Analyst", "remote_ok": "on",
+                     "service_lines": "Process audits", "engagement_weeks": "four"},
+               headers=HX)
+    assert _step(r.text) == "wants"
+    assert "The project length must be a whole number of weeks." in r.text
+    terms = yaml.safe_load((paths.config_dir() / "profile.yml").read_text("utf-8"))[
+        "employment"]["employment_terms"]
+    assert terms["target_titles"] == ["Operations Analyst"]  # the part before the refusal
+    assert "k-err-code" not in r.text and "DAT-006" not in r.text
+
+
+def test_a_refusal_before_anything_was_saved_keeps_its_code(monkeypatch):
+    from kestrel.services import profile_edit as pe
+
+    c = _app()
+    _two_tracks_and_a_name(c)
+    _jump("wants")
+
+    def refuse(*_a, **_k):
+        raise pe.ProfileEditError("The project length must be a whole number of weeks.")
+
+    monkeypatch.setattr(pe, "save_section", refuse)
+    r = c.post("/onboarding/save/wants",
+               data={"target_titles": "Operations Analyst", "remote_ok": "on"}, headers=HX)
+    assert _step(r.text) == "wants"
+    assert 'data-testid="error-code">Code DAT-006</span>' in r.text

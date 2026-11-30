@@ -14,11 +14,12 @@ import structlog
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, HTMLResponse
 
+from kestrel.errors import error_code
 from kestrel.rules.margin import MARGIN_STOPS, normalize_margin
 from kestrel.services import profile_edit as pe
 from kestrel.services import profile_photo
 from kestrel.web.deps import templates
-from kestrel.web.errors import authored_error, plain_error
+from kestrel.web.errors import authored_error, code_headers, plain_error
 from kestrel.web.pages.documents import documents_context
 
 log = structlog.get_logger()
@@ -326,8 +327,9 @@ async def _rebuild_searches() -> bool:
 # The routes below sit before the two-segment save route on purpose: POST /profile/photo/delete
 # and POST /profile/stories/build would otherwise be read as a track and a section.
 # ------------------------------------------------------------------------------------ photo
-def _photo_response(request: Request, track: str, problem: str | None = None):
-    ctx = {**_section_ctx(track), "photo_problem": problem}
+def _photo_response(request: Request, track: str, problem: str | None = None,
+                    code: str | None = None):
+    ctx = {**_section_ctx(track), "photo_problem": problem, "photo_code": code}
     page = templates().get_template("partials/profile_photo.html").render(
         {**ctx, "request": request})
     # The top bar shows the same picture: swapped out of band so it changes with the card, with
@@ -377,7 +379,7 @@ async def photo_upload(request: Request):
     try:
         await profile_photo.save_async(data)
     except profile_photo.PhotoError as exc:
-        return _photo_response(request, track, plain_error(exc))
+        return _photo_response(request, track, plain_error(exc), error_code(exc))
     await _set_avatar("photo")
     return _photo_response(request, track)
 
@@ -848,6 +850,7 @@ async def profile_save(request: Request, track: str, section: str):
         return HTMLResponse("That section belongs to the other track.", status_code=404)
     form = await request.form()
     problem: str | None = None
+    problem_code: str | None = None
     searches_updated = False
     rechecking = 0
     try:
@@ -857,7 +860,7 @@ async def profile_save(request: Request, track: str, section: str):
         searches_updated = await _rebuild_searches()
         rechecking = await _queue_recheck([track])
     except pe.ProfileEditError as exc:
-        problem = plain_error(exc)
+        problem, problem_code = plain_error(exc), error_code(exc)
     except OSError as exc:
         log.warning("profile_write_failed", error_type=type(exc).__name__, error=str(exc))
         problem = f"Could not write profile.yml: {plain_error(exc)}"
@@ -867,7 +870,8 @@ async def profile_save(request: Request, track: str, section: str):
     if problem is not None:
         # Keep the actual controls, including edits made while this request was in flight.
         resp.headers["HX-Reswap"] = "none"
-        resp.headers["HX-Trigger"] = json.dumps({"pf-save-refused": {"message": problem}})
+        refused = {"message": problem, **({"code": problem_code} if problem_code else {})}
+        resp.headers["HX-Trigger"] = json.dumps({"pf-save-refused": refused})
     else:
         # The toast offers Undo, which restores profile.yml.bak (D-UI-119). The variants list
         # follows an Employment save (D-TTL-2).
@@ -891,7 +895,7 @@ async def profile_start_fresh(request: Request):
         # A fixed sentence chosen by which refusal it was, never the exception's text (D-SEC-4).
         said = pe.FRESH_NOT_NEEDED if str(exc) == pe.FRESH_NOT_NEEDED else pe.FRESH_NO_COPY
         log.info("profile_start_fresh_refused", not_needed=said == pe.FRESH_NOT_NEEDED)
-        return HTMLResponse(escape(said), status_code=409)
+        return HTMLResponse(escape(said), status_code=409, headers=code_headers(error_code(exc)))
     except OSError as exc:
         log.warning("profile_start_fresh_failed", error_type=type(exc).__name__)
         return HTMLResponse("Kestrel could not start a new profile file.", status_code=500)
@@ -916,10 +920,12 @@ async def profile_undo(request: Request):
             "Your saved profile is unchanged.", status_code=409)
     try:
         pe.restore_backup()
-    except pe.NoEarlierVersion:
-        return HTMLResponse(pe.NO_EARLIER_VERSION, status_code=409)
-    except pe.EarlierVersionUnreadable:
-        return HTMLResponse(pe.EARLIER_VERSION_UNREADABLE, status_code=409)
+    except pe.NoEarlierVersion as exc:
+        return HTMLResponse(pe.NO_EARLIER_VERSION, status_code=409,
+                            headers=code_headers(error_code(exc)))
+    except pe.EarlierVersionUnreadable as exc:
+        return HTMLResponse(pe.EARLIER_VERSION_UNREADABLE, status_code=409,
+                            headers=code_headers(error_code(exc)))
     except pe.ProfileEditError:  # not raised today; kept so a new refusal is still a 409
         return HTMLResponse("The earlier version could not be restored.", status_code=409)
     except OSError as exc:

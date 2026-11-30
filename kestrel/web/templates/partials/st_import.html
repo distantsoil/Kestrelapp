@@ -2,6 +2,7 @@
    columns, review every row, then Add. Nothing is added until Add is pressed, and Undo removes
    just the rows Add created. Steps: 0 choose, 1 match columns, 2 review, 3 done. #}
 {% import "partials/st_macros.html" as st with context %}
+{% import "ui/macros.html" as ui %}
 {% import "partials/local_only.html" as lo with context %}
 <section class="k-card st-card" id="st-imp" data-testid="st-imp" data-step="{{ step }}">
   {{ st.head('Import past applications', 'sheet') }}
@@ -10,7 +11,7 @@
     <li class="k-step{% if step == 3 or n < step %} is-done{% elif n == step %} is-now{% endif %}"{% if n == step and step < 3 %} aria-current="step"{% endif %}><span class="k-step__n">{% if step == 3 or n < step %}{{ st.sic('check', 'k-ic--sm') }}{% else %}{{ loop.index }}{% endif %}</span><span class="k-step__label">{{ label }}</span></li>
     {% endfor %}
   </ol>
-  {% if error %}<p class="st-note st-note--bad" role="alert" data-testid="st-imp-error">{{ error }}</p>{% endif %}
+  {% if error %}<p class="st-note st-note--bad" role="alert" data-testid="st-imp-error">{{ error }}{{ ui.err_code(error_code) }}</p>{% endif %}
   {% if step == 0 %}
   <form class="st-row st-row--first" hx-post="/settings/data/applied/read" hx-target="#st-imp" hx-swap="outerHTML" hx-encoding="multipart/form-data">
     <div class="st-row__t"><b>Choose a CSV, spreadsheet or Markdown file</b><span class="st-dsm">Nothing is added until you review it.</span></div>

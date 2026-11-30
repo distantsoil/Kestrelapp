@@ -107,6 +107,21 @@ def _ev(opp, score, verdict, **kw) -> Evaluation:
     return Evaluation(**base)
 
 
+def pin_today(monkeypatch) -> None:
+    """Keep the app's "new today" cut on the day this seed runs on (D-TEST-876, D-TEST-880).
+    Call it before seed(): roles seeded as found today must stay today's for the whole test, but
+    a test that crosses local midnight would otherwise see them turn into yesterday's (Today then
+    shows no matches). Taken before seeding, so a midnight during the seed still counts its roles
+    (clock_seed keeps them at or after the new day's start, which is later than this one). Patches
+    the queries module's own function (D-TEST-2); a call with an explicit time is unchanged."""
+    from kestrel.web import queries
+
+    day = queries.local_day_start_iso()
+    real = queries.local_day_start_iso
+    monkeypatch.setattr(queries, "local_day_start_iso",
+                        lambda now=None: day if now is None else real(now))
+
+
 async def seed(*, with_run: bool = True) -> dict[str, int]:
     """The mockup's day: five roles found today (one with an estimated pay), one that only had its
     quick screen, one the rules set aside, an undecided role from an earlier day, a shortlisted

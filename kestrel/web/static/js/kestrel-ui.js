@@ -75,6 +75,13 @@
 
   /* ------------------------------------------------------------------------- toasts */
   var MAX_TOASTS = 4;
+  var CODE_RE = /^[A-Z]{3}-\d{3}$/;
+  // The code an error answer names in its X-Error-Code header (kestrel/web/errors.py), or ''.
+  function answerCode(r) {
+    var c = '';
+    try { c = r && (r.headers ? r.headers.get('X-Error-Code') : r.getResponseHeader('X-Error-Code')) || ''; } catch (err) { c = ''; }
+    return CODE_RE.test(c) ? c : '';
+  }
   function toastRegion() {
     var r = doc.getElementById('k-toasts');
     if (!r) {
@@ -103,6 +110,15 @@
     var text = doc.createElement(opts.href ? 'a' : 'span');
     text.textContent = String(message || '');
     if (opts.href) text.setAttribute('href', String(opts.href));
+    // An error's code (#174), on its own line under the sentence. Only a code's shape is shown,
+    // so nothing else a caller passes can ride along.
+    if (CODE_RE.test(String(opts.code || ''))) {
+      var codeEl = doc.createElement('span');
+      codeEl.className = 'k-toast__code';
+      codeEl.setAttribute('data-testid', 'toast-code');
+      codeEl.textContent = 'Code ' + opts.code;
+      text.appendChild(codeEl);
+    }
     node.appendChild(text);
     var timer = null;
     var gone = false;
@@ -827,6 +843,12 @@
     closing: function () { closingScreen(); },
     open_update: function () {
       if (root.htmx) root.htmx.ajax('GET', '/updates/details', { target: '#update-modal', swap: 'innerHTML' });
+    },
+    // The extension stored a new role (issue #267, D-EXT-997): claim its notice now, the same
+    // POST the status rail renders, whose answer raises the toast. A second window's claim
+    // finds nothing (the server hands each notice out once).
+    capture: function () {
+      if (root.htmx) root.htmx.ajax('POST', '/notifications/captured/claim', { swap: 'none' });
     }
   };
   function pollWindow(misses) {
@@ -1084,7 +1106,7 @@
         toast(e.type === 'htmx:sendError'
           ? 'Kestrel did not answer, so nothing changed. Try again in a moment.'
           : 'That did not go through, so nothing changed. Try again; if it keeps happening, report it with a diagnostics file from Settings.',
-          { tone: 'warn' });
+          { tone: 'warn', code: answerCode(d.xhr) });
       }, 0);
     };
     doc.addEventListener('htmx:responseError', failed);
@@ -1987,6 +2009,7 @@
   function navPrepare(res, opts) {
     var d = new DOMParser().parseFromString(res.text, 'text/html');
     var main = d.querySelector('#main main.container[data-k-page]');
+    if (!main) res.notPage = true;  // a bare error page or other document: not one of ours
     if (!main || !doc.querySelector('#main main.container[data-k-page]')) return null;
     if (navBuild(d) !== navBuild(doc) || navLinks(d) !== navLinks(doc)) return null;
     var name = main.getAttribute('data-k-page') || 'page';
@@ -2264,6 +2287,37 @@
     } catch (e) { /* diagnostics never get in the way */ }
   }
 
+  /* D-UI-947: a reply that is not a Kestrel page (a bare 404, a JSON answer, a file) is loaded
+     the classic way, and that document does not opt in to the cross-document cross-fade
+     (components.css @view-transition). Chromium with RenderDocument (stock Chrome) then starts
+     the transition from this page and skips it in the new one, whose promise rejects there with
+     "Transition was skipped": an uncaught rejection in a document that runs none of our script,
+     so the D-UI-872 pageswap catch cannot reach it. So this page skips the transition itself
+     when it hands over to that one address (pageswap below; the rejections then land here,
+     where k-head.js catches them). Only that load: the address is kept for the load it was set
+     for, and any other load, a Kestrel page by a data-k-reload link or a form included, keeps
+     its fade. A download leaves this page in place and never swaps; the address it leaves set
+     can only match another load of that same file. */
+  var navNoFadeTo = '';
+  function navBare(href) {
+    try { var u = new URL(href, root.location.href); u.hash = ''; return u.href; }
+    catch (e) { return ''; }
+  }
+  function navNoCrossFade(href) { navNoFadeTo = navBare(href); }
+  // The one decision: does handing over to this address skip the cross-fade? The pageswap
+  // listener asks it, and so do the tests, which need the answer also in a browser that runs
+  // no cross-document transition at all (Playwright's default flags, D-TEST-898).
+  function navSkipsFade(href) { return !!navNoFadeTo && navBare(href) === navNoFadeTo; }
+  if (root.addEventListener) {
+    root.addEventListener('pageswap', function (e) {
+      var vt = e.viewTransition;
+      var act = e.activation && e.activation.entry;
+      if (!vt || !act || !navSkipsFade(act.url)) return;
+      navNoFadeTo = '';
+      vt.skipTransition();
+    });
+  }
+
   /* navigate(url, {pop, replace, guarded}): the one way to another page. */
   function navigate(href, opts) {
     opts = opts || {};
@@ -2309,7 +2363,11 @@
         if (p.seq !== nav.seq) return false;
         p.t1 = navNow();
         var prep = navPrepare(res, opts);
-        if (!prep) throw navFallback(res.url.href);
+        if (!prep) {
+          var nf = navFallback(res.url.href);
+          nf.kNotPage = !!res.notPage;
+          throw nf;
+        }
         Object.keys(prep).forEach(function (k) { p[k] = prep[k]; });
         var timer = 0;
         var late = new Promise(function (ok, bad) {
@@ -2335,7 +2393,9 @@
         nav.leaving = false;
         if (err && err.kNavFile) navSettle(true);  // a download: this page stays
         else if (!opts.pop && root.kLeaveGuard && !root.kLeaveGuard()) { navSettle(true); return false; }
-        return classic(err && err.kNavUrl ? err.kNavUrl : url.href);
+        var to = err && err.kNavUrl ? err.kNavUrl : url.href;
+        if (err && (err.kNotPage || err.kNavFile)) navNoCrossFade(to);
+        return classic(to);
       });
   }
   // KUI.go(url): what a page script calls instead of location.href = url.
@@ -2394,7 +2454,7 @@
 
   var KUI = {
     setTheme: setTheme, setScheme: setScheme, applyStored: applyStored,
-    toast: toast, dismissToasts: dismissToasts,
+    toast: toast, dismissToasts: dismissToasts, answerCode: answerCode,
     openFlyout: function (r, o) { return open('flyout', r, o); },
     closeFlyout: function () { closeKind('flyout'); },
     openSlideOver: function (r, o) { return open('slideover', r, o); },
@@ -2408,7 +2468,7 @@
     init: init, SCHEMES: SCHEMES.slice(), THEMES: THEMES.slice(),
     frame: { init: frameInit, wire: wireFrame, state: frameState, closing: closingScreen, edgeAt: edgeAt },
     saved: saved, fadeOut: fadeOut, fold: fold, ink: ink, inkPos: inkPos, paneIn: paneIn, cue: cue,
-    page: page, go: navGo, navigate: navigate
+    page: page, go: navGo, navigate: navigate, skipsFade: navSkipsFade
   };
   root.KUI = KUI;
   if (typeof module !== 'undefined' && module.exports) module.exports = KUI;

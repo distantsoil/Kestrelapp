@@ -9,7 +9,9 @@ from __future__ import annotations
 import html as html_lib
 import json
 import re
+import shutil
 import sqlite3
+import threading
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from html.parser import HTMLParser
@@ -521,9 +523,59 @@ def apply_mode(mode: str) -> None:
         con.close()
 
 
+def _open_existing(db: Path) -> sqlite3.Connection:
+    """Open a database that must already exist: mode=rw never creates one. sqlite3.connect on a
+    missing path makes an empty file, and the next statement then fails as "no such table", far
+    from the real cause (issue #180)."""
+    # as_uri() percent-quotes the path, so a '#' or '?' in a folder name stays part of it.
+    return sqlite3.connect(f"{db.resolve().as_uri()}?mode=rw", uri=True)
+
+
+def _what_is_there(home: Path) -> str:
+    files = sorted(str(p.relative_to(home)) for p in home.rglob("*") if p.is_file())
+    threads = sorted(t.name for t in threading.enumerate() if t is not threading.main_thread())
+    return f"files under {home}: {files}; live threads: {threads}"
+
+
+# Data homes this process has copied a world into. A caller may copy again into the same home
+# (test_online_write_sites reads every form, then crawls): that database is the crawl's own.
+_COPIED: set[Path] = set()
+
+
+def copy_world(template: Path, dest: Path) -> None:
+    """Copy the template world into this test's data home, and stop with what was found when
+    the copy cannot be the template (issue #180, D-TEST-861). A diagnostic, not a fix: the two
+    known ways to the "no such table" failure are closed (D-TEST-570, D-TEST-578), so a
+    database already in a fresh home, or a copy without the template's tables, is something
+    else still writing there; the message names the files and the live threads. A home this
+    process already copied a world into is not fresh, and may be copied over again."""
+    found = [p for p in dest.rglob("kestrel.db*") if p.is_file()]
+    if found and dest.resolve() not in _COPIED:
+        raise AssertionError(
+            "this test's fresh data home already holds a database before the world was copied "
+            f"in, so something else is writing there. {_what_is_there(dest)}")
+    shutil.copytree(template, dest, dirs_exist_ok=True)
+    _COPIED.add(dest.resolve())
+    db = paths.db_path()
+    try:
+        con = _open_existing(db)
+    except sqlite3.OperationalError as e:
+        raise AssertionError(
+            f"the copied world has no database at {db} ({e}). template {_what_is_there(template)}; "
+            f"this test {_what_is_there(dest)}") from e
+    try:
+        tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    finally:
+        con.close()
+    if not {"doc_render", "prep_pack"} <= tables:
+        raise AssertionError(
+            f"the copied database at {db} is not the template's: it has {len(tables)} tables. "
+            f"template {_what_is_there(template)}; this test {_what_is_there(dest)}")
+
+
 def repoint_files(old_home: Path, new_home: Path) -> None:
     """The world's stored file paths name the template home; point them at this test's copy."""
-    con = sqlite3.connect(paths.db_path())
+    con = _open_existing(paths.db_path())
     try:
         for table in ("doc_render", "prep_pack"):
             con.execute(

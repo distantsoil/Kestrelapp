@@ -1161,3 +1161,36 @@ def test_keep_running_after_a_failed_stop_puts_the_two_step_spans_back(running):
         assert "Stopping" not in page.get_by_test_id("run-step").inner_text()
     finally:
         ctx.close()
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("width", [1170, 1280, 1400])
+def test_the_running_title_row_clears_the_band_art_in_every_scene(running, monkeypatch, theme,
+                                                                  width):
+    """D-UI-953: the scene of the day rotates at local midnight, and the winter scene in dark draws
+    from 70px into the art's box, so the running title row (Runs, the chip, How it works) ran
+    0.92px into it at 1280 on winter days only, and further at 1170 and 1400 in several scenes.
+    Each scene is pinned through the deps._today seam, so the check does not depend on the date
+    the suite runs. Above 1100px the chip gives way to the art and still shows "Running"."""
+    from datetime import date
+
+    from kestrel import ui_settings
+    from kestrel.web import deps
+
+    base, browser = running
+    first = date(2026, 11, 30)
+    for k in range(len(ui_settings.SCENES)):
+        day = first + timedelta(days=k)
+        monkeypatch.setattr(deps, "_today", lambda day=day: day)
+        ctx, page, errors = _page(base, browser, theme, width)
+        try:
+            scene = page.evaluate("document.querySelector('.k-scene').dataset.scene")
+            title_right = page.evaluate(TITLE_RIGHT_JS)
+            drawn = art_visible_left(page)
+            assert drawn is not None, (scene, theme, width, "every scene draws art")
+            assert title_right <= drawn, (scene, theme, width, title_right, drawn)
+            chip = page.evaluate(_BOXES, ".rn-chip")[0]
+            assert chip["r"] - chip["l"] >= 119, (scene, chip)
+            assert not errors, errors
+        finally:
+            ctx.close()

@@ -13,6 +13,7 @@ imports AppKit.
 
 from __future__ import annotations
 
+import builtins
 import importlib
 import sys
 import threading
@@ -134,13 +135,33 @@ def _delegate(shell):
     return cls()
 
 
+_APPKIT_FAMILY = ("AppKit", "Foundation", "PyObjCTools", "objc")
+
+
 def _refuse_appkit_imports(monkeypatch) -> None:
-    """Any explicit AppKit-family import during a call fails loudly, so an off-macOS guard
-    gap cannot slip through as a quiet skip."""
+    """Simulate off macOS fully, then make any AppKit import fail loudly, so an off-macOS
+    guard gap cannot slip through as a quiet skip.
+
+    The simulation is the shell's own platform fact: IS_MACOS is read from sys.platform at
+    import, so on a real Mac (CI's macos-latest) it is True unless patched, and the code
+    then rightly imports AppKit. With IS_MACOS False, every importlib.import_module call
+    and every import statement of an AppKit-family module fails the test."""
+    from kestrel.desktop import shell as shell_module
+
+    monkeypatch.setattr(shell_module, "IS_MACOS", False)
+
     def _refuse(name, *args: Any, **kwargs: Any):
         raise AssertionError(f"AppKit ({name}) must not be imported off macOS")
 
+    real_import = builtins.__import__
+
+    def _guarded_import(name, *args: Any, **kwargs: Any):
+        if name.split(".")[0] in _APPKIT_FAMILY:
+            _refuse(name)
+        return real_import(name, *args, **kwargs)
+
     monkeypatch.setattr(importlib, "import_module", _refuse)
+    monkeypatch.setattr(builtins, "__import__", _guarded_import)
 
 
 def structlog_testing_logs():

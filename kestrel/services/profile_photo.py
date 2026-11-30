@@ -26,6 +26,8 @@ TYPES = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp", "gif": "
 class PhotoError(UserFacingError, ValueError):
     """A photo that cannot be kept; the message is plain words for the person."""
 
+    code = "IMP-011"
+
 
 def kind_of(data: bytes) -> str | None:
     """png, jpg, webp or gif from the first bytes, else None."""

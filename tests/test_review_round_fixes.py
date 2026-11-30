@@ -100,7 +100,8 @@ def test_a_profile_the_loader_refuses_says_the_previous_file_was_kept(monkeypatc
     monkeypatch.setattr(pipeline_profile, "load_profile", lambda track: None)
     before = target.read_bytes()
     said = _weeks_undo(client)
-    assert said == {"ok": False, "message": pe.NOT_LOADED}
+    # The refusal carries its kind's code, DAT-006 (#174 batch D).
+    assert said == {"ok": False, "message": pe.NOT_LOADED, "code": "DAT-006"}
     assert target.read_bytes() == before  # and it did: the previous file is back in place
 
 
@@ -119,7 +120,8 @@ def test_a_profile_that_cannot_be_opened_says_why_in_our_words(monkeypatch):
 
     monkeypatch.setattr(Path, "read_text", denied)
     said = _weeks_undo(client)
-    assert said == {"ok": False, "message": pe.UNREADABLE_DENIED}
+    # The refusal carries its kind's code, DAT-006 (#174 batch D).
+    assert said == {"ok": False, "message": pe.UNREADABLE_DENIED, "code": "DAT-006"}
     assert SECRET not in said["message"]
 
 
@@ -135,7 +137,8 @@ def test_a_failure_that_is_not_one_of_ours_shows_the_fixed_sentence(monkeypatch)
 
     monkeypatch.setattr(pe, "save_section", boom)
     said = _weeks_undo(client)
-    assert said == {"ok": False, "message": io.SAVE_FAILED}
+    # The refusal carries its kind's code, DAT-006 (#174 batch D).
+    assert said == {"ok": False, "message": io.SAVE_FAILED, "code": "DAT-006"}
 
 
 def _profile_at(days: int):

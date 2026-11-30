@@ -110,7 +110,8 @@ Embeddings never go online; they run inside Kestrel.
 Kestrel's site, the source repository and its changelog, the donation page, the projects Kestrel
 builds on, the key sign-up pages (USAJobs, Adzuna, OpenRouter, OpenModel, Anthropic, OpenAI), the
 providers' privacy pages, Ollama's download page, SAM.gov, the "Suggest a board" page, the
-browser extension's Chrome Web Store listing, and each role's posting and company site.
+browser extension's Chrome Web Store and Firefox Add-ons listings, and each role's posting and
+company site.
 
 ## Outside Kestrel's code
 
@@ -136,6 +137,7 @@ installer). `{*}` stands for a part that comes from the person, a posting or a s
 - `127.0.0.1`: local. Kestrel's own server.
 - `127.0.0.1:11434`: local. Ollama, the local AI.
 - `192.168.1.20:8000`: reference. An example address shown in the Models > On your network form.
+- `addons.mozilla.org`: link. The Kestrel Capture listing on Firefox Add-ons, opened in the person's browser only when they click Get it for Firefox in Settings > Browser extension. Kestrel itself sends nothing and makes no request to it; the browser sends its normal page request.
 - `aka.ms`: reference. A license notice.
 - `alpinejs.dev`: reference. Text inside the bundled Alpine library.
 - `api.adzuna.com`: call. Adzuna search, the person's own key.

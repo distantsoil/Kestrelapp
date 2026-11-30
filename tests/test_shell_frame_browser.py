@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -57,12 +58,13 @@ window.__answers = {window_info: () => ({os: window.__os || 'win', maximized: fa
 
 
 @pytest.fixture
-def live():
+def live(monkeypatch):
     from playwright.sync_api import sync_playwright
 
     from kestrel.web import desktop_bridge
     from kestrel.web.serve import running_server
 
+    today_seed.pin_today(monkeypatch)  # the seed's day stays today (D-TEST-880)
     asyncio.run(today_seed.seed())
     with running_server(worker=False) as base, sync_playwright() as p:
         browser = launch_sync(p)
@@ -1186,6 +1188,9 @@ def test_a_narrow_window_paints_the_rail_form_from_the_first_frame(live):
     })();
     """)
     try:
+        # Network idle says nothing about frames: under load the first animation frame can come
+        # after it, and an early read saw no sample at all. Wait for the 40 frames it samples.
+        page.wait_for_function("window.__d.length >= 40")
         seen = page.evaluate("window.__d")
         assert seen and set(seen) == {"none"}, seen
         assert _tip(page) == ["false", "Expand sidebar"]
@@ -1266,21 +1271,28 @@ def test_the_track_switch_stays_reachable_in_the_collapsed_rail(live, monkeypatc
 def test_ctrl_b_collapses_then_opens_the_rail_over_the_page(live):
     base, browser, _bridge = live
     ctx, page, errors = _rail_page(browser, base, collapsed=None)
+    # D-TEST-897: the hint and the key are the platform's own. A Mac shows and takes Command B;
+    # every other system shows and takes Ctrl B. The browser runs on this machine, so the test's
+    # own platform decides, never the page's detection of it.
+    mac = sys.platform == "darwin"
+    hint, other, key = (" (⌘B)", "Ctrl B", "Meta+b") if mac else (" (Ctrl B)", "⌘B", "Control+b")
     try:
-        assert "Ctrl B" in page.get_attribute(".k-side-toggle", "title")
-        page.keyboard.press("Control+b")
+        title = page.get_attribute(".k-side-toggle", "title")
+        assert title == "Collapse sidebar" + hint and other not in title
+        page.keyboard.press(key)
         page.wait_for_function(_SIDE_IS_COLLAPSED)
         assert _tip(page) == ["false", "Expand sidebar"]
+        assert page.get_attribute(".k-side-toggle", "title") == "Expand sidebar" + hint
         assert _cookies(ctx)["kestrel-side"] == "1"
-        page.keyboard.press("Control+b")
+        page.keyboard.press(key)
         page.wait_for_function(_SIDE_IS_OPEN)
         assert _tip(page) == ["true", "Collapse sidebar"]
-        page.keyboard.press("Control+b")
+        page.keyboard.press(key)
         page.wait_for_function(f"!({_SIDE_IS_OPEN})")
         # In an editable region B belongs to the text.
         page.evaluate("""() => { const d = document.createElement('div');
           d.contentEditable = 'true'; d.textContent = 'x'; document.body.append(d); d.focus(); }""")
-        page.keyboard.press("Control+b")
+        page.keyboard.press(key)
         assert page.evaluate(_SIDE_IS_OPEN) is False
         assert errors == []
     finally:

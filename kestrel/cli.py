@@ -71,6 +71,16 @@ def _main(ctx: typer.Context) -> None:
         pass
 
 
+def _echo_code(exc: BaseException, *, err: bool = False) -> None:
+    """Print an error's code on its own line under the sentence just printed (#174), when its
+    kind of error has one; the code comes from the same exception as the sentence (KF-038)."""
+    from kestrel.errors import error_code
+
+    code = error_code(exc)
+    if code:
+        typer.echo(f"Code {code}", err=err)
+
+
 def _app_is_running() -> bool:
     """True when the desktop app holds its single-instance lock (the same Local\\ mutex or
     flock the shell takes), or answers on the port its runtime.json names. The lock is the
@@ -1256,6 +1266,7 @@ def backup(
         archive = create_backup(out, left_out=left_out)
     except DatabaseRefused as exc:
         typer.echo(f"Could not build the backup: {database_refused_reason(exc)}.", err=True)
+        _echo_code(exc, err=True)
         raise typer.Exit(1) from exc
     typer.echo(f"backup written to {archive}")
     if left_out:
@@ -1284,6 +1295,7 @@ def restore(path: str) -> None:
         result = restore_backup(path)
     except InvalidBackupError as exc:
         typer.echo(f"Restore refused: {exc}")
+        _echo_code(exc)
         raise typer.Exit(code=1) from exc
 
     for line in result.summary_lines():

@@ -76,11 +76,12 @@ def role_live(monkeypatch):
 
 
 @pytest.fixture
-def today_live():
+def today_live(monkeypatch):
     from playwright.sync_api import sync_playwright
 
     from kestrel.web.serve import running_server
 
+    today_seed.pin_today(monkeypatch)  # the seed's day stays today (D-TEST-880)
     ids = asyncio.run(today_seed.seed())
     with running_server(worker=False) as base, sync_playwright() as p:
         browser = launch_sync(p)
