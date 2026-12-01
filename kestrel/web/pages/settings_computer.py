@@ -45,14 +45,17 @@ MODES = (
     ("local", "local", "On this computer", "laptop",
      ("Free to use", "Private when Ollama is set up as shipped", "Needs a capable computer")),
     ("online", "hosted", "Online model", "cloud",
-     ("Fast", "You pay the service per use", "Asks before sending")),
+     ("Fast", "You pay the service per use", "Asks before a deeper read")),
     ("both", "both", "Both", "both",
      ("Local for most roles", "Online for the deep read", "Asks before going online")),
 )
+# Each with the step it is (#274): Quick sort is Quick screen, Fit score is Full review, Deep read
+# is the deeper read, sent only on its own confirmation. Where each runs is said from the
+# client's own rules (kestrel/web/hosted_flow.py), never from the run choice alone.
 STEPS = (
-    ("Quick sort", "Drops roles that clearly don't fit"),
-    ("Fit score", "Scores how well a role matches you"),
-    ("Deep read", "Reads the whole posting and explains the fit"),
+    ("tier1", "Quick sort", "Drops roles that clearly don't fit"),
+    ("tier2", "Fit score", "Scores how well a role matches you"),
+    ("frontier", "Deep read", "Reads the whole posting and explains the fit"),
 )
 ACTIONS = {"engine": "check", "download": "pull", "pause": "cancel", "tune": "build",
            "check": "verify"}
@@ -98,7 +101,11 @@ async def mode_ctx(*, message: str = "", ok: bool = True, key_result: dict | Non
     sel = selected if any(p["id"] == selected for p in providers) else next(
         (p["id"] for p in providers if p["saved"]), providers[0]["id"])
     problem = hosted_mode_problem(settings) if choice in ("hosted", "both") else None
+    from kestrel.web import hosted_flow
+
     return {
+        # The "What leaves this machine" picture and the step list below it (#274).
+        "flow": hosted_flow.facts(settings),
         "modes": MODES, "choice": choice, "explicit": explicit, "providers": providers,
         "selected": sel, "online_problem": problem, "steps": STEPS,
         "mode_message": message, "mode_ok": ok, "key_result": key_result,

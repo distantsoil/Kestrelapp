@@ -901,6 +901,7 @@ SCHEMA_BY_VERSION: dict[str, type[BaseModel]] = {
     "engagement_outline/v3": P4CEngagement,
     "cover/v2": P4Cover,
     "engagement_outline/v2": P4CEngagement,
+    "story_consolidate/v4": P8Story,
     "story_consolidate/v3": P8Story,
     "story_consolidate/v2": P8Story,
     "mock_critique/v2": P9Mock,

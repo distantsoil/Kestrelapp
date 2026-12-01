@@ -54,7 +54,7 @@ def test_hosted_only_profile_has_no_local_model_and_nothing_to_build():
     assert (prof.concurrency.tier1, prof.concurrency.tier2) == (2, 2)
     assert "few-shot" in prof.note and "reranker" in prof.note
     assert "GPU" in prof.description
-    with pytest.raises(ValueError, match="hosted provider"):
+    with pytest.raises(ValueError, match="online service"):
         p.render_modelfile("tier1", p.HOSTED_PROFILE)
     # every local profile still names every tier
     for name in LOCAL_PROFILES:
@@ -107,8 +107,8 @@ def test_recommend_profile_for_each_hardware_shape(hw, expected):
     assert name == expected
     assert name in p.load_catalog().profiles
     assert reason
+    assert expected != "hosted_only" or reason.endswith("use an online service")
     if expected == "hosted_only":
-        assert reason.endswith("use a hosted provider")
         if hw.gpu_vendor == "nvidia":
             assert reason.startswith(f"NVIDIA GPU with {hw.vram_gb:g} GB VRAM: too little")
 
@@ -320,5 +320,5 @@ def test_fit_check_is_info_when_every_tier_is_hosted(monkeypatch):
     client = _Client(fail=True)
     p.check_model_fit(rep, s, client)
     (row,) = rep.rows
-    assert row[1] == "INFO" and "every tier is hosted" in row[2] and "hosted_only" in row[2]
+    assert row[1] == "INFO" and "every step is online" in row[2] and "hosted_only" in row[2]
     assert client.asked == []

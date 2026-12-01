@@ -265,7 +265,7 @@ _RULE_IDS = {
 _FORCED_SENTENCES = {
     "low_confidence_forced_keep": "The quick screen was unsure, so it went to a full read.",
     "t1_quarantine_promoted": "The quick screen failed, so it went to a full read.",
-    "t1_hosted_refused": "The hosted quick screen refused it, so it went to a full read.",
+    "t1_hosted_refused": "The online quick screen refused it, so it went to a full read.",
     "reranker": "Adjusted by your ranker.",
 }
 _BLOCKER_WORDS = {

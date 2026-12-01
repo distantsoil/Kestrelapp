@@ -34,7 +34,7 @@
      {%- if free is not none and not free %} x-bind:hidden="$data.freeOnly === true"{% endif %}>{{ text }}</div>
 {%- endmacro %}
 
-{% macro model_select(name, models, reasons={}, local_models=[], hosted_label='Hosted',
+{% macro model_select(name, models, reasons={}, local_models=[], hosted_label='Online',
                       placeholder='Pick a model', xmodel=None, value_prefix='', testid=None,
                       selected=None, local_labels={}, show_ids=True) %}
 {% set base = ((testid or name) ~ '-combo')|replace('.', '-')|replace('_', '-') %}

@@ -1,0 +1,304 @@
+# Owners of outbound transport and consent state (#230 step 0, D-ARCH-4 to D-ARCH-8).
+#
+# Each table names a kind of site, the place that owns it TODAY (or none), the place design
+# memo #230 plans for it and the step that moves it there, and the sites that exist now, per
+# file, counted by scripts/inventory.py. Step 0 only counts; it moves nothing. Each ratchet
+# test fails when a fresh count differs from the record, in either direction, and names the
+# file:
+#   - a count that rose names each new site; route it through what exists, do not raise the
+#     number.
+#   - a count that fell asks for the number to be lowered here, so the gain is kept.
+# Lowering a number without lowering the code also fails.
+#
+# Fresh tables to paste: python scripts/inventory.py record <kind>
+# (clients, llm_clients, switch_reads, consent_checks, consent_writes.<family>, outbound)
+
+[clients]
+what = """Every call that builds an HTTP client (httpx.AsyncClient(...), httpx.Client(...)) or
+sends through one of httpx's one-shot functions (httpx.get(...), httpx.post(...) and the rest),
+which build one inside."""
+owner = "none: each site builds its own (LLMClient._new_client in kestrel/llm/client.py builds one when the caller passes none)"
+planned = "kestrel/llm/egress.py, step 5 (5a under LLMClient.complete and embed, 5b the other request sites)"
+
+[clients.sites]
+# 55 sites in 26 files
+"kestrel/cli.py" = 8
+"kestrel/desktop/shell.py" = 5
+"kestrel/ingest/http.py" = 2
+"kestrel/llm/client.py" = 9
+"kestrel/llm/providers.py" = 2
+"kestrel/mcp/server.py" = 1
+"kestrel/pipeline/worker.py" = 1
+"kestrel/research/jobs.py" = 1
+"kestrel/services/delivery.py" = 1
+"kestrel/services/hosted_balance.py" = 1
+"kestrel/services/lan_servers.py" = 1
+"kestrel/services/model_tasks.py" = 2
+"kestrel/services/org_research.py" = 1
+"kestrel/services/updater.py" = 1
+"kestrel/setup.py" = 2
+"kestrel/web/app.py" = 4
+"kestrel/web/pages/analytics.py" = 1
+"kestrel/web/pages/documents.py" = 3
+"kestrel/web/pages/escalate.py" = 1
+"kestrel/web/pages/mock.py" = 1
+"kestrel/web/pages/models_ui.py" = 1
+"kestrel/web/pages/offers.py" = 1
+"kestrel/web/pages/renders.py" = 1
+"kestrel/web/pages/role.py" = 2
+"kestrel/web/routes_control.py" = 1
+"kestrel/web/serve.py" = 1
+
+[outbound]
+what = """What each HTTP client site above talks to, by file and function (design memo 1.2):
+model (a model server or provider that may be online: inference, provider reads, key checks),
+local (a model server on this computer or the local network: Ollama, LAN servers), source (job
+sources through ingest/http.py), local-self (Kestrel's own port), other (the update feed,
+notices). A new client site needs a kind here before the test passes; the per-kind totals are
+ratcheted like the other counts."""
+owner = "none: the kind is decided at each site"
+planned = "kestrel/llm/egress.py owns kind model, step 5b (then a hard test, memo 2.5)"
+
+[outbound.sites]
+"kestrel/cli.py::_app_is_running" = "local-self"
+"kestrel/cli.py::_bench" = "model"
+"kestrel/cli.py::_doc_import" = "model"
+"kestrel/cli.py::_escalate" = "model"
+"kestrel/cli.py::_evaluate" = "model"
+"kestrel/cli.py::_render" = "model"
+"kestrel/cli.py::_run" = "model"
+"kestrel/cli.py::_worker" = "model"
+"kestrel/desktop/shell.py::_poll_update_status" = "local-self"
+"kestrel/desktop/shell.py::_post" = "local-self"
+"kestrel/desktop/shell.py::_server_answers" = "local-self"
+"kestrel/desktop/shell.py::_status" = "local-self"
+"kestrel/desktop/shell.py::focus_running_instance" = "local-self"
+"kestrel/ingest/http.py::HttpClient.__init__" = "source"
+"kestrel/ingest/http.py::HttpClient._public_request" = "source"
+"kestrel/llm/client.py::LLMClient._new_client" = "model"
+"kestrel/llm/client.py::OllamaClient.chat" = "local"
+"kestrel/llm/client.py::OllamaClient.chat_with_usage" = "local"
+"kestrel/llm/client.py::OllamaClient.list_models" = "local"
+"kestrel/llm/client.py::OllamaClient.list_models_with_digests" = "local"
+"kestrel/llm/client.py::OllamaClient.show" = "local"
+"kestrel/llm/client.py::OllamaClient.unload_others" = "local"
+"kestrel/llm/client.py::OllamaClient.version" = "local"
+"kestrel/llm/providers.py::list_models" = "model"
+"kestrel/llm/providers.py::verify_key" = "model"
+"kestrel/mcp/server.py::_client" = "model"
+"kestrel/pipeline/worker.py::Worker._unload_previous_tier" = "local"
+"kestrel/research/jobs.py::_run" = "model"
+"kestrel/services/delivery.py::_dispatch" = "other"
+"kestrel/services/hosted_balance.py::_fetch" = "model"
+"kestrel/services/lan_servers.py::test_connection" = "local"
+"kestrel/services/model_tasks.py::drain_once" = "local"
+"kestrel/services/model_tasks.py::run_loop" = "local"
+"kestrel/services/org_research.py::run_org_research" = "model"
+"kestrel/services/updater.py::fetch_feed" = "other"
+"kestrel/setup.py::ollama_tags" = "local"
+"kestrel/setup.py::ollama_version" = "local"
+"kestrel/web/app.py::_online_lane" = "model"
+"kestrel/web/app.py::_worker_loop" = "model"
+"kestrel/web/pages/analytics.py::_context" = "model"
+"kestrel/web/pages/documents.py::_import_markdown" = "model"
+"kestrel/web/pages/documents.py::assess" = "model"
+"kestrel/web/pages/documents.py::suggest_slot_variants" = "model"
+"kestrel/web/pages/escalate.py::escalate_confirm" = "model"
+"kestrel/web/pages/mock.py::answer" = "model"
+"kestrel/web/pages/models_ui.py::_create_derived" = "local"
+"kestrel/web/pages/offers.py::_write_draft" = "model"
+"kestrel/web/pages/renders.py::_run_selection" = "model"
+"kestrel/web/pages/role.py::_make_draft" = "model"
+"kestrel/web/pages/role.py::deeper_send" = "model"
+"kestrel/web/routes_control.py::_probe_ollama" = "local"
+"kestrel/web/serve.py::wait_for_health" = "local-self"
+
+[outbound.counts]
+"local" = 16
+"local-self" = 7
+"model" = 28
+"other" = 2
+"source" = 2
+
+[llm_clients]
+what = "Every LLMClient(...) construction (design memo 1.2 D)."
+owner = "none: each caller builds its own"
+planned = "kestrel/llm/egress.py open_client, step 10 (the count outside llm/ goes to zero)"
+
+[llm_clients.sites]
+# 28 sites in 15 files
+"kestrel/bench/harness.py" = 1
+"kestrel/cli.py" = 8
+"kestrel/llm/client.py" = 1
+"kestrel/mcp/server.py" = 1
+"kestrel/research/jobs.py" = 1
+"kestrel/services/org_research.py" = 1
+"kestrel/web/app.py" = 4
+"kestrel/web/pages/analytics.py" = 1
+"kestrel/web/pages/documents.py" = 3
+"kestrel/web/pages/escalate.py" = 1
+"kestrel/web/pages/mock.py" = 1
+"kestrel/web/pages/offers.py" = 1
+"kestrel/web/pages/renders.py" = 1
+"kestrel/web/pages/role.py" = 2
+"kestrel/web/pages/sources.py" = 1
+
+[switch_reads]
+what = """Every direct read of hosted_mode.active, .enabled, .acknowledged_at or
+.acknowledgement_current (design memo 1.3 and 2.5), through the attribute chain
+(settings.llm.hosted_mode.active), a local name bound to it (hm = settings.llm.hosted_mode;
+hm.enabled) or a walrus, outside the HostedMode class in kestrel/config.py that defines them."""
+owner = "kestrel/services/setup_state.py (online_send_held, online_not_in_use); kestrel/config.py HostedMode defines the fields"
+planned = "one rule with purposes in step 3; moved to kestrel/llm/consent.py in step 4"
+
+[switch_reads.sites]
+# 43 sites in 16 files
+"kestrel/analytics/today.py" = 1
+"kestrel/bench/check.py" = 1
+"kestrel/config.py" = 7
+"kestrel/doctor.py" = 6
+"kestrel/llm/client.py" = 4
+"kestrel/llm/providers.py" = 2
+"kestrel/pipeline/worker.py" = 1
+"kestrel/services/diagnostics.py" = 3
+"kestrel/services/hosted_balance.py" = 1
+"kestrel/services/setup_state.py" = 7
+"kestrel/web/announcements.py" = 1
+"kestrel/web/hosted_flow.py" = 4
+"kestrel/web/pages/documents.py" = 1
+"kestrel/web/pages/models_ui.py" = 1
+"kestrel/web/pages/rescore.py" = 2
+"kestrel/web/prep_view.py" = 1
+
+[consent_checks]
+what = """Every call to a consent rule or send gate of design memo 1.3, by name
+(inventory.CONSENT_CHECKS: online_send_held, online_not_in_use, tier_is_hosted,
+tier_goes_online, held_for_approval, plan_hosted_send, settings_with_override and the rest),
+whether called by a bare name or as a module attribute."""
+owner = "kestrel/services/setup_state.py (the two rules), kestrel/services/online_consent.py and kestrel/pipeline/_shared.py (the rest)"
+planned = "kestrel/llm/consent.py, step 4; call sites retargeted in step 9"
+
+[consent_checks.sites]
+# 224 sites in 66 files
+"kestrel/analytics/progress.py" = 1
+"kestrel/analytics/summary.py" = 1
+"kestrel/bench/check.py" = 5
+"kestrel/bench/harness.py" = 2
+"kestrel/cli.py" = 1
+"kestrel/config.py" = 3
+"kestrel/docs/assess.py" = 2
+"kestrel/docs/imports.py" = 2
+"kestrel/docs/letters.py" = 1
+"kestrel/docs/select.py" = 2
+"kestrel/ingest/triggers.py" = 1
+"kestrel/interview/mock.py" = 1
+"kestrel/interview/question_task.py" = 3
+"kestrel/interview/stories.py" = 1
+"kestrel/interview/story_task.py" = 3
+"kestrel/learning/correction_lines.py" = 1
+"kestrel/llm/client.py" = 2
+"kestrel/negotiation/scripts.py" = 1
+"kestrel/pipeline/_shared.py" = 9
+"kestrel/pipeline/tier1.py" = 2
+"kestrel/pipeline/tier2.py" = 4
+"kestrel/pipeline/tier3.py" = 1
+"kestrel/pipeline/worker.py" = 18
+"kestrel/queue/queue.py" = 5
+"kestrel/research/company.py" = 1
+"kestrel/research/contacts.py" = 1
+"kestrel/research/jobs.py" = 2
+"kestrel/research/org_summary.py" = 6
+"kestrel/services/follow_up.py" = 3
+"kestrel/services/hosted_balance.py" = 1
+"kestrel/services/hosted_connect.py" = 1
+"kestrel/services/hosted_models.py" = 2
+"kestrel/services/model_tasks.py" = 1
+"kestrel/services/onboarding.py" = 1
+"kestrel/services/online_consent.py" = 17
+"kestrel/services/run_notice.py" = 1
+"kestrel/services/setting_overrides.py" = 1
+"kestrel/services/setup_state.py" = 11
+"kestrel/services/title_suggest.py" = 2
+"kestrel/web/app.py" = 4
+"kestrel/web/hosted_flow.py" = 3
+"kestrel/web/pages/analytics.py" = 4
+"kestrel/web/pages/bench.py" = 5
+"kestrel/web/pages/documents.py" = 8
+"kestrel/web/pages/mock.py" = 11
+"kestrel/web/pages/models_ui.py" = 2
+"kestrel/web/pages/needs_try.py" = 4
+"kestrel/web/pages/offers.py" = 2
+"kestrel/web/pages/opportunity_actions.py" = 1
+"kestrel/web/pages/orgs.py" = 2
+"kestrel/web/pages/pipeline.py" = 1
+"kestrel/web/pages/prep.py" = 1
+"kestrel/web/pages/profile.py" = 3
+"kestrel/web/pages/renders.py" = 2
+"kestrel/web/pages/rescore.py" = 5
+"kestrel/web/pages/role.py" = 9
+"kestrel/web/pages/runs_page.py" = 4
+"kestrel/web/pages/settings.py" = 8
+"kestrel/web/pages/settings_computer.py" = 4
+"kestrel/web/pages/sources.py" = 5
+"kestrel/web/pages/sources_ui.py" = 2
+"kestrel/web/pages/stories.py" = 1
+"kestrel/web/prep_view.py" = 2
+"kestrel/web/routes_control.py" = 3
+"kestrel/web/routes_pages.py" = 3
+"kestrel/web/score_again_ask.py" = 2
+
+[consent_writes.switch]
+what = """Writes of llm.hosted_mode.enabled, .acknowledged_at and .acknowledged_terms: a setting
+writer (_set, _unset, _put, write, Setting, values) called with the key, a rows[key] = store, a
+{key: value} dict (not one handed straight to a call that is not a writer: that is only read), a
+(key, value) pair, or delete(Setting).where(Setting.key == key) or .where(Setting.key.in_([...]))
+(each key). The key may be a constant, an f-string head, a module constant or a local name bound
+to one; a conditional key counts under each family its branches name."""
+owner = "none"
+planned = "kestrel/llm/consent.py turn_on, turn_off, clear_tick, step 8a"
+
+[consent_writes.switch.sites]
+# 8 sites in 3 files
+"kestrel/services/other_service.py" = 1
+"kestrel/setup.py" = 3
+"kestrel/web/pages/settings.py" = 4
+
+[consent_writes.run_card]
+what = "Writes of setup.run_choice and llm.mode, found as for the switch."
+owner = "kestrel/services/setup_state.py set_run_mode and run_card_rows (since #227, D-PRIV-881)"
+planned = "kestrel/llm/consent.py set_run_choice, step 4"
+
+[consent_writes.run_card.sites]
+# 4 sites in 1 files
+"kestrel/services/setup_state.py" = 4
+
+[consent_writes.steps]
+what = "Writes of llm.tiers.*, llm.hosted_tiers.* and llm.backends.*, found as for the switch (also through hosted_models._prefix)."
+owner = "none"
+planned = "kestrel/llm/consent.py assign_step, unassign_step, step 8b"
+
+[consent_writes.steps.sites]
+# 37 sites in 7 files
+"kestrel/cli.py" = 2
+"kestrel/services/hosted_connect.py" = 2
+"kestrel/services/hosted_models.py" = 8
+"kestrel/services/lan_servers.py" = 6
+"kestrel/setup.py" = 5
+"kestrel/web/pages/models_ui.py" = 2
+"kestrel/web/pages/settings.py" = 12
+
+[consent_writes.key]
+what = """Every write_secret(...) call. The four job-source keys in kestrel/web/pages/sources.py
+are counted too; they are a different kind and stay on write_secret (memo 1.3)."""
+owner = "kestrel/llm/providers.py write_secret (one function, its callers spread)"
+planned = "kestrel/llm/consent.py save_key for model keys, step 8c"
+
+[consent_writes.key.sites]
+# 14 sites in 7 files
+"kestrel/cli.py" = 1
+"kestrel/services/hosted_connect.py" = 1
+"kestrel/services/lan_servers.py" = 2
+"kestrel/services/other_service.py" = 2
+"kestrel/setup.py" = 1
+"kestrel/web/pages/settings.py" = 3
+"kestrel/web/pages/sources.py" = 4

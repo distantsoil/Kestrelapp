@@ -136,7 +136,8 @@ async def run_now(request: Request, mode: str | None = None):
         if refusal is not None:
             return JSONResponse({"queued": False, "reason": refusal[0]}, status_code=refusal[1])
         try:
-            await queue_run_mode(s, chosen, online_approval=request_form.get("online_approval"))
+            await queue_run_mode(s, chosen, online_approval=request_form.get("online_approval"),
+                                 explicit=mode is not None)
             await s.commit()
         except HostedModeError:  # the settings changed since they were loaded above
             return JSONResponse({"queued": False, "reason": HOSTED_CHANGED}, status_code=400)
@@ -296,7 +297,7 @@ _SCAN_OUTCOME_ENTRIES: dict[str, tuple[str, str | None]] = {
                       _oc.NOT_CONFIRMED),
     "held": ("Not started: nothing was sent. Confidential mode is on and no current employer is "
              "chosen. Choose it in Settings, then try again.", _oc.HELD),
-    "hosted_off": ("Not started: nothing was sent. Online models need Hosted mode, which is off.",
+    "hosted_off": ("Not started: " + _oc.HOSTED_OFF[0].lower() + _oc.HOSTED_OFF[1:],
                    _oc.HOSTED_OFF),
     "changed": ("Not started: nothing was sent. The online model or service changed since this "
                 "opened. Open it again to see where it goes.", _oc.CHANGED),
@@ -609,7 +610,7 @@ async def _model_row(settings: Settings, mode: str) -> dict[str, Any]:
         tier2 = settings.llm.hosted_tiers.get("tier2") or settings.llm.tiers.get("tier2")
         name = tier2.model if tier2 else "hosted"
         displayed = _model_display_name(name)
-        return {"state": "good", "label": f"Hosted mode · {displayed}", "loaded": [], "up": None,
+        return {"state": "good", "label": f"Online models · {displayed}", "loaded": [], "up": None,
                 "display": displayed}
     from kestrel.services import lan_servers
 
@@ -781,7 +782,7 @@ def _hosted_row(settings: Settings) -> dict[str, Any]:
         if bool(b.api_key) or prov.secret_present(b.api_key_env)
     ]
     if present:
-        return {"state": "good", "label": f"Hosted key present · {present[0]}",
+        return {"state": "good", "label": f"Online key present · {present[0]}",
                 "key_present": True, "provider": _provider_name(present[0])}
     return {"state": "warn", "label": "Online deeper-read key: not set", "key_present": False}
 
@@ -882,17 +883,20 @@ async def _status_payload(s: AsyncSession, *, probe: bool = True) -> dict[str, A
     # While a run is working the rail shows what that run is really using (#103), not the stored
     # choice the person has just changed: the change applies to the next run.
     from kestrel.services import run_notice
-    from kestrel.web.app import confirmed_run_settings
+    from kestrel.web.app import run_follows_stored, shown_run_settings
 
-    run_settings = confirmed_run_settings()
+    # What the run in flight uses now: switched to online mid-run counts (#240).
+    run_settings = shown_run_settings()
     shown = run_settings or settings
     model = await _model_row(shown, shown.llm.mode) if probe else None
     run_confirmed = None
     if run_settings is not None:
+        to_online = run_notice.picks_up_online(run_settings, settings, run_follows_stored())
         run_confirmed = {"mode": run_settings.llm.mode,
                          "text": run_notice.describe_run(run_settings),
                          "diverged": bool(run_notice.changed(run_settings, settings)),
-                         "message": run_notice.message(run_settings)}
+                         "message": (run_notice.TO_ONLINE_MESSAGE if to_online
+                                     else run_notice.message(run_settings))}
     scan = await _scan_row(s)
     hosted = _hosted_row(settings)
     balance = await _balance_row(s, settings)

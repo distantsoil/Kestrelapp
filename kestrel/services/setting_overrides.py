@@ -179,12 +179,22 @@ async def hosted_run_problem(session: AsyncSession, mode: str) -> str | None:
     return config_mod.hosted_mode_problem(await load_settings_with_db(session))
 
 
+# On a queued run request: the person named no mode (Run now on the stored choice), so the run
+# follows the stored choice and picks up online models turned on mid-run (#240). Absent means the
+# mode was named (This run only) or the row predates the mark: the run stays as asked.
+FOLLOWS_STORED_KEY = "follows_stored"
+
+
 async def queue_run_mode(
-    session: AsyncSession, mode: str, *, online_approval: object = None
+    session: AsyncSession, mode: str, *, online_approval: object = None, explicit: bool = True,
 ) -> None:
     """Record that the next worker cycle must run in `mode`. Validates the name and, for
     "hosted", that hosted mode can actually run (HostedModeError otherwise); nothing is queued
     that the loop would have to refuse. The caller commits.
+
+    `explicit` False: the person named no mode (Run now on the stored choice), recorded as
+    FOLLOWS_STORED_KEY; the default is a named one-run choice, which never follows the stored
+    choice mid-run (#240, Codex round 1).
 
     Written as one upsert, not load-then-set: the serve loop's take_run_mode can delete the row
     between a load here and the flush, and an UPDATE of a vanished row is a StaleDataError at
@@ -196,10 +206,15 @@ async def queue_run_mode(
     if problem is not None:
         raise config_mod.HostedModeError(problem)
     value: object = mode
-    if online_approval is not None:
-        from kestrel.services.online_consent import read_approval
+    if online_approval is not None or not explicit:
+        record: dict[str, object] = {"mode": mode}
+        if online_approval is not None:
+            from kestrel.services.online_consent import read_approval
 
-        value = {"mode": mode, "online_approval": read_approval(online_approval)}
+            record["online_approval"] = read_approval(online_approval)
+        if not explicit:
+            record[FOLLOWS_STORED_KEY] = True
+        value = record
     stmt = insert(Setting).values(key=PENDING_RUN_MODE_KEY, value=value)
     stmt = stmt.on_conflict_do_update(index_elements=[Setting.key], set_={"value": value})
     await session.execute(stmt)

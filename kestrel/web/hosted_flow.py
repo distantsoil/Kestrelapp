@@ -1,0 +1,73 @@
+"""What leaves this machine, as the picture on Settings > Online models and Settings > This
+computer draws it (#274).
+
+One source for both pages: which steps send now is asked of the client's own rules (the step's
+backend is online and the send gate is open, `tier_is_hosted`; its provider is not held as out of
+credit, `tier_credit_hold`), the same two rules the Online models panel has used since #227. The
+picture never reads the run choice or the mode row. Decides nothing about a send: every send
+still asks the client itself."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from kestrel.llm import providers as prov
+from kestrel.llm.client import tier_credit_hold
+from kestrel.pipeline._shared import tier_is_hosted
+
+
+def steps_sending(settings: Any) -> list[str]:
+    """The steps whose calls go to an online service NOW. Deeper reads is not listed: it asks
+    first for each one (it is sent on its own confirmation)."""
+    return [
+        t for t in prov.HOSTED_TIERS
+        if t != prov.FRONTIER_TIER and tier_is_hosted(settings, t)
+        and tier_credit_hold(settings, t) is None
+    ]
+
+
+def names_online(settings: Any, tier: str) -> bool:
+    """The step's call goes to an online service (its backend is external), whether or not it may
+    be sent now: the first half of tier_is_hosted, without the gate."""
+    tcfg = settings.llm.tiers.get(tier)
+    backend = settings.llm.backends.get(tcfg.backend) if tcfg else None
+    return bool(backend and backend.external)
+
+
+def steps_blocked(settings: Any) -> list[str]:
+    """The steps whose call goes to an online service but is refused now (its provider is held as
+    out of credit, or the send gate is closed). They do not run on this computer either, so the
+    picture lists them under neither line (round 1 review)."""
+    sending = steps_sending(settings)
+    return [
+        t for t in prov.HOSTED_TIERS
+        if t != prov.FRONTIER_TIER and t not in sending and names_online(settings, t)
+    ]
+
+
+def facts(settings: Any) -> dict[str, Any]:
+    """What the picture is drawn from, for a page that does not already decide it (This
+    computer). The Online models panel decides the same names from the same values in its own
+    template (hosted_status.html); a test renders both pages in every state and holds them
+    equal."""
+    from kestrel.services import setup_state
+
+    hm = settings.llm.hosted_mode
+    held_by = setup_state.online_send_held(settings)
+    online_on = hm.active
+    sending = steps_sending(settings)
+    rows = prov.assignment_status(settings)
+    return {
+        "runs_online": bool(sending),
+        "online_on": online_on,
+        "sending": online_on and not held_by,
+        "held": online_on and bool(held_by),
+        "paused": bool(hm.enabled and hm.acknowledged_at and not hm.acknowledgement_current),
+        "has_provider": any(
+            r.external and r.tier in ("tier1", "tier2") and r.model for r in rows),
+        "steps_sending": sending,
+        "steps_blocked": steps_blocked(settings),
+        # A deeper read names an online service (it is then sent on its own confirmation, in
+        # every run choice): the This computer step list says "Online, asks first" for it.
+        "deeper_online": any(r.tier == prov.FRONTIER_TIER and r.external for r in rows),
+    }

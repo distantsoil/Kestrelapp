@@ -195,7 +195,11 @@ async def check(request: Request, surface: str = Form("")):
             else:
                 outcome = "current"
     except Exception as exc:  # a check must never 500 the page; the log keeps the cause
-        log.warning("update_check_ui_failed", error_type=type(exc).__name__)
+        log.warning(
+            "update_check_ui_failed",
+            error_code=updater.UPDATE_CHECK_CODE,
+            error_type=type(exc).__name__,
+        )
     ctx = {
         "outcome": outcome,
         "version": version,

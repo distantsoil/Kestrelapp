@@ -46,6 +46,7 @@ from kestrel.ingest.adapters import get_adapter
 from kestrel.ingest.base import SourceConfigError
 from kestrel.ingest.generated import SEC_TITLES_LABEL, sec_titles_opt_in
 from kestrel.ingest.signal_sources import SIGNAL_SOURCE_KINDS, get_signal_source
+from kestrel.services import online_consent as _oc
 from kestrel.services import tracks as tracks_svc
 from kestrel.web import source_view as sv
 from kestrel.web.auth import LOCAL_ONLY, refuse_unless_local, release_credit_hold
@@ -1120,8 +1121,7 @@ RUN_OUTCOMES: dict[str, tuple[bool, str]] = {
     "not_confirmed": (False, "Not run: nothing was sent. Confirm the online send first."),
     "held": (False, "Not run: nothing was sent. Confidential mode is on and no current employer "
                     "is chosen. Choose it in Settings, then try again."),
-    "hosted_off": (False, "Not run: nothing was sent. Online models need Hosted mode, "
-                          "which is off."),
+    "hosted_off": (False, "Not run: " + _oc.HOSTED_OFF[0].lower() + _oc.HOSTED_OFF[1:]),
 }
 
 

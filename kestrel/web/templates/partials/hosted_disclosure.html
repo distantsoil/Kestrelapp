@@ -1,8 +1,8 @@
 {# The hosted-mode disclosure, shared by Settings > Hosted and the onboarding model step.
    Import it with context: it reads tier_sends. #}
 {% macro disclosure_text(modern=false) %}
-    <p class="warnbox u-m-04-0"{% if not modern %}{% endif %}><b>Read before turning this on. Hosted mode sends opportunity and profile text to a provider you choose, under your own key, automatically.</b>
-    What leaves the machine, per hosted tier:
+    <p class="warnbox u-m-04-0"{% if not modern %}{% endif %}><b>Read before turning this on. Online models send opportunity and profile text to a provider you choose, under your own key, automatically.</b>
+    What leaves the machine, per online step:
     Tier 1 sends {{ tier_sends.tier1 }}.
     Tier 2 sends {{ tier_sends.tier2 }}.
     Tier 3 work sends {{ tier_sends.tier3 }}.
@@ -14,4 +14,24 @@
     Your current employer is redacted only when confidential mode is on and you have chosen it (Settings > Privacy and access: Confidential mode). With confidential mode on and no employer chosen, the send is refused and the item is held in quarantine, not rejected.
     {{ provider_reads }}
     Keys stay on this machine and are never sent anywhere but the provider.</p>
+{% endmacro %}
+
+{# The short form (#273), from config.disclosure_summary (the step lines keyed like the record).
+   Separate blocks, never one wall of text (owner, 2026-11-24). Reads disclosure_summary_data
+   and the step names of hosted_flow.html. #}
+{% macro disclosure_summary() %}
+{% from "partials/hosted_flow.html" import step_names %}
+<div class="ho-summary" data-testid="hosted-summary">
+  <p class="ho-summary__lead">{{ disclosure_summary_data.lead }}</p>
+  <h3 class="ho-summary__h">What each step sends:</h3>
+  <ul class="ho-summary__list">
+    {% for key, what in disclosure_summary_data.steps %}<li><b>{{ step_names[key] }}:</b> {{ what }}</li>
+    {% endfor %}<li><b>{{ disclosure_summary_data.resume_text[0] }}:</b> {{ disclosure_summary_data.resume_text[1] }}</li>
+  </ul>
+  <h3 class="ho-summary__h">Good to know:</h3>
+  <ul class="ho-summary__list">
+    {% for line in disclosure_summary_data.good %}<li>{{ line }}</li>
+    {% endfor %}
+  </ul>
+</div>
 {% endmacro %}

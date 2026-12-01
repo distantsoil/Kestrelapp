@@ -292,9 +292,10 @@ async def _connect_provider(
         setup_mod.pick_reason(t, picks[t], free_ids) for t in setup_mod.PICK_TIERS
     )
     tail = (
-        "Kestrel now runs on hosted models; no restart needed."
+        "Kestrel now runs on online models; no restart needed."
         if settings.llm.mode == "hosted"
-        else "Local models stay active; use the switch above or Runs to go hosted."
+        else ("Local models stay active; choose Online model under Settings > This computer, or "
+              "online for one run on Runs.")  # owner, item 84 (#228 N4)
     )
     paid = ov.paid
     if free_only and paid:

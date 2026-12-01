@@ -33,6 +33,7 @@ from kestrel.interview.coverage import TARGET_MAX, TARGET_MIN, theme_coverage
 from kestrel.interview.mock import MODES
 from kestrel.interview.notes import all_notes, get_notes
 from kestrel.interview.prep import live_view
+from kestrel.interview.story_grounding import suggested_themes
 from kestrel.interview.story_task import build_state, last_build
 from kestrel.pipeline._shared import tier_is_hosted
 from kestrel.services import pursuit_board as board
@@ -222,6 +223,8 @@ def _story_view(s: Story, *, red) -> dict:
     return {
         "id": s.id, "title": red(s.title), "situation": red(s.situation),
         "action": red(s.action), "result": red(s.result), "themes": list(s.themes or []),
+        # The themes a mark still holds out of coverage, from the rule coverage reads (D-STORY-221).
+        "suggested": sorted(suggested_themes(s.live_flags)),
         "used": s.use_count or 0, "mine": bool(s.operator_edited),
     }
 

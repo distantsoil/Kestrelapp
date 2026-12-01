@@ -28,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from kestrel.db.models import Org, OrgResearch
 from kestrel.research import org_summary as osum
 from kestrel.services import hidden_orgs
-from kestrel.services.online_consent import destination_id
+from kestrel.services.online_consent import HOSTED_OFF, destination_id
 from kestrel.services.setting_overrides import load_settings_with_db
 from kestrel.services.setup_state import online_send_held, send_refusal
 from kestrel.web import company_view as cv
@@ -169,7 +169,7 @@ async def refresh_summary_route(
                 ctx = await _summary_ctx(
                     s, org,
                     notice=send_refusal(
-                        why_not, "Nothing was sent. Online models need Hosted mode, which is off."
+                        why_not, HOSTED_OFF
                     ),
                 )
                 return _card(request, ctx)

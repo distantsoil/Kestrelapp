@@ -45,12 +45,12 @@ This page is generated from Kestrel's list of codes by `scripts/error_codes_tabl
 
 | Code | What happened | What to do |
 |---|---|---|
-| <a id="onl-001"></a>ONL-001 | **The online service did not accept the key.** The online service said the API key Kestrel sent is not valid or not allowed. | Check the key for that service under Settings, Hosted, then try again. |
+| <a id="onl-001"></a>ONL-001 | **The online service did not accept the key.** The online service said the API key Kestrel sent is not valid or not allowed. | Check the key for that service under Settings, Online models, then try again. |
 | <a id="onl-002"></a>ONL-002 | **The online account cannot pay for this request.** The online service said the account is out of credit, over its limit, or short of the credit this request needs. | Add credit or raise the limit with the provider, then try again. |
 | <a id="onl-003"></a>ONL-003 | **Nothing was sent: the send was not confirmed.** Kestrel sent nothing online because the dialog that says what will be sent was not confirmed. | Open the dialog again, read what would be sent, tick the box and confirm. |
 | <a id="onl-004"></a>ONL-004 | **Nothing was sent: the destination changed.** Kestrel sent nothing online because the model or online service changed after the dialog opened. | Press the button again to see what would be sent now, then confirm. |
 | <a id="onl-005"></a>ONL-005 | **Nothing was sent: confidential mode held it.** Kestrel sent nothing online because confidential mode is on and no current employer is chosen. | Choose your current employer in Settings, then try again. |
-| <a id="onl-006"></a>ONL-006 | **Nothing was sent: Hosted mode is off.** Kestrel sent nothing online because online models need Hosted mode, which is off. | Turn on Hosted mode under Settings, Hosted, or pick a model on this computer. |
+| <a id="onl-006"></a>ONL-006 | **Nothing was sent: online models are off.** Kestrel sent nothing online because online models are off. | Turn on online models under Settings, Online models, or pick a model on this computer. |
 
 ## Job sources and searches (SRC)
 
@@ -94,6 +94,46 @@ This page is generated from Kestrel's list of codes by `scripts/error_codes_tabl
 | <a id="imp-009"></a>IMP-009 | **Spreadsheet not readable.** Kestrel could not read this spreadsheet. | Save it as a CSV file, then import that. |
 | <a id="imp-010"></a>IMP-010 | **Connections file not readable.** The file is not a connections export Kestrel can read. | Export your connections again and import the CSV file you get. |
 | <a id="imp-011"></a>IMP-011 | **Photo not kept.** Kestrel could not keep that photo. | Use a PNG, JPG, WebP or GIF picture smaller than the size the page shows. |
+
+## Other devices and access (NET)
+
+| Code | What happened | What to do |
+|---|---|---|
+| <a id="net-001"></a>NET-001 | **Only this computer can do that.** Another device asked Kestrel for something only the computer running Kestrel may do, so nothing was changed. | Do it on the computer where Kestrel runs. |
+| <a id="net-002"></a>NET-002 | **No access key is set up yet.** A phone, another computer or the browser extension tried to connect, but Kestrel has no access key yet, so it said no. | On the computer running Kestrel, open Settings, LAN and make a key. Then enter it on the other device or in the extension's options. |
+| <a id="net-003"></a>NET-003 | **The access key is missing or wrong.** A phone, another computer or the browser extension connected without Kestrel's access key, or with an old one, so Kestrel said no. | Copy the key from Settings, LAN on the computer running Kestrel and enter it again. |
+| <a id="net-004"></a>NET-004 | **Another website was stopped.** A page from another website tried to make Kestrel change something, so Kestrel refused. Nothing was changed. | If you did not expect this, close that page and use Kestrel from its own window. |
+| <a id="net-005"></a>NET-005 | **The request could not be read.** A request to Kestrel's API was not in a form Kestrel reads, so nothing was done. | Check the request against the API guide and send it again. |
+| <a id="net-006"></a>NET-006 | **A value was not accepted.** A request to Kestrel's API had a value Kestrel does not take, or left out one it needs, so nothing was saved. | Use a value the API guide lists, then send it again. |
+| <a id="net-007"></a>NET-007 | **There was nothing to add.** A request to add a role had no link and no page text, so nothing was added. | Send the role's link or the text of its page. |
+| <a id="net-008"></a>NET-008 | **Not found.** The role or item a request asked for is not in Kestrel. | Check the number. The item may have been removed. |
+| <a id="net-009"></a>NET-009 | **This source does not allow sharing.** The posting comes from a source whose terms do not allow passing it on, so Kestrel kept it out of the answer. | Open the role in Kestrel itself. |
+| <a id="net-010"></a>NET-010 | **LinkedIn pages are not read.** Kestrel does not read LinkedIn pages, so the role was not added. | Copy the posting's text and paste it into Kestrel. |
+| <a id="net-011"></a>NET-011 | **The role already has a description.** The browser extension tried to add a description to a role that already has one, so nothing was changed. | Open the role in Kestrel to see its description. |
+| <a id="net-012"></a>NET-012 | **The page looks like a check page.** The page the extension read looks like a website's security check, not a job posting, so nothing was saved. | Finish the check in your browser, open the posting, then try again. |
+| <a id="net-013"></a>NET-013 | **The page has too little text.** The page the extension read had too little text to be a job posting, so nothing was saved. | Open the full posting page, then try again. |
+| <a id="net-014"></a>NET-014 | **The role is hidden.** The extension tried to mark a role as applied while the role is hidden in Kestrel. | Put the role back in Kestrel, then try again. |
+| <a id="net-015"></a>NET-015 | **That change is not available.** Kestrel could not make that change to the role as it stands now, so nothing changed. | Read the message with the code, then make the change in Kestrel. |
+| <a id="net-016"></a>NET-016 | **The change was not recorded.** Kestrel could not save the change. | Try again in Kestrel itself. |
+
+## The MCP server (MCP)
+
+| Code | What happened | What to do |
+|---|---|---|
+| <a id="mcp-001"></a>MCP-001 | **Not found.** An MCP tool asked for a role or application that is not in Kestrel. | Check the number. The item may have been removed. |
+| <a id="mcp-002"></a>MCP-002 | **This source does not allow sharing.** An MCP tool asked for a posting from a source whose terms do not allow passing it on, so Kestrel kept it back. | Open the role in Kestrel itself. |
+| <a id="mcp-003"></a>MCP-003 | **There was nothing to add.** An MCP tool asked Kestrel to add a role with no link and no page text. | Give the tool the role's link or the text of its page. |
+| <a id="mcp-004"></a>MCP-004 | **No search by that name.** An MCP tool named a search that Kestrel does not have. | Use the search's name as it appears on Sources. |
+| <a id="mcp-005"></a>MCP-005 | **That search cannot be run.** An MCP tool asked Kestrel to run a hand-added search, and those have nothing to read. | Add roles to it by pasting them, or pick another search. |
+| <a id="mcp-006"></a>MCP-006 | **Not a status for this application.** An MCP tool asked for a status that this kind of application does not have, so nothing changed. | Use one of the statuses the application shows in Kestrel. |
+| <a id="mcp-007"></a>MCP-007 | **No access key is set up yet.** Another device tried to use Kestrel's MCP server, but Kestrel has no access key yet, so it said no. | On the computer running Kestrel, open Settings, LAN and make a key, then add it to the MCP client. |
+| <a id="mcp-008"></a>MCP-008 | **The access key is missing or wrong.** Another device used Kestrel's MCP server without the access key, or with an old one, so Kestrel said no. | Copy the key from Settings, LAN and enter it in the MCP client again. |
+
+## Updates (UPD)
+
+| Code | What happened | What to do |
+|---|---|---|
+| <a id="upd-001"></a>UPD-001 | **Kestrel could not check for updates.** Kestrel could not reach its website, or could not read what it sent back, to see if a new version is out. | Check your internet connection. Kestrel tries again later, or choose Check now. |
 
 ## Health checks (CHK)
 

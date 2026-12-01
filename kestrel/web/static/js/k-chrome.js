@@ -42,9 +42,8 @@ function kChrome() {
         const mq = window.matchMedia('(prefers-color-scheme: dark)');
         if (mq.addEventListener) mq.addEventListener('change', () => { this.dark = this.isDark(); });
       }
-      // The search field's shortcut follows the operating system (D-UI-91): Cmd K on a Mac.
-      const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '');
-      document.querySelectorAll('[data-k-kbd]').forEach(k => { k.textContent = mac ? '\u2318K' : 'Ctrl K'; });
+      // The search field's shortcut follows the operating system (D-UI-91): the server renders
+      // both names (ui.mod_key) and the k-mac class from k-side.js picks one (D-UI-950).
       if (this.theme !== 'auto') document.documentElement.setAttribute('data-theme', this.theme);
       this.$watch('scheme', v => { window.KUI.setScheme(v); });
       // The palette is modal: Tab stays in its field, and closing returns focus to the opener.

@@ -1302,9 +1302,55 @@ def test_ctrl_b_collapses_then_opens_the_rail_over_the_page(live):
 def test_the_help_page_lists_the_sidebar_shortcut(live):
     base, browser, _bridge = live
     ctx, page, errors = _rail_page(browser, base, path="/help", collapsed=None)
+    # D-TEST-897: the key named is this machine's own, as on the sidebar toggle.
+    key, other = ("⌘B", "Ctrl B") if sys.platform == "darwin" else ("Ctrl B", "⌘B")
     try:
         row = page.locator(".hp-sc", has_text="Collapse or expand the sidebar")
-        assert row.count() == 1 and "Ctrl B" in row.inner_text()
+        assert row.count() == 1 and key in row.inner_text() and other not in row.inner_text()
+        assert errors == []
+    finally:
+        ctx.close()
+
+
+_AS_PLATFORM = ("Object.defineProperty(Navigator.prototype, 'platform',"
+                " {{ get: () => '{}', configurable: true }});")
+
+
+@pytest.mark.parametrize(("platform", "key", "other"),
+                         [("MacIntel", "⌘B", "Ctrl B"), ("Win32", "Ctrl B", "⌘B")])
+def test_help_names_the_sidebar_key_the_sidebar_toggle_names(live, platform, key, other):
+    """D-TEST-900 (owner, 2026-11-30): Help names the sidebar key the way the toggle's own hint
+    does, from the same platform rule: Command B on a Mac, Ctrl B everywhere else. Both the
+    shortcut row and the Shortcuts panel."""
+    base, browser, _bridge = live
+    ctx, page, errors = _rail_page(browser, base, path="/help", collapsed=None,
+                                   init=_AS_PLATFORM.format(platform))
+    try:
+        assert page.get_attribute(".k-side-toggle", "title") == f"Collapse sidebar ({key})"
+        row = page.locator(".hp-sc", has_text="Collapse or expand the sidebar").inner_text()
+        assert key in row and other not in row
+        page.click('[data-k-flyout="#hp-fly-keys"]')
+        page.wait_for_selector("#hp-fly-keys p", state="visible")
+        para = page.locator("#hp-fly-keys p", has_text="shrinks the sidebar").inner_text()
+        assert para.startswith(key + " shrinks the sidebar") and other not in para
+        assert errors == []
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize(("platform", "key", "other"),
+                         [("MacIntel", "⌘K", "Ctrl K"), ("Win32", "Ctrl K", "⌘K")])
+def test_help_names_the_search_key_the_search_box_names(live, platform, key, other):
+    """D-TEST-899 (owner, 2026-11-30): Help's search row names the key the search box shows,
+    from the one platform rule (k-mac, D-UI-949): Command K on a Mac, Ctrl K elsewhere."""
+    base, browser, _bridge = live
+    ctx, page, errors = _rail_page(browser, base, path="/help", collapsed=None,
+                                   init=_AS_PLATFORM.format(platform))
+    try:
+        assert page.locator("[data-k-kbd]").inner_text() == key
+        row = page.locator(".hp-sc", has_text="Search or jump anywhere").inner_text()
+        assert key in row and other not in row
+        assert errors == []
     finally:
         ctx.close()
 

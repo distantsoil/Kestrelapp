@@ -103,7 +103,7 @@ async def page(request: Request):
 # ----------------------------------------------------------------------------- the sheet
 @router.get("/stories/sheet", response_class=HTMLResponse)
 async def sheet(request: Request):
-    """The story sheet: three prompts in the operator's own words. Opened to add a story (for a
+    """The story sheet: five prompts in the operator's own words. Opened to add a story (for a
     question, a theme, a claim from practice, or the bank) or, with `story`, to edit one with its
     words as written. Kestrel will not rewrite what is saved here."""
     q = request.query_params
@@ -132,6 +132,8 @@ async def sheet(request: Request):
     ctx = {
         "story": story, "label": label, "theme": theme, "qh": q.get("qh") or "",
         "opp": q.get("opp") or "", "from": _from(q),
+        # The eight themes in coverage order, so an edit can keep or remove each (#216).
+        "theme_words": {t: pv.THEME_WORDS.get(t, t) for t in COMMON_THEMES},
     }
     return templates().TemplateResponse(request, "partials/pp_story_sheet.html", ctx)
 
@@ -359,9 +361,20 @@ async def edit_story(request: Request, story_id: int):
 async def _apply_edit(s: AsyncSession, story: Story, form) -> None:
     if "title" in form:
         story.title = str(form["title"])
-    for f in _STORY_FIELDS:
-        if f in form:
-            setattr(story, f, str(form[f]))
+    sent = {f for f in _STORY_FIELDS if f in form}
+    for f in sent:
+        setattr(story, f, str(form[f]))
+    if form.get("themes_shown"):
+        # The sheet showed the theme picker: the ticked themes are the ones the person keeps.
+        story.themes = [t for t in dict.fromkeys(form.getlist("themes")) if t in COMMON_THEMES]
+        sent.add("themes")
+    # The words the form carried are the person's now, so their marks no longer apply, and the
+    # loose questions were on the sheet beside them. A live mark on a field the form did not carry
+    # is kept, and still shows and still counts: the person never saw that text (owner, item 77,
+    # D-STORY-220). Read before the story becomes the person's, which changes what is live.
+    story.style_flags = [
+        {**f, "kept": True} for f in story.live_flags
+        if f.get("field") and f.get("field") not in sent
+    ]
     story.operator_edited = True
-    story.style_flags = []  # the words are the person's now; the draft's marks no longer apply
     await s.commit()

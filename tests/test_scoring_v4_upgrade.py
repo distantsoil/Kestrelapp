@@ -224,7 +224,7 @@ def test_upgrade_with_a_v3_acceptance_sends_nothing_until_the_consent_form_is_co
     assert stale.llm.mode == "local"
     out = asyncio.run(_score(_online_tier2(stale), oid))
     assert out.action == "error" and not route.called, out
-    with pytest.raises(ExternalBackendError, match="tick I understand what each hosted tier sends"):
+    with pytest.raises(ExternalBackendError, match="tick I understand what each online step sends"):
         asyncio.run(LLMClient(_online_tier2(stale)).complete(
             tier="tier2", messages=[{"role": "user", "content": "x"}]))
     assert not route.called

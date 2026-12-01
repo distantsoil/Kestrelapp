@@ -32,7 +32,7 @@ from tests._crawl_support import stale_terms
 
 pytestmark = pytest.mark.usefixtures("_isolate_data_home")
 
-TICK = "I understand what each hosted tier sends and that the provider's retention rules apply."
+TICK = "I understand what each online step sends and that the provider's retention rules apply."
 FAKE_KEY = "sk-or-v1-" + "0123456789abcdef" * 4
 PAGES = ("/settings/hosted/review", "/settings/hosted")
 _OR = "https://openrouter.ai/api/v1"
@@ -361,7 +361,7 @@ def test_turn_on_and_turn_off_forms_follow_the_state(state: str, page: str) -> N
 def test_hosted_mode_wording_is_gone(state: str, page: str) -> None:
     _c, html, root = _get(state, page)
     # Labels the page controls say "online". Messages built in Python (config.ONLINE_CONSENT_HOW)
-    # keep "Turn on hosted mode" until #228, so the check is on controls, not on all page text.
+    # keep "Turn on online models" until #228, so the check is on controls, not on all page text.
     controls = [e for e in root.walk() if e.tag in ("button", "summary", "label", "h2", "h3")]
     for el in controls:
         assert "hosted mode" not in _norm(el.text()).lower(), _norm(el.text())

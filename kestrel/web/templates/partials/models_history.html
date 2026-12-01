@@ -23,26 +23,26 @@
     {% for name, cfg in configured.items() %}<span class="mo-mono">{{ name }}={{ cfg.model }}</span>{% if cfg.backend != 'local' %} <span class="k-pill">{{ cfg.backend }}</span>{% endif %}{% if not loop.last %} · {% endif %}{% endfor %}</p>
   <p class="k-muted">Hardware profile: {% if hardware %}<b class="mo-mono">{{ hardware.profile }}</b>{% if hardware.chosen_at %}, chosen {{ date_display(hardware.chosen_at, 'raw') }}{% endif %}{% else %}not recorded yet{% endif %}.
     Online service: {% if provider and provider.base_url %}<span class="mo-mono">{{ provider.backend_name }}</span>, key {{ 'saved' if provider.key_present else 'not set' }}{% else %}none configured{% endif %}.
-    Hosted sends are opt-in per opportunity and only happen after you confirm the payload. Manage keys under <a class="k-link" href="/settings#hosted">Settings &gt; This computer</a>.</p>
+    Online sends are opt-in per opportunity and only happen after you confirm the payload. Manage keys under <a class="k-link" href="/settings#hosted">Settings &gt; This computer</a>.</p>
 
   <h4>Comparison by step, model, and prompt version</h4>
-  <p class="k-muted">Click a column header to sort. Agreement is exact-verdict agreement with your latest label on the same opportunity; Rated is its denominator. Cost is summed from hosted transmissions; local models show "local".</p>
+  <p class="k-muted"><span class="mo-sorthint">Click a column header to sort. </span>Agreement is exact-verdict agreement with your latest label on the same opportunity; Rated is its denominator. Cost is summed from online sends; local models show "local".</p>
   <div class="mo-scroll"><table class="k-table" id="model-compare">
     <thead><tr><th data-sort="num">Step</th><th data-sort="text">Model</th><th data-sort="text">Prompt</th><th data-sort="num">Rated</th><th data-sort="num">Mean score</th><th>Verdicts</th><th data-sort="num">Agreement</th><th data-sort="num">Score error</th><th data-sort="num">Latency ms</th><th data-sort="num">Tokens in / out</th><th data-sort="num">Cost</th></tr></thead>
     <tbody>
     {% for r in rows %}
       <tr>
-        <td data-v="{{ r.tier }}">{{ r.tier|tier_label }}</td>
-        <td class="mo-mono" data-v="{{ r.model }}">{{ r.model }}{% if r.hosted %} <span class="k-pill">hosted</span>{% endif %}</td>
-        <td class="mo-mono" data-v="{{ r.prompt_version }}">{{ r.prompt_version }}</td>
-        <td data-v="{{ r.n }}">{{ r.n }}</td>
-        <td data-v="{{ r.mean_score if r.mean_score is not none else -1 }}">{% if r.mean_score is not none %}{{ '%.2f'|format(r.mean_score) }}{% else %}-{% endif %}</td>
-        <td>{% for v, c in r.verdicts.items()|sort %}{{ v }} {{ c }}{% if not loop.last %}, {% endif %}{% endfor %}</td>
-        <td data-v="{{ r.agreement_rate if r.agreement_rate is not none else -1 }}">{% if r.insufficient %}<span class="k-pill">{{ too_few_text(r.n_labeled) }}</span>{% elif r.agreement_rate is not none %}{{ '%.0f'|format(r.agreement_rate * 100) }}% of {{ r.n_labeled }}{% else %}too few to judge{% endif %}</td>
-        <td data-v="{{ r.mean_abs_score_error if r.mean_abs_score_error is not none else 99 }}">{% if r.insufficient %}<span class="k-pill">{{ too_few_text(r.n_labeled) }}</span>{% elif r.mean_abs_score_error is not none %}{{ '%.2f'|format(r.mean_abs_score_error) }}{% else %}-{% endif %}</td>
-        <td data-v="{{ r.mean_latency_ms or 0 }}">{% if r.mean_latency_ms is not none %}{{ '%.0f'|format(r.mean_latency_ms) }}{% else %}-{% endif %}</td>
-        <td data-v="{{ r.mean_prompt_tokens or 0 }}">{% if r.mean_prompt_tokens is not none %}{{ '%.0f'|format(r.mean_prompt_tokens) }} / {{ '%.0f'|format(r.mean_completion_tokens) }}{% else %}-{% endif %}</td>
-        <td data-v="{{ r.cost_usd if r.cost_usd is not none else -1 }}">{{ r.cost_label }}{% if r.hosted %} <span class="k-muted">({{ r.n_costed_sends }} of {{ r.n_hosted_sends }} sends priced)</span>{% endif %}</td>
+        <td data-label="Step" data-v="{{ r.tier }}">{{ r.tier|tier_label }}</td>
+        <td data-label="Model" class="mo-mono" data-v="{{ r.model }}">{{ r.model }}{% if r.hosted %} <span class="k-pill">online</span>{% endif %}</td>
+        <td data-label="Prompt" class="mo-mono" data-v="{{ r.prompt_version }}">{{ r.prompt_version }}</td>
+        <td data-label="Rated" data-v="{{ r.n }}">{{ r.n }}</td>
+        <td data-label="Mean score" data-v="{{ r.mean_score if r.mean_score is not none else -1 }}">{% if r.mean_score is not none %}{{ '%.2f'|format(r.mean_score) }}{% else %}-{% endif %}</td>
+        <td data-label="Verdicts">{% for v, c in r.verdicts.items()|sort %}{{ v }} {{ c }}{% if not loop.last %}, {% endif %}{% endfor %}</td>
+        <td data-label="Agreement" data-v="{{ r.agreement_rate if r.agreement_rate is not none else -1 }}">{% if r.insufficient %}<span class="k-pill">{{ too_few_text(r.n_labeled) }}</span>{% elif r.agreement_rate is not none %}{{ '%.0f'|format(r.agreement_rate * 100) }}% of {{ r.n_labeled }}{% else %}too few to judge{% endif %}</td>
+        <td data-label="Score error" data-v="{{ r.mean_abs_score_error if r.mean_abs_score_error is not none else 99 }}">{% if r.insufficient %}<span class="k-pill">{{ too_few_text(r.n_labeled) }}</span>{% elif r.mean_abs_score_error is not none %}{{ '%.2f'|format(r.mean_abs_score_error) }}{% else %}-{% endif %}</td>
+        <td data-label="Latency ms" data-v="{{ r.mean_latency_ms or 0 }}">{% if r.mean_latency_ms is not none %}{{ '%.0f'|format(r.mean_latency_ms) }}{% else %}-{% endif %}</td>
+        <td data-label="Tokens in / out" data-v="{{ r.mean_prompt_tokens or 0 }}">{% if r.mean_prompt_tokens is not none %}{{ '%.0f'|format(r.mean_prompt_tokens) }} / {{ '%.0f'|format(r.mean_completion_tokens) }}{% else %}-{% endif %}</td>
+        <td data-label="Cost" data-v="{{ r.cost_usd if r.cost_usd is not none else -1 }}">{{ r.cost_label }}{% if r.hosted %} <span class="k-muted">({{ r.n_costed_sends }} of {{ r.n_hosted_sends }} sends priced)</span>{% endif %}</td>
       </tr>
     {% else %}
       <tr><td colspan="11" class="k-muted">No evaluations in this window. This table is computed from stored rows and is never a placeholder.</td></tr>
@@ -56,15 +56,15 @@
     <tbody>
     {% for h in history %}
       <tr>
-        <td class="mo-mono k-muted">{{ date_display(h.created_at, kind='datetime', time_style='24h', separator='T') }}</td>
-        <td><a class="k-link" href="/opportunities/{{ h.opportunity_id }}">{{ h.title or '(untitled)' }}</a> <span class="k-muted">{{ h.org or '' }}</span> <span class="k-pill">{{ h.track }}</span></td>
-        <td>{{ h.tier|tier_label }}</td>
-        <td class="mo-mono">{{ h.model }}{% if h.hosted %} <span class="k-pill">hosted</span>{% endif %}</td>
-        <td>{{ h.verdict or '-' }}</td>
-        <td>{% if h.score is not none %}{{ '%.2f'|format(h.score) }}{% else %}-{% endif %}</td>
-        <td>{{ h.operator_verdict or '-' }}</td>
-        <td>{% if h.agreed is true %}yes{% elif h.agreed is false %}no{% else %}-{% endif %}</td>
-        <td>{{ h.latency_ms }}</td><td>{{ h.prompt_tokens }} / {{ h.completion_tokens }}</td><td>{{ h.cost_label }}</td>
+        <td data-label="When" class="mo-mono k-muted">{{ date_display(h.created_at, kind='datetime', time_style='24h', separator='T') }}</td>
+        <td data-label="Opportunity"><a class="k-link" href="/opportunities/{{ h.opportunity_id }}">{{ h.title or '(untitled)' }}</a> <span class="k-muted">{{ h.org or '' }}</span> <span class="k-pill">{{ h.track }}</span></td>
+        <td data-label="Step">{{ h.tier|tier_label }}</td>
+        <td data-label="Model" class="mo-mono">{{ h.model }}{% if h.hosted %} <span class="k-pill">online</span>{% endif %}</td>
+        <td data-label="Verdict">{{ h.verdict or '-' }}</td>
+        <td data-label="Score">{% if h.score is not none %}{{ '%.2f'|format(h.score) }}{% else %}-{% endif %}</td>
+        <td data-label="Your label">{{ h.operator_verdict or '-' }}</td>
+        <td data-label="Agreed">{% if h.agreed is true %}yes{% elif h.agreed is false %}no{% else %}-{% endif %}</td>
+        <td data-label="Latency ms">{{ h.latency_ms }}</td><td data-label="Tokens">{{ h.prompt_tokens }} / {{ h.completion_tokens }}</td><td data-label="Cost">{{ h.cost_label }}</td>
       </tr>
     {% else %}
       <tr><td colspan="11" class="k-muted">No evaluations yet.</td></tr>
@@ -77,9 +77,9 @@
   <div class="mo-scroll"><table class="k-table">
     <thead><tr><th>Track</th><th>Gold set</th><th>Items</th><th>Status</th></tr></thead>
     <tbody>{% for g in bench.goldsets %}
-      <tr><td>{{ g.track }}</td><td>{{ 'present' if g.present else 'missing' }}</td>
-        <td>{{ g.n_items }}{% if g.insufficient %} <span class="k-pill">{{ too_few_text(g.n_items) }}</span>{% endif %}</td>
-        <td class="k-muted">{% if not g.present %}Press Check my models after you have rated at least 5 roles; it builds this from your ratings.{% elif g.placeholder %}Shipped placeholder: invented items, so agreement against it says nothing about your judgment. Rate real items and check again.{% else %}Regenerated from your own ratings.{% endif %}</td></tr>
+      <tr><td data-label="Track">{{ g.track }}</td><td data-label="Gold set">{{ 'present' if g.present else 'missing' }}</td>
+        <td data-label="Items">{{ g.n_items }}{% if g.insufficient %} <span class="k-pill">{{ too_few_text(g.n_items) }}</span>{% endif %}</td>
+        <td data-label="Status" class="k-muted">{% if not g.present %}Press Check my models after you have rated at least 5 roles; it builds this from your ratings.{% elif g.placeholder %}Shipped placeholder: invented items, so agreement against it says nothing about your judgment. Rate real items and check again.{% else %}Regenerated from your own ratings.{% endif %}</td></tr>
     {% endfor %}</tbody></table></div>
   {% endif %}
   <p class="k-muted">For a controlled comparison and to switch a model, use <a class="k-link" href="/bench">Model check</a>.</p>

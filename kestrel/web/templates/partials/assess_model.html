@@ -31,12 +31,12 @@
       {% if local_models or hosted_models %}
       <div class="assess-model-pickrow">
         {{ model_select('model', hosted_models, hosted_reasons, local_models=local_models,
-                        hosted_label=hosted_label or 'Hosted', placeholder='Pick a model',
+                        hosted_label=hosted_label or 'Online', placeholder='Pick a model',
                         value_prefix=hosted_prefix, testid='assess-pick') }}
         <button type="submit" class="btn" data-testid="assess-other">Assess with this model</button>
       </div>
       {% if hosted_models and hosted_while_local %}<p class="assess-model-note" data-testid="assess-external-note"><b>Kestrel is on local models. If you pick a {{ hosted_label }} model, this one assessment runs on {{ hosted_label }}; your {{ doc_word }} text will be sent.</b></p>{% endif %}
-      {% if hosted_models %}<p class="assess-model-note" data-testid="assess-hosted-note">A {{ hosted_label }} model sends your {{ doc_word }} text, every bullet, role title and date, to that provider, with the same redaction as Hosted mode.</p>{% endif %}
+      {% if hosted_models %}<p class="assess-model-note" data-testid="assess-hosted-note">A {{ hosted_label }} model sends your {{ doc_word }} text, every bullet, role title and date, to that provider, with the same redaction as online models.</p>{% endif %}
       {% else %}
       <p class="assess-model-note" data-testid="assess-no-models">No other model is available right now.</p>
       {% endif %}

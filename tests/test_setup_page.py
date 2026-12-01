@@ -249,7 +249,7 @@ def test_assess_hosted_only(quiet, monkeypatch):
     assert st.ollama_version is None  # Ollama down and nobody cares
     for key in ("ollama", "profile", "pull", "build"):
         step = _step(st, key)
-        assert step.status == "skip" and step.pill == "skipped: Hosted"
+        assert step.status == "skip" and step.pill == "skipped: Online model"
         assert step.action is None
     hosted = _step(st, "hosted")
     assert hosted.status == "ok" and hosted.pill == "ok"
@@ -272,13 +272,13 @@ def test_local_on_a_no_gpu_machine_falls_back_to_the_cpu_profile(quiet, monkeypa
     ss.forget_hardware()
     for choice in ("local", "both"):
         st = ss.assess(get_settings(), {"setup.run_choice": choice})
-        assert st.recommended == "hosted_only"  # the card row still says Hosted is recommended
+        assert st.recommended == "hosted_only"  # the card row still recommends Online model
         assert st.profile == "cpu_8gb" and not st.profile_recorded
         assert st.profile_reason == ss.LOCAL_FALLBACK_REASON
         prof = _step(st, "profile")
         assert prof.title == "Hardware profile: CPU only, or a GPU with 8 GB of VRAM or less"
         assert not prof.explanation.startswith(".")
-        assert "Hosted is recommended" in prof.explanation
+        assert "Online model is recommended" in prof.explanation
         pull = _step(st, "pull")
         assert pull.action_label.startswith("Pull ") and "Pull 0" not in pull.action_label
         assert st.base_tags and st.missing_tags == st.base_tags
@@ -330,7 +330,7 @@ def test_system_panel_renders_cards_and_steps(quiet):
     client = _fresh_app()
     body = client.get("/settings/system").text
     assert "1. How will Kestrel run?" in body
-    for card in ("<b>Local</b>", "<b>Hosted</b>", "<b>Both</b>"):
+    for card in ("<b>Local</b>", "<b>Online model</b>", "<b>Both</b>"):
         assert card in body
     assert body.count('aria-pressed="true"') == 1
     assert "Detected: windows, NVIDIA GPU 16 GB VRAM, 128 GB RAM." in body
@@ -358,9 +358,9 @@ def test_setup_mode_writes_the_choice_and_llm_mode_only_when_hosted_can_run(quie
     active = profiles.load_active_profile()
     assert active is not None and active.profile == "hosted_only"
     body = r.text
-    assert "Hosted mode will apply once step 6 is complete" in body
+    assert "Online models will apply once step 6 is complete" in body
     assert 'data-testid="hosted-pending"' in body
-    assert 'data-step="pull" data-status="skip"' in body and "skipped: Hosted" in body
+    assert 'data-step="pull" data-status="skip"' in body and "skipped: Online model" in body
     assert 'data-step="hosted" data-status="now"' in body
 
     # Step 6 done: the next visit to the page writes the pending mode row.
@@ -371,7 +371,7 @@ def test_setup_mode_writes_the_choice_and_llm_mode_only_when_hosted_can_run(quie
     assert 'data-testid="hosted-pending"' not in body
     # Choosing Hosted when it can run writes the mode at once.
     r = client.post("/setup/mode", data={"mode": "hosted"}, headers=HX)
-    assert "Kestrel runs on hosted models." in r.text and _db_rows()["llm.mode"] == "hosted"
+    assert "Kestrel runs on online models." in r.text and _db_rows()["llm.mode"] == "hosted"
 
     r = client.post("/setup/mode", data={"mode": "both"}, headers=HX)
     rows = _db_rows()

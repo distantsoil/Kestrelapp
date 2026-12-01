@@ -229,7 +229,7 @@ async def overrides_save(request: Request):
         found = hm.catalog_backend(settings)
         if found is None:
             ctx = await _overrides_ctx(
-                s, settings, message="Connect a hosted provider first.", ok=False
+                s, settings, message="Connect an online service first.", ok=False
             )
             return _overrides_partial(request, ctx)
         if not picks:

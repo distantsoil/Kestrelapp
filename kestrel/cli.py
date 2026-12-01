@@ -260,7 +260,7 @@ async def _scan(
     try:
         settings = await _db_settings(mode)
     except HostedModeError as exc:
-        typer.echo(f"cannot scan on hosted models: {exc}")
+        typer.echo(f"cannot scan on online models: {exc}")
         await reset_engine()
         raise typer.Exit(code=1) from None
     sm = get_sessionmaker()
@@ -345,10 +345,11 @@ async def _run(
     try:
         settings = await _db_settings(mode)
     except HostedModeError as exc:
-        typer.echo(f"cannot run on hosted models: {exc}")
+        typer.echo(f"cannot run on online models: {exc}")
         await reset_engine()
         raise typer.Exit(code=1) from None
-    typer.echo(f"run mode: {settings.llm.mode}")
+    # The stored value stays "hosted"; a person reads "online" (#228, D-PRIV-951).
+    typer.echo(f"run mode: {'online' if settings.llm.mode == 'hosted' else settings.llm.mode}")
     sm = get_sessionmaker()
 
     loop = asyncio.get_running_loop()
@@ -436,7 +437,8 @@ async def _evaluate(opportunity_id: int) -> None:
 def escalate(
     opportunity_id: int,
     confirm: bool = typer.Option(
-        False, "--confirm", help="Actually transmit to the hosted frontier. Omit to preview only."
+        False, "--confirm",
+        help="Actually send to the online model for deeper reads. Omit to preview only.",
     ),
     show_payload: bool = typer.Option(
         False, "--show-payload", help="Print the full payload that would be transmitted."
@@ -512,7 +514,7 @@ async def _escalate(opportunity_id: int, *, confirm: bool, show_payload: bool) -
 
 
 doc_app = typer.Typer(help="Document engine: seed, import, and inspect.", no_args_is_help=True)
-provider_app = typer.Typer(help="Hosted, bring-your-own-key backend for Tier 3 (SPEC 6.4).")
+provider_app = typer.Typer(help="Online, bring-your-own-key service for deeper reads (SPEC 6.4).")
 app.add_typer(provider_app, name="provider")
 
 

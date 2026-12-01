@@ -103,3 +103,158 @@ def test_a_story_the_person_wrote_shows_no_marks(live):
     page.wait_for_selector("#pp-story-sheet.is-open")
     assert page.query_selector('[data-testid="pp-style-mark"]') is None
     page.close()
+
+
+# ------------------------------------------ issue #216: every field, the sentence and theme marks
+_SUGG_FLAGS = [
+    {"kind": "suggestion", "field": "action", "phrase": "Then I negotiated a better rate."},
+    {"kind": "suggestion", "field": "reflection",
+     "phrase": "This prepared me to open new clinics quickly."},
+    {"kind": "theme", "field": "themes", "phrase": "failure"},
+]
+
+
+def _add_suggested_draft() -> int:
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from kestrel import paths
+    from kestrel.db.engine import make_async_engine
+    from kestrel.db.models import Story
+
+    async def go() -> int:
+        engine = make_async_engine(paths.db_path())
+        async with async_sessionmaker(engine, expire_on_commit=False)() as session:
+            story = Story(
+                title="Payroll move", situation="Payroll ran on an old provider.",
+                task="Move it without a missed run.",
+                action="Moved payroll to a new provider over two months. "
+                       "Then I negotiated a better rate.",
+                result="Every run since has been on time.",
+                reflection="This prepared me to open new clinics quickly.",
+                themes=["technical_judgment", "failure"], is_canonical=True,
+                operator_edited=False, style_flags=_SUGG_FLAGS,
+            )
+            session.add(story)
+            await session.commit()
+            sid = story.id
+        await engine.dispose()
+        return sid
+
+    with ThreadPoolExecutor(max_workers=1) as ex:
+        return ex.submit(asyncio.run, go()).result()
+
+
+def _shot(page, name: str) -> None:
+    from pathlib import Path
+
+    out = os.environ.get("KESTREL_SHOT_DIR")
+    if out:
+        Path(out).mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=str(Path(out) / f"{name}.png"), full_page=True)
+
+
+@pytest.mark.parametrize("width", [1280, 480])
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_the_sheet_shows_every_field_and_the_suggestion_marks_without_overlap(live, theme, width):
+    base, browser, _ = live
+    sid = _add_suggested_draft()
+    page = browser.new_page(viewport={"width": width, "height": 900})
+    page.add_init_script(f"try{{localStorage.setItem('kestrel-theme','{theme}')}}catch(e){{}}")
+    page.goto(base + "/stories")
+    page.wait_for_selector(f'[data-testid="pp-merge-go"][hx-get*="story={sid}"]')
+    page.click(f'[data-testid="pp-merge-go"][hx-get*="story={sid}"]')
+    page.wait_for_selector("#pp-story-sheet.is-open")
+    wait_for_layout(page)
+    assert page.input_value('[data-testid="pp-sheet-task"]') == "Move it without a missed run."
+    assert page.input_value('[data-testid="pp-sheet-reflection"]') == (
+        "This prepared me to open new clinics quickly."
+    )
+    marks = page.locator('[data-testid="pp-suggestion-mark"]')
+    assert marks.count() == 2
+    assert [marks.nth(i).get_attribute("data-field") for i in range(2)] == ["action", "reflection"]
+    assert "Kestrel's suggestion" in marks.nth(1).inner_text()
+    assert page.locator('[data-testid="pp-sheet-themes"] input[name="themes"]').count() == 8
+    assert page.locator('[data-testid="pp-theme-failure"].is-suggested').is_visible()
+    assert page.locator('[data-testid="pp-theme-suggestion"]').is_visible()
+    sel = ('#pp-story-sheet [data-testid="pp-suggestion-mark"], '
+           '#pp-story-sheet [data-testid="pp-theme-suggestion"], '
+           '#pp-story-sheet .pp-tpick__chip span, #pp-story-sheet .pp-wpl')
+    boxes = page.evaluate(
+        "s => Array.from(document.querySelectorAll(s))"
+        ".map(e => e.getBoundingClientRect().toJSON())",
+        sel,
+    )
+    sheet = page.eval_on_selector("#pp-story-sheet", "e => e.getBoundingClientRect().toJSON()")
+    for i, a in enumerate(boxes):
+        assert a["left"] >= sheet["left"] - 1 and a["right"] <= sheet["right"] + 1
+        for b in boxes[i + 1:]:
+            assert a["bottom"] <= b["top"] + 1 or b["bottom"] <= a["top"] + 1 \
+                or a["right"] <= b["left"] + 1 or b["right"] <= a["left"] + 1
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    _shot(page, f"story-sheet-216-{theme}-{width}")
+    # Save sends the picker with the fields, and the sheet closes.
+    page.click('[data-testid="pp-sheet-save"]')
+    page.wait_for_selector("#pp-story-sheet.is-open", state="detached")
+    page.close()
+
+
+def _add_saved_with_kept_theme() -> int:
+    """A story saved with only its Situation, so its theme mark was kept (D-STORY-220)."""
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from kestrel import paths
+    from kestrel.db.engine import make_async_engine
+    from kestrel.db.models import Story
+
+    async def go() -> int:
+        engine = make_async_engine(paths.db_path())
+        async with async_sessionmaker(engine, expire_on_commit=False)() as session:
+            story = Story(
+                title="Payroll move, partly saved", situation="Payroll was slow.",
+                action="Moved payroll to a new provider over two months.",
+                themes=["technical_judgment", "failure"], is_canonical=True,
+                operator_edited=True,
+                style_flags=[{"kind": "theme", "field": "themes", "phrase": "failure",
+                              "kept": True}],
+            )
+            session.add(story)
+            await session.commit()
+            sid = story.id
+        await engine.dispose()
+        return sid
+
+    with ThreadPoolExecutor(max_workers=1) as ex:
+        return ex.submit(asyncio.run, go()).result()
+
+
+@pytest.mark.parametrize("width", [1280, 480])
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_the_bank_card_shows_a_kept_theme_as_suggested(live, theme, width):
+    base, browser, _ = live
+    sid = _add_saved_with_kept_theme()
+    page = browser.new_page(viewport={"width": width, "height": 900})
+    page.add_init_script(f"try{{localStorage.setItem('kestrel-theme','{theme}')}}catch(e){{}}")
+    page.goto(base + "/stories")
+    card = page.locator(f"#story-{sid}")
+    card.wait_for()
+    card.scroll_into_view_if_needed()
+    wait_for_layout(page)
+    chip = card.locator('[data-testid="pp-card-suggested"]')
+    assert chip.is_visible() and chip.inner_text() == "failure · suggested"
+    assert card.locator(".k-tag", has_text="technical judgment").is_visible()
+    boxes = card.locator(".pp-scard__meta > *").evaluate_all(
+        "es => es.map(e => e.getBoundingClientRect().toJSON())"
+    )
+    outer = card.evaluate("e => e.getBoundingClientRect().toJSON()")
+    for i, a in enumerate(boxes):
+        assert a["left"] >= outer["left"] - 1 and a["right"] <= outer["right"] + 1
+        for b in boxes[i + 1:]:
+            assert a["bottom"] <= b["top"] + 1 or b["bottom"] <= a["top"] + 1 \
+                or a["right"] <= b["left"] + 1 or b["right"] <= a["left"] + 1
+    out = os.environ.get("KESTREL_SHOT_DIR")
+    if out:
+        from pathlib import Path
+
+        Path(out).mkdir(parents=True, exist_ok=True)
+        card.screenshot(path=str(Path(out) / f"bank-card-216-{theme}-{width}.png"))
+    page.close()

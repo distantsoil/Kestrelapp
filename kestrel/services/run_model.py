@@ -28,6 +28,23 @@ T2_ONLY_KEY = "t2_model_override"
 # The run note the worker stamps when hosted mode went off mid-run, and the Runs page looks for.
 SWITCHED_TO_COMPUTER_MARK = "Switched to your computer"
 SWITCHED_TO_COMPUTER_NOTE = f"{SWITCHED_TO_COMPUTER_MARK}; the rest of this run scores locally."
+# The run note when online models were turned on while the run was working and it picked them
+# up at the next role (#240, owner item 42, D-PRIV-942). Owner-approved wording (item 76).
+SWITCHED_TO_ONLINE_MARK = "Switched to online models"
+SWITCHED_TO_ONLINE_NOTE = f"{SWITCHED_TO_ONLINE_MARK}; the rest of this run scores online."
+# The run note and Today's model line when a stored Online or Both choice could not be used, so
+# the run scores on this computer; {reason} is config.hosted_mode_problem's sentence (#240,
+# D-PRIV-942). Never a silent switch. Owner-approved wording (item 76).
+ONLINE_FELL_BACK_MARK = "Online models could not be used"
+ONLINE_FELL_BACK = f"{ONLINE_FELL_BACK_MARK}, so this run scores on this computer: {{reason}}."
+# The run notes the Runs page shows as a finished run's line.
+RUN_NOTE_MARKS = (SWITCHED_TO_COMPUTER_MARK, SWITCHED_TO_ONLINE_MARK, ONLINE_FELL_BACK_MARK)
+
+
+def fell_back_note(settings: Any) -> str | None:
+    """ONLINE_FELL_BACK for settings whose stored online choice fell back to local, else None."""
+    reason = getattr(getattr(settings, "llm", None), "_fell_back", None)
+    return ONLINE_FELL_BACK.format(reason=reason) if reason else None
 LABEL_KEY = "model_override_label"
 THIS_RUN_ONLY = "this run only"
 

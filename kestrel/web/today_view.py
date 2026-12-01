@@ -412,9 +412,13 @@ async def new_signals(s, *, limit: int = 3) -> dict[str, Any]:
 
 
 # -------------------------------------------------------------------------------- the strip
-def model_segment(card: dict[str, Any], mode: str) -> dict[str, str]:
+def model_segment(
+    card: dict[str, Any], mode: str, *, fell_back: str | None = None
+) -> dict[str, str]:
     """Segment 3: where the AI runs, in the three phrasings the spec gives. `card` is
-    runs_page._model_card; `mode` is local, hosted or both."""
+    runs_page._model_card for the same settings `mode` (local, hosted or both) was read from, so
+    the heading and the model name never disagree (#240). `fell_back`: a stored online choice
+    that could not be used (run_model.fell_back_note), shown in place of "local and private"."""
     model = card.get("model") or ""
     provider = card.get("provider") or ""
     credit = card.get("left") or ""
@@ -427,6 +431,8 @@ def model_segment(card: dict[str, Any], mode: str) -> dict[str, str]:
         bits = [provider, model, "BYOK", credit_short.replace("left", "credit left")]
         return {"title": "Online model, your key",
                 "detail": " · ".join(b for b in bits if b), "tone": ""}
+    if fell_back:
+        return {"title": "Model on this computer", "detail": fell_back, "tone": "warn"}
     return {"title": "Model on this computer",
             "detail": " · ".join(b for b in (model, "local and private") if b), "tone": ""}
 

@@ -1936,7 +1936,9 @@ def _refusal_sentence(reason: str | None) -> str:
     if reason == HOSTED_REFUSAL:
         return HELD
     if "turned off" in (reason or ""):
-        return "Nothing was sent. Online models need Hosted mode, which is off."
+        from kestrel.services.online_consent import HOSTED_OFF
+
+        return HOSTED_OFF
     return "Nothing was sent. Kestrel refused this online send, so no draft was made."
 
 

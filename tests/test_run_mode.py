@@ -132,7 +132,7 @@ def test_unknown_mode_is_refused_by_name():
 
 # --------------------------------------------------------------------------------- 2. refusal
 def test_explicit_hosted_is_refused_with_the_reason():
-    with pytest.raises(HostedModeError, match="not been acknowledged"):
+    with pytest.raises(HostedModeError, match="not been accepted"):
         load_settings(db_overrides=_nested(_rows(ack=False)), mode="hosted")
     with pytest.raises(HostedModeError, match="turned off"):
         load_settings(db_overrides=_nested(_rows(enabled=False)), mode="hosted")
@@ -148,7 +148,7 @@ def test_stored_hosted_that_cannot_run_falls_back_to_local():
     the effective mode is local and hosted_mode_problem says why."""
     s = load_settings(db_overrides=_nested(_rows(ack=False, mode="hosted")))
     assert s.llm.mode == "local" and s.llm.tiers["tier1"].backend == "local"
-    assert "acknowledged" in (hosted_mode_problem(s) or "")
+    assert "accepted" in (hosted_mode_problem(s) or "")
     s = load_settings(db_overrides=_nested(_rows(tiers=("tier1",), mode="hosted")))
     assert s.llm.mode == "local" and s.llm.tiers["tier1"].backend == "local"
 
@@ -249,7 +249,7 @@ async def test_worker_run_default_records_the_settings_mode_and_local_models(sm)
 async def test_worker_run_hosted_is_refused_before_any_run_row(sm):
     await _seed_rows(sm, _rows(ack=False))
     settings = get_settings()
-    with pytest.raises(HostedModeError, match="acknowledged"):
+    with pytest.raises(HostedModeError, match="accepted"):
         await Worker(sm, FakeLLM(settings), settings).run(mode="hosted")
     async with sm() as s:
         assert (await s.execute(select(Run))).scalars().all() == []
@@ -303,7 +303,7 @@ async def test_queue_survives_the_loop_consuming_the_row_mid_request(sm):
 async def test_queue_refuses_hosted_that_cannot_run_and_unknown_modes(sm):
     await _seed_rows(sm, _rows(ack=False))
     async with sm() as s:
-        with pytest.raises(HostedModeError, match="acknowledged"):
+        with pytest.raises(HostedModeError, match="accepted"):
             await queue_run_mode(s, "hosted")
         with pytest.raises(ValueError, match="unknown run mode"):
             await queue_run_mode(s, "cloud")
@@ -356,12 +356,12 @@ def test_run_now_routes_queue_a_one_shot_mode(monkeypatch):
 
     # hosted cannot be queued yet; nothing is written
     r = client.post("/api/run/now?mode=hosted&confirmed=1")
-    assert r.status_code == 400 and "acknowledged" in r.json()["reason"]
+    assert r.status_code == 400 and "accepted" in r.json()["reason"]
     assert client.get("/api/status").json()["pending_mode"] is None
     r = client.post("/api/run/now?mode=cloud")
     assert r.status_code == 400 and "unknown mode" in r.json()["reason"]
     r = client.post("/runs/now", data={"mode": "hosted", "confirmed": "1"})
-    assert "Not queued" in r.text and "acknowledged" in r.text
+    assert "Not queued" in r.text and "accepted" in r.text
 
     # default mode queues local
     r = client.post("/api/run/now")
@@ -423,17 +423,43 @@ def test_cli_flags_are_mutually_exclusive_and_hosted_is_refused_with_the_reason(
         assert "mutually exclusive" in r.output
     r = runner.invoke(app, ["run", "--hosted"])
     assert r.exit_code == 1, r.output
-    assert "cannot run on hosted models: the Hosted mode disclosure has not been acknowledged" in (
+    assert "cannot run on online models: the online models disclosure has not been accepted" in (
         r.output
     )
     r = runner.invoke(app, ["scan", "--hosted", "--all"])
     assert r.exit_code == 1, r.output
-    assert "cannot scan on hosted models" in r.output
+    assert "cannot scan on online models" in r.output
     # --local on an empty database runs the pipeline on nothing and names the mode
     r = runner.invoke(app, ["run", "--local"])
     assert r.exit_code == 0, r.output
     assert "run mode: local" in r.output and "done." in r.output
     assert "—" not in r.output
+
+
+def test_cli_run_names_an_online_run_online(monkeypatch):
+    """#228: a run on online models says "run mode: online", never the stored value "hosted"."""
+    from kestrel import cli
+    from kestrel.db import engine
+
+    settings = load_settings(db_overrides=_nested(_rows()), mode="hosted")
+    assert settings.llm.mode == "hosted"
+
+    async def fake_settings(mode=None):
+        return settings
+
+    class _Stop(Exception):
+        pass
+
+    def stop_here():
+        raise _Stop
+
+    monkeypatch.setattr(cli, "_db_settings", fake_settings)
+    # Stop right after the mode line, before any worker starts.
+    monkeypatch.setattr(engine, "get_sessionmaker", stop_here)
+    r = CliRunner().invoke(cli.app, ["run"])
+    assert isinstance(r.exception, _Stop), r.output
+    assert "run mode: online" in r.output
+    assert "hosted" not in r.output
 
 
 def test_cli_mode_flag_helper():

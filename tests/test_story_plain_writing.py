@@ -31,6 +31,35 @@ def _reply(**over) -> dict:
     return {**base, **over}
 
 
+# The person's own resume lines that support every sentence of the base reply, so a test about
+# the plain-writing check starts from a draft the sentence check (#216) has nothing to mark in.
+DELTA_LINES = [
+    "The delta platform was in trouble.", "Fix delta.", "I led the delta turnaround.",
+    "delta recovered.", "Test earlier.",
+]
+
+
+async def seed_person_lines(sm, lines: list[str]) -> None:
+    """A resume whose bullets are `lines`: the person's own text the sentence check reads."""
+    from kestrel.db.models import DocMaster, DocSection, DocSlot, DocVariant
+
+    async with sm() as s:
+        master = DocMaster(track="employment", name="Own lines", doc_kind="resume",
+                           summary_variants=[], skill_groups=[])
+        s.add(master)
+        await s.flush()
+        sec = DocSection(doc_master_id=master.id, section_kind="role", org_label="Own work",
+                         title="Own role", start_date="2020", end_date="2021", sort_order=0)
+        s.add(sec)
+        await s.flush()
+        for i, line in enumerate(lines):
+            slot = DocSlot(doc_section_id=sec.id, key=f"own{i}", sort_order=i)
+            s.add(slot)
+            await s.flush()
+            s.add(DocVariant(doc_slot_id=slot.id, key="v1", text=line))
+        await s.commit()
+
+
 class _Scripted:
     """Fake client: embeddings put everything in one cluster; P8 replies come from a script."""
 
@@ -61,12 +90,14 @@ async def _build(sm, client):
 
 
 async def test_a_clean_story_is_saved_with_no_marks_and_no_reask(sm):
+    await seed_person_lines(sm, DELTA_LINES)
     client = _Scripted(_reply())
     (story,) = await _build(sm, client)
     assert len(client.calls) == 1 and story.style_flags == []
 
 
 async def test_an_em_dash_is_reasked_once_and_the_fixed_text_is_kept(sm):
+    await seed_person_lines(sm, DELTA_LINES)
     client = _Scripted(_reply(action="I led it — fast."), _reply())
     (story,) = await _build(sm, client)
     assert len(client.calls) == 2
@@ -106,8 +137,11 @@ async def test_saving_an_edit_clears_the_marks_and_keeps_the_words(sm):
 
     from kestrel.web.pages.stories import _apply_edit
 
+    # The person's lines back every other sentence, so every mark is on the field this edit
+    # carries (a mark on a field the form did not carry is kept, D-STORY-220).
+    await seed_person_lines(sm, DELTA_LINES)
     (story,) = await _build(sm, _Scripted(_reply(action="A robust turnaround.")))
-    assert story.style_flags
+    assert story.style_flags and {f["field"] for f in story.style_flags} == {"action"}
     async with sm() as s:
         row = await s.get(Story, story.id)
         await _apply_edit(s, row, FormData([("action", "A robust turnaround, mine.")]))
@@ -203,7 +237,9 @@ async def test_the_persons_own_note_words_quoted_in_a_draft_are_never_judged(sm)
     opp = await _seed_opp(sm)
     note.opportunity_id = opp
     async with sm() as s:
-        story = await _merge_cluster(s, client, load_prompt("story_consolidate/v2"), [note], [])
+        story = await _merge_cluster(
+            s, client, load_prompt("story_consolidate/v2"), [note], [], resume=DELTA_LINES
+        )
         await s.commit()
     assert len(client.calls) == 1  # no re-ask: the robust span is the person's own text
     assert story.style_flags == []

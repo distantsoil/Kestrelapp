@@ -456,7 +456,7 @@ def test_settings_hosted_flow(monkeypatch):
     r = client.post("/settings/hosted/model", data={"backend": "local", "model": "kestrel-tier1"})
     assert "Pick an external backend" in r.text
     r = client.post("/settings/hosted/key", data={"backend": "local", "api_key": "x"})
-    assert "Unknown hosted backend" in r.text
+    assert "Unknown online service" in r.text
 
     # Clearing the key removes it from .env.
     r = client.post("/settings/hosted/key", data={"backend": "frontier", "api_key": ""})
@@ -475,9 +475,9 @@ def test_doctor_warns_not_fails_when_a_tier_is_external_while_hosted_mode_is_off
     rep = DoctorReport()
     _check_hosted(rep, s)
     assert not [c for c in rep.results if c.status == FAIL]
-    row = next(c for c in rep.results if c.name == "Hosted routing")
+    row = next(c for c in rep.results if c.name == "Online routing")
     assert row.status == WARN and "tier2 -> frontier" in row.detail
-    assert "will not be used until Hosted mode is turned on" in row.detail
+    assert "will not be used until online models are turned on" in row.detail
 
 
 def test_doctor_reports_frontier_provider_and_protocol(monkeypatch):

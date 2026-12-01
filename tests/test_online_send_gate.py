@@ -553,6 +553,7 @@ ACTIVE_READS = {
     "services/hosted_balance.py": 1,   # eligible_backend, behind online_not_in_use_now
     "services/setup_state.py": 2,      # online_not_in_use and online_send_held: the rule
     "web/pages/documents.py": 1,       # the picker's "offered once Hosted mode is on" note
+    "web/hosted_flow.py": 1,           # the picture's "on" state, beside the gate's own answer
     "web/pages/rescore.py": 2,         # the same note, and the dialog's hosted_on flag
     "web/prep_view.py": 1,             # can_switch: whether the practice page offers a switch
 }

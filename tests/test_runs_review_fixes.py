@@ -82,7 +82,7 @@ def test_both_overlays_only_the_rating_tier_and_keeps_the_quick_screen_local():
 def test_both_is_refused_with_the_reason_when_hosted_cannot_run():
     from kestrel.config import HostedModeError
 
-    with pytest.raises(HostedModeError, match="acknowledged"):
+    with pytest.raises(HostedModeError, match="accepted"):
         load_settings(mode="both")
 
 

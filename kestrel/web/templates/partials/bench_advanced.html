@@ -9,7 +9,7 @@
   {% if models_error %}<p class="mo-msg is-warn">{{ models_error }} Models on this computer are not listed until the AI engine is running{% if hosted_label %}; online models still are{% endif %}.</p>{% endif %}
   {% if hosted_error %}<p class="mo-msg is-bad" data-testid="bench-hosted-error">{{ hosted_error }}</p>{% endif %}
   {% if hosted_label and not hosted_models %}
-    <p class="k-muted"><a class="k-btn k-btn--sm" href="/bench?hosted=1#ck-advanced" data-testid="bench-load-hosted">Load hosted models</a> adds the models {{ hosted_label }} lists to both pickers.</p>
+    <p class="k-muted"><a class="k-btn k-btn--sm" href="/bench?hosted=1#ck-advanced" data-testid="bench-load-hosted">Load online models</a> adds the models {{ hosted_label }} lists to both pickers.</p>
   {% endif %}
   <div class="mo-adv-grid">
     {% call lo.fence(request) %}
@@ -21,7 +21,7 @@
       <div class="k-field"><label>Where it runs</label>
         <div class="k-select"><select name="backend">{% for b in backends %}<option value="{{ b }}">{{ b }}</option>{% endfor %}</select></div></div>
       <div class="k-field"><label>Model</label>
-        {{ model_select('model', hosted_models, local_models=available_models, hosted_label='Hosted (' ~ hosted_label ~ ')', value_prefix=hosted_prefix, testid='bench-run-model') }}</div>
+        {{ model_select('model', hosted_models, local_models=available_models, hosted_label='Online (' ~ hosted_label ~ ')', value_prefix=hosted_prefix, testid='bench-run-model') }}</div>
       <div class="k-field"><label for="ck-instructions">Kestrel's instructions to the AI</label>
         <div class="k-select"><select id="ck-instructions" name="instructions" data-testid="ck-instructions">
           <option value="current" selected>Current (came with the latest update)</option>
@@ -40,11 +40,11 @@
     {% call lo.fence(request) %}
     <form hx-post="/bench/promote" hx-target="#promote-result" hx-swap="innerHTML" class="mo-card">
       <h4>Use a model for a step</h4>
-      <p class="k-muted">A model on this computer replaces that step's model right away. An online model is saved as that step's hosted override, shown as "(Override)" on <a class="k-link" href="/models#hosted-overrides">Models</a>. No restart.</p>
+      <p class="k-muted">A model on this computer replaces that step's model right away. An online model is saved as that step's online override, shown as "(Override)" on <a class="k-link" href="/models#hosted-overrides">Models</a>. No restart.</p>
       <div class="k-field"><label>Step</label>
         <div class="k-select"><select name="tier">{% for t in tiers %}<option value="{{ t }}">{{ t|tier_label }}</option>{% endfor %}</select></div></div>
       <div class="k-field"><label>Model</label>
-        {{ model_select('model', hosted_models, local_models=available_models, hosted_label='Hosted (' ~ hosted_label ~ ')', value_prefix=hosted_prefix, testid='bench-promote-model') }}</div>
+        {{ model_select('model', hosted_models, local_models=available_models, hosted_label='Online (' ~ hosted_label ~ ')', value_prefix=hosted_prefix, testid='bench-promote-model') }}</div>
       <button class="k-btn" type="submit" data-testid="bench-promote-btn">Use this model</button>
       <div id="promote-result"></div>
     </form>

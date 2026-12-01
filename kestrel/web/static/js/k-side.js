@@ -25,6 +25,11 @@ window.KStyle.init('side', function () {
   // time, on Esc, on a click outside and after choosing a page. The pushpin keeps it in the
   // page (kestrel-side-pin). The server reads both cookies for the first paint; every
   // storage access is guarded because either store may be blocked.
+  // The one platform rule for naming a Ctrl shortcut (D-TEST-897): Command on a Mac, Ctrl
+  // everywhere else. The k-mac class lets any page name it the same way (ui.mod_key, D-UI-949,
+  // D-UI-950); the sidebar toggle's hint below uses it too.
+  var mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '');
+  document.documentElement.classList.toggle('k-mac', mac);
   var kwin = document.getElementById('kwin');
   var btn = document.querySelector('.k-side-toggle');
   var pin = document.querySelector('.k-side-pin');
@@ -33,7 +38,6 @@ window.KStyle.init('side', function () {
     var root = document.documentElement;
     var mq1100 = window.matchMedia('(max-width: 1100px)');
     var mq900 = window.matchMedia('(max-width: 899px)');
-    var mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '');
     var hint = mac ? ' (⌘B)' : ' (Ctrl B)';
     var cookieOf = function (n) {
       var m = document.cookie.match(new RegExp('(?:^|; )' + n + '=([01])'));

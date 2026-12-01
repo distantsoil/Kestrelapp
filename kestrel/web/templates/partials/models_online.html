@@ -27,7 +27,7 @@
     <p class="k-muted">Service: {{ on_other.base_url }}. Connect checks the key and lists models, then picks defaults. You can change each model on this page. No profile or role text is sent by Connect.</p>
     {{ disclosure_text(modern=true) }}
     <form hx-post="/models/online/connect" hx-target="#mo-online-body" hx-swap="innerHTML">
-      <div class="k-field"><label><input type="checkbox" name="ack" value="on"> I understand what each hosted tier sends and that the provider's retention rules apply.</label></div>
+      <div class="k-field"><label><input type="checkbox" name="ack" value="on"> I understand what each online step sends and that the provider's retention rules apply.</label></div>
       <div class="k-field"><label><input type="checkbox" name="switch" value="on"> Switch Kestrel to online models now</label></div>
       <button type="submit" class="k-btn k-btn--primary" data-testid="mo-other-approve">Connect Other service</button>
     </form>

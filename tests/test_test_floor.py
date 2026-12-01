@@ -259,11 +259,13 @@ def test_mock(m):
 
 
 def test_verdicts():
-    assert tf.red_first_verdict(1, 0) is None
-    assert tf.red_first_verdict(2, None) is None
-    assert "PASSES on the parent" in tf.red_first_verdict(0, None)
-    assert "no tests" in tf.red_first_verdict(5, None)
-    assert "also fail on the fix" in tf.red_first_verdict(1, 1)
+    failed = tf.RunOutcome({"tests/test_x.py::test_a": ("failed", "")})
+    passed = tf.RunOutcome({"tests/test_x.py::test_a": ("passed", "")})
+    assert tf.red_first_verdict(1, 0, failed, passed) is None
+    assert tf.red_first_verdict(2, 0, failed, passed) is None
+    assert "PASSES on the parent" in tf.red_first_verdict(0, None, passed)
+    assert "no tests" in tf.red_first_verdict(5, None, tf.RunOutcome({}))
+    assert "also fail on the fix" in tf.red_first_verdict(1, 1, failed, failed)
     assert tf.red_first_verdict(3, None)
 
 
@@ -372,6 +374,262 @@ def test_a_fix_commit_whose_test_passes_on_the_parent_fails_the_proof(toy):
     assert "Fix:" in problems[0]
 
 
+# A skipped test proves nothing either way (D-GATE-963). On a Mac the parent of #195's fix ran
+# its own tests/browser.py, which predated Chrome for Testing: every new test skipped, pytest
+# ended 0, and the gate read that as "every new test PASSES on the parent". Outcomes come from a
+# per-test record the run writes, never from pytest's summary text (which -q -q leaves out).
+
+
+def _run(**tests: str) -> tf.RunOutcome:
+    """A run's record: test name -> "passed", "failed", "error" or "skipped:<reason>"."""
+    rows = {}
+    for name, outcome in tests.items():
+        kind, _, reason = outcome.partition(":")
+        rows[f"tests/test_x.py::{name}"] = (kind, reason)
+    return tf.RunOutcome(rows)
+
+
+_ALL_SKIPPED = _run(
+    test_a="skipped:Browser unavailable: msedge is not found",
+    test_b="skipped:Browser unavailable: msedge is not found",
+)
+
+
+def test_a_parent_run_where_every_new_test_skipped_is_not_proven_not_a_pass():
+    verdict = tf.red_first_verdict(0, None, _ALL_SKIPPED)
+    assert isinstance(verdict, tf.NotProven)
+    assert "PASSES" not in verdict
+    assert "skipped" in verdict and "msedge is not found" in verdict
+
+
+def test_a_parent_run_with_a_pass_and_a_skip_and_no_failure_is_not_proven():
+    verdict = tf.red_first_verdict(0, None, _run(test_a="passed", test_b="skipped:only on Windows"))
+    assert isinstance(verdict, tf.NotProven)
+    assert "only on Windows" in verdict
+
+
+def test_a_parent_run_with_no_record_is_not_proven():
+    verdict = tf.red_first_verdict(0, None, None)
+    assert isinstance(verdict, tf.NotProven)
+    assert "record" in verdict
+
+
+def test_a_parent_run_that_really_passes_is_still_flagged():
+    verdict = tf.red_first_verdict(0, None, _run(test_a="passed", test_b="passed"))
+    assert not isinstance(verdict, tf.NotProven)
+    assert "PASSES on the parent" in verdict
+
+
+def test_a_parent_run_that_really_fails_and_passes_on_the_fix_is_ok():
+    assert tf.red_first_verdict(1, 0, _run(test_a="failed"), _run(test_a="passed")) is None
+
+
+def test_tests_that_fail_on_the_parent_but_skip_on_the_fix_are_not_proven():
+    fix = _run(test_a="skipped:Browser unavailable: no Edge")
+    verdict = tf.red_first_verdict(1, 0, _run(test_a="failed"), fix)
+    assert isinstance(verdict, tf.NotProven)
+    assert "fix commit" in verdict and "no Edge" in verdict
+
+
+@pytest.mark.parametrize("fix_exit", [4, 5])
+def test_a_fix_side_rerun_that_runs_nothing_is_not_proven_not_a_failure(fix_exit):
+    """Codex round 1 of the red-first skip fix, defect 3: exit 5 on the fix side (nothing
+    collected) was reported as "also fail on the fix commit", a checked failure."""
+    verdict = tf.red_first_verdict(1, fix_exit, _run(test_a="failed"), _run())
+    assert isinstance(verdict, tf.NotProven)
+    assert "also fail" not in verdict
+
+
+@pytest.mark.parametrize("parent_exit", [1, 2])
+def test_a_failing_parent_run_with_no_record_is_not_proven(parent_exit):
+    """Codex round 2, defect 1: a parent that failed but left no record skipped the fix rerun
+    and returned ok."""
+    verdict = tf.red_first_verdict(parent_exit, None, None)
+    assert isinstance(verdict, tf.NotProven)
+    assert "record" in verdict
+
+
+def test_a_failure_not_rerun_on_the_fix_commit_is_not_proven():
+    verdict = tf.red_first_verdict(1, None, _run(test_a="failed"))
+    assert isinstance(verdict, tf.NotProven)
+
+
+def test_every_test_that_failed_on_the_parent_must_pass_on_the_fix():
+    """Codex round 2, defect 2: one of two parent failures was deselected on the fix side and
+    the run still read ok."""
+    parent = _run(test_a="failed", test_b="failed")
+    verdict = tf.red_first_verdict(1, 0, parent, _run(test_a="passed"))
+    assert isinstance(verdict, tf.NotProven)
+    assert "tests/test_x.py::test_b" in verdict
+    assert tf.red_first_verdict(1, 0, parent, _run(test_a="passed", test_b="passed")) is None
+
+
+def test_a_collection_error_is_covered_only_by_passes_in_that_module():
+    parent = tf.RunOutcome({"tests/test_x.py": ("error", "")})
+    passed = tf.RunOutcome({"tests/test_x.py::test_a": ("passed", "")})
+    mixed = tf.RunOutcome(
+        {"tests/test_x.py::test_a": ("passed", ""), "tests/test_x.py::test_b": ("skipped", "x")}
+    )
+    assert tf.red_first_verdict(2, 0, parent, passed) is None
+    assert isinstance(tf.red_first_verdict(2, 0, parent, mixed), tf.NotProven)
+    assert isinstance(tf.red_first_verdict(2, 0, parent, tf.RunOutcome({})), tf.NotProven)
+
+
+def test_a_conftest_that_drops_the_reporter_is_not_proven(toy, monkeypatch):
+    """Codex round 2, defect 1, end to end: the fix commit's conftest unregisters the outcome
+    reporter, so the parent run fails with no record. That is not proof."""
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-q")
+    base = _git(toy, "rev-parse", "HEAD")
+    (toy / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    (toy / "tests" / "conftest.py").write_text(
+        "def pytest_configure(config):\n"
+        f"    plugin = config.pluginmanager.get_plugin('{tf.RED_FIRST_REPORT_PLUGIN}')\n"
+        "    if plugin is not None:\n"
+        "        config.pluginmanager.unregister(plugin)\n",
+        encoding="utf-8",
+    )
+    (toy / "tests" / "test_calc.py").write_text(
+        "from calc import add\n\n\ndef test_add():\n    assert add(1, 2) == 3\n",
+        encoding="utf-8",
+    )
+    _git(toy, "add", "-A")
+    _git(toy, "commit", "-q", "-m", "fix: add subtracted")
+    result = tf.red_first_run(base, log=lambda _l: None, repo=toy, workers=1)
+    assert result.checked == []
+    assert len(result.problems) == 1 and "NOT proven" in result.problems[0]
+
+
+def test_a_parent_failure_deselected_on_the_fix_commit_is_not_proven(toy, monkeypatch):
+    """Codex round 2, defect 2, end to end: the fix commit's pytest.ini deselects one of the
+    two tests that fail on the parent; that test still fails on the fix and must not read ok."""
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-q")
+    base = _git(toy, "rev-parse", "HEAD")
+    (toy / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    (toy / "pytest.ini").write_text(
+        "[pytest]\naddopts = --deselect tests/test_calc.py::test_still_broken\n",
+        encoding="utf-8",
+    )
+    (toy / "tests" / "test_calc.py").write_text(
+        "from calc import add\n\n\ndef test_add():\n    assert add(1, 2) == 3\n\n\n"
+        "def test_still_broken():\n    assert add(2, 2) == 5\n",
+        encoding="utf-8",
+    )
+    _git(toy, "add", "-A")
+    _git(toy, "commit", "-q", "-m", "fix: add subtracted")
+    result = tf.red_first_run(base, log=lambda _l: None, repo=toy, workers=1)
+    assert result.checked == []
+    assert len(result.problems) == 1 and "NOT proven" in result.problems[0]
+    assert "test_still_broken" in result.problems[0]
+
+
+def test_nothing_collected_on_the_parent_is_not_proven():
+    verdict = tf.red_first_verdict(5, None, _run())
+    assert isinstance(verdict, tf.NotProven)
+    assert "no tests" in verdict
+
+
+_OLD_HARNESS = (
+    "import os\n\nimport pytest\n\n\ndef launch():\n"
+    "    path = os.environ.get('KESTREL_BROWSER_PATH')\n"
+    "    if not (path and os.path.isfile(path)):\n"
+    "        pytest.skip('Browser unavailable: msedge is not found')\n"
+)
+
+
+def _browser_fix_on_an_old_harness(toy) -> str:
+    """A fix commit proved only by a browser test, on a parent whose tests/browser.py cannot
+    find a browser on this machine by itself. Returns the base."""
+    (toy / "tests" / "browser.py").write_text(_OLD_HARNESS, encoding="utf-8")
+    _git(toy, "add", "-A")
+    _git(toy, "commit", "-q", "-m", "test: a browser harness")
+    base = _git(toy, "rev-parse", "HEAD")
+    (toy / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    (toy / "tests" / "test_calc_browser.py").write_text(
+        "from calc import add\nfrom tests.browser import launch\n\n\n"
+        "def test_add():\n    launch()\n    assert add(1, 2) == 3\n",
+        encoding="utf-8",
+    )
+    _git(toy, "add", "-A")
+    _git(toy, "commit", "-q", "-m", "fix: add subtracted")
+    return base
+
+
+@pytest.mark.parametrize("addopts", ["", "-q"])
+def test_a_fix_whose_tests_all_skip_on_the_parent_fails_the_gate_as_not_proven(
+    toy, monkeypatch, addopts
+):
+    """Codex round 1, defect 1: with PYTEST_ADDOPTS=-q the run got -q twice, pytest printed no
+    counts, and the skip read as a pass again."""
+    monkeypatch.delenv("KESTREL_BROWSER_PATH", raising=False)
+    monkeypatch.setenv("PYTEST_ADDOPTS", addopts)
+    base = _browser_fix_on_an_old_harness(toy)
+    logs: list[str] = []
+    result = tf.red_first_run(base, log=logs.append, repo=toy, workers=1)
+    assert result.checked == []
+    assert [e["subject"] for e in result.unchecked] == ["fix: add subtracted"]
+    assert result.unchecked[0]["why"].startswith("not proven")
+    assert len(result.problems) == 1
+    assert "NOT proven" in result.problems[0] and "msedge is not found" in result.problems[0]
+    assert "PASSES" not in result.problems[0]
+    assert any("NOT PROVEN" in line for line in logs), logs
+
+
+def test_a_fix_whose_failing_test_skips_on_the_fix_commit_is_not_proven_under_q(
+    toy, monkeypatch
+):
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-q")
+    base = _git(toy, "rev-parse", "HEAD")
+    (toy / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    (toy / "tests" / "test_calc.py").write_text(
+        "import pytest\n\nfrom calc import add\n\n\ndef test_add():\n"
+        "    if add(1, 2) == 3:\n        pytest.skip('only meaningful on the old code')\n"
+        "    assert add(1, 2) == 3\n",
+        encoding="utf-8",
+    )
+    _git(toy, "add", "-A")
+    _git(toy, "commit", "-q", "-m", "fix: add subtracted")
+    result = tf.red_first_run(base, log=lambda _l: None, repo=toy, workers=1)
+    assert result.checked == []
+    assert len(result.problems) == 1
+    assert "NOT proven" in result.problems[0]
+    assert "only meaningful on the old code" in result.problems[0]
+
+
+def test_the_parent_finds_the_browser_the_heads_discovery_finds(toy, monkeypatch):
+    """A later commit taught the harness to find the browser (as main's Chrome for Testing
+    lookup did on macOS). Only that discovery reaches the parent, as KESTREL_BROWSER_PATH, so
+    the test is red there and the fix is proved instead of hidden behind a skip."""
+    monkeypatch.delenv("KESTREL_BROWSER_PATH", raising=False)
+    base = _browser_fix_on_an_old_harness(toy)
+    (toy / "tests" / "fake-browser").write_text("a stand-in browser\n", encoding="utf-8")
+    (toy / "tests" / "browser.py").write_text(
+        _OLD_HARNESS + "\n\ndef fallback_chromium():\n"
+        "    return os.path.join(os.path.dirname(__file__), 'fake-browser')\n",
+        encoding="utf-8",
+    )
+    _git(toy, "add", "-A")
+    _git(toy, "commit", "-q", "-m", "test: the harness finds the browser")
+    result = tf.red_first_run(base, log=lambda _l: None, repo=toy, workers=1)
+    assert result.problems == [], result.problems
+    assert [(e["subject"], e["verdict"]) for e in result.checked] == [
+        ("fix: add subtracted", "ok")
+    ]
+
+
+def test_the_heads_launch_changes_never_reach_the_parent(toy, monkeypatch):
+    """Codex round 1, defect 2: copying the head's whole tests/browser.py changed real results
+    (the head's launch switches made a test pass that fails with the commit's own). A head
+    harness that launches differently but finds no browser leaves the parent run skipped."""
+    monkeypatch.delenv("KESTREL_BROWSER_PATH", raising=False)
+    base = _browser_fix_on_an_old_harness(toy)
+    (toy / "tests" / "browser.py").write_text("def launch():\n    return None\n", encoding="utf-8")
+    _git(toy, "add", "-A")
+    _git(toy, "commit", "-q", "-m", "test: the harness launches another way")
+    result = tf.red_first_run(base, log=lambda _l: None, repo=toy, workers=1)
+    assert result.checked == []
+    assert len(result.problems) == 1 and "NOT proven" in result.problems[0]
+
+
 def test_non_fix_commits_and_fixes_without_tests_are_not_checked(toy):
     base = _git(toy, "rev-parse", "HEAD")
     (toy / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
@@ -383,15 +641,403 @@ def test_non_fix_commits_and_fixes_without_tests_are_not_checked(toy):
     assert problems == [] and warnings == []
 
 
-def test_going_over_the_time_budget_warns_naming_the_unchecked_commits(toy):
+def _two_unchecked_fix_commits(toy) -> str:
     base = _git(toy, "rev-parse", "HEAD")
-    (toy / "tests" / "test_calc.py").write_text("def test_a():\n    assert 0\n", encoding="utf-8")
+    for n in (1, 2):
+        (toy / "tests" / f"test_slow{n}.py").write_text(
+            "def test_a():\n    assert 0\n", encoding="utf-8"
+        )
+        _git(toy, "add", "-A")
+        _git(toy, "commit", "-q", "-m", f"fix: skipped for time {n}")
+    return base
+
+
+def test_an_over_budget_run_without_a_waiver_is_a_problem_naming_every_unchecked_commit(toy):
+    """#280: a red-first stage that ran out of time used to print a warning and the gate still
+    ended "Ready to push." with fix commits nobody checked. Unchecked is now a problem."""
+    base = _two_unchecked_fix_commits(toy)
+    problems, _warnings = tf.red_first_problems(base, budget=-1, log=lambda _l: None, repo=toy)
+    assert len(problems) == 1, problems
+    assert "RULE red-first" in problems[0] and "NOT checked" in problems[0]
+    assert "fix: skipped for time 1" in problems[0] and "fix: skipped for time 2" in problems[0]
+    assert "waiver" in problems[0]
+
+
+def _waive(toy, *entries: tuple[str, str, str], decisions: str = "D-TOY-1 (invented) ok\n"):
+    (toy / "the private decision log").write_text(decisions, encoding="utf-8")
+    waivers = toy / "docs" / "handoff" / "red-first-waivers.toml"
+    waivers.parent.mkdir(parents=True, exist_ok=True)
+    waivers.write_text(
+        "".join(
+            f'[[waiver]]\ncommit = "{c}"\ndecision = "{d}"\nreason = "{r}"\n\n'
+            for c, d, r in entries
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_a_recorded_waiver_excuses_exactly_the_unchecked_commits_it_names(toy):
+    base = _two_unchecked_fix_commits(toy)
+    first, second = _git(toy, "rev-list", "--reverse", f"{base}..HEAD").split()
+    _waive(toy, (first[:12], "D-TOY-1", "checked by hand on a slow day"))
+    result = tf.red_first_run(base, budget=-1, log=lambda _l: None, repo=toy)
+    assert [e["sha"] for e in result.waived] == [first]
+    assert len(result.problems) == 1, result.problems
+    assert second[:10] in result.problems[0] and first[:10] not in result.problems[0]
+    assert any("waived" in w and "D-TOY-1" in w for w in result.warnings)
+    _waive(toy, *[(sha[:12], "D-TOY-1", "checked by hand") for sha in (first, second)])
+    result = tf.red_first_run(base, budget=-1, log=lambda _l: None, repo=toy)
+    assert result.problems == [] and len(result.waived) == 2
+
+
+@pytest.mark.parametrize(
+    ("commit", "decision", "reason", "why"),
+    [
+        ("SHORT", "D-TOY-1", "a reason", "10 hex"),
+        (None, "D-TOY-9", "a reason", "opens no entry"),
+        (None, "D-TOY-1", " ", "no reason"),
+    ],
+)
+def test_a_waiver_without_a_long_sha_a_recorded_decision_or_a_reason_waives_nothing(
+    toy, commit, decision, reason, why
+):
+    base = _two_unchecked_fix_commits(toy)
+    shas = _git(toy, "rev-list", "--reverse", f"{base}..HEAD").split()
+    _waive(toy, *[(commit or sha[:12], decision, reason) for sha in shas])
+    result = tf.red_first_run(base, budget=-1, log=lambda _l: None, repo=toy)
+    assert result.waived == []
+    assert len(result.problems) == 1 and "NOT checked" in result.problems[0]
+    assert any("waives nothing" in w and why in w for w in result.warnings), result.warnings
+
+
+@pytest.mark.parametrize("reason", ["false", "true", "0", "1", "[]", '["a reason"]', '""'])
+def test_a_waiver_whose_reason_is_not_a_non_empty_string_waives_nothing(toy, reason):
+    """Codex review of #280 (KF-091): `reason = false` passed as the string "False". A reason is
+    a non-empty TOML string; anything else waives nothing and a warning says so."""
+    base = _two_unchecked_fix_commits(toy)
+    shas = _git(toy, "rev-list", "--reverse", f"{base}..HEAD").split()
+    _waive(toy)
+    waivers = toy / "docs" / "handoff" / "red-first-waivers.toml"
+    waivers.write_text(
+        "".join(
+            f'[[waiver]]\ncommit = "{sha[:12]}"\ndecision = "D-TOY-1"\nreason = {reason}\n\n'
+            for sha in shas
+        ),
+        encoding="utf-8",
+    )
+    result = tf.red_first_run(base, budget=-1, log=lambda _l: None, repo=toy)
+    assert result.waived == []
+    assert len(result.problems) == 1 and "NOT checked" in result.problems[0]
+    assert sum("waives nothing" in w and "no reason" in w for w in result.warnings) == 2
+
+
+def test_a_waiver_never_excuses_a_commit_that_was_checked_and_failed(toy):
+    base = _git(toy, "rev-parse", "HEAD")
+    (toy / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    (toy / "tests" / "test_calc.py").write_text(
+        "from calc import add\n\ndef test_add_exists():\n    assert add\n", encoding="utf-8"
+    )
     _git(toy, "add", "-A")
-    _git(toy, "commit", "-q", "-m", "fix: skipped for time")
-    problems, warnings = tf.red_first_problems(base, budget=-1, log=lambda _l: None, repo=toy)
-    assert problems == []
-    assert len(warnings) == 1 and "fix: skipped for time" in warnings[0]
-    assert "NOT checked" in warnings[0]
+    _git(toy, "commit", "-q", "-m", "fix: add subtracted")
+    _waive(toy, (_git(toy, "rev-parse", "HEAD")[:12], "D-TOY-1", "a reason"))
+    result = tf.red_first_run(base, log=lambda _l: None, repo=toy)
+    assert result.waived == [] and result.unchecked == []
+    assert len(result.problems) == 1 and "PASSES on the parent" in result.problems[0]
+    assert result.checked[0]["verdict"] == "failed"
+
+
+def test_the_budget_scales_with_the_commits_and_never_drops_below_the_old_floor():
+    assert tf.red_first_budget(0, 0, 4) == tf.RED_FIRST_BUDGET_SECONDS == 600
+    assert tf.red_first_budget(2, 0, 4) == 600
+    # Wave 3's shape: 32 commits without a browser test on 4 workers, 11 browser commits.
+    expected = 8 * tf.RED_FIRST_SECONDS_PER_COMMIT + 11 * tf.RED_FIRST_SECONDS_PER_BROWSER_COMMIT
+    assert tf.red_first_budget(32, 11, 4) == expected > 600
+    assert tf.red_first_budget(33, 0, 4) == 9 * tf.RED_FIRST_SECONDS_PER_COMMIT
+    assert tf.red_first_budget(40, 0, 1) == 40 * tf.RED_FIRST_SECONDS_PER_COMMIT
+
+
+def test_the_workers_are_a_quarter_of_the_cpus_and_at_most_four(monkeypatch):
+    monkeypatch.setattr(tf.os, "cpu_count", lambda: 32)
+    assert tf.red_first_workers() == 4
+    monkeypatch.setattr(tf.os, "cpu_count", lambda: 8)
+    assert tf.red_first_workers() == 2
+    monkeypatch.setattr(tf.os, "cpu_count", lambda: None)
+    assert tf.red_first_workers() == 1
+
+
+def _fix_commit(toy, n: int, *, browser: bool = False) -> None:
+    (toy / f"m{n}.py").write_text(f"def v():\n    return {n}\n", encoding="utf-8")
+    name = f"test_m{n}_browser.py" if browser else f"test_m{n}.py"
+    (toy / "tests" / name).write_text(
+        f"from m{n} import v\n\ndef test_v():\n    assert v() == {n}\n", encoding="utf-8"
+    )
+    _git(toy, "add", "-A")
+    _git(toy, "commit", "-q", "-m", f"fix: module {n} returns {n}")
+
+
+def test_every_fix_commit_is_checked_in_the_pool_and_listed_in_the_record(toy):
+    """Commits without a browser test run in parallel; every one of them is checked and the
+    record lists each with its verdict, in branch order."""
+    base = _git(toy, "rev-parse", "HEAD")
+    for n in (1, 2, 3):
+        _fix_commit(toy, n)
+    result = tf.red_first_run(base, log=lambda _l: None, repo=toy, workers=2)
+    assert result.problems == [] and result.unchecked == []
+    record = result.record("abc")
+    assert [e["subject"] for e in record["checked"]] == [
+        f"fix: module {n} returns {n}" for n in (1, 2, 3)
+    ]
+    assert {e["verdict"] for e in record["checked"]} == {"ok"}
+    assert {e["kind"] for e in record["checked"]} == {"plain"}
+    assert record["unchecked"] == [] and record["workers"] == 2 and record["commit"] == "abc"
+    assert _git(toy, "worktree", "list").count("\n") == 0  # every temporary worktree is gone
+
+
+class _Timeout(BaseException):
+    """Stands in for pytest-timeout's failure, a BaseException raised mid-run."""
+
+
+def _worktree_paths(toy) -> list[str]:
+    out = _git(toy, "worktree", "list", "--porcelain").splitlines()
+    return [line[len("worktree ") :] for line in out if line.startswith("worktree ")]
+
+
+def test_a_timeout_mid_pool_starts_no_new_commit_and_leaves_no_worktree(toy, monkeypatch):
+    """Codex review of #280: pytest's timeout hit while the pool was busy, the pool kept running
+    every queued commit, and a worktree git still held (locked) outlived the cleanup. Now the
+    queue is dropped and every temporary worktree goes, locked or not."""
+    base = _git(toy, "rev-parse", "HEAD")
+    for n in (1, 2, 3):
+        _fix_commit(toy, n)
+    calls: list[str] = []
+
+    def slow_pytest(worktree, files, *, ids=None, browser_path=None):
+        calls.append(str(worktree))
+        # A git that dies mid-add leaves its worktree locked ("initializing").
+        _git(toy, "worktree", "lock", "--reason", "initializing", str(worktree))
+        raise _Timeout
+
+    monkeypatch.setattr(tf, "_pytest", slow_pytest)
+    with pytest.raises(_Timeout):
+        tf.red_first_run(base, log=lambda _l: None, repo=toy, workers=1)
+    assert len(calls) == 1, calls  # nothing queued ran after the timeout
+    assert _worktree_paths(toy) == [_git(toy, "rev-parse", "--show-toplevel")]
+    assert not Path(calls[0]).exists()
+
+
+def test_a_run_first_removes_red_first_worktrees_an_earlier_dead_run_left(
+    toy, tmp_path, monkeypatch
+):
+    """A run killed outright (a thread timeout, a second Ctrl+C) runs no cleanup at all; the next
+    run removes what it left: worktrees under one of its kestrel-redfirst- folders whose owner
+    record names a process that is gone. A live run's worktrees and every other worktree stay,
+    and so does a locked registration whose folder (and owner record) is gone: nothing proves
+    whose it was (round 2 of #280)."""
+    import os
+    import shutil
+
+    parent = _scratch_parent(tmp_path, monkeypatch)
+    base = _git(toy, "rev-parse", "HEAD")
+    stale = parent / f"{tf.RED_FIRST_SCRATCH_PREFIX}dead" / "abc" / "wt"
+    gone = parent / f"{tf.RED_FIRST_SCRATCH_PREFIX}gone" / "abc" / "wt"
+    live = parent / f"{tf.RED_FIRST_SCRATCH_PREFIX}live" / "abc" / "wt"
+    other = tmp_path / "a-worktree-of-the-owner"
+    for path in (stale, gone, live, other):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _git(toy, "worktree", "add", "--detach", str(path), "HEAD")
+    for path in (stale, gone):
+        _git(toy, "worktree", "lock", "--reason", "initializing", str(path))
+    dead = str(_dead_pid())
+    (stale.parent.parent / tf.RED_FIRST_OWNER).write_text(dead, encoding="utf-8")
+    (gone.parent.parent / tf.RED_FIRST_OWNER).write_text(dead, encoding="utf-8")
+    shutil.rmtree(gone.parent.parent)  # the folder is gone, the locked registration is not
+    (live.parent.parent / tf.RED_FIRST_OWNER).write_text(str(os.getpid()), encoding="utf-8")
+    result = tf.red_first_run(base, log=lambda _l: None, repo=toy)
+    assert result.problems == []
+    left = {
+        Path(p).name if "redfirst" not in p else Path(p).parts[-3] for p in _worktree_paths(toy)
+    }
+    assert left == {
+        "toy",
+        f"{tf.RED_FIRST_SCRATCH_PREFIX}live",
+        f"{tf.RED_FIRST_SCRATCH_PREFIX}gone",
+        "a-worktree-of-the-owner",
+    }
+    assert not stale.exists() and not stale.parent.parent.exists()
+    assert live.exists() and other.exists()
+
+
+def _dead_pid() -> int:
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait()
+    return proc.pid
+
+
+def _scratch_parent(tmp_path, monkeypatch) -> Path:
+    """Point the run's temporary folder (tempfile.gettempdir) at a folder of this test."""
+    parent = tmp_path / "tmp"
+    parent.mkdir()
+    monkeypatch.setattr(tf.tempfile, "tempdir", str(parent))
+    return parent
+
+
+def _add_worktree(toy, path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _git(toy, "worktree", "add", "--detach", str(path), "HEAD")
+    (path / "notes.txt").write_text("someone's work\n", encoding="utf-8")
+
+
+def test_the_startup_prune_never_removes_a_worktree_it_did_not_make(toy, tmp_path, monkeypatch):
+    """Codex review round 2 of #280, defect 1: the prune removed any worktree with a
+    kestrel-redfirst- folder anywhere in its path and no live owner, files and all. It may remove
+    only a worktree under one of its own folders (in the temporary folder) that carries the owner
+    record a run writes; everything else stays, whatever its name or location."""
+    parent = _scratch_parent(tmp_path, monkeypatch)
+    base = _git(toy, "rev-parse", "HEAD")
+    elsewhere = tmp_path / "projects" / f"{tf.RED_FIRST_SCRATCH_PREFIX}notes" / "wt"
+    forged = tmp_path / "work" / f"{tf.RED_FIRST_SCRATCH_PREFIX}copy" / "abc" / "wt"
+    unowned = parent / f"{tf.RED_FIRST_SCRATCH_PREFIX}mine" / "wt"
+    for path in (elsewhere, forged, unowned):
+        _add_worktree(toy, path)
+    # A folder outside the temporary folder that copies a dead run's owner record is not ours.
+    (forged.parent.parent / tf.RED_FIRST_OWNER).write_text(str(_dead_pid()), encoding="utf-8")
+    result = tf.red_first_run(base, log=lambda _l: None, repo=toy)
+    assert result.problems == []
+    registered = {Path(p).resolve() for p in _worktree_paths(toy)}
+    for path in (elsewhere, forged, unowned):
+        assert path.resolve() in registered, path
+        assert (path / "notes.txt").read_text(encoding="utf-8") == "someone's work\n"
+
+
+@pytest.mark.parametrize("record", ["unreadable", "garbled", "empty"])
+def test_an_owner_whose_pid_cannot_be_read_is_unknown_and_its_worktree_stays(
+    toy, tmp_path, monkeypatch, record
+):
+    """Codex review round 2 of #280, defect 2: an owner.pid that could not be read (missing
+    permission, garbled, empty) counted as a dead owner, so a live run's worktree could go. Only
+    a pid read cleanly and proven dead may be pruned."""
+    parent = _scratch_parent(tmp_path, monkeypatch)
+    base = _git(toy, "rev-parse", "HEAD")
+    busy = parent / f"{tf.RED_FIRST_SCRATCH_PREFIX}busy" / "abc" / "wt"
+    _add_worktree(toy, busy)
+    owner = busy.parent.parent / tf.RED_FIRST_OWNER
+    if record == "unreadable":
+        owner.write_text(str(_dead_pid()), encoding="utf-8")
+        real_read = Path.read_text
+
+        def read_text(self, *args, **kwargs):
+            if self.name == tf.RED_FIRST_OWNER:
+                raise PermissionError(13, "Permission denied", str(self))
+            return real_read(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", read_text)
+    else:
+        owner.write_text("1x2\x00" if record == "garbled" else "", encoding="utf-8")
+    tf.red_first_run(base, log=lambda _l: None, repo=toy)
+    assert busy.resolve() in {Path(p).resolve() for p in _worktree_paths(toy)}
+    assert (busy / "notes.txt").exists() and owner.exists()
+
+
+def test_a_pid_the_os_will_not_signal_is_alive_not_dead(monkeypatch):
+    """Without psutil, os.kill(pid, 0) raising PermissionError means the process exists and
+    belongs to someone else: it is alive, not dead (defect 2 of the round 2 review)."""
+    monkeypatch.setitem(sys.modules, "psutil", None)  # the import raises ImportError
+    monkeypatch.setattr(tf.sys, "platform", "linux")
+
+    def kill(pid, sig):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(tf.os, "kill", kill)
+    assert tf._pid_alive(4242) is True
+
+
+def test_an_exception_while_the_run_sets_up_still_removes_its_folder(toy, tmp_path, monkeypatch):
+    """Codex review round 2 of #280, defect 3: an exception after the run made its folder but
+    before the try that cleans up (here the pool cannot start) left the folder behind."""
+    parent = _scratch_parent(tmp_path, monkeypatch)
+    base = _git(toy, "rev-parse", "HEAD")
+    _fix_commit(toy, 1)
+
+    def no_pool(*_a, **_k):
+        raise _Timeout
+
+    monkeypatch.setattr(tf, "ThreadPoolExecutor", no_pool)
+    with pytest.raises(_Timeout):
+        tf.red_first_run(base, log=lambda _l: None, repo=toy, workers=1)
+    assert [p.name for p in parent.iterdir()] == []
+    assert _worktree_paths(toy) == [_git(toy, "rev-parse", "--show-toplevel")]
+
+
+def test_an_exception_in_a_commit_outside_its_check_starts_no_other(toy, monkeypatch):
+    """Codex review round 2 of #280, defect 3: only an exception inside red_first_commit set the
+    stop flag; one raised elsewhere in the same commit's step (here its log line) let the pool
+    start the next queued commit. The caller sets the flag only after the worker moved on, so the
+    fake Event holds the caller's set() until the next commit has looked at the flag."""
+    import threading
+
+    base = _git(toy, "rev-parse", "HEAD")
+    for n in (1, 2, 3):
+        _fix_commit(toy, n)
+    calls: list[str] = []
+    looked = threading.Event()
+
+    class _Event(threading.Event):
+        def __init__(self):
+            super().__init__()
+            self.checks = 0
+
+        def is_set(self):
+            answer = super().is_set()
+            self.checks += 1
+            if self.checks >= 2:
+                looked.set()
+            return answer
+
+        def set(self):
+            if self.checks and threading.current_thread() is threading.main_thread():
+                looked.wait(10)
+            super().set()
+
+    def fake_commit(sha, files, scratch, repo=None):
+        calls.append(sha)
+        return None
+
+    def log(line):
+        if ": ok " in line:
+            raise _Timeout
+
+    monkeypatch.setattr(tf.threading, "Event", _Event)
+    monkeypatch.setattr(tf, "red_first_commit", fake_commit)
+    with pytest.raises(_Timeout):
+        tf.red_first_run(base, log=log, repo=toy, workers=1)
+    assert len(calls) == 1, calls
+    assert _worktree_paths(toy) == [_git(toy, "rev-parse", "--show-toplevel")]
+
+
+def test_with_browser_checks_switched_off_a_browser_commit_is_unchecked_and_fails(
+    toy, monkeypatch
+):
+    base = _git(toy, "rev-parse", "HEAD")
+    _fix_commit(toy, 1)
+    _fix_commit(toy, 2, browser=True)
+    monkeypatch.setattr(tf, "RED_FIRST_CHECK_BROWSER", False)
+    result = tf.red_first_run(base, log=lambda _l: None, repo=toy)
+    assert [e["kind"] for e in result.checked] == ["plain"]
+    assert [(e["kind"], e["why"]) for e in result.unchecked] == [
+        ("browser", "browser commits are switched off")
+    ]
+    assert len(result.problems) == 1 and "fix: module 2 returns 2" in result.problems[0]
+
+
+def test_browser_fix_commits_are_checked_in_the_gate_by_default():
+    """Owner decision, 2026-11-26: "Check every one in the gate (+~50 min per wave)". The switch
+    stays on, and the budget counts each browser commit (D-GATE-962 amendment)."""
+    assert tf.RED_FIRST_CHECK_BROWSER is True
+    assert tf.red_first_budget(0, 2, 4) == 2 * tf.RED_FIRST_SECONDS_PER_BROWSER_COMMIT
+
+
+def test_the_waiver_file_is_a_protected_path():
+    assert tf.RED_FIRST_WAIVERS in tf.PROTECTED_PATHS
 
 
 # ---- the whole static run against a real repository --------------------------------------------

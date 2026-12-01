@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 
 import structlog
 from fastapi import FastAPI, Request, Response
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -30,6 +30,7 @@ from kestrel.web.auth import (
     key_is_valid,
     local_addresses,
 )
+from kestrel.web.errors import json_error, route_of
 from kestrel.web.routes_api import router as api_router
 from kestrel.web.routes_learning import router as learning_router
 from kestrel.web.routes_pages import router as pages_router
@@ -268,7 +269,12 @@ _run_mode: dict[str, str | None] = {"mode": None}
 # The settings the cycle in flight was confirmed on (#103), and the last change already announced
 # for it. Empty between runs. A run keeps these until it ends; a change made meanwhile applies to
 # the next run, and the rail and run card keep showing what this run is really using.
-_run_confirmed: dict[str, Any] = {"settings": None, "announced": "", "online_approval": None}
+_run_confirmed: dict[str, Any] = {
+    "settings": None, "announced": "", "online_approval": None,
+    # Whether the run follows the stored choice, and the stored settings it switched to when
+    # online models were turned on mid-run (#240, D-PRIV-942).
+    "follows_stored": False, "switched": None,
+}
 
 
 def confirmed_run_settings() -> Any:
@@ -276,22 +282,59 @@ def confirmed_run_settings() -> Any:
     return _run_confirmed["settings"]
 
 
-def _hold_run(settings: Any, online_approval: Any = None) -> None:
+def shown_run_settings() -> Any:
+    """The Settings the run in flight is using now, for what the pages show: the stored ones it
+    switched to when online was turned on mid-run (#240), else the ones it started with; None
+    when no run is working. Decisions about holds keep reading confirmed_run_settings."""
+    if _run_confirmed["settings"] is None:
+        return None
+    return _run_confirmed["switched"] or _run_confirmed["settings"]
+
+
+def run_follows_stored() -> bool:
+    """Whether the run in flight follows the stored choice (no one-run mode was asked for)."""
+    return bool(_run_confirmed["settings"] is not None and _run_confirmed["follows_stored"])
+
+
+def run_follows_stored_choice(request: Any) -> bool:
+    """Whether the run a cycle takes up (`request`: take_run_request's answer) follows the stored
+    choice, so online turned on mid-run reaches it at the next role (#240). Only when no mode was
+    named: nothing queued (the scheduled run), or Run now on the stored choice (marked
+    FOLLOWS_STORED_KEY). A named one-run mode, This run only: local included, never does, and
+    neither does a queued row without the mark (Codex round 1)."""
+    from kestrel.services.setting_overrides import FOLLOWS_STORED_KEY
+
+    if not isinstance(request, dict) or not request.get("mode"):
+        return True
+    return request.get(FOLLOWS_STORED_KEY) is True
+
+
+def _note_switch(settings: Any) -> None:
+    """The worker's on_switch: the run switched to the stored online settings, or back (None)."""
+    _run_confirmed["switched"] = settings
+    _run_confirmed["announced"] = ""
+
+
+def _hold_run(settings: Any, online_approval: Any = None, follows_stored: bool = False) -> None:
     _run_confirmed["settings"] = settings
     _run_confirmed["announced"] = ""
     _run_confirmed["online_approval"] = online_approval
+    _run_confirmed["follows_stored"] = follows_stored
+    _run_confirmed["switched"] = None
 
 
-def _hold_if_free(settings: Any, online_approval: Any = None) -> None:
+def _hold_if_free(settings: Any, online_approval: Any = None, follows_stored: bool = False) -> None:
     """Hold a run's settings unless a run already holds its own (a carried run keeps them)."""
     if _run_confirmed["settings"] is None:
-        _hold_run(settings, online_approval)
+        _hold_run(settings, online_approval, follows_stored)
 
 
 def _release_run() -> None:
     _run_confirmed["settings"] = None
     _run_confirmed["announced"] = ""
     _run_confirmed["online_approval"] = None
+    _run_confirmed["follows_stored"] = False
+    _run_confirmed["switched"] = None
 
 
 release_confirmed_run = _release_run  # the Stop button ends the run's hold on its settings
@@ -520,6 +563,7 @@ async def _worker_loop(stop: asyncio.Event) -> None:
                 try:
                     client = LLMClient(get_settings(), http=http, http_local=http_local)
                     candidate = Worker(sm, client, get_settings(), stop=stop, paused=is_paused)
+                    candidate.on_switch = _note_switch
                     await candidate.reclaim()
                     # A run this app left open when it was killed is closed, not left "running"
                     # forever on Today and the Runs page (hard rule 5).
@@ -548,10 +592,14 @@ async def _worker_loop(stop: asyncio.Event) -> None:
                 held = confirmed_run_settings() if carried is not None else None
                 if held is not None:
                     settings, approval = held, _run_confirmed["online_approval"]
+                    follows = bool(_run_confirmed["follows_stored"])
                 else:
                     async with sm() as s:
                         request = await take_run_request(s)
                         requested = request.get("mode")
+                        # Only a run on the stored choice picks up online turned on mid-run;
+                        # a one-run mode the person named stays as asked (#240).
+                        follows = run_follows_stored_choice(request)
                         try:
                             settings = await load_settings_with_db(s, mode=requested)
                         except HostedModeError as exc:
@@ -559,7 +607,7 @@ async def _worker_loop(stop: asyncio.Event) -> None:
                                         reason=str(exc))
                             settings = await load_settings_with_db(s)
                     approval = request.get("online_approval")
-                worker.apply_settings(settings, online_approval=approval)
+                worker.apply_settings(settings, online_approval=approval, follows_stored=follows)
                 _run_mode["mode"] = settings.llm.mode
                 # The hold's owner runs once per cycle, before anything leases (D-QUEUE-3):
                 # release the tasks whose hold ended, so a released task is claimed exactly
@@ -575,6 +623,8 @@ async def _worker_loop(stop: asyncio.Event) -> None:
                 await begin_engine_cycle(settings)
                 # A Run row per cycle that has work (D-UI-34), so Today and Runs see what this
                 # loop does; an idle cycle writes nothing.
+                if carried is None:
+                    worker.begin_run()  # a new run: no switch note carries over
                 cycle, carried = carried or runlog.CycleRun(sm, mode=settings.llm.mode), None
                 _held_cycle["cycle"] = cycle
                 _open_cycle["cycle"] = cycle
@@ -582,9 +632,9 @@ async def _worker_loop(stop: asyncio.Event) -> None:
                 # moment its run opens, whether work was waiting at the start or only appears
                 # once this cycle's own scrape ran (0.7.6 review). An idle cycle opens no run
                 # and holds nothing, so no notice is shown when nothing is working.
-                cycle.on_open = functools.partial(_hold_if_free, settings, approval)
+                cycle.on_open = functools.partial(_hold_if_free, settings, approval, follows)
                 if cycle.run_id is not None:
-                    _hold_if_free(settings, approval)
+                    _hold_if_free(settings, approval, follows)
                 # Tiers that cannot run now wait without opening a Run row each idle cycle: out
                 # of credit (D-LLM-8) or waiting on the local engine, probed again here so the
                 # cycle Ollama comes back in opens its Run before scoring (D-WORKER-6 amended).
@@ -702,7 +752,8 @@ async def _worker_loop(stop: asyncio.Event) -> None:
                 else:
                     _held_cycle["cycle"] = None
                     _release_run()
-                    await cycle.finish("stopping" if stop.is_set() else "done")
+                    await cycle.finish("stopping" if stop.is_set() else "done",
+                                       notes=worker.run_note)
                     _open_cycle["cycle"] = None
                 # The #154 churn measurement, kept permanent: `held` is what the worker's own
                 # drains (scrapes, Tier 1, Tier 2) leased and then deferred in this cycle (zero
@@ -1212,26 +1263,18 @@ async def _extension_refusal(request: Request) -> Response | None:
     """
     expected = await current_key()
     if not expected:
-        return JSONResponse(
-            {
-                "detail": (
-                    "extension request refused: Kestrel has no shared secret yet. Generate one "
-                    "under Settings > LAN, then paste it into the Kestrel Capture extension's "
-                    "options page."
-                )
-            },
-            status_code=403,
+        return json_error(
+            "extension request refused: Kestrel has no shared secret yet. Generate one "
+            "under Settings > LAN, then paste it into the Kestrel Capture extension's "
+            "options page.",
+            "NET-002", 403, route="extension check", key="detail",
         )
     if not key_is_valid(request.headers.get("X-Kestrel-Key"), expected):
-        return JSONResponse(
-            {
-                "detail": (
-                    "extension request refused: the X-Kestrel-Key header is missing or wrong. "
-                    "Paste the shared secret from Settings > LAN into the Kestrel Capture "
-                    "extension's options page."
-                )
-            },
-            status_code=403,
+        return json_error(
+            "extension request refused: the X-Kestrel-Key header is missing or wrong. "
+            "Paste the shared secret from Settings > LAN into the Kestrel Capture "
+            "extension's options page.",
+            "NET-003", 403, route="extension check", key="detail",
         )
     return None
 
@@ -1467,30 +1510,54 @@ def build_app(*, worker: bool = True, scheduler: bool = False) -> FastAPI:
         """A setting saved while a run is working carries a notice back (#103): the run keeps what
         it was confirmed on, the change applies to the next run, and Stop is one press away. Only
         a changing request from the page (htmx) that succeeded, only while a run is in flight,
-        and once per distinct change."""
+        and once per distinct change.
+
+        A save that turns online models on while a run on the stored choice is working says the
+        run uses them from the next role (run_notice.TO_ONLINE_MESSAGE, #240). That is decided
+        from the stored choice before and after THIS request, never from what the run card shows
+        when the response is built: the worker may already have switched by then (Codex round 1).
+        """
+        from kestrel.db.engine import get_sessionmaker
+        from kestrel.services import run_notice
+        from kestrel.services.setting_overrides import load_settings_with_db
+
+        changing = (request.method not in ("GET", "HEAD", "OPTIONS")
+                    and request.headers.get("HX-Request") == "true"
+                    and not request.url.path.startswith("/runs/"))
+        before = None
+        if changing and confirmed_run_settings() is not None and run_follows_stored():
+            try:
+                async with get_sessionmaker()() as s:
+                    before = await load_settings_with_db(s)
+            except (SQLAlchemyError, OSError, ValueError) as exc:  # a notice never fails a save
+                log.warning("run_change_notice_failed", error_type=type(exc).__name__)
         response = await call_next(request)
-        run = confirmed_run_settings()
-        if (run is None or request.method in ("GET", "HEAD", "OPTIONS")
-                or request.headers.get("HX-Request") != "true" or response.status_code >= 400
-                or request.url.path.startswith("/runs/")):
+        run = shown_run_settings()
+        if run is None or not changing or response.status_code >= 400:
             return response
         try:
-            from kestrel.db.engine import get_sessionmaker
-            from kestrel.services import run_notice
-            from kestrel.services.setting_overrides import load_settings_with_db
-
             async with get_sessionmaker()() as s:
                 stored = await load_settings_with_db(s)
             diff = run_notice.changed(run, stored)
+            to_online = before is not None and run_notice.picks_up_online(before, stored, True)
+            # Turned on by an earlier save and not picked up yet: still not "the next run".
+            pending = run_notice.picks_up_online(run, stored, run_follows_stored())
         except (SQLAlchemyError, OSError, ValueError) as exc:  # a notice never fails a save
             log.warning("run_change_notice_failed", error_type=type(exc).__name__)
+            return response
+        if to_online:  # this save turned online on: said in its own response, whatever the worker
+            _run_confirmed["announced"] = "|".join(["online", *diff])
+            response.headers["HX-Trigger"] = run_notice.merge_trigger(
+                response.headers.get("HX-Trigger"), run_notice.toast_detail(run, to_online=True)
+            )
             return response
         key = "|".join(diff)
         if key != _run_confirmed["announced"]:
             _run_confirmed["announced"] = key
             if diff:
                 response.headers["HX-Trigger"] = run_notice.merge_trigger(
-                    response.headers.get("HX-Trigger"), run_notice.toast_detail(run)
+                    response.headers.get("HX-Trigger"),
+                    run_notice.toast_detail(run, to_online=pending),
                 )
         return response
 
@@ -1548,9 +1615,9 @@ def build_app(*, worker: bool = True, scheduler: bool = False) -> FastAPI:
                     origin, bind_all=bind_all, public_hostnames=public_hostnames
                 ):
                     _note_import_refusal(request, "cross_origin")
-                    return JSONResponse(
-                        {"detail": "cross-origin request refused"},
-                        status_code=403,
+                    return json_error(
+                        "cross-origin request refused", "NET-004", 403,
+                        route="origin check", key="detail",
                     )
             elif unsafe_get:
                 # No Origin, so this is either a no-cors browser GET or a non-browser client.
@@ -1562,9 +1629,9 @@ def build_app(*, worker: bool = True, scheduler: bool = False) -> FastAPI:
                 site = request.headers.get("sec-fetch-site", "").strip().lower()
                 if site in _FOREIGN_FETCH_SITES:
                     _note_import_refusal(request, "cross_site")
-                    return JSONResponse(
-                        {"detail": "cross-site request refused"},
-                        status_code=403,
+                    return json_error(
+                        "cross-site request refused", "NET-004", 403,
+                        route="origin check", key="detail",
                     )
         return await call_next(request)
 
@@ -1616,7 +1683,7 @@ def build_app(*, worker: bool = True, scheduler: bool = False) -> FastAPI:
         OFFSET. Such a row cannot exist, so "not found" is the honest answer.
         """
         log.info("id_out_of_range", path=request.url.path)
-        return JSONResponse({"detail": "not found"}, status_code=404)
+        return json_error("not found", "NET-008", 404, route=route_of(request), key="detail")
 
     install_lan_auth(app)
 

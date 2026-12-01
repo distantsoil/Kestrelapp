@@ -330,6 +330,23 @@ button.pp-th:hover { border-color: var(--brand); transform: translateY(-1px); }
   padding: 4px 0; field-sizing: content; min-height: 2.4em; }
 .pp-wpt::placeholder { color: var(--muted); opacity: .6; }
 .pp-sheet__del { margin-right: auto; }
+/* The sheet's theme picker (D-STORY-220): the eight themes as chips; a theme the draft only
+   suggests has a dashed edge and says so until the person keeps it. */
+.pp-tpick { border: 0; margin: 0; padding: 0; min-width: 0; }
+.pp-tpick__row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.pp-tpick__chip { position: relative; }
+.pp-tpick__chip input { position: absolute; opacity: 0; pointer-events: none; }
+.pp-tpick__chip span { display: inline-block; border: 1px solid var(--line); background: var(--paper);
+  color: var(--ink); border-radius: 999px; padding: 4px 10px; font-size: 13px; cursor: pointer;
+  overflow-wrap: anywhere; transition: border-color var(--dur-1), color var(--dur-1),
+  background-color var(--dur-1); }
+.pp-tpick__chip input:checked + span { border-color: var(--brand); color: var(--link-ink);
+  background: var(--soft); }
+.pp-tpick__chip.is-suggested span { border-style: dashed; }
+.pp-tpick__chip input:focus-visible + span { outline: 2px solid var(--brand); outline-offset: 2px; }
+.pp-tpick__sugg { font-style: normal; font-size: 11px; color: var(--muted); }
+.pp-scard__meta .k-tag.is-suggested { border-style: dashed; }
+@media (prefers-reduced-motion: reduce) { .pp-tpick__chip span { transition: none; } }
 .pp-preview { --modal-w: 760px; height: calc(100vh - 32px); max-height: calc(100vh - 32px); }
 /* The PDF preview rises from the window bottom as a sheet (mockup .pdfm .pvbox). */
 .pp-preview.k-modal--sheet { width: min(860px, 92vw); height: 92vh; max-height: 92vh; }

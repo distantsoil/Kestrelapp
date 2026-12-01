@@ -137,6 +137,16 @@
 
 {# Opens a flyout. target is the flyout's id. Use only when the flyout adds something the card
    does not already say (what to do, how to tell which case you hit). #}
+{# A Ctrl shortcut, named for the platform: Command on a Mac, Ctrl elsewhere. k-side.js sets
+   the k-mac class from its one platform rule; components.css shows the matching name
+   (D-UI-949, D-UI-950). #}
+{% macro mod_key(letter) -%}
+<span class="k-key-pc">Ctrl {{ letter }}</span><span class="k-key-mac">⌘{{ letter }}</span>
+{%- endmacro %}
+
+{# The sidebar key, named as the toggle's own hint names it (D-UI-949). #}
+{% macro side_key() -%}{{ mod_key('B') }}{%- endmacro %}
+
 {% macro flyout_trigger(target, label='More about this') -%}
 <button type="button" class="k-morelink" data-k-flyout="#{{ target }}" aria-controls="{{ target }}" aria-expanded="false">{{ label }}</button>
 {%- endmacro %}

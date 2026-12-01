@@ -44,11 +44,11 @@ FLASH: dict[str, str | Notice] = {
     ),
     "mode_local": "Kestrel runs on local models. Steps 2 to 5 apply.",
     "mode_both": (
-        "Local models for daily runs, a hosted set ready to switch to. Steps 2 to 7 apply."
+        "Local models for daily runs, an online set ready to switch to. Steps 2 to 7 apply."
     ),
-    "mode_hosted": "Kestrel runs on hosted models.",
+    "mode_hosted": "Kestrel runs on online models.",
     "mode_hosted_pending": (
-        "Hosted mode will apply once step 6 is complete under Settings > This computer."
+        "Online models will apply once step 6 is complete under Settings > This computer."
     ),
     "profile_recorded": "Hardware profile recorded.",
     "description_saved": (

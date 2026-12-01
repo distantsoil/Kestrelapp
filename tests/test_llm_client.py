@@ -155,7 +155,7 @@ async def test_embed_returns_vectors():
 
 @respx.mock
 async def test_embed_refuses_an_external_backend_even_under_hosted_mode():
-    """Embeddings have no hosted path: no request is made whatever the opt-in state."""
+    """Embeddings have no online path: no request is made whatever the opt-in state."""
     import pytest
 
     route = respx.post("https://openrouter.ai/api/v1/embeddings").mock(
@@ -167,6 +167,6 @@ async def test_embed_refuses_an_external_backend_even_under_hosted_mode():
     s.llm.hosted_mode.acknowledged_at = "2026-10-12T10:00:00+00:00"
     s.llm.hosted_mode.acknowledged_terms = s.llm.hosted_mode.disclosure_terms()
     client = LLMClient(s)
-    with pytest.raises(ExternalBackendError, match="embeddings have no hosted path"):
+    with pytest.raises(ExternalBackendError, match="embeddings have no online path"):
         await client.embed(["hello"])
     assert not route.called

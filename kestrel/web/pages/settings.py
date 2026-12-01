@@ -787,6 +787,7 @@ async def _mode_cards(session: AsyncSession, settings: Settings) -> dict:
     from kestrel.config import hosted_mode_problem
     from kestrel.llm.client import tier_credit_hold
     from kestrel.pipeline._shared import tier_is_hosted
+    from kestrel.web import hosted_flow
 
     local = await load_settings_with_db(session, mode="local")
     local_models = {
@@ -815,11 +816,10 @@ async def _mode_cards(session: AsyncSession, settings: Settings) -> dict:
         # open; the provider is not held as out of credit, D-PRIV-893), never by the mode row:
         # a step whose own stored row names an online backend sends on a local run too
         # (D-PRIV-889). Deeper reads is not listed: it asks first for each one.
-        "steps_sending": [
-            t for t in prov.HOSTED_TIERS
-            if t != prov.FRONTIER_TIER and tier_is_hosted(settings, t)
-            and tier_credit_hold(settings, t) is None
-        ],
+        # One source with the picture on both pages (#274): kestrel/web/hosted_flow.py.
+        "steps_sending": hosted_flow.steps_sending(settings),
+        # Online calls refused now (a credit hold, a closed gate): drawn as neither (#274 r1).
+        "steps_blocked": hosted_flow.steps_blocked(settings),
         # The backend each step's OWN row names in the local tier set, for every step the
         # per-step table shows (local_backends above covers only the three on the Local card):
         # a row from before the Local and Online choice is seen on any of them, held or
@@ -910,6 +910,8 @@ async def _hosted_ctx(session: AsyncSession, settings: Settings, **extra) -> dic
         "send_held": setup_state.online_send_held(settings),
         "tier_rows": tier_rows,
         "tier_sends": _tier_sends(settings),
+        # The short form above the full text (#273); not part of the acknowledgement record.
+        "disclosure_summary_data": config_mod.disclosure_summary(settings.llm.hosted_mode),
         "local_hints": local_hints,
         "confidential_mode": settings.confidential_mode,
         **(await _mode_cards(session, settings)),
@@ -970,7 +972,7 @@ async def hosted_save_key(request: Request):
         backend = prov.external_backends(settings).get(backend_name)
         if backend is None or not backend.api_key_env:
             ctx = await _hosted_ctx(
-                s, settings, message="Unknown hosted backend.", ok=False, return_to=back
+                s, settings, message="Unknown online service.", ok=False, return_to=back
             )
             return _hosted_partial(request, ctx)
         shape = prov.key_shape_problem(value)
@@ -1093,7 +1095,7 @@ async def hosted_test(request: Request):
         backend = prov.external_backends(settings).get(backend_name)
         if backend is None:
             ctx = await _hosted_ctx(
-                s, settings, message="Unknown hosted backend.", ok=False, return_to=back
+                s, settings, message="Unknown online service.", ok=False, return_to=back
             )
             return _hosted_partial(request, ctx)
         # The pause holds for a button press too (D-REL-41, round 2): the key check and the model
@@ -1230,7 +1232,7 @@ async def hosted_mode_toggle(request: Request):
                 ctx = await _hosted_ctx(
                     s, settings, ok=False,
                     message="Tick \"I understand\" after reading the disclosure to turn on "
-                    "Hosted mode.",
+                    "online models.",
                 )
                 return _hosted_partial(request, ctx)
             now = utcnow_iso()
@@ -1245,20 +1247,17 @@ async def hosted_mode_toggle(request: Request):
             # now, in this transaction, not by whichever page is opened next (D-PRIV-882). With
             # any other choice stored nothing more is written: this never chooses for the person.
             await s.flush()
-            await setup_state.apply_pending_hosted_mode(
-                s, await load_settings_with_db(s), await _card_rows(s))
-            msg = (
-                f"Disclosure acknowledged ({now}). Switch to hosted models above once tier1 and "
-                "tier2 have hosted assignments; a hosted send happens only on a hosted run. "
-                "No restart needed."
-            )
+            fresh, card = await load_settings_with_db(s), await _card_rows(s)
+            await setup_state.apply_pending_hosted_mode(s, fresh, card)
+            chosen = setup_state.run_choice(fresh, card)[0] in ("hosted", "both")
+            msg = (ACCEPTED_ON if chosen else ACCEPTED_ON_CHOOSE).format(date=now)
         elif action == "off":
             await _set(s, "llm.hosted_mode.enabled", False)
             # The off switch is the person's run choice too (Settings > This computer reads it).
             await setup_state.set_run_mode(s, "local", settings)
             msg = (
-                "Hosted mode is off and Kestrel is back on local models. Your hosted "
-                "assignments are kept; they are not used until you turn it back on."
+                "Online models are off and Kestrel is back on local models. Your online "
+                "assignments are kept; they are not used until you turn them back on."
             )
         else:
             ctx = await _hosted_ctx(s, settings, message="Unknown action.", ok=False)
@@ -1329,33 +1328,43 @@ async def hosted_switch(request: Request):
         await s.commit()
         settings = await load_settings_with_db(s)
         msg = (
-            "Kestrel now runs on hosted models: every run and the serve loop's next cycle use "
-            "the hosted assignments below and send automatically. No restart needed."
+            "Kestrel now runs on online models: every run and the next cycle use the online "
+            "assignments below and send automatically. No restart needed."
             if mode == "hosted"
-            else "Kestrel now runs on local models. Hosted assignments are kept and not used "
-            "until you switch back or choose hosted for one run."
+            else "Kestrel now runs on local models. Online assignments are kept and not used "
+            "until you switch back or choose online for one run."
         )
         if moved:
             msg += (
                 " Also moved back to the local model: " + ", ".join(moved) + " (a setting row "
-                "from before the Local/Hosted switch pointed the local tier set at a hosted "
-                "backend; it was removed so nothing sends on a local run)."
+                "from before the Local and Online choice pointed that step at an online service; "
+                "it was removed so nothing sends on a local run)."
             )
         if stuck:
             msg += (
-                " Still on a hosted backend: " + ", ".join(stuck) + " (named in settings.yml "
+                " Still on an online service: " + ", ".join(stuck) + " (named in settings.yml "
                 "itself; edit it or pick a local backend there)."
             )
         ctx = await _hosted_ctx(s, settings, ok=not stuck, message=msg)
     return _hosted_partial(request, ctx)
 
 
+# Owner, item 84 (#228 N2): after the disclosure is accepted and online models are turned on.
+# The middle sentence is shown only while no online run choice is made (it would be untrue once
+# Online model or Both is chosen).
+ACCEPTED_ON = "Disclosure accepted ({date}). Online models are on. No restart needed."
+ACCEPTED_ON_CHOOSE = (
+    "Disclosure accepted ({date}). Online models are on. Choose Online model or Both under "
+    "Settings > This computer to use them; nothing is sent until then. No restart needed."
+)
+
+
 ROW_MOVED_BACK = (
-    "Moved back to the local model: {rows} (a setting row from before the Local/Hosted switch "
-    "pointed the local tier set at a hosted backend; it was removed)."
+    "Moved back to the local model: {rows} (a setting row from before the Local and Online "
+    "choice pointed that step at an online service; it was removed)."
 )
 ROW_STILL_HOSTED = (
-    "Still on a hosted backend: {rows} (named in settings.yml itself; edit it or pick a local "
+    "Still on an online service: {rows} (named in settings.yml itself; edit it or pick a local "
     "backend there)."
 )
 
@@ -1461,12 +1470,12 @@ async def hosted_save_tiers(request: Request):
             parts.append("Saved: " + "; ".join(changed) + ".")
             problem = hosted_mode_problem(settings)
             if settings.llm.mode == "hosted":
-                parts.append("Kestrel is on hosted models, so this applies to the next cycle.")
+                parts.append("Kestrel is on online models, so this applies to the next cycle.")
             elif problem is not None:
-                parts.append(f"Hosted models cannot be chosen yet: {problem}.")
+                parts.append(f"Online models cannot be chosen yet: {problem}.")
             else:
                 parts.append(
-                    "Kestrel is on local models; switch above, or choose hosted for one run, "
+                    "Kestrel is on local models; switch above, or choose online for one run, "
                     "to use these."
                 )
         if problems:

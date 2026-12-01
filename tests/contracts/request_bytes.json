@@ -1,0 +1,75 @@
+{
+ "chat_completions_openai": {
+  "body": "{\"model\":\"vendor/invented-bytes-model\",\"messages\":[{\"role\":\"system\",\"content\":\"You answer with one JSON object. Invented instructions.\"},{\"role\":\"user\",\"content\":\"An invented question about an invented role, line one.\\nLine two, with a quote \\\" and a non-ASCII letter \u00e9.\"}],\"temperature\":0.0,\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"bytes_v1\",\"schema\":{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\"},\"score\":{\"type\":\"integer\"}},\"required\":[\"answer\",\"score\"],\"additionalProperties\":false},\"strict\":true}},\"max_completion_tokens\":8000}",
+  "headers": {
+   "authorization": "Bearer <KEY>",
+   "content-length": "566",
+   "content-type": "application/json",
+   "host": "api.openai.com"
+  },
+  "method": "POST",
+  "url": "https://api.openai.com/v1/chat/completions"
+ },
+ "messages_anthropic": {
+  "body": "{\"model\":\"vendor/invented-bytes-model\",\"messages\":[{\"role\":\"user\",\"content\":\"An invented question about an invented role, line one.\\nLine two, with a quote \\\" and a non-ASCII letter \u00e9.\"}],\"max_tokens\":8192,\"system\":\"You answer with one JSON object. Invented instructions.\",\"output_config\":{\"format\":{\"type\":\"json_schema\",\"schema\":{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\"},\"score\":{\"type\":\"integer\"}},\"required\":[\"answer\",\"score\"],\"additionalProperties\":false}}}}",
+  "headers": {
+   "anthropic-version": "2023-06-01",
+   "content-length": "479",
+   "content-type": "application/json",
+   "host": "api.anthropic.com",
+   "x-api-key": "<KEY>"
+  },
+  "method": "POST",
+  "url": "https://api.anthropic.com/v1/messages"
+ },
+ "messages_openmodel": {
+  "body": "{\"model\":\"vendor/invented-bytes-model\",\"messages\":[{\"role\":\"user\",\"content\":\"An invented question about an invented role, line one.\\nLine two, with a quote \\\" and a non-ASCII letter \u00e9.\"}],\"max_tokens\":8000,\"system\":\"You answer with one JSON object. Invented instructions.\\n\\nAnswer by calling the tool `bytes_v1`. If you cannot call tools, reply with only a JSON object that matches that tool's input_schema, and nothing else.\",\"temperature\":0.0,\"tools\":[{\"name\":\"bytes_v1\",\"description\":\"Return the structured result for this request.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\"},\"score\":{\"type\":\"integer\"}},\"required\":[\"answer\",\"score\"],\"additionalProperties\":false}}],\"tool_choice\":{\"type\":\"tool\",\"name\":\"bytes_v1\"}}",
+  "headers": {
+   "anthropic-version": "2023-06-01",
+   "authorization": "Bearer <KEY>",
+   "content-length": "749",
+   "content-type": "application/json",
+   "host": "api.openmodel.ai",
+   "x-api-key": "<KEY>"
+  },
+  "method": "POST",
+  "url": "https://api.openmodel.ai/v1/messages"
+ },
+ "openrouter_plain": {
+  "body": "{\"model\":\"vendor/invented-bytes-model\",\"messages\":[{\"role\":\"system\",\"content\":\"You answer with one JSON object. Invented instructions.\"},{\"role\":\"user\",\"content\":\"An invented question about an invented role, line one.\\nLine two, with a quote \\\" and a non-ASCII letter \u00e9.\"}],\"temperature\":0.0,\"max_tokens\":8000,\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"bytes_v1\",\"schema\":{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\"},\"score\":{\"type\":\"integer\"}},\"required\":[\"answer\",\"score\"],\"additionalProperties\":false},\"strict\":true}},\"provider\":{\"require_parameters\":true,\"data_collection\":\"deny\"},\"usage\":{\"include\":true}}",
+  "headers": {
+   "authorization": "Bearer <KEY>",
+   "content-length": "644",
+   "content-type": "application/json",
+   "host": "openrouter.ai",
+   "http-referer": "https://kestrelapp.co",
+   "x-title": "Kestrel"
+  },
+  "method": "POST",
+  "url": "https://openrouter.ai/api/v1/chat/completions"
+ },
+ "openrouter_reasoning_off": {
+  "body": "{\"model\":\"vendor/invented-bytes-model\",\"messages\":[{\"role\":\"system\",\"content\":\"You answer with one JSON object. Invented instructions.\"},{\"role\":\"user\",\"content\":\"An invented question about an invented role, line one.\\nLine two, with a quote \\\" and a non-ASCII letter \u00e9.\"}],\"temperature\":0.0,\"max_tokens\":8000,\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"bytes_v1\",\"schema\":{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\"},\"score\":{\"type\":\"integer\"}},\"required\":[\"answer\",\"score\"],\"additionalProperties\":false},\"strict\":true}},\"provider\":{\"require_parameters\":true,\"data_collection\":\"deny\"},\"reasoning\":{\"effort\":\"none\"},\"usage\":{\"include\":true}}",
+  "headers": {
+   "authorization": "Bearer <KEY>",
+   "content-length": "674",
+   "content-type": "application/json",
+   "host": "openrouter.ai",
+   "http-referer": "https://kestrelapp.co",
+   "x-title": "Kestrel"
+  },
+  "method": "POST",
+  "url": "https://openrouter.ai/api/v1/chat/completions"
+ },
+ "responses_openmodel": {
+  "body": "{\"model\":\"vendor/invented-bytes-model\",\"input\":[{\"role\":\"user\",\"content\":\"An invented question about an invented role, line one.\\nLine two, with a quote \\\" and a non-ASCII letter \u00e9.\"}],\"store\":false,\"instructions\":\"You answer with one JSON object. Invented instructions.\\n\\nReply with only a JSON object that matches the required schema, and nothing else.\",\"temperature\":0.0,\"max_output_tokens\":8000,\"text\":{\"format\":{\"type\":\"json_schema\",\"name\":\"bytes_v1\",\"strict\":true,\"schema\":{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\"},\"score\":{\"type\":\"integer\"}},\"required\":[\"answer\",\"score\"],\"additionalProperties\":false}}}}",
+  "headers": {
+   "authorization": "Bearer <KEY>",
+   "content-length": "629",
+   "content-type": "application/json",
+   "host": "api.openmodel.ai"
+  },
+  "method": "POST",
+  "url": "https://api.openmodel.ai/v1/responses"
+ }
+}

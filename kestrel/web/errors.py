@@ -8,11 +8,15 @@ from __future__ import annotations
 import errno
 import html
 import sqlite3
+import time
 import zipfile
 from collections.abc import Iterable
 
+import structlog
+from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
+from kestrel.error_codes import get as get_code
 from kestrel.errors import (
     ROBOTS_SENTENCE,
     RobotsDisallowed,
@@ -139,3 +143,52 @@ def code_html(code: str | None) -> str:
         return ""
     return f'<span class="k-err-code" data-testid="error-code">Code {html.escape(code)}</span>'
 
+
+
+# ------------------------------------------------------------- coded refusals (#174 batch F)
+# A refusal sent as data (the REST API, the extension's API, the MCP server, the LAN key check)
+# carries its registry code next to its sentence, chosen in the same statement (KF-038,
+# D-ERR-981). The sentence, the status and the headers stay exactly as they were; the answer only
+# gains `"code"`. Each one also leaves one structured log line, `coded_refusal`, holding the code
+# and the route and nothing from the request (D-ERR-982), at most once a minute per code and
+# route, so a device knocking with the wrong key cannot fill the log.
+REFUSAL_LOG_EVERY_S = 60.0
+_monotonic = time.monotonic  # the module's own clock alias, patched by tests (D-TEST-2)
+_last_logged: dict[tuple[str, str], float] = {}
+
+
+def note_refusal(code: str, route: str) -> None:
+    """Log one coded refusal (`error_code`, `route`), rate limited per code and route."""
+    now = _monotonic()
+    key = (code, route[:200])
+    last = _last_logged.get(key)
+    if last is not None and now - last < REFUSAL_LOG_EVERY_S:
+        return
+    _last_logged[key] = now
+    structlog.get_logger(__name__).info("coded_refusal", error_code=code, route=key[1])
+
+
+def coded(body: dict, code: str, route: str) -> dict:
+    """`body` with its registered `code` added, the refusal noted. For an answer built as a dict
+    (an MCP tool's reply, a JSON body the caller wraps itself)."""
+    get_code(code)  # an unregistered code fails loudly (SPEC-INTERFACES 2.7)
+    note_refusal(code, route)
+    return {**body, "code": code}
+
+
+def json_error(
+    sentence: str, code: str, status: int, *, route: str, key: str = "error",
+    headers: dict[str, str] | None = None,
+) -> JSONResponse:
+    """The JSON refusal `{key: sentence, "code": code}` with `status`, exactly the answer the
+    route sent before except for the added code."""
+    return JSONResponse(
+        coded({key: sentence}, code, route), status_code=status, headers=headers
+    )
+
+
+def route_of(request: object) -> str:
+    """The matched route's template ("/api/opportunities/{opp_id}"), never the path the request
+    used, so a refusal's log line holds no id, query or other request content."""
+    scope = getattr(request, "scope", None) or {}
+    return str(getattr(scope.get("route"), "path", "") or "")

@@ -162,16 +162,16 @@ def test_bench_promote_online_list_failure_names_the_provider_and_nothing_else(m
 def test_run_now_says_why_hosted_cannot_run_from_the_settings_not_an_exception():
     client = _fresh_app()
     r = client.post("/api/run/now?mode=hosted&confirmed=1")
-    assert r.status_code == 400 and "acknowledged" in r.json()["reason"]
+    assert r.status_code == 400 and "accepted" in r.json()["reason"]
     r = client.post("/runs/now", data={"mode": "hosted", "confirmed": "1"})
-    assert r.status_code == 400 and "Not queued: " in r.text and "acknowledged" in r.text
+    assert r.status_code == 400 and "Not queued: " in r.text and "accepted" in r.text
     # The sentence names the one consent form that exists (D-SCORE-60), now on Settings > Online
     # models (D-PRIV-796).
     import html
 
     text = html.unescape(r.text)
     assert "Settings > Online models" in text
-    assert "tick I understand what each hosted tier sends" in text
+    assert "tick I understand what each online step sends" in text
 
 
 def test_run_now_reads_the_reason_again_from_the_settings_never_from_the_exception(monkeypatch):
@@ -188,7 +188,7 @@ def test_run_now_reads_the_reason_again_from_the_settings_never_from_the_excepti
             raise HostedModeError(SECRET)
         return await real_load(session, **kw)
 
-    reasons: list[str | None] = ["the key is missing under Settings > Hosted", None]
+    reasons: list[str | None] = ["the key is missing under Settings > Online models", None]
 
     async def reason(session, mode):
         return reasons[0]
@@ -214,7 +214,7 @@ def test_run_now_race_between_load_and_queue_is_a_fixed_sentence(monkeypatch):
     from kestrel.services import setting_overrides as so
     from kestrel.web import routes_control
 
-    async def raced(session, mode, *, online_approval=None):
+    async def raced(session, mode, *, online_approval=None, explicit=True):  # #240 keyword
         raise HostedModeError(SECRET)
 
     monkeypatch.setattr(routes_control, "queue_run_mode", raced)
@@ -246,7 +246,7 @@ def test_runs_start_never_shows_an_exceptions_text_when_hosted_cannot_run(monkey
     r = client.post("/runs/start", data={"mode": "hosted", "confirmed": "1"})
     assert r.status_code in (400, 409) and SECRET not in r.text
 
-    async def raced(session, mode, *, online_approval=None):
+    async def raced(session, mode, *, online_approval=None, explicit=True):  # #240 keyword
         raise HostedModeError(SECRET)
 
     monkeypatch.setattr("kestrel.config.hosted_mode_problem", lambda settings: None)

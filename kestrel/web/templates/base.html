@@ -56,7 +56,7 @@
   <script src="{{ static_url('js/k-start.js') }}"></script>
 </head>
 <body>
-{% from "ui/macros.html" import toast_region, icon as kicon %}
+{% from "ui/macros.html" import toast_region, mod_key, icon as kicon %}
 {% set cur = active_track(request) %}
 {% set p = request.url.path %}
 {% set k_desktop = desktop_can_quit() %}
@@ -127,7 +127,7 @@
     <header class="k-tools" data-k-drag>
       <span class="k-tools__gap pywebview-drag-region" data-k-drag aria-hidden="true"></span>
       <button class="k-search" type="button" @click="openPalette()" title="Search or jump to" data-testid="search">
-        {{ kicon('search') }}<span class="k-search__text">Search or jump to...</span><kbd data-k-kbd>Ctrl K</kbd></button>
+        {{ kicon('search') }}<span class="k-search__text">Search or jump to...</span><kbd data-k-kbd>{{ mod_key('K') }}</kbd></button>
       <span class="k-tools__gap pywebview-drag-region" data-k-drag aria-hidden="true"></span>
       <div class="k-bellwrap" x-data="bellPanel()" @keydown.escape.window="close()">
         {% set bell_n = bell_unread() %}

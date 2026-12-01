@@ -90,9 +90,9 @@ CAPS_ROW = "llm.hosted_model_caps"
 # kestrel/web/templates/partials/hosted_status.html (a test reads the template and compares).
 # `{tier1}` and friends are the filled _TIER_SENDS lines.
 HOSTED_DISCLOSURE = (
-    "Read before turning this on. Hosted mode sends opportunity and profile text to a provider "
+    "Read before turning this on. Online models send opportunity and profile text to a provider "
     "you choose, under your own key, automatically.\n"
-    "What leaves the machine, per hosted tier:\n"
+    "What leaves the machine, per online step:\n"
     "Tier 1 sends {tier1}.\n"
     "Tier 2 sends {tier2}.\n"
     "Tier 3 work sends {tier3}.\n"
@@ -120,7 +120,7 @@ HOSTED_ONLY_ADDENDUM = (
 # non-interactive way to accept it.
 ACCEPT_FLAG = "--accept-hosted-disclosure"
 YES_IS_NOT_ACCEPTANCE = (
-    f"--yes does not accept the Hosted mode disclosure above; rerun without --yes to type yes, "
+    f"--yes does not accept the online models disclosure above; rerun without --yes to type yes, "
     f"or pass {ACCEPT_FLAG} to accept it; nothing was turned on and no row written"
 )
 EMBED_NOTE = (
@@ -139,7 +139,7 @@ FREE_TRAIN_NOTE = (
 )
 
 setup_app = typer.Typer(
-    help="Guided first-run setup: hardware profile, Ollama or a hosted provider, preflight.",
+    help="Guided first-run setup: hardware profile, Ollama or an online service, preflight.",
     invoke_without_command=True,
     no_args_is_help=False,
 )
@@ -309,7 +309,7 @@ def _ollama_missing_choice(st: SetupState, install: str | None) -> str:
     else:
         typer.echo(f"         1) Quit and install Ollama from {DOWNLOAD_URL}")
     typer.echo(
-        "         2) Use a hosted provider instead (OpenRouter, OpenModel, Anthropic or OpenAI)"
+        "         2) Use an online service instead (OpenRouter, OpenModel, Anthropic or OpenAI)"
     )
     typer.echo("         3) Quit")
     while True:
@@ -606,7 +606,7 @@ def choose_models(
             if forced not in by_id:
                 limit = "free, " if st.hosted_opts.free else ""
                 st.fail(
-                    "Hosted",
+                    "Online models",
                     f"--model for {tier}: {forced!r} is not in the provider's {limit}"
                     "schema-capable list above",
                 )
@@ -627,7 +627,7 @@ def choose_models(
         try:
             shared_protocol(picks)
         except ValueError as exc:
-            st.fail("Hosted", str(exc))
+            st.fail("Online models", str(exc))
             return None
     return picks
 
@@ -756,7 +756,8 @@ def _pick_provider(st: SetupState) -> str | None:
     requested = st.hosted_opts.provider
     if requested:
         if requested not in prov.PRESETS:
-            st.fail("Hosted", f"unknown provider {requested!r}; known: {', '.join(prov.PRESETS)}")
+            st.fail("Online models",
+                    f"unknown provider {requested!r}; known: {', '.join(prov.PRESETS)}")
             return None
         return requested
     if st.yes or st.dry_run:
@@ -778,7 +779,7 @@ def _obtain_key(st: SetupState, label: str, env: str) -> bool:
             return True
     elif st.yes:
         st.fail(
-            "Hosted",
+            "Online models",
             f"{env} is not set; add it to {paths.dotenv_path()} or run without --yes to be asked",
         )
         return False
@@ -786,12 +787,12 @@ def _obtain_key(st: SetupState, label: str, env: str) -> bool:
         f"{label} API key (input hidden)", hide_input=True, default="", show_default=False
     ).strip()
     if not key:
-        st.fail("Hosted", "no key entered")
+        st.fail("Online models", "no key entered")
         return False
     try:
         prov.write_secret(env, key)
     except ValueError as exc:
-        st.fail("Hosted", str(exc))
+        st.fail("Online models", str(exc))
         return False
     st.echo(OK, f"Key written to {paths.dotenv_path()} as {env} (never logged, never shown again)")
     return True
@@ -807,7 +808,8 @@ def step_hosted(st: SetupState) -> bool:
     backend_name, label = preset["backend"], preset["label"]
     backend = settings.llm.backends.get(backend_name)
     if backend is None or not backend.external or not backend.api_key_env:
-        st.fail("Hosted", f"backend {backend_name!r} is not an external backend in settings.yml")
+        st.fail("Online models",
+                f"backend {backend_name!r} is not an external backend in settings.yml")
         return False
     env = backend.api_key_env
     base = backend.base_url.rstrip("/")
@@ -818,7 +820,7 @@ def step_hosted(st: SetupState) -> bool:
         st.would(f"GET {check} (verify the key; sends nothing about you)")
         st.would(f"GET {base}/models (list the schema-capable models, print the table)")
         st.would("choose a model per tier: " + ", ".join(PICK_TIERS) + " (--model overrides)")
-        st.would("print the Hosted mode disclosure and require `yes`")
+        st.would("print the online models disclosure and require `yes`")
         st.would("kestrel db upgrade")
         routed = ", ".join(t for t, _ in HOSTED_ROUTES)
         embed = embed_rows(st.profile)
@@ -840,7 +842,7 @@ def step_hosted(st: SetupState) -> bool:
         return False
     status = asyncio.run(prov.verify_key(backend))
     if not status.ok:
-        st.fail("Hosted", f"{label} rejected the key: {status.detail}")
+        st.fail("Online models", f"{label} rejected the key: {status.detail}")
         return False
     bits = [f"{label}: key accepted"]
     if status.label:
@@ -853,7 +855,7 @@ def step_hosted(st: SetupState) -> bool:
     try:
         models = asyncio.run(prov.list_models(backend))
     except (httpx.HTTPError, RuntimeError, ValueError, KeyError) as exc:
-        st.fail("Hosted", f"could not list models: {type(exc).__name__}: {exc}")
+        st.fail("Online models", f"could not list models: {type(exc).__name__}: {exc}")
         return False
     # The setup table and its default picks are the models that honor a strict schema; a
     # JSON-mode or prompt-only model (D-UI-48) is the operator's own pick on the Models page.
@@ -869,7 +871,7 @@ def step_hosted(st: SetupState) -> bool:
             if st.hosted_opts.free
             else "the provider lists no model that can honor a JSON schema"
         )
-        st.fail("Hosted", detail)
+        st.fail("Online models", detail)
         return False
     what = "free, schema-capable" if st.hosted_opts.free else "schema-capable"
     st.echo(OK, f"{len(pool)} {what} models on {label} ({len(free)} free)")
@@ -890,12 +892,13 @@ def step_hosted(st: SetupState) -> bool:
     if st.hosted_opts.accept_disclosure:
         st.echo(OK, f"Disclosure accepted with {ACCEPT_FLAG}")
     elif st.yes:
-        st.fail("Hosted", YES_IS_NOT_ACCEPTANCE)
+        st.fail("Online models", YES_IS_NOT_ACCEPTANCE)
         return False
     else:
-        answer = typer.prompt("Type yes to turn on Hosted mode with these tiers", default="no")
+        answer = typer.prompt("Type yes to turn on online models with these steps", default="no")
         if answer.strip().lower() != "yes":
-            st.fail("Hosted", "disclosure not accepted; nothing was turned on and no row written")
+            st.fail("Online models",
+                    "disclosure not accepted; nothing was turned on and no row written")
             return False
     from kestrel.db import migrate
     from kestrel.db.base import utcnow_iso
@@ -914,10 +917,10 @@ def step_hosted(st: SetupState) -> bool:
         migrate.run_migrations()
         _write_rows(rows)
     except Exception as exc:  # one line; the DB file and its reason are the operator's to fix
-        st.fail("Hosted", f"could not write {paths.db_path()}: {type(exc).__name__}: {exc}")
+        st.fail("Online models", f"could not write {paths.db_path()}: {type(exc).__name__}: {exc}")
         return False
-    st.echo(OK, f"Hosted mode on (acknowledged {now}); {len(rows)} setting rows written")
-    st.echo(OK, "Run mode: hosted (Settings > This computer switches back to local models at any "
+    st.echo(OK, f"Online models on (accepted {now}); {len(rows)} setting rows written")
+    st.echo(OK, "Run mode: online (Settings > This computer switches back to local models at any "
              "time)")
     if _embed_inprocess(st):
         st.echo(RUN, EMBED_NOTE)
@@ -1036,14 +1039,14 @@ def run_setup(
                     if _run_step(st, name, fn) is False:
                         blocked = True  # never probe half-built models
         if st.hosted:
-            hosted_ok = _run_step(st, "Hosted", lambda: step_hosted(st))
+            hosted_ok = _run_step(st, "Online models", lambda: step_hosted(st))
             blocked = hosted_ok is not True
         if blocked and st.hosted:
-            st.echo(SKIP, "Record profile: skipped, hosted setup did not finish")
+            st.echo(SKIP, "Record profile: skipped, online setup did not finish")
         else:
             _run_step(st, "Record profile", lambda: step_record(st))
         if blocked:
-            why = "hosted setup did not finish" if st.hosted else "Ollama is not available"
+            why = "online setup did not finish" if st.hosted else "Ollama is not available"
             st.echo(SKIP, f"Doctor: skipped, {why}")
         else:
             _run_step(st, "Doctor", lambda: step_doctor(st))
@@ -1068,7 +1071,7 @@ def setup(
     hosted: bool = typer.Option(
         False,
         "--hosted",
-        help="No local model: run every tier on a hosted provider under your own key.",
+        help="No local model: run every step on an online service under your own key.",
     ),
     provider: str | None = typer.Option(
         None,
@@ -1094,7 +1097,7 @@ def setup(
         False,
         ACCEPT_FLAG,
         help=(
-            "With --hosted: accept the Hosted mode disclosure without the prompt (what each "
+            "With --hosted: accept the online models disclosure without the prompt (what each "
             "tier sends is still printed). --yes never accepts it for you."
         ),
     ),

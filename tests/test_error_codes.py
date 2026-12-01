@@ -104,8 +104,33 @@ ISSUED: tuple[str, ...] = (
     "IMP-011",
     # ---- DOC
     # ---- NET
+    "NET-001",
+    "NET-002",
+    "NET-003",
+    "NET-004",
+    "NET-005",
+    "NET-006",
+    "NET-007",
+    "NET-008",
+    "NET-009",
+    "NET-010",
+    "NET-011",
+    "NET-012",
+    "NET-013",
+    "NET-014",
+    "NET-015",
+    "NET-016",
     # ---- MCP
+    "MCP-001",
+    "MCP-002",
+    "MCP-003",
+    "MCP-004",
+    "MCP-005",
+    "MCP-006",
+    "MCP-007",
+    "MCP-008",
     # ---- UPD
+    "UPD-001",
     # ---- CHK
     "CHK-001",
     "CHK-002",
@@ -145,6 +170,15 @@ ISSUED: tuple[str, ...] = (
 # Every code ever retired. Append only: a retired code never comes back to CODES with a new
 # meaning, so it stays in RETIRED for good.
 EVER_RETIRED: tuple[str, ...] = ()
+
+# Recorded title renames (D-ERR-985): a wording update of the same problem, never a new problem.
+# Code -> (frozen title, current title, date, decision). Append only. FROZEN_TITLES keeps the
+# title the code was issued with; the registry may show the current title only through an entry
+# here. Owner, 2026-11-26, for ONL-006: "bend it. It's a wording update not a definition change".
+TITLE_RENAMES: dict[str, tuple[str, str, str, str]] = {
+    "ONL-006": ("Nothing was sent: Hosted mode is off", "Nothing was sent: online models are off",
+                "2026-11-29", "D-ERR-985"),
+}
 
 # The title of every code ever issued, frozen. A live code keeps its title, so a code cannot be
 # reused for a different problem. Append only, in the same change that issues the code.
@@ -214,8 +248,33 @@ FROZEN_TITLES: dict[str, str] = {
     "IMP-011": "Photo not kept",
     # ---- DOC
     # ---- NET
+    "NET-001": "Only this computer can do that",
+    "NET-002": "No access key is set up yet",
+    "NET-003": "The access key is missing or wrong",
+    "NET-004": "Another website was stopped",
+    "NET-005": "The request could not be read",
+    "NET-006": "A value was not accepted",
+    "NET-007": "There was nothing to add",
+    "NET-008": "Not found",
+    "NET-009": "This source does not allow sharing",
+    "NET-010": "LinkedIn pages are not read",
+    "NET-011": "The role already has a description",
+    "NET-012": "The page looks like a check page",
+    "NET-013": "The page has too little text",
+    "NET-014": "The role is hidden",
+    "NET-015": "That change is not available",
+    "NET-016": "The change was not recorded",
     # ---- MCP
+    "MCP-001": "Not found",
+    "MCP-002": "This source does not allow sharing",
+    "MCP-003": "There was nothing to add",
+    "MCP-004": "No search by that name",
+    "MCP-005": "That search cannot be run",
+    "MCP-006": "Not a status for this application",
+    "MCP-007": "No access key is set up yet",
+    "MCP-008": "The access key is missing or wrong",
     # ---- UPD
+    "UPD-001": "Kestrel could not check for updates",
     # ---- CHK
     "CHK-001": "Python is the wrong version",
     "CHK-002": "The uv tool was not found",
@@ -442,11 +501,29 @@ def test_every_issued_code_has_a_frozen_title():
     assert sorted(FROZEN_TITLES) == sorted(ISSUED)
 
 
+def _current_title(code: str) -> str | None:
+    """The title a code must show: its frozen title, or the new one of a recorded rename of that
+    frozen title (D-ERR-985)."""
+    renamed = TITLE_RENAMES.get(code)
+    if renamed is not None and renamed[0] == FROZEN_TITLES.get(code):
+        return renamed[1]
+    return FROZEN_TITLES.get(code)
+
+
 def test_every_code_keeps_its_frozen_title():
     """Reusing a code for a different problem changes its title; that is never allowed, live or
-    retired."""
-    changed = [c for c, e in _every_entry().items() if e.title != FROZEN_TITLES.get(c)]
+    retired. A wording update of the same problem is allowed only as a recorded rename."""
+    changed = [c for c, e in _every_entry().items() if e.title != _current_title(c)]
     assert changed == []
+
+
+def test_every_recorded_rename_is_complete_and_names_an_issued_code():
+    for code, (was, now, date, decision) in TITLE_RENAMES.items():
+        assert code in ISSUED, code
+        assert FROZEN_TITLES[code] == was, code  # the frozen title itself is never edited
+        assert now and now != was, code
+        assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", date), (code, date)
+        assert re.fullmatch(r"D-[A-Z]+-\d+", decision), (code, decision)
 
 
 def test_lookup_knows_live_and_retired_codes_and_nothing_else(monkeypatch):

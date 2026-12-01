@@ -1170,28 +1170,28 @@ def _check_hosted(rep: DoctorReport, s: Settings) -> None:
     if hm.active:
         routed = ", ".join(f"{r.tier} -> {r.backend}/{r.model}" for r in external_rows)
         rep.add(
-            "Hosted mode",
+            "Online models",
             PASS,
             f"on since {hm.acknowledged_at}; tiers: {routed or 'none (local models only)'}",
         )
     else:
-        rep.add("Hosted mode", INFO, "off (every tier runs locally; deeper reads only)")
+        rep.add("Online models", INFO, "off (every step runs locally; deeper reads only)")
         if external_rows:
             named = ", ".join(f"{r.tier} -> {r.backend}" for r in external_rows)
             rep.add(
-                "Hosted routing",
+                "Online routing",
                 WARN,
-                f"{named}: names an external backend but will not be used until Hosted mode is "
-                "turned on",
+                f"{named}: names an external backend but will not be used until online models "
+                "are turned on",
                 f"{_CONSENT}, or point the tier back at `local`.",
                 code="CHK-022",
             )
     if hm.enabled and not hm.acknowledged_at:
         rep.add(
-            "Hosted mode",
+            "Online models",
             WARN,
-            "llm.hosted_mode.enabled is set but the disclosure was never acknowledged; hosted "
-            "tiers stay off",
+            "llm.hosted_mode.enabled is set but the disclosure was never accepted; online "
+            "steps stay off",
             f"{_CONSENT} (it writes acknowledged_at).",
             code="CHK-022",
         )
@@ -1202,7 +1202,7 @@ def _check_hosted(rep: DoctorReport, s: Settings) -> None:
             "Embeddings",
             WARN,
             f"llm.tiers.embed.backend is {embed.backend!r}, an external backend; embeddings "
-            "have no hosted path, so the client refuses every embed call (few-shot and "
+            "have no online path, so the client refuses every embed call (few-shot and "
             "reranker off)",
             "Point llm.tiers.embed.backend back at `local` (settings.yml or the setting table).",
             code="CHK-023",
@@ -1215,10 +1215,10 @@ def _check_hosted(rep: DoctorReport, s: Settings) -> None:
             continue
         seen.add(r.backend)
         if r.key_present:
-            rep.add("Hosted key", PASS, f"{r.backend}: key saved")
+            rep.add("Online key", PASS, f"{r.backend}: key saved")
         else:
             rep.add(
-                "Hosted key",
+                "Online key",
                 WARN,
                 f"{r.backend}: no key saved; calls on this backend will fail",
                 f"Add your {_backend_label(r.backend)} key in Settings > This computer.",
@@ -1268,7 +1268,7 @@ def hosted_only(s: Settings) -> bool:
     return s.llm.hosted_mode.active and not local_tiers(s)
 
 
-HOSTED_SKIPPED = "skipped: every tier is hosted"
+HOSTED_SKIPPED = "skipped: every step is online"
 OLLAMA_NOT_NEEDED = "not needed: no tier runs on Ollama"
 # Every Ollama row, reported as INFO when no tier needs Ollama (D-SETUP-8).
 OLLAMA_ROWS: tuple[str, ...] = (
@@ -1387,7 +1387,7 @@ def _check_inprocess_embed(rep: DoctorReport, s: Settings) -> None:
                 "Embeddings engine",
                 INFO,
                 f"profile {active.profile} runs locally but embeddings still use the in-process "
-                "model from a Hosted setup",
+                "model from an online setup",
                 "To use Ollama's embed model instead, set llm.tiers.embed.backend to `local` and "
                 ".model to `nomic-embed-text`; the corpus re-embeds on its own.",
             )

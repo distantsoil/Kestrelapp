@@ -28,6 +28,7 @@ from kestrel.analytics.today import (
 )
 from kestrel.services import onboarding as ob_svc
 from kestrel.services import setting_overrides
+from kestrel.services.run_model import fell_back_note
 from kestrel.web import today_view as tv
 from kestrel.web.deps import sessionmaker, templates
 from kestrel.web.routes_control import scan_outcome_code, scan_outcome_text, scan_state
@@ -153,16 +154,18 @@ async def strip_context(s, track: str, settings, panel: dict | None = None, *,
                         first_run: bool = False) -> dict:
     """The three segments of the status strip (D-UI-92). The run is global, one figure for every
     track. Last run cross-fades to Next run and holds on Last run while a problem exists."""
-    from kestrel.web.app import confirmed_run_settings, current_run_mode
+    from kestrel.web.app import shown_run_settings
     from kestrel.web.pages.runs_page import _model_card
 
     panel = panel or await run_panel(s, track, settings)
     run = panel["run"]
     sched = await schedule_card(s, settings)
-    mode = current_run_mode() or settings.llm.mode
-    # The run card shows what the run in flight is really using until it ends (#103).
-    card = await _model_card(s, confirmed_run_settings() or settings, None,
-                             mode in ("hosted", "both"))
+    # The run card shows what the run in flight is really using (#103), a mid-run switch to
+    # online included, else the stored choice. The heading, the model name and any fallback
+    # notice all come from this one object, so they cannot disagree (#240).
+    using = shown_run_settings() or settings
+    mode = using.llm.mode
+    card = await _model_card(s, using, None, mode in ("hosted", "both"))
     problem = bool(not first_run and (run["problem_count"] or run["failed"]))
     n_problems = int(run["problem_count"]) + (1 if run["failed"] else 0)
     state = ("paused" if run["paused"] else "active" if run["active"]
@@ -182,7 +185,7 @@ async def strip_context(s, track: str, settings, panel: dict | None = None, *,
         "pending": pending,
         "eta": panel.get("eta_minutes"),
         "scanning_label": run["headline"],
-        "model": tv.model_segment(card, mode),
+        "model": tv.model_segment(card, mode, fell_back=fell_back_note(using)),
         "busy": state == "active",
         "pct": _bar_pct(run),
     }
@@ -235,14 +238,16 @@ async def schedule_card(s, settings) -> dict:
     one went. The status bar's tooltip is the run panel's step words (run_summary.step_words)."""
     from kestrel.analytics.run_summary import local_when
     from kestrel.services import run_schedule as rs
-    from kestrel.web.app import confirmed_run_settings, current_run_mode
+    from kestrel.web.app import shown_run_settings
 
-    settings = confirmed_run_settings() or settings  # the run in flight, until it ends (#103)
+    # The run in flight, until it ends (#103), a mid-run switch included (#240); one object for
+    # the mode and its model.
+    settings = shown_run_settings() or settings
     sched, last = await rs.load(s)
     now_local = rs.local_now()
     nxt = rs.next_fire(sched, now_local, last)
     fired = await rs.last_fired(s)
-    mode = current_run_mode() or settings.llm.mode
+    mode = settings.llm.mode
     if mode == "hosted":
         tier2 = settings.llm.hosted_tiers.get("tier2")
         free = bool(tier2 and str(tier2.model or "").endswith(":free"))

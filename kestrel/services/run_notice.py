@@ -6,8 +6,10 @@ confirmed). The defect was only that nothing said so. This module holds the run'
 it is in flight, compares them with what is stored now, and words the notice that the Settings
 and Models saves carry back with a Stop button.
 
-Invariant: nothing here sends, starts or changes a run. A change toward online never takes effect
-without the confirmed dialog, because the run is never re-pointed; Stop reuses `/runs/stop`."""
+Invariant: nothing here sends, starts or changes a run; Stop reuses `/runs/stop`. Online turned
+on while a run that follows the stored choice is working is picked up by the worker at the next
+role (#240, owner item 42), under the same standing consent as a run that starts online and the
+one gate for online sends; the notice then says so (TO_ONLINE_MESSAGE) instead of "next run"."""
 
 from __future__ import annotations
 
@@ -21,6 +23,12 @@ STOP_URL = "/runs/stop"
 STOP_LABEL = "Stop the run"
 EVENT = "k-run-notice"
 _SHOWN_MS = 20000
+# Said when online models were turned on while a run on the stored choice is working: the run
+# picks them up at the next role (#240, D-PRIV-942). Owner-approved wording (item 76).
+TO_ONLINE_MESSAGE = (
+    "This run uses online models from the next role. Stop the run if you do not want it to "
+    "continue."
+)
 
 
 def _tier(settings: Settings, tier: str) -> tuple[str, bool]:
@@ -56,6 +64,19 @@ def changed(run: Settings, stored: Settings) -> list[str]:
     return [label for key, label in names if a[key] != b[key]]
 
 
+def picks_up_online(run: Settings, stored: Settings, follows_stored: bool) -> bool:
+    """Whether the worker will move this run to online models at its next role: the run follows
+    the stored choice, a scoring tier it runs locally now runs online under the stored settings,
+    and the one gate for online sends lets it (the worker's own rule, Worker._online_now)."""
+    if not follows_stored or stored.llm.mode not in ("hosted", "both"):
+        return False
+    from kestrel.services.setup_state import online_send_held
+
+    if online_send_held(stored) is not None:
+        return False
+    return any(not _tier(run, t)[1] and _tier(stored, t)[1] for t in ("tier1", "tier2"))
+
+
 def describe_run(run: Settings) -> str:
     """"qwen3:14b on this computer" or "some/model online": the run's full-review model."""
     from kestrel.services import lan_servers
@@ -73,10 +94,12 @@ def message(run: Settings) -> str:
     )
 
 
-def toast_detail(run: Settings) -> dict[str, Any]:
+def toast_detail(run: Settings, *, to_online: bool = False) -> dict[str, Any]:
     """The toast the page shows: the notice with its Stop button (the toast's action button,
-    which posts to /runs/stop)."""
-    return {"message": message(run), "tone": "warn", "undoUrl": STOP_URL,
+    which posts to /runs/stop). `to_online`: the run picks up online models at the next role
+    (picks_up_online), so the notice says that rather than "applies to the next run"."""
+    text = TO_ONLINE_MESSAGE if to_online else message(run)
+    return {"message": text, "tone": "warn", "undoUrl": STOP_URL,
             "undoLabel": STOP_LABEL, "timeout": _SHOWN_MS}
 
 

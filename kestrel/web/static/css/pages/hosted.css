@@ -58,31 +58,21 @@
    fold closes lets every later open play it from the start. */
 .ho-panel details[data-k-fold].is-folding > :not(summary) { animation: none; }
 
-/* ------------------------------------------------------------------------- the diagram */
-.ho-flow { margin: 0; display: flex; flex-direction: column; gap: 12px; align-items: center; }
-.ho-flow svg { display: block; width: 100%; height: auto; overflow: visible; }
-.ho-flow__wide { max-width: 640px; }
-.ho-flow .ho-flow__narrow { display: none; max-width: 300px; }
-.ho-f-box { fill: var(--soft); stroke: var(--line); }
-.ho-f-pill { fill: var(--paper); stroke: var(--line); }
-.ho-f-ic { fill: none; stroke: var(--brand); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
-.ho-f-lock { fill: none; stroke: var(--good-ink); stroke-width: 2; stroke-linecap: round; }
-.ho-f-t { fill: var(--ink); font-size: 15px; font-weight: 700; font-family: var(--font); }
-.ho-f-s, .ho-f-note { fill: var(--muted); font-size: 12.5px; font-family: var(--font); }
-.ho-f-note { font-weight: 700; }
-.ho-f-k { fill: var(--ink); font-size: 13.5px; font-weight: 600; font-family: var(--font); }
-.ho-f-line { fill: none; stroke: var(--line); stroke-width: 2.2; stroke-dasharray: 6 7; }
-.ho-f-line--on { stroke: var(--brand); animation: ho-flow 1.4s linear infinite; }
-.ho-f-arrow { fill: none; stroke: var(--brand); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
-@keyframes ho-flow { from { stroke-dashoffset: 26; } to { stroke-dashoffset: 0; } }
-.ho-facts { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap;
-  gap: 8px 20px; justify-content: center; font-size: 14px; font-weight: 600; }
-.ho-facts li { display: flex; gap: 6px; align-items: flex-start; min-width: 0; }
-.ho-facts .k-ic { flex: none; width: 16px; height: 16px; margin-top: 2px; color: var(--good-ink); stroke-width: 2.6; }
+/* The diagram moved to hosted_flow.css (#274): Settings > This computer draws it too. */
 /* The disclosure macro draws a warnbox; inside this page it reads as one calm block. */
 .ho-disc .warnbox { margin: 0; padding: 14px 16px; border-radius: var(--r-md); background: var(--bg);
   border: 1px solid var(--line); color: var(--ink); line-height: 1.65; font-size: 14px;
   overflow-wrap: anywhere; }
+/* The short form of the disclosure (#273): separate, spaced blocks, never one wall of text. */
+.ho-summary { display: flex; flex-direction: column; gap: 10px; min-width: 0; font-size: 14px;
+  line-height: 1.6; }
+.ho-summary__lead { margin: 0; font-weight: 600; }
+.ho-summary__h { margin: 6px 0 0; font-size: 14px; font-weight: 700; }
+.ho-summary__list { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; }
+.ho-summary__list li { overflow-wrap: anywhere; }
+.ho-fold--full { border-top: 1px solid var(--line); padding-top: 10px; }
+.ho-head--sub { font-size: 14px; font-weight: 700; }
+.ho-flowbox { padding-top: 12px; }
 .ho-status { font-size: 13.5px; }
 
 /* ------------------------------------------------------------------- forms and actions */
@@ -202,9 +192,6 @@
 
 /* ------------------------------------------------------------------------ narrow window */
 @media (max-width: 640px) {
-  .ho-flow .ho-flow__wide { display: none; }
-  .ho-flow .ho-flow__narrow { display: block; }
-  .ho-facts { flex-direction: column; align-items: flex-start; }
   .ho-sum { display: none; }
   .ho-lanes { display: none; }
   .ho-lanes-sm { display: flex; }

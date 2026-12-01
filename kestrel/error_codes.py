@@ -231,7 +231,7 @@ _ALL: tuple[ErrorCode, ...] = (
         "ONL-001",
         "The online service did not accept the key",
         "The online service said the API key Kestrel sent is not valid or not allowed.",
-        "Check the key for that service under Settings, Hosted, then try again.",
+        "Check the key for that service under Settings, Online models, then try again.",
     ),
     _code(
         "ONL-002",
@@ -263,9 +263,10 @@ _ALL: tuple[ErrorCode, ...] = (
     ),
     _code(
         "ONL-006",
-        "Nothing was sent: Hosted mode is off",
-        "Kestrel sent nothing online because online models need Hosted mode, which is off.",
-        "Turn on Hosted mode under Settings, Hosted, or pick a model on this computer.",
+        # Owner, item 84 (#228 N5); the title is a recorded rename (TITLE_RENAMES, D-ERR-940).
+        "Nothing was sent: online models are off",
+        "Kestrel sent nothing online because online models are off.",
+        "Turn on online models under Settings, Online models, or pick a model on this computer.",
     ),
     # ---- SRC, Job sources and searches.
     _code(
@@ -458,8 +459,199 @@ _ALL: tuple[ErrorCode, ...] = (
     ),
     # ---- DOC, Documents and PDFs.
     # ---- NET, Other devices and access.
+    _code(
+        "NET-001",
+        "Only this computer can do that",
+        "Another device asked Kestrel for something only the computer running Kestrel may do, so "
+        "nothing was changed.",
+        "Do it on the computer where Kestrel runs.",
+        "0.7.8",
+    ),
+    _code(
+        "NET-002",
+        "No access key is set up yet",
+        "A phone, another computer or the browser extension tried to connect, but Kestrel has no "
+        "access key yet, so it said no.",
+        "On the computer running Kestrel, open Settings, LAN and make a key. Then enter it on the "
+        "other device or in the extension's options.",
+        "0.7.8",
+    ),
+    _code(
+        "NET-003",
+        "The access key is missing or wrong",
+        "A phone, another computer or the browser extension connected without Kestrel's access "
+        "key, or with an old one, so Kestrel said no.",
+        "Copy the key from Settings, LAN on the computer running Kestrel and enter it again.",
+        "0.7.8",
+    ),
+    _code(
+        "NET-004",
+        "Another website was stopped",
+        "A page from another website tried to make Kestrel change something, so Kestrel refused. "
+        "Nothing was changed.",
+        "If you did not expect this, close that page and use Kestrel from its own window.",
+        "0.7.8",
+    ),
+    _code(
+        "NET-005",
+        "The request could not be read",
+        "A request to Kestrel's API was not in a form Kestrel reads, so nothing was done.",
+        "Check the request against the API guide and send it again.",
+        "0.7.8",
+    ),
+    _code(
+        "NET-006",
+        "A value was not accepted",
+        "A request to Kestrel's API had a value Kestrel does not take, or left out one it needs, "
+        "so nothing was saved.",
+        "Use a value the API guide lists, then send it again.",
+        "0.7.8",
+    ),
+    _code(
+        "NET-007",
+        "There was nothing to add",
+        "A request to add a role had no link and no page text, so nothing was added.",
+        "Send the role's link or the text of its page.",
+        "0.7.8",
+    ),
+    _code(
+        "NET-008",
+        "Not found",
+        "The role or item a request asked for is not in Kestrel.",
+        "Check the number. The item may have been removed.",
+        "0.7.8",
+    ),
+    _code(
+        "NET-009",
+        "This source does not allow sharing",
+        "The posting comes from a source whose terms do not allow passing it on, so Kestrel kept "
+        "it out of the answer.",
+        "Open the role in Kestrel itself.",
+        "0.7.8",
+    ),
+    _code(
+        "NET-010",
+        "LinkedIn pages are not read",
+        "Kestrel does not read LinkedIn pages, so the role was not added.",
+        "Copy the posting's text and paste it into Kestrel.",
+        "0.7.8",
+    ),
+    _code(
+        "NET-011",
+        "The role already has a description",
+        "The browser extension tried to add a description to a role that already has one, so "
+        "nothing was changed.",
+        "Open the role in Kestrel to see its description.",
+        "0.7.8",
+    ),
+    _code(
+        "NET-012",
+        "The page looks like a check page",
+        "The page the extension read looks like a website's security check, not a job posting, so "
+        "nothing was saved.",
+        "Finish the check in your browser, open the posting, then try again.",
+        "0.7.8",
+    ),
+    _code(
+        "NET-013",
+        "The page has too little text",
+        "The page the extension read had too little text to be a job posting, so nothing was "
+        "saved.",
+        "Open the full posting page, then try again.",
+        "0.7.8",
+    ),
+    _code(
+        "NET-014",
+        "The role is hidden",
+        "The extension tried to mark a role as applied while the role is hidden in Kestrel.",
+        "Put the role back in Kestrel, then try again.",
+        "0.7.8",
+    ),
+    _code(
+        "NET-015",
+        "That change is not available",
+        "Kestrel could not make that change to the role as it stands now, so nothing changed.",
+        "Read the message with the code, then make the change in Kestrel.",
+        "0.7.8",
+    ),
+    _code(
+        "NET-016",
+        "The change was not recorded",
+        "Kestrel could not save the change.",
+        "Try again in Kestrel itself.",
+        "0.7.8",
+    ),
     # ---- MCP, The MCP server.
+    _code(
+        "MCP-001",
+        "Not found",
+        "An MCP tool asked for a role or application that is not in Kestrel.",
+        "Check the number. The item may have been removed.",
+        "0.7.8",
+    ),
+    _code(
+        "MCP-002",
+        "This source does not allow sharing",
+        "An MCP tool asked for a posting from a source whose terms do not allow passing it on, so "
+        "Kestrel kept it back.",
+        "Open the role in Kestrel itself.",
+        "0.7.8",
+    ),
+    _code(
+        "MCP-003",
+        "There was nothing to add",
+        "An MCP tool asked Kestrel to add a role with no link and no page text.",
+        "Give the tool the role's link or the text of its page.",
+        "0.7.8",
+    ),
+    _code(
+        "MCP-004",
+        "No search by that name",
+        "An MCP tool named a search that Kestrel does not have.",
+        "Use the search's name as it appears on Sources.",
+        "0.7.8",
+    ),
+    _code(
+        "MCP-005",
+        "That search cannot be run",
+        "An MCP tool asked Kestrel to run a hand-added search, and those have nothing to read.",
+        "Add roles to it by pasting them, or pick another search.",
+        "0.7.8",
+    ),
+    _code(
+        "MCP-006",
+        "Not a status for this application",
+        "An MCP tool asked for a status that this kind of application does not have, so nothing "
+        "changed.",
+        "Use one of the statuses the application shows in Kestrel.",
+        "0.7.8",
+    ),
+    _code(
+        "MCP-007",
+        "No access key is set up yet",
+        "Another device tried to use Kestrel's MCP server, but Kestrel has no access key yet, so "
+        "it said no.",
+        "On the computer running Kestrel, open Settings, LAN and make a key, then add it to the "
+        "MCP client.",
+        "0.7.8",
+    ),
+    _code(
+        "MCP-008",
+        "The access key is missing or wrong",
+        "Another device used Kestrel's MCP server without the access key, or with an old one, so "
+        "Kestrel said no.",
+        "Copy the key from Settings, LAN and enter it in the MCP client again.",
+        "0.7.8",
+    ),
     # ---- UPD, Updates.
+    _code(
+        "UPD-001",
+        "Kestrel could not check for updates",
+        "Kestrel could not reach its website, or could not read what it sent back, to see if a "
+        "new version is out.",
+        "Check your internet connection. Kestrel tries again later, or choose Check now.",
+        "0.7.8",
+    ),
     # ---- CHK, Health checks.
     _code(
         "CHK-001",

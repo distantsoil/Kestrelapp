@@ -1,0 +1,347 @@
+# The layer map and its ratchet (#230 step 0, D-ARCH-1 to D-ARCH-3).
+#
+# A group is the first name under kestrel: a subpackage (kestrel/web) or a top-level module
+# (kestrel/config.py). Each group sits in one layer; an import from a lower layer to a higher
+# one is an upward import. tests/test_layers.py fails when any number below differs from a fresh
+# count by scripts/inventory.py, in either direction, and names the file:
+#   - a count that rose names each new site; move the import, do not raise the number.
+#   - a count that fell asks for the number to be lowered here, so the gain is kept.
+# Lowering a number without lowering the code also fails. Every imported name counts
+# (`from kestrel.web import fit, queries` is two, design memo 1.4), including imports inside
+# functions and under TYPE_CHECKING.
+#
+# Fresh tables to paste: python scripts/inventory.py record layers
+
+[layers]
+# Lowest first.
+order = ["util", "db", "llm", "rules", "ingest", "pipeline", "domain", "services",
+         "interfaces", "shells"]
+
+[groups]
+util = ["config", "date_display", "error_codes", "errors", "linkedin", "logging_setup",
+        "match_text", "netloc", "paths", "phone", "privacy", "private_logging", "resources",
+        "ui_settings", "urls", "writing_check"]
+db = ["db"]
+llm = ["llm"]
+rules = ["rules"]
+ingest = ["ingest"]
+pipeline = ["pipeline", "queue"]
+domain = ["analytics", "bench", "docs", "evals", "intelligence", "interview", "learning",
+          "negotiation", "research"]
+# startup_health: the design memo does not place it. It imports only services, and web/app.py,
+# web/pages/settings.py and desktop/shell.py import it, so services is the lowest layer that
+# holds it with no upward import of its own (D-ARCH-2).
+services = ["services", "startup_health"]
+interfaces = ["mcp", "web"]
+# doctor and setup sit with the shells, as design memo 1.4 places them.
+shells = ["cli", "desktop", "doctor", "setup"]
+
+# ---- the ratchet: recorded counts, per file ----
+[upward."db>domain"]
+# 1 sites in 1 files
+"kestrel/db/models.py" = 1
+
+[upward."domain>interfaces"]
+# 28 sites in 9 files
+"kestrel/analytics/models_history.py" = 1
+"kestrel/analytics/progress.py" = 2
+"kestrel/analytics/run_summary.py" = 4
+"kestrel/analytics/today.py" = 15
+"kestrel/docs/assess.py" = 1
+"kestrel/docs/imports.py" = 1
+"kestrel/learning/corrections.py" = 2
+"kestrel/learning/ledger.py" = 1
+"kestrel/learning/score_age.py" = 1
+
+[upward."domain>services"]
+# 59 sites in 18 files
+"kestrel/analytics/progress.py" = 3
+"kestrel/analytics/today.py" = 9
+"kestrel/bench/check.py" = 6
+"kestrel/bench/harness.py" = 1
+"kestrel/docs/assess.py" = 1
+"kestrel/docs/catalog.py" = 3
+"kestrel/docs/imports.py" = 4
+"kestrel/docs/letter_task.py" = 2
+"kestrel/interview/first_run.py" = 2
+"kestrel/interview/question_task.py" = 3
+"kestrel/interview/story_task.py" = 4
+"kestrel/learning/calibration.py" = 1
+"kestrel/learning/correction_lines.py" = 3
+"kestrel/learning/ledger.py" = 1
+"kestrel/learning/score_age.py" = 1
+"kestrel/learning/training.py" = 2
+"kestrel/research/jobs.py" = 4
+"kestrel/research/org_summary.py" = 9
+
+[upward."domain>shells"]
+# 2 sites in 2 files
+"kestrel/bench/harness.py" = 1
+"kestrel/learning/score_age.py" = 1
+
+[upward."ingest>interfaces"]
+# 1 sites in 1 files
+"kestrel/ingest/runner.py" = 1
+
+[upward."ingest>pipeline"]
+# 11 sites in 8 files
+"kestrel/ingest/adapters/adzuna.py" = 1
+"kestrel/ingest/adapters/himalayas.py" = 1
+"kestrel/ingest/adapters/remoterocketship.py" = 1
+"kestrel/ingest/adapters/usajobs.py" = 1
+"kestrel/ingest/runner.py" = 3
+"kestrel/ingest/scheduler.py" = 2
+"kestrel/ingest/signal_runner.py" = 1
+"kestrel/ingest/triggers.py" = 1
+
+[upward."ingest>services"]
+# 10 sites in 4 files
+"kestrel/ingest/generated.py" = 3
+"kestrel/ingest/manual.py" = 1
+"kestrel/ingest/runner.py" = 2
+"kestrel/ingest/scheduler.py" = 4
+
+[upward."interfaces>shells"]
+# 9 sites in 8 files
+"kestrel/web/pages/about.py" = 1
+"kestrel/web/pages/bench.py" = 2
+"kestrel/web/pages/documents.py" = 1
+"kestrel/web/pages/models_ui.py" = 1
+"kestrel/web/pages/onboarding.py" = 1
+"kestrel/web/pages/setup.py" = 1
+"kestrel/web/pages/sources.py" = 1
+"kestrel/web/routes_window.py" = 1
+
+[upward."llm>ingest"]
+# 1 sites in 1 files
+"kestrel/llm/plain_repair.py" = 1
+
+[upward."llm>services"]
+# 4 sites in 2 files
+"kestrel/llm/client.py" = 2
+"kestrel/llm/providers.py" = 2
+
+[upward."pipeline>domain"]
+# 13 sites in 8 files
+"kestrel/pipeline/_shared.py" = 1
+"kestrel/pipeline/reranker_gate.py" = 1
+"kestrel/pipeline/runlog.py" = 3
+"kestrel/pipeline/tier2.py" = 3
+"kestrel/pipeline/tier3.py" = 2
+"kestrel/pipeline/worker.py" = 1
+"kestrel/queue/queue.py" = 1
+"kestrel/queue/rescore.py" = 1
+
+[upward."pipeline>interfaces"]
+# 3 sites in 3 files
+"kestrel/pipeline/deadletter.py" = 1
+"kestrel/pipeline/orphans.py" = 1
+"kestrel/pipeline/tier2.py" = 1
+
+[upward."pipeline>services"]
+# 40 sites in 13 files
+"kestrel/pipeline/_shared.py" = 3
+"kestrel/pipeline/embed.py" = 1
+"kestrel/pipeline/lane.py" = 2
+"kestrel/pipeline/orphans.py" = 2
+"kestrel/pipeline/profile.py" = 1
+"kestrel/pipeline/recheck.py" = 1
+"kestrel/pipeline/runlog.py" = 1
+"kestrel/pipeline/tier0.py" = 3
+"kestrel/pipeline/tier1.py" = 1
+"kestrel/pipeline/tier2.py" = 3
+"kestrel/pipeline/worker.py" = 13
+"kestrel/queue/queue.py" = 3
+"kestrel/queue/rescore.py" = 6
+
+[upward."pipeline>shells"]
+# 2 sites in 2 files
+"kestrel/pipeline/tier2.py" = 1
+"kestrel/pipeline/worker.py" = 1
+
+[upward."services>interfaces"]
+# 29 sites in 20 files
+"kestrel/services/applied_import.py" = 1
+"kestrel/services/backup.py" = 4
+"kestrel/services/capture_notice.py" = 2
+"kestrel/services/delivery.py" = 1
+"kestrel/services/diagnostics.py" = 1
+"kestrel/services/extension.py" = 1
+"kestrel/services/hosted_connect.py" = 1
+"kestrel/services/hosted_models.py" = 1
+"kestrel/services/keep_awake.py" = 1
+"kestrel/services/local_ai_egress.py" = 1
+"kestrel/services/profile_readiness.py" = 1
+"kestrel/services/prune.py" = 1
+"kestrel/services/pursuit_api.py" = 1
+"kestrel/services/pursuit_board.py" = 1
+"kestrel/services/pursuit_undo.py" = 2
+"kestrel/services/reset.py" = 3
+"kestrel/services/role_id_query.py" = 1
+"kestrel/services/run_notify.py" = 3
+"kestrel/services/setting_overrides.py" = 1
+"kestrel/services/tier0_override.py" = 1
+
+[upward."services>shells"]
+# 7 sites in 5 files
+"kestrel/services/delivery.py" = 1
+"kestrel/services/diagnostics.py" = 2
+"kestrel/services/hosted_connect.py" = 1
+"kestrel/services/model_tasks.py" = 1
+"kestrel/services/setup_state.py" = 2
+
+[upward."util>ingest"]
+# 1 sites in 1 files
+"kestrel/privacy.py" = 1
+
+[upward."util>llm"]
+# 2 sites in 2 files
+"kestrel/config.py" = 1
+"kestrel/errors.py" = 1
+
+[upward."util>services"]
+# 2 sites in 1 files
+"kestrel/config.py" = 2
+
+[web_from_below]
+# 61 sites in 33 files
+"kestrel/analytics/models_history.py" = 1
+"kestrel/analytics/progress.py" = 2
+"kestrel/analytics/run_summary.py" = 4
+"kestrel/analytics/today.py" = 15
+"kestrel/docs/assess.py" = 1
+"kestrel/docs/imports.py" = 1
+"kestrel/ingest/runner.py" = 1
+"kestrel/learning/corrections.py" = 2
+"kestrel/learning/ledger.py" = 1
+"kestrel/learning/score_age.py" = 1
+"kestrel/pipeline/deadletter.py" = 1
+"kestrel/pipeline/orphans.py" = 1
+"kestrel/pipeline/tier2.py" = 1
+"kestrel/services/applied_import.py" = 1
+"kestrel/services/backup.py" = 4
+"kestrel/services/capture_notice.py" = 2
+"kestrel/services/delivery.py" = 1
+"kestrel/services/diagnostics.py" = 1
+"kestrel/services/extension.py" = 1
+"kestrel/services/hosted_connect.py" = 1
+"kestrel/services/hosted_models.py" = 1
+"kestrel/services/keep_awake.py" = 1
+"kestrel/services/local_ai_egress.py" = 1
+"kestrel/services/profile_readiness.py" = 1
+"kestrel/services/prune.py" = 1
+"kestrel/services/pursuit_api.py" = 1
+"kestrel/services/pursuit_board.py" = 1
+"kestrel/services/pursuit_undo.py" = 2
+"kestrel/services/reset.py" = 3
+"kestrel/services/role_id_query.py" = 1
+"kestrel/services/run_notify.py" = 3
+"kestrel/services/setting_overrides.py" = 1
+"kestrel/services/tier0_override.py" = 1
+
+[mutual]
+pairs = [
+    "analytics<>pipeline",
+    "analytics<>services",
+    "analytics<>web",
+    "cli<>desktop",
+    "config<>llm",
+    "config<>services",
+    "db<>interview",
+    "desktop<>services",
+    "desktop<>web",
+    "docs<>pipeline",
+    "docs<>services",
+    "docs<>web",
+    "doctor<>pipeline",
+    "doctor<>services",
+    "doctor<>web",
+    "errors<>llm",
+    "ingest<>llm",
+    "ingest<>pipeline",
+    "ingest<>services",
+    "ingest<>web",
+    "interview<>pipeline",
+    "interview<>research",
+    "interview<>services",
+    "learning<>pipeline",
+    "learning<>queue",
+    "learning<>services",
+    "learning<>web",
+    "llm<>services",
+    "mcp<>web",
+    "pipeline<>queue",
+    "pipeline<>services",
+    "pipeline<>web",
+    "queue<>services",
+    "research<>services",
+    "services<>setup",
+    "services<>web",
+]
+
+[web_own_queries]
+files = [
+    "kestrel/web/app.py",
+    "kestrel/web/auth.py",
+    "kestrel/web/calibrate_view.py",
+    "kestrel/web/company_view.py",
+    "kestrel/web/correction_undo.py",
+    "kestrel/web/db_retry.py",
+    "kestrel/web/deps.py",
+    "kestrel/web/errors.py",
+    "kestrel/web/install_id_view.py",
+    "kestrel/web/pages/about.py",
+    "kestrel/web/pages/analytics.py",
+    "kestrel/web/pages/announcements.py",
+    "kestrel/web/pages/applied.py",
+    "kestrel/web/pages/bench.py",
+    "kestrel/web/pages/chrome.py",
+    "kestrel/web/pages/documents.py",
+    "kestrel/web/pages/extension_api.py",
+    "kestrel/web/pages/mock.py",
+    "kestrel/web/pages/models.py",
+    "kestrel/web/pages/models_ui.py",
+    "kestrel/web/pages/needs_try.py",
+    "kestrel/web/pages/offers.py",
+    "kestrel/web/pages/ollama_env.py",
+    "kestrel/web/pages/onboarding.py",
+    "kestrel/web/pages/opportunity_actions.py",
+    "kestrel/web/pages/orgs.py",
+    "kestrel/web/pages/pipeline.py",
+    "kestrel/web/pages/prep.py",
+    "kestrel/web/pages/profile.py",
+    "kestrel/web/pages/pursuits.py",
+    "kestrel/web/pages/renders.py",
+    "kestrel/web/pages/rescore.py",
+    "kestrel/web/pages/role.py",
+    "kestrel/web/pages/role_corrections.py",
+    "kestrel/web/pages/runs_detail.py",
+    "kestrel/web/pages/runs_page.py",
+    "kestrel/web/pages/settings.py",
+    "kestrel/web/pages/settings_data.py",
+    "kestrel/web/pages/settings_extension.py",
+    "kestrel/web/pages/settings_learn.py",
+    "kestrel/web/pages/settings_prefs.py",
+    "kestrel/web/pages/settings_roles.py",
+    "kestrel/web/pages/setup.py",
+    "kestrel/web/pages/sources.py",
+    "kestrel/web/pages/sources_ui.py",
+    "kestrel/web/pages/stories.py",
+    "kestrel/web/pages/updates.py",
+    "kestrel/web/pipeline_view.py",
+    "kestrel/web/prep_view.py",
+    "kestrel/web/quick_view.py",
+    "kestrel/web/redact.py",
+    "kestrel/web/rescoring.py",
+    "kestrel/web/retry_groups.py",
+    "kestrel/web/routes_api.py",
+    "kestrel/web/routes_control.py",
+    "kestrel/web/routes_learning.py",
+    "kestrel/web/routes_pages.py",
+    "kestrel/web/routes_quick.py",
+    "kestrel/web/serve.py",
+    "kestrel/web/settings_io.py",
+    "kestrel/web/settings_view.py",
+    "kestrel/web/today_view.py",
+    "kestrel/web/unscored.py",
+]

@@ -140,6 +140,28 @@ def _count_is(page, k: int) -> None:
         "k => document.querySelector('#qr-count').textContent.startsWith(k + ' of')", arg=k)
 
 
+@pytest.mark.parametrize(("platform", "key", "other"),
+                         [("MacIntel", "⌘Z", "Ctrl Z"), ("Win32", "Ctrl Z", "⌘Z")])
+def test_the_undo_hint_names_the_platform_key(live, platform, key, other):
+    """D-TEST-901 (owner, 2026-11-30): the Undo button names Command Z on a Mac and Ctrl Z
+    elsewhere, from the one k-mac rule (ui.mod_key, D-UI-949, D-UI-951)."""
+    base, browser = live
+    ctx = browser.new_context(viewport={"width": 1280, "height": 900})
+    page = ctx.new_page()
+    page.add_init_script("Object.defineProperty(Navigator.prototype, 'platform',"
+                         f" {{ get: () => '{platform}', configurable: true }});")
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    try:
+        page.goto(f"{base}/calibrate/quick")
+        page.wait_for_selector(".qr-card.is-front")
+        hint = page.locator("#qr-undo kbd").inner_text()
+        assert hint == key and other not in hint
+        assert errors == []
+    finally:
+        ctx.close()
+
+
 def test_a_keyboard_only_round_saves_each_answer_and_undo_removes_the_last(live):
     ctx, page, errors = _round(live)
     seeded = len(_answers())  # three answers from earlier rounds

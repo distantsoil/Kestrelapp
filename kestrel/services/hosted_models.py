@@ -447,7 +447,7 @@ async def reset_override(session: AsyncSession, tier: str) -> tuple[bool, str]:
     """Drop the tier's override and restore the recorded default (or unassign the tier when the
     default was "stays local"). Commits. Returns (ok, the message to show)."""
     if tier not in ASSIGNABLE_TIERS:
-        return False, f"{tier!r} is not a hosted tier."
+        return False, f"{tier!r} is not an online step."
     async with STATE_LOCK:
         return await _reset_override(session, tier)
 
@@ -465,7 +465,7 @@ async def _reset_override(session: AsyncSession, tier: str) -> tuple[bool, str]:
     else:
         await _unset(session, f"{_prefix(tier)}.{tier}.backend")
         await _unset(session, f"{_prefix(tier)}.{tier}.model")
-        msg = f"{tier} is back on its default: no hosted model, so it stays local."
+        msg = f"{tier} is back on its default: no online model, so it stays local."
     await _put(session, OVERRIDES_KEY, overrides)
     await session.commit()
     log.info("hosted_override_reset", tier=tier)

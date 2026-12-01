@@ -117,88 +117,112 @@ def _page(base, browser, theme: str, width: int):
     return ctx, page, errors
 
 
+def _assert_runs_layout(page, errors, theme: str, width: int, is_running: bool) -> None:
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 0") is True
+    assert (
+        page.evaluate(
+            "document.querySelector('.main, main').scrollWidth <= "
+            "document.querySelector('.main, main').clientWidth + 1"
+        )
+        is True
+    )
+    # Titles, pills, chips, buttons and the live step read on one line.
+    for sel in (
+        "h1",
+        ".rn-chip",
+        ".k-pill",
+        ".rn-page .k-btn",
+        ".rn-top h3",
+        ".rn-run b",
+        ".rn-tile b",
+        ".rn-stg__nm",
+        ".rn-split .k-btn",
+    ):
+        for el in page.query_selector_all(sel):
+            if el.is_visible():
+                assert page.evaluate(_LINES, el) <= 1, (sel, theme, width, el.inner_text()[:40])
+    # A History sentence is shown whole: nothing cut with an ellipsis, nothing spilling out.
+    for el in page.query_selector_all(".rn-run__why"):
+        if el.is_visible():
+            cut = page.evaluate(
+                "e => e.scrollWidth > e.clientWidth + 1 || e.scrollHeight > e.clientHeight + 1",
+                el,
+            )
+            assert not cut, ("why is truncated", el.inner_text(), theme, width)
+    # Idle: the three small cards stay in one row (no orphan) unless online adds a fourth.
+    if not is_running:
+        minis = page.evaluate(_BOXES, "#runs-live .rn-mini")
+        if minis and len(minis) == 3:
+            assert len({round(m["tp"]) for m in minis}) == 1, (minis, theme, width)
+    # No two siblings in these rows overlap.
+    for container in (
+        ".rn-top",
+        ".rn-acts__main",
+        ".rn-stages",
+        ".rn-tiles",
+        ".rn-minis",
+        ".rn-run",
+        ".rn-nums",
+        ".k-scene__title",
+    ):
+        for group in page.query_selector_all(container):
+            if not group.is_visible():
+                continue
+            kids = page.evaluate(_KIDS, group)
+            for i, a in enumerate(kids):
+                for b in kids[i + 1 :]:
+                    assert not _overlaps(a, b), (container, a, b, theme, width)
+    # The help column sits at the right on a wide window and under the cards at 1300px of
+    # content or less (the shared container rule); nothing sits over the live card.
+    card = page.evaluate(_BOXES, "#runs-live")[0]
+    help_col = page.evaluate(_BOXES, ".k-help-col")[0]
+    if width >= 1680:
+        assert help_col["l"] >= card["r"] - 1 and help_col["tp"] <= card["tp"] + 2
+    else:
+        assert help_col["tp"] >= card["bt"] - 1
+    for h in page.evaluate(_BOXES, ".k-help-col > *"):
+        assert not _overlaps(card, h), (card, h)
+    # Stage tiles sit inside the card; the band's art stays clear of the title block.
+    if is_running:
+        for tile in page.evaluate(_BOXES, ".rn-stg"):
+            assert tile["l"] >= card["l"] and tile["r"] <= card["r"] + 1, (tile, card)
+    title = page.evaluate(_BOXES, ".k-scene__title")[0]
+    drawn = art_visible_left(page)
+    if drawn is not None:
+        assert page.evaluate(TITLE_RIGHT_JS) <= drawn, (title, drawn)
+    assert not page.query_selector("#announcement-slot")
+    assert not errors, errors
+
+
 @pytest.mark.parametrize("theme", ["light", "dark"])
 @pytest.mark.parametrize("width", [1280, 1680])
-def test_no_overlap_no_wrapping_no_sideways_scroll(live, theme, width):
+def test_no_overlap_no_wrapping_no_sideways_scroll(live, monkeypatch, theme, width):
+    """Every scene is pinned in turn through the deps._today seam: the scene of the day changes at
+    local midnight, and the band art check below read a different scene on each date the suite
+    ran, so it could pass or fail by date (D-UI-953). 1280 and 1680 clear the art in every scene;
+    the 1101-1160 px gap D-UI-953 records is not tested here."""
+    from datetime import date
+
+    from kestrel import ui_settings
+    from kestrel.web import deps
+
     base, browser, is_running = live
-    ctx, page, errors = _page(base, browser, theme, width)
-    try:
-        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 0") is True
-        assert (
-            page.evaluate(
-                "document.querySelector('.main, main').scrollWidth <= "
-                "document.querySelector('.main, main').clientWidth + 1"
-            )
-            is True
-        )
-        # Titles, pills, chips, buttons and the live step read on one line.
-        for sel in (
-            "h1",
-            ".rn-chip",
-            ".k-pill",
-            ".rn-page .k-btn",
-            ".rn-top h3",
-            ".rn-run b",
-            ".rn-tile b",
-            ".rn-stg__nm",
-            ".rn-split .k-btn",
-        ):
-            for el in page.query_selector_all(sel):
-                if el.is_visible():
-                    assert page.evaluate(_LINES, el) <= 1, (sel, theme, width, el.inner_text()[:40])
-        # A History sentence is shown whole: nothing cut with an ellipsis, nothing spilling out.
-        for el in page.query_selector_all(".rn-run__why"):
-            if el.is_visible():
-                cut = page.evaluate(
-                    "e => e.scrollWidth > e.clientWidth + 1 || e.scrollHeight > e.clientHeight + 1",
-                    el,
-                )
-                assert not cut, ("why is truncated", el.inner_text(), theme, width)
-        # Idle: the three small cards stay in one row (no orphan) unless online adds a fourth.
-        if not is_running:
-            minis = page.evaluate(_BOXES, "#runs-live .rn-mini")
-            if minis and len(minis) == 3:
-                assert len({round(m["tp"]) for m in minis}) == 1, (minis, theme, width)
-        # No two siblings in these rows overlap.
-        for container in (
-            ".rn-top",
-            ".rn-acts__main",
-            ".rn-stages",
-            ".rn-tiles",
-            ".rn-minis",
-            ".rn-run",
-            ".rn-nums",
-            ".k-scene__title",
-        ):
-            for group in page.query_selector_all(container):
-                if not group.is_visible():
-                    continue
-                kids = page.evaluate(_KIDS, group)
-                for i, a in enumerate(kids):
-                    for b in kids[i + 1 :]:
-                        assert not _overlaps(a, b), (container, a, b, theme, width)
-        # The help column sits at the right on a wide window and under the cards at 1300px of
-        # content or less (the shared container rule); nothing sits over the live card.
-        card = page.evaluate(_BOXES, "#runs-live")[0]
-        help_col = page.evaluate(_BOXES, ".k-help-col")[0]
-        if width >= 1680:
-            assert help_col["l"] >= card["r"] - 1 and help_col["tp"] <= card["tp"] + 2
-        else:
-            assert help_col["tp"] >= card["bt"] - 1
-        for h in page.evaluate(_BOXES, ".k-help-col > *"):
-            assert not _overlaps(card, h), (card, h)
-        # Stage tiles sit inside the card; the band's art stays clear of the title block.
-        if is_running:
-            for tile in page.evaluate(_BOXES, ".rn-stg"):
-                assert tile["l"] >= card["l"] and tile["r"] <= card["r"] + 1, (tile, card)
-        title = page.evaluate(_BOXES, ".k-scene__title")[0]
-        drawn = art_visible_left(page)
-        if drawn is not None:
-            assert page.evaluate(TITLE_RIGHT_JS) <= drawn, (title, drawn)
-        assert not page.query_selector("#announcement-slot")
-        assert not errors, errors
-    finally:
-        ctx.close()
+    first = date(2026, 11, 30)
+    seen = set()
+    for k in range(len(ui_settings.SCENES)):
+        day = first + timedelta(days=k)
+        monkeypatch.setattr(deps, "_today", lambda day=day: day)
+        ctx, page, errors = _page(base, browser, theme, width)
+        try:
+            scene = page.evaluate("document.querySelector('.k-scene').dataset.scene")
+            seen.add(scene)
+            try:
+                _assert_runs_layout(page, errors, theme, width, is_running)
+            except AssertionError as exc:
+                raise AssertionError(f"scene {scene} ({day}): {exc}") from exc
+        finally:
+            ctx.close()
+    assert seen == set(ui_settings.SCENES), seen
 
 
 @pytest.mark.parametrize("theme,width", [("light", 1680), ("dark", 1680), ("light", 900)])

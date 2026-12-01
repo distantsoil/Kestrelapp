@@ -80,6 +80,9 @@ CHANGED_TESTS_MAX = 60
 # The last gate's first failure, replayed first next time (D-CI-612). Git-ignored, beside gate.py's
 # records but under its own name, so gate.py and push_gated.py never read it.
 FAILFAST_RECORD = diff_gate.ROOT / ".gate" / "failfast-last.json"
+# The red-first stage's checked and unchecked commits (#280, D-GATE-960); gate.py copies it into
+# .gate/full.json when it belongs to the run's commit.
+RED_FIRST_RECORD = diff_gate.ROOT / ".gate" / "red-first.json"
 RECORD_VERSION = 1
 RECORD_MAX_IDS = 50
 # Fifty IDs of this length stay far below Windows' 32,767-character command line.
@@ -405,12 +408,34 @@ def _red_first_gate() -> bool:
               "`git fetch origin main`.")
         return False
     print("==> red-first proof for fix: commits (D-TEST-6)", flush=True)
-    problems, warnings = test_floor.red_first_problems(base)
-    for line in [*warnings, *problems]:
+    result = test_floor.red_first_run(base)
+    _write_red_first_record(result)
+    for line in [*result.warnings, *result.problems]:
         print(line)
-    if problems:
-        print(f"Not ready to push: {len(problems)} fix commit(s) without a failing test.")
-    return not problems
+    print(f"    red-first: {len(result.checked)} checked, {len(result.unchecked)} not checked "
+          f"({len(result.waived)} waived), {result.elapsed_s:.0f}s of a {result.budget_s:.0f}s "
+          f"budget on {result.workers} worker(s)", flush=True)
+    if result.problems:
+        print(f"Not ready to push: {len(result.problems)} red-first problem(s): fix commits "
+              "without a failing test, or not checked and not waived.")
+    return not result.problems
+
+
+def _write_red_first_record(result: test_floor.RedFirstResult) -> None:
+    """The commits the stage checked and did not check, for gate.py to copy into full.json
+    (#280, D-GATE-960). A record that cannot be written never changes the verdict."""
+    head = test_floor._git("rev-parse", "HEAD", cwd=diff_gate.ROOT).stdout.strip()
+    record = {
+        **result.record(head),
+        "written": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        # gate.py's id for this run: how it tells this record from a stale one (D-GATE-960).
+        "run_id": os.environ.get("KESTREL_GATE_RUN_ID", ""),
+    }
+    try:
+        RED_FIRST_RECORD.parent.mkdir(parents=True, exist_ok=True)
+        RED_FIRST_RECORD.write_text(json.dumps(record, indent=1) + "\n", encoding="utf-8")
+    except OSError as exc:
+        print(f"    note: the red-first record was not written ({exc})")
 
 
 def _export_lint(py: str) -> bool:

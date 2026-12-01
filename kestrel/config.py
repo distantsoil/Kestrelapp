@@ -240,6 +240,65 @@ HOSTED_TIER_SENDS: dict[str, str] = {
 }
 
 
+# The short form of the disclosure on Settings > Online models (#273; owner-approved wording,
+# 2026-11-24, with item 79 of 2026-11-26 for the lead). It is NOT part of the acknowledgement
+# record (HostedMode.disclosure_terms): the full text above stays the record, shown word for word
+# under "Full disclosure", so changing this text asks nobody to tick again. One line per send in
+# HOSTED_TIER_SENDS, by the same keys (a test holds the two together).
+HOSTED_SUMMARY_LEAD = (
+    "With online models on, Kestrel sends job and profile text to the provider you pick, under "
+    "your own key. With Online model chosen, most steps send on their own as you work. Deeper "
+    "reads always ask first. Local models send nothing on their own."
+)
+HOSTED_TIER_SUMMARY: dict[str, str] = {
+    "tier1": "the job's title, company, location and the start of its description.",
+    "tier2": (
+        "the job description, what Kestrel has gathered about the company, your profile, your "
+        "corrections and labeled examples{resume_lines}."
+    ),
+    "tier3": (
+        "the job, the research on it and your profile, for cover letters, outlines, summaries, "
+        "contact finding and negotiation prep."
+    ),
+    "docsel": "your resume versions and the job summary.",
+    "trigger": "the public filing or feed item being checked (SEC EDGAR, RSS, PE portfolio pages).",
+    "frontier": "the Full review request for one job, only after you preview it and confirm.",
+}
+# The Full review line's resume part, shown only while the active prompt sends it (the same flag
+# the acknowledgement record reads, HostedMode.resume_lines).
+HOSTED_TIER2_SUMMARY_RESUME = (
+    ", and some lines from your resume (your skills groups and up to 20 bullets)"
+)
+HOSTED_RESUME_TEXT_SUMMARY = (
+    "Your full resume text",
+    "only when you click Assess on Profile > Documents or Suggest again on Profile.",
+)
+HOSTED_GOOD_TO_KNOW: tuple[str, ...] = (
+    "The provider's own rules decide how long it keeps what you send. Kestrel can't take it back.",
+    "OpenRouter free models may train on what you send, unless data collection is set to deny. "
+    "With deny on, there may be no free model left.",
+    "Your current employer is hidden only if confidential mode is on and you have chosen it "
+    "(Settings > Privacy and access). With confidential mode on and no employer chosen, nothing "
+    "is sent and the job waits in quarantine.",
+    "Kestrel also checks the provider's model list and your balance from time to time. Nothing "
+    "else is sent.",
+    "Your key stays on this computer and goes only to the provider.",
+)
+
+
+def disclosure_summary(hm: HostedMode) -> dict[str, Any]:
+    """The short form as the page shows it: the lead, one line per send (in the record's order,
+    keyed like it), the resume text line and the Good to know points."""
+    resume = HOSTED_TIER2_SUMMARY_RESUME if hm.resume_lines else ""
+    return {
+        "lead": HOSTED_SUMMARY_LEAD,
+        "steps": [(k, v.format(resume_lines=resume)) for k, v in HOSTED_TIER_SUMMARY.items()
+                  if k in hm.disclosure_terms()["sends"]],
+        "resume_text": HOSTED_RESUME_TEXT_SUMMARY,
+        "good": HOSTED_GOOD_TO_KNOW,
+    }
+
+
 # The provider reads online models make on their own, stated in the disclosure the person ticks
 # (D-REL-41): the model list (held about a day) and, on OpenRouter, the balance (held five
 # minutes), each with the saved key only, and only while online models are in use.
@@ -381,6 +440,11 @@ class LLMSettings(BaseModel):
     # Per hosted model id: how to ask it for JSON and its context window (HostedModelCaps).
     # One setting row holds the whole map (model ids contain dots, which a dotted key cannot).
     hosted_model_caps: dict[str, HostedModelCaps] = {}
+    # Why a STORED online choice (Online or Both) fell back to local when these settings were
+    # resolved (apply_mode), or None: the run says so instead of switching silently (#240,
+    # D-PRIV-942). Not set when online models are switched off: that is the person's own choice.
+    # Not a setting and never saved.
+    _fell_back: str | None = PrivateAttr(default=None)
 
 
 # --------------------------------------------------------------------------- pipeline / scoring
@@ -899,13 +963,14 @@ HOSTED_MAX_TOKENS: dict[str, int] = {
 # paused, and the provider-reads notice. Its controls carry these names.
 ONLINE_CONSENT_HOW = (
     "under Settings > Online models (linked from Settings > This computer), read what is sent, "
-    "tick I understand what each hosted tier sends and press Turn on hosted mode, or Connect if "
+    "tick I understand what each online step sends and press Turn on online models, or Connect "
+    "if "
     "no provider is set up yet"
 )
 
 HOSTED_DISCLOSURE_CHANGED = (
-    "the Hosted mode disclosure changed since you accepted it (what is sent, or how much of a "
-    f"description); before any hosted send, {ONLINE_CONSENT_HOW}"
+    "the online models disclosure changed since you accepted it (what is sent, or how much of "
+    f"a description); before anything is sent online, {ONLINE_CONSENT_HOW}"
 )
 
 # The refusal the Models page and Model check show while that confirmation is missing.
@@ -927,7 +992,7 @@ def hosted_mode_problem(settings: Settings) -> str | None:
     switch, the CLI flags, the run queue and load-time resolution, so they never disagree."""
     hm = settings.llm.hosted_mode
     if not hm.acknowledged_at:
-        return f"the Hosted mode disclosure has not been acknowledged: {ONLINE_CONSENT_HOW}"
+        return f"the online models disclosure has not been accepted: {ONLINE_CONSENT_HOW}"
     if not hm.acknowledgement_current:
         return HOSTED_DISCLOSURE_CHANGED
     if not hm.enabled:
@@ -935,7 +1000,7 @@ def hosted_mode_problem(settings: Settings) -> str | None:
     missing = [t for t in HOSTED_REQUIRED_TIERS if t not in settings.llm.hosted_tiers]
     if missing:
         return (
-            f"no hosted model is assigned for {' and '.join(missing)} "
+            f"no online model is assigned for {' and '.join(missing)} "
             "(the Models page, Scoring steps)"
         )
     return None
@@ -963,6 +1028,8 @@ def apply_mode(settings: Settings, mode: str | None = None) -> Settings:
             if mode is not None:
                 raise HostedModeError(problem)
             settings.llm.mode = "local"
+            if settings.llm.hosted_mode.enabled:
+                settings.llm._fell_back = problem  # said, never a silent switch (D-PRIV-942)
             return settings
         for tier, hosted in settings.llm.hosted_tiers.items():
             if requested == "both" and tier not in BOTH_ONLINE_TIERS:

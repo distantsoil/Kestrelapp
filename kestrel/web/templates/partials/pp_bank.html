@@ -4,6 +4,7 @@
 {% import "ui/macros.html" as ui %}
 {% import "partials/pp_icons.html" as i %}
 {% import "partials/online_ask.html" as online_ask %}
+{% import "partials/pp_story_text.html" as stx %}
 <div class="pp-bankgrid" id="pp-bank"{% if oob %} hx-swap-oob="true"{% endif %}{% if building %} hx-get="{{ base }}?tab=bank&version={{ bank_version or '' }}" hx-trigger="every 5s" hx-target="#pp-tabbody" hx-swap="innerHTML"{% endif %} data-testid="pp-bank">
   <section class="k-card" data-testid="story-tools">
     <div class="pp-tools">
@@ -74,7 +75,7 @@
     <div class="pp-scard" id="story-{{ s.id }}" data-testid="pp-story-card">
       <button type="button" class="pp-scard__open" hx-get="/stories/sheet?from=bank&story={{ s.id }}{% if opp_id %}&opp={{ opp_id }}{% endif %}" hx-target="#pp-dialog" hx-swap="innerHTML" aria-label="Edit {{ s.title }}">
         <b>{{ s.title }}</b><p>{{ s.situation }} {{ s.action }}</p></button>
-      <div class="pp-scard__meta">{% for th in s.themes %}<span class="k-tag">{{ th.replace('_', ' ') }}</span>{% endfor %}{% if not s.themes %}<span class="k-muted">no themes tagged</span>{% endif %}<span class="pp-scard__used">Used in {{ s.used }} {{ 'role' if s.used == 1 else 'roles' }}</span></div>
+      <div class="pp-scard__meta">{% for th in s.themes %}{% if th in (s.suggested or []) %}<span class="k-tag is-suggested" data-testid="pp-card-suggested">{{ th.replace('_', ' ') }} &middot; {{ stx.SUGGESTED_CHIP }}</span>{% else %}<span class="k-tag">{{ th.replace('_', ' ') }}</span>{% endif %}{% endfor %}{% if not s.themes %}<span class="k-muted">no themes tagged</span>{% endif %}<span class="pp-scard__used">Used in {{ s.used }} {{ 'role' if s.used == 1 else 'roles' }}</span></div>
     </div>
     {%- else %}
     <p class="k-muted" data-testid="pp-nostories">Stories you save appear here.</p>

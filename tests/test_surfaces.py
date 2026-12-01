@@ -96,7 +96,7 @@ def test_rescore_refuses_an_online_pick_that_was_not_confirmed(monkeypatch):
     r = client.post("/rescore", data=data, headers=HX)
     assert "Confirm the online send first" in r.text and "nothing was sent" in r.text
     r = client.post("/rescore", data={**data, "confirmed": "1"}, headers=HX)  # Hosted mode is off
-    assert "Hosted mode, which is off" in r.text
+    assert "Online models are off" in r.text
     # No-script: a fixed outcome code, back to the page it came from.
     r = client.post("/rescore", data={**data, "next": "/quarantine"}, follow_redirects=False)
     assert r.status_code == 303 and "outcome=not_confirmed" in r.headers["location"]
@@ -170,7 +170,7 @@ def test_run_now_refuses_an_online_pick_that_was_not_confirmed(monkeypatch):
     r = client.post("/scan/start", data=data, headers=HX)
     assert "Confirm the online send first" in r.text
     r = client.post(f"/sources/{sid}/run-now", data={**data, "confirmed": "1"}, headers=HX)
-    assert "Hosted mode, which is off" in r.text
+    assert "Online models are off" in r.text
     assert _run(_scrape_ids()) == []
 
 

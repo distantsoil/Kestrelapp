@@ -181,7 +181,7 @@ async def test_embed_still_never_reaches_an_external_backend(monkeypatch):
     s.llm.hosted_mode.enabled = True
     s.llm.hosted_mode.acknowledged_at = "2026-10-14T10:00:00+00:00"
     s.llm.hosted_mode.acknowledged_terms = s.llm.hosted_mode.disclosure_terms()
-    with pytest.raises(ExternalBackendError, match="embeddings have no hosted path"):
+    with pytest.raises(ExternalBackendError, match="embeddings have no online path"):
         await LLMClient(s).embed(["operator text"])
     assert not route.called
 

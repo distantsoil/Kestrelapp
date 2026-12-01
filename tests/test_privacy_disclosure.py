@@ -292,8 +292,8 @@ def test_the_not_in_use_messages_point_to_real_controls():
         assert 'href="/settings/hosted/review"' in card
         # ... and it has the controls the sentence names.
         page = c.get("/settings/hosted/review").text
-        assert "I understand what each hosted tier sends" in page
-        assert "Turn on hosted mode" in page and 'hx-post="/settings/hosted/mode"' in page
+        assert "I understand what each online step sends" in page
+        assert "Turn on online models" in page and 'hx-post="/settings/hosted/mode"' in page
         card = c.get("/settings/computer/mode").text
         for label in ("On this computer", "Online model", "Both"):
             assert label in card

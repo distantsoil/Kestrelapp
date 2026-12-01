@@ -20,7 +20,7 @@ Kestrel needs at least two public sources before it asks a model to write. With 
 
 When the summary would use an online model, nothing is sent when the page opens. Choose **Refresh summary** to see an ask-first panel. It names the model and says that the company's name and short excerpts from its public pages will go to the online service, using your own credit. **Not sent** lists your resume, your profile, your contacts, and your name. **Show details** shows the online setting you agreed to. **Cancel** closes the panel without sending. **Send and refresh** sends the request.
 
-Kestrel refuses an online refresh when the model or service has changed since the panel opened, or when Confidential mode means the company name cannot be sent. In that case the notice explains why the refresh did not run. You can review Hosted mode in [Models](models.md) and set your current employer in [Profile](profile.md).
+Kestrel refuses an online refresh when the model or service has changed since the panel opened, or when Confidential mode means the company name cannot be sent. In that case the notice explains why the refresh did not run. You can review online models in [Models](models.md) and set your current employer in [Profile](profile.md).
 
 ## What Kestrel knows
 

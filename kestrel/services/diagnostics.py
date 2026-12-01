@@ -30,7 +30,7 @@ import sqlite3
 import tempfile
 import zipfile
 from collections.abc import Callable, Iterable, Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from importlib.metadata import distributions
 from pathlib import Path
 from typing import Any
@@ -86,7 +86,7 @@ CONTENTS: tuple[tuple[str, str], ...] = (
         "summary.json",
         "the install ID, which matches this file to your bug report, "
         "version, frozen or source checkout, Python and platform, detected hardware, the active "
-        "hardware profile, data folder path, database schema revision, run mode, hosted mode "
+        "hardware profile, data folder path, database schema revision, run mode, online models "
         "state with backend names and models (never keys), row counts per table, Tier 0 set-asides "
         "counted by rule name (no titles or orgs), evaluations counted by model id, the last 5 "
         "runs and the last 10 scans, and live and recent tasks by type and status with each recent "
@@ -887,6 +887,83 @@ def _desktop_bridge() -> dict[str, Any]:
     return bridge_check.summary()
 
 
+CODES_SEEN_DAYS = 14  # summary.json "codes_seen": how far back the counts go (D-ERR-982)
+CODES_SEEN_MAX = 50  # and how many codes it lists, the most frequent first
+
+
+def _clock() -> datetime:
+    """The module's own clock, patched by tests (D-TEST-2)."""
+    return datetime.now(UTC)
+
+
+def _when(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        when = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return when if when.tzinfo else when.replace(tzinfo=UTC)
+
+
+def codes_seen(
+    conn: sqlite3.Connection | None, logs: Iterable[tuple[str, bytes]], *, now: datetime,
+) -> dict[str, Any]:
+    """The error codes seen in the last CODES_SEEN_DAYS days, with how often and when last
+    (#174 batch F, D-ERR-982). Read from structured fields only, never from text: the
+    `error_code` field of a log line (each whole line is parsed as JSON first, then only that
+    field is read; nothing else from the line is kept), the `[code]` line of a stored task
+    failure (errors.shown_code) and the code stored with a source run (failure_code.stored_code).
+    Only registered codes count (error_codes.lookup), so nothing but a code, a count and a time
+    leaves this function, and the list is cut only after counting (KF-077)."""
+    from kestrel.error_codes import lookup
+    from kestrel.errors import shown_code
+    from kestrel.ingest.failure_code import stored_code
+
+    since = now - timedelta(days=CODES_SEEN_DAYS)
+    seen: dict[str, list[Any]] = {}
+
+    def add(code: object, when: datetime | None) -> None:
+        if not isinstance(code, str) or when is None or when < since or when > now:
+            return
+        if lookup(code) is None:
+            return
+        entry = seen.setdefault(code, [0, when])
+        entry[0] += 1
+        entry[1] = max(entry[1], when)
+
+    for _name, data in logs:
+        for line in data.decode("utf-8", errors="replace").splitlines():
+            brace = line.find("{")
+            if brace < 0:
+                continue
+            try:
+                record = json.loads(line[brace:])
+            except ValueError:
+                continue
+            if isinstance(record, dict):
+                add(record.get("error_code"), _when(record.get("timestamp")))
+    if conn is not None:
+        try:
+            for r in conn.execute(
+                "SELECT last_error, updated_at FROM task WHERE last_error LIKE ?",
+                ("%[code] %",),
+            ):
+                add(shown_code(r["last_error"]), _when(r["updated_at"]))
+            for r in conn.execute("SELECT counts, started_at FROM scrape_run"):
+                add(stored_code(_loads(r["counts"])), _when(r["started_at"]))
+        except sqlite3.Error as exc:
+            log.warning("codes_seen_unavailable", error_type=type(exc).__name__)
+    ranked = sorted(seen.items(), key=lambda kv: (-kv[1][0], kv[0]))[:CODES_SEEN_MAX]
+    return {
+        "window_days": CODES_SEEN_DAYS,
+        "codes": [
+            {"code": code, "count": n, "last_seen": when.isoformat(timespec="seconds")}
+            for code, (n, when) in ranked
+        ],
+    }
+
+
 def summary(
     settings: Settings, scrub: Scrubber, *, conservative: bool = False
 ) -> dict[str, Any]:
@@ -900,6 +977,10 @@ def summary(
         scans: list[dict[str, Any]] | str = []
         tasks: dict[str, Any] | str = missing
         iid: str | None = None
+        # The same log files the bundle carries (D-SEC-55), read for their code fields only.
+        seen = codes_seen(
+            conn, paths.shareable_files(paths.logs_dir(), lambda rel: True), now=_clock()
+        )
         if conn is not None:
             iid = install_id_value(conn)
             tasks = task_rows(conn, scrub, conservative=conservative)
@@ -932,6 +1013,7 @@ def summary(
         "runs": runs,
         "scrape_runs": scans,
         "tasks": tasks,
+        "codes_seen": seen,
     }
 
 

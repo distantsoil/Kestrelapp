@@ -466,10 +466,10 @@ def settings_with_override(settings: Settings, tier: str, override: dict | None)
 
         why_not = online_send_held(settings)
         if why_not == ONLINE_OFF:
-            raise ModelOverrideError(f"{model} is a hosted model and Hosted mode is off")
+            raise ModelOverrideError(f"{model} is an online model and online models are off")
         if why_not is not None:
             raise ModelOverrideError(
-                f"{model} is a hosted model and online models are not in use: "
+                f"{model} is an online model and online models are not in use: "
                 "On this computer is chosen"
             )
     if not backend.external and not model.startswith(LOCAL_DERIVED_PREFIX):

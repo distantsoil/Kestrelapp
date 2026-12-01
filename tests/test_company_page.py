@@ -303,7 +303,7 @@ def test_a_confirmed_refresh_is_refused_server_side_when_hosted_mode_is_off(monk
     model = _hosted_on(monkeypatch, on=False)
     org_id = _org()
     r = client.post(f"/orgs/{org_id}/summary/refresh", data={"confirmed": "1", "model": model})
-    assert "Nothing was sent" in r.text and "Hosted mode" in r.text
+    assert "Nothing was sent" in r.text and "Online models" in r.text
     assert _tasks() == []
 
 

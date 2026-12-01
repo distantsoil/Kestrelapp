@@ -22,7 +22,7 @@ You can change these options before starting:
 - **Include online models ([provider])** adds online model comparisons. The page lists the data each step sends. The online check tries a free and a paid model; the paid model uses your credit. Without this option, the check tests models on this computer. If a model already assigned to a step runs online, Kestrel asks you to include online models before it sends the rated roles.
 - **Use my ratings as the answer key** or **Update the answer key from my ratings** makes your saved judgments the answer key for later checks. Until then, the check uses shipped examples.
 
-An online check starts only when the connected provider, key, hosted-use approval, and the page's confirmation all pass. If a requirement is missing, the card explains what to fix and does not start the check. When confidential mode is on and an employer is selected, Kestrel replaces that employer with a code before sending; if no employer is selected, the send is held.
+An online check starts only when the connected provider, key, approval for online models, and the page's confirmation all pass. If a requirement is missing, the card explains what to fix and does not start the check. When confidential mode is on and an employer is selected, Kestrel replaces that employer with a code before sending; if no employer is selected, the send is held.
 
 ## Follow a check in the background
 
@@ -64,10 +64,10 @@ Open **Advanced: pick a step and models yourself** to test a particular alternat
 Under **Check one step against one model**, choose:
 
 - **Step**: Quick screen, Rating, or Deeper read.
-- **Where it runs** and **Model**: choose from the listed local models or the connected provider's hosted models. The check compares the chosen model with the model currently assigned to that step.
+- **Where it runs** and **Model**: choose from the listed local models or the connected provider's online models. The check compares the chosen model with the model currently assigned to that step.
 - **Kestrel's instructions to the AI**: **Current (came with the latest update)** uses the current instructions. **The version before it** is not available yet in this build. It is greyed out, and every check uses the current instructions.
 - **Check this one**: queues the comparison in the background. Online candidates have the same approval and confirmation requirements as the main check.
 
-If hosted models are not listed, choose **Load hosted models** to fetch the connected provider's list. If loading fails, an inline message explains the problem; you can choose **Load hosted models** again to retry. If the AI engine is unavailable, the page warns that local models cannot be listed; online models may still be available. If no online provider is connected, the page does not offer the online-model checkbox or hosted models.
+If online models are not listed, choose **Load online models** to fetch the connected provider's list. If loading fails, an inline message explains the problem; you can choose **Load online models** again to retry. If the AI engine is unavailable, the page warns that local models cannot be listed; online models may still be available. If no online provider is connected, the page does not offer the online-model checkbox or online models.
 
-Under **Use a model for a step**, choose a **Step** and **Model**, then select **Use this model** to assign it without running a comparison. The confirmation message names the saved change. A hosted choice is stored as that step's override and appears as **Override** on Models. This control does not send role text; any later online work still follows the usual approval and confirmation requirements.
+Under **Use a model for a step**, choose a **Step** and **Model**, then select **Use this model** to assign it without running a comparison. The confirmation message names the saved change. An online choice is stored as that step's override and appears as **Override** on Models. This control does not send role text; any later online work still follows the usual approval and confirmation requirements.

@@ -48,7 +48,7 @@ HOSTED_PROFILE = "hosted_only"
 # The local-default floors (SPEC.md 8.3): below these the models do not run at a usable speed.
 MIN_NVIDIA_VRAM_GB = 11.0
 MIN_APPLE_UNIFIED_GB = 14.0
-HOSTED_ADVICE = "use a hosted provider"
+HOSTED_ADVICE = "use an online service"
 # The backend name of Ollama in settings.llm.backends.
 LOCAL_BACKEND = "local"
 ACTIVE_PROFILE_FILENAME = "hardware_profile.json"
@@ -463,7 +463,7 @@ def render_modelfile(tier: str, profile: str, catalog: ModelCatalog | None = Non
     base = prof.models.for_tier(tier)
     if base is None:
         raise ValueError(
-            f"profile {profile!r} has no local model for {tier}; it runs on a hosted provider "
+            f"profile {profile!r} has no local model for {tier}; it runs on an online service "
             "(nothing to build)"
         )
     g = cat.guardrails
@@ -641,7 +641,7 @@ def check_model_fit(rep: Any, settings: Any, client: Any) -> None:
             continue
         models.setdefault(t.model, tier)
     if not models:
-        rep.add("Model fit", _INFO, f"profile {profile_name}: every tier is hosted; nothing to fit")
+        rep.add("Model fit", _INFO, f"profile {profile_name}: every step is online; nothing to fit")
         return
     worst: tuple[float, str] | None = None
     unsized: list[str] = []

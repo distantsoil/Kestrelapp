@@ -349,7 +349,7 @@ def test_model_step_needs_a_choice_then_connects_hosted_with_a_mocked_verify(mon
         )
     assert "Connected to OpenRouter" in r.text
     assert _progress(r.text)["models"] == "ok"  # the indicator moved with the save
-    assert "Hosted provider connected" in r.text
+    assert "Online service connected" in r.text
     rows = _db(lambda s: _rows(s))
     assert rows["llm.mode"] == "hosted" and rows["setup.run_choice"] == "hosted"
     assert "OPENROUTER_API_KEY" in paths.dotenv_path().read_text(encoding="utf-8")
@@ -732,12 +732,12 @@ def test_the_online_consent_is_true_for_each_mode_and_the_resume_read_says_where
     _jump("resume")
 
     async def online():
-        return "b/strong (hosted)"
+        return "b/strong (online)"
 
     monkeypatch.setattr(documents, "_import_model_label", online)
     body = c.get("/onboarding").text
     assert 'data-testid="ob-import-where"' in body and "Reading runs online" in body
-    assert "b/strong (hosted)" in body and "whole resume text is sent" in body
+    assert "b/strong (online)" in body and "whole resume text is sent" in body
 
     async def local():
         return "m (local)"
@@ -941,7 +941,7 @@ def test_hosted_connect_success_is_one_clear_sentence_and_the_status_agrees(monk
     assert body.index('id="ob-connect-btn"') < body.index('data-testid="ob-connect-message"')
     assert body.index('data-testid="ob-key-links"') < body.index('data-testid="ob-connect-message"')
     status = _status_box(body)
-    assert "ob-note--warn" not in status.split("|")[0] and "Hosted provider connected" in status
+    assert "ob-note--warn" not in status.split("|")[0] and "Online service connected" in status
     assert "Tier 1 will use a/cheap and Tier 2 will use b/strong" in status
     events = [e for e in logs if e.get("event") == "hosted_connect_result"]
     assert events and events[-1]["ok"] is True and events[-1]["tier1"] == "a/cheap"

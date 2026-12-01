@@ -1,0 +1,83 @@
+{# The "What leaves this machine" picture (#274, D-UI-940). One drawing for Settings > Online
+   models (hosted_status.html) and Settings > This computer (st_mode.html), always shown, never
+   inside a fold. The caller passes what it decided from the send gate: runs_online (a step sends
+   now, steps_sending from kestrel/web/hosted_flow.py, the client's own rules), sending (on and
+   the gate open), held, paused and has_provider (in that order: held before sending). The owner's words of #227 (items 61, 63, 65)
+   are held here once and imported by the panel. Theme tokens only (css/pages/hosted_flow.css). #}
+{% import "ui/macros.html" as ui %}
+{% set deeper_confirm = 'A deeper read is sent only if you confirm it for that role.' %}
+{% set local_says = 'Scoring stays on this computer. ' ~ deeper_confirm %}
+{% set held_lead = 'On this computer is chosen under Settings > This computer.' %}
+{% set step_names = {'tier1': 'Quick screen', 'tier2': 'Full review', 'tier3': 'Research and drafts', 'docsel': 'Document selection', 'trigger': 'Signals', 'frontier': 'Deeper reads'} %}
+{# The five steps that can send on their own, in the page's order (Deeper reads asks first). #}
+{% set step_order = ['tier1', 'tier2', 'tier3', 'docsel', 'trigger'] %}
+{# Owner, item 79 (2026-11-26): approved as written. #}
+{% set flow_online = 'Goes online: {steps}.' %}
+{% set flow_local = 'Stays on this computer: {steps}.' %}
+{# Owner, item 79 (2026-11-26, "Yes, fix that way"): both scoring steps' online calls are refused
+   now (a credit hold, or the gate closed with their rows online), so scoring runs nowhere. #}
+{% set scoring_on_hold = 'Scoring is on hold until online models can be used again.' %}
+{% macro named(tiers) %}{% set n = [] %}{% for t in tiers %}{% set _ = n.append(step_names[t]) %}{% endfor %}{{ (n[:-1]|join(', ') ~ ' and ' ~ n[-1]) if n|length > 1 else n[0] }}{% endmacro %}
+{% macro figure(runs_online, held, sending, paused, has_provider, steps_sending, steps_blocked) %}
+<figure class="ho-flow{{ ' is-on' if runs_online else '' }}" data-testid="hosted-flow">
+  {# Lit only where scoring runs online. On, a send allowed and scoring on this computer: unlit
+     with no note on it; the label's sentence says why (owner, 2026-11-25, D-PRIV-888). #}
+  {% set flow_note = 'Held' if held else 'Paused' if paused else '' if sending else ('Off until you connect' if not has_provider else 'Off until you turn it on') %}
+  {# What scoring does when nothing is sent: stays here, or (both scoring steps held) on hold. #}
+  {% set here_says = (scoring_on_hold ~ ' ' ~ deeper_confirm) if ('tier1' in steps_blocked and 'tier2' in steps_blocked) else local_says %}
+  {% set flow_label = 'Your computer sends text over HTTPS, under your own key, to the provider you choose. ' ~ ('Sending now.' if runs_online else (here_says if sending else ('Held: ' ~ held_lead ~ ' ' ~ here_says if held else flow_note ~ '.'))) %}
+  <svg class="ho-flow__wide" viewBox="0 0 640 116" role="img" aria-label="{{ flow_label }}">
+    <rect class="ho-f-box" x="1" y="14" width="170" height="88" rx="12"></rect>
+    <g class="ho-f-ic" transform="translate(66 28)"><rect x="4" y="2" width="32" height="22" rx="3"></rect><path d="M0 30h40"></path></g>
+    <text class="ho-f-t" x="86" y="76" text-anchor="middle">Your computer</text>
+    <text class="ho-f-s" x="86" y="97" text-anchor="middle">or your network</text>
+    {% if runs_online %}
+    <path class="ho-f-line ho-f-line--on" d="M186 58H446"></path>
+    <path class="ho-f-arrow" d="M440 51l10 7-10 7"></path>
+    {% else %}
+    <path class="ho-f-line" d="M186 58H250M382 58H446"></path>
+    {% if flow_note %}<text class="ho-f-note" x="316" y="30" text-anchor="middle" data-testid="hosted-flow-note">{{ flow_note }}</text>{% endif %}
+    {% endif %}
+    <rect class="ho-f-pill" x="258" y="40" width="116" height="36" rx="18"></rect>
+    <g class="ho-f-lock" transform="translate(272 49)"><rect x="1" y="7" width="14" height="10" rx="2"></rect><path d="M4 7V4a4 4 0 0 1 8 0v3"></path></g>
+    <text class="ho-f-k" x="296" y="63">Your key</text>
+    <rect class="ho-f-box" x="468" y="14" width="170" height="88" rx="12"></rect>
+    <g class="ho-f-ic" transform="translate(531 30)"><path d="M12 26h22a9 9 0 0 0 0-18 13 13 0 0 0-25 3A8 8 0 0 0 12 26z"></path></g>
+    <text class="ho-f-t" x="553" y="76" text-anchor="middle">Provider you choose</text>
+    <text class="ho-f-s" x="553" y="97" text-anchor="middle">on the internet</text>
+  </svg>
+  {# The same picture stacked, for a narrow window: the wide one would shrink its words. #}
+  <svg class="ho-flow__narrow" viewBox="0 0 300 300" role="img" aria-label="{{ flow_label }}">
+    <rect class="ho-f-box" x="40" y="1" width="220" height="88" rx="12"></rect>
+    <g class="ho-f-ic" transform="translate(130 10)"><rect x="4" y="2" width="32" height="22" rx="3"></rect><path d="M0 30h40"></path></g>
+    <text class="ho-f-t" x="150" y="62" text-anchor="middle">Your computer</text>
+    <text class="ho-f-s" x="150" y="81" text-anchor="middle">or your network</text>
+    {% if runs_online %}
+    <path class="ho-f-line ho-f-line--on" d="M150 96V206"></path>
+    <path class="ho-f-arrow" d="M143 200l7 10 7-10"></path>
+    {% else %}
+    <path class="ho-f-line" d="M150 96V120M150 174V206"></path>
+    {% if flow_note %}<text class="ho-f-note" x="168" y="112">{{ flow_note }}</text>{% endif %}
+    {% endif %}
+    <rect class="ho-f-pill" x="92" y="129" width="116" height="36" rx="18"></rect>
+    <g class="ho-f-lock" transform="translate(106 138)"><rect x="1" y="7" width="14" height="10" rx="2"></rect><path d="M4 7V4a4 4 0 0 1 8 0v3"></path></g>
+    <text class="ho-f-k" x="130" y="152">Your key</text>
+    <rect class="ho-f-box" x="40" y="211" width="220" height="88" rx="12"></rect>
+    <g class="ho-f-ic" transform="translate(126 216)"><path d="M12 26h22a9 9 0 0 0 0-18 13 13 0 0 0-25 3A8 8 0 0 0 12 26z"></path></g>
+    <text class="ho-f-t" x="150" y="272" text-anchor="middle">Provider you choose</text>
+    <text class="ho-f-s" x="150" y="291" text-anchor="middle">on the internet</text>
+  </svg>
+  <ul class="ho-facts">
+    <li>{{ ui.icon('check') }}<span>Scoring stays on this computer until you turn online models on.</span></li>
+    <li>{{ ui.icon('check') }}<span>Deeper reads ask you first, every time.</span></li>
+    <li>{{ ui.icon('check') }}<span>Turn it off any time. Kestrel goes back to local models.</span></li>
+  </ul>
+  {# Where each step goes now, from the same steps_sending (owner, item 79, 2026-11-26). #}
+  {# A step whose online call is refused now (steps_blocked) runs nowhere: in neither line. #}
+  {% set here = step_order|reject('in', steps_sending)|reject('in', steps_blocked)|list %}
+  <ul class="ho-flow__where">
+    {% if steps_sending %}<li data-testid="hosted-flow-online">{{ flow_online|replace('{steps}', named(steps_sending)) }}</li>{% endif %}
+    {% if here %}<li data-testid="hosted-flow-local">{{ flow_local|replace('{steps}', named(here)) }}</li>{% endif %}
+  </ul>
+</figure>
+{% endmacro %}

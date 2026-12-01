@@ -1,0 +1,2241 @@
+{
+ "balance_read": {
+  "both_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "GET openrouter.ai/api/v1/key"
+   ],
+   "shown": []
+  },
+  "db_unreadable": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "raised OperationalError"
+   ]
+  },
+  "local_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  },
+  "never_set_up": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  },
+  "on_no_card_no_key": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  },
+  "on_no_card_with_key": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "GET openrouter.ai/api/v1/key"
+   ],
+   "shown": []
+  },
+  "online_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "GET openrouter.ai/api/v1/key"
+   ],
+   "shown": []
+  },
+  "switched_off": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  },
+  "tick_stale": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  }
+ },
+ "choice_after_claim": {
+  "both_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "POST openrouter.ai/api/v1/chat/completions"
+   ],
+   "shown": []
+  },
+  "db_unreadable": {
+   "client_refused": [
+    "backend 'frontier' for tier 'tier2' is external and online models are not in use now (Kestrel could not read whether online models are in use right now, so nothing was sent.); nothing was sent"
+   ],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "request error: The AI request failed. Try again; the details are in the log."
+   ]
+  },
+  "local_chosen": {
+   "client_refused": [
+    "backend 'frontier' for tier 'tier2' is external and online models are not in use now (On this computer is chosen under Settings > This computer, so online models are not in use. Choose Online model or Both there to use them.); nothing was sent"
+   ],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "request error: The AI request failed. Try again; the details are in the log."
+   ]
+  },
+  "never_set_up": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "POST openrouter.ai/api/v1/chat/completions"
+   ],
+   "shown": []
+  },
+  "on_no_card_no_key": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "POST openrouter.ai/api/v1/chat/completions"
+   ],
+   "shown": []
+  },
+  "on_no_card_with_key": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "POST openrouter.ai/api/v1/chat/completions"
+   ],
+   "shown": []
+  },
+  "online_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "POST openrouter.ai/api/v1/chat/completions"
+   ],
+   "shown": []
+  },
+  "switched_off": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "hosted send refused: Hosted mode was turned off before sending"
+   ]
+  },
+  "tick_stale": {
+   "client_refused": [
+    "backend 'frontier' for tier 'tier2' is external and online models are not in use now (Online models are off. To turn them on, under Settings > Online models (linked from Settings > This computer), read what is sent, tick I understand what each online step sends and press Turn on online models, or Connect if no provider is set up yet.); nothing was sent"
+   ],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "request error: Kestrel could not reach the AI."
+   ]
+  }
+ },
+ "claimed_after_choice": {
+  "both_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "POST openrouter.ai/api/v1/chat/completions"
+   ],
+   "shown": []
+  },
+  "db_unreadable": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "held: online destination changed or was not confirmed"
+   ]
+  },
+  "local_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "held: online destination changed or was not confirmed"
+   ]
+  },
+  "never_set_up": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "POST openrouter.ai/api/v1/chat/completions"
+   ],
+   "shown": []
+  },
+  "on_no_card_no_key": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "POST openrouter.ai/api/v1/chat/completions"
+   ],
+   "shown": []
+  },
+  "on_no_card_with_key": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "POST openrouter.ai/api/v1/chat/completions"
+   ],
+   "shown": []
+  },
+  "online_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "POST openrouter.ai/api/v1/chat/completions"
+   ],
+   "shown": []
+  },
+  "switched_off": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "held: online destination changed or was not confirmed"
+   ]
+  },
+  "tick_stale": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "held: online destination changed or was not confirmed"
+   ]
+  }
+ },
+ "cli_doc_import": {
+  "both_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "import failed: Mapping the resume's layout failed: The AI request failed. Try again; the details are in the log."
+   ]
+  },
+  "db_unreadable": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "raised OperationalError"
+   ]
+  },
+  "local_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "import failed: Mapping the resume's layout failed: The AI request failed. Try again; the details are in the log."
+   ]
+  },
+  "never_set_up": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "import failed: Mapping the resume's layout failed: The AI request failed. Try again; the details are in the log."
+   ]
+  },
+  "on_no_card_no_key": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "import failed: Mapping the resume's layout failed: The AI request failed. Try again; the details are in the log."
+   ]
+  },
+  "on_no_card_with_key": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "import failed: Mapping the resume's layout failed: The AI request failed. Try again; the details are in the log."
+   ]
+  },
+  "online_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 2,
+   "requests": [
+    "POST openrouter.ai/api/v1/chat/completions",
+    "POST openrouter.ai/api/v1/chat/completions"
+   ],
+   "shown": [
+    "import failed: Mapping the resume's layout failed: The AI request failed. Try again; the details are in the log."
+   ]
+  },
+  "switched_off": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "import failed: Mapping the resume's layout failed: The AI request failed. Try again; the details are in the log."
+   ]
+  },
+  "tick_stale": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "import failed: Mapping the resume's layout failed: The AI request failed. Try again; the details are in the log."
+   ]
+  }
+ },
+ "cli_provider_test": {
+  "both_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 2,
+   "requests": [
+    "GET openrouter.ai/api/v1/key",
+    "GET openrouter.ai/api/v1/models"
+   ],
+   "shown": [
+    "1 models can honor a JSON schema; first 2:",
+    "frontier (openrouter): OK - key accepted"
+   ]
+  },
+  "db_unreadable": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 2,
+   "requests": [
+    "GET openrouter.ai/api/v1/key",
+    "GET openrouter.ai/api/v1/models"
+   ],
+   "shown": [
+    "1 models can honor a JSON schema; first 2:",
+    "frontier (openrouter): OK - key accepted"
+   ]
+  },
+  "local_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 2,
+   "requests": [
+    "GET openrouter.ai/api/v1/key",
+    "GET openrouter.ai/api/v1/models"
+   ],
+   "shown": [
+    "1 models can honor a JSON schema; first 2:",
+    "frontier (openrouter): OK - key accepted"
+   ]
+  },
+  "never_set_up": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "frontier (openrouter): FAILED - OPENROUTER_API_KEY is not set"
+   ]
+  },
+  "on_no_card_no_key": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "frontier (openrouter): FAILED - OPENROUTER_API_KEY is not set"
+   ]
+  },
+  "on_no_card_with_key": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 2,
+   "requests": [
+    "GET openrouter.ai/api/v1/key",
+    "GET openrouter.ai/api/v1/models"
+   ],
+   "shown": [
+    "1 models can honor a JSON schema; first 2:",
+    "frontier (openrouter): OK - key accepted"
+   ]
+  },
+  "online_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 2,
+   "requests": [
+    "GET openrouter.ai/api/v1/key",
+    "GET openrouter.ai/api/v1/models"
+   ],
+   "shown": [
+    "1 models can honor a JSON schema; first 2:",
+    "frontier (openrouter): OK - key accepted"
+   ]
+  },
+  "switched_off": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 2,
+   "requests": [
+    "GET openrouter.ai/api/v1/key",
+    "GET openrouter.ai/api/v1/models"
+   ],
+   "shown": [
+    "1 models can honor a JSON schema; first 2:",
+    "frontier (openrouter): OK - key accepted"
+   ]
+  },
+  "tick_stale": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 2,
+   "requests": [
+    "GET openrouter.ai/api/v1/key",
+    "GET openrouter.ai/api/v1/models"
+   ],
+   "shown": [
+    "1 models can honor a JSON schema; first 2:",
+    "frontier (openrouter): OK - key accepted"
+   ]
+  }
+ },
+ "cli_setup_hosted": {
+  "both_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 2,
+   "requests": [
+    "GET openrouter.ai/api/v1/key",
+    "GET openrouter.ai/api/v1/models"
+   ],
+   "shown": [
+    "[ OK ] OpenRouter: key accepted; label invented",
+    "[FAIL] Online models: --yes does not accept the online models disclosure above; rerun without --yes to type yes, or pass --accept-hosted-disclosure to accept it; nothing was turned on and no row written"
+   ]
+  },
+  "db_unreadable": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 2,
+   "requests": [
+    "GET openrouter.ai/api/v1/key",
+    "GET openrouter.ai/api/v1/models"
+   ],
+   "shown": [
+    "[ OK ] OpenRouter: key accepted; label invented",
+    "[FAIL] Online models: --yes does not accept the online models disclosure above; rerun without --yes to type yes, or pass --accept-hosted-disclosure to accept it; nothing was turned on and no row written"
+   ]
+  },
+  "local_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 2,
+   "requests": [
+    "GET openrouter.ai/api/v1/key",
+    "GET openrouter.ai/api/v1/models"
+   ],
+   "shown": [
+    "[ OK ] OpenRouter: key accepted; label invented",
+    "[FAIL] Online models: --yes does not accept the online models disclosure above; rerun without --yes to type yes, or pass --accept-hosted-disclosure to accept it; nothing was turned on and no row written"
+   ]
+  },
+  "never_set_up": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "[FAIL] Online models: OPENROUTER_API_KEY is not set; add it to <home>/.env or run without --yes to be asked"
+   ]
+  },
+  "on_no_card_no_key": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "[FAIL] Online models: OPENROUTER_API_KEY is not set; add it to <home>/.env or run without --yes to be asked"
+   ]
+  },
+  "on_no_card_with_key": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 2,
+   "requests": [
+    "GET openrouter.ai/api/v1/key",
+    "GET openrouter.ai/api/v1/models"
+   ],
+   "shown": [
+    "[ OK ] OpenRouter: key accepted; label invented",
+    "[FAIL] Online models: --yes does not accept the online models disclosure above; rerun without --yes to type yes, or pass --accept-hosted-disclosure to accept it; nothing was turned on and no row written"
+   ]
+  },
+  "online_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 2,
+   "requests": [
+    "GET openrouter.ai/api/v1/key",
+    "GET openrouter.ai/api/v1/models"
+   ],
+   "shown": [
+    "[ OK ] OpenRouter: key accepted; label invented",
+    "[FAIL] Online models: --yes does not accept the online models disclosure above; rerun without --yes to type yes, or pass --accept-hosted-disclosure to accept it; nothing was turned on and no row written"
+   ]
+  },
+  "switched_off": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 2,
+   "requests": [
+    "GET openrouter.ai/api/v1/key",
+    "GET openrouter.ai/api/v1/models"
+   ],
+   "shown": [
+    "[ OK ] OpenRouter: key accepted; label invented",
+    "[FAIL] Online models: --yes does not accept the online models disclosure above; rerun without --yes to type yes, or pass --accept-hosted-disclosure to accept it; nothing was turned on and no row written"
+   ]
+  },
+  "tick_stale": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 2,
+   "requests": [
+    "GET openrouter.ai/api/v1/key",
+    "GET openrouter.ai/api/v1/models"
+   ],
+   "shown": [
+    "[ OK ] OpenRouter: key accepted; label invented",
+    "[FAIL] Online models: --yes does not accept the online models disclosure above; rerun without --yes to type yes, or pass --accept-hosted-disclosure to accept it; nothing was turned on and no row written"
+   ]
+  }
+ },
+ "deeper_read": {
+  "both_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 2,
+   "requests": [
+    "POST openrouter.ai/api/v1/chat/completions",
+    "POST openrouter.ai/api/v1/chat/completions"
+   ],
+   "shown": []
+  },
+  "db_unreadable": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "raised OperationalError"
+   ]
+  },
+  "local_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 2,
+   "requests": [
+    "POST openrouter.ai/api/v1/chat/completions",
+    "POST openrouter.ai/api/v1/chat/completions"
+   ],
+   "shown": []
+  },
+  "never_set_up": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "No OpenRouter key is saved; add it in Settings > This computer before escalating (preview only until then)"
+   ]
+  },
+  "on_no_card_no_key": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "No OpenRouter key is saved; add it in Settings > This computer before escalating (preview only until then)"
+   ]
+  },
+  "on_no_card_with_key": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 2,
+   "requests": [
+    "POST openrouter.ai/api/v1/chat/completions",
+    "POST openrouter.ai/api/v1/chat/completions"
+   ],
+   "shown": []
+  },
+  "online_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 2,
+   "requests": [
+    "POST openrouter.ai/api/v1/chat/completions",
+    "POST openrouter.ai/api/v1/chat/completions"
+   ],
+   "shown": []
+  },
+  "switched_off": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 2,
+   "requests": [
+    "POST openrouter.ai/api/v1/chat/completions",
+    "POST openrouter.ai/api/v1/chat/completions"
+   ],
+   "shown": []
+  },
+  "tick_stale": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 2,
+   "requests": [
+    "POST openrouter.ai/api/v1/chat/completions",
+    "POST openrouter.ai/api/v1/chat/completions"
+   ],
+   "shown": []
+  }
+ },
+ "embed_external": {
+  "both_chosen": {
+   "client_refused": [
+    "backend 'frontier' for tier 'embed' is external; embeddings have no online path. Point llm.tiers.embed.backend at `local` or `inprocess`."
+   ],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "ExternalBackendError: backend 'frontier' for tier 'embed' is external; embeddings have no online path. Point llm.tiers.embed.backend at `local` or `inprocess`."
+   ]
+  },
+  "db_unreadable": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "raised OperationalError"
+   ]
+  },
+  "local_chosen": {
+   "client_refused": [
+    "backend 'frontier' for tier 'embed' is external; embeddings have no online path. Point llm.tiers.embed.backend at `local` or `inprocess`."
+   ],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "ExternalBackendError: backend 'frontier' for tier 'embed' is external; embeddings have no online path. Point llm.tiers.embed.backend at `local` or `inprocess`."
+   ]
+  },
+  "never_set_up": {
+   "client_refused": [
+    "backend 'frontier' for tier 'embed' is external; embeddings have no online path. Point llm.tiers.embed.backend at `local` or `inprocess`."
+   ],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "ExternalBackendError: backend 'frontier' for tier 'embed' is external; embeddings have no online path. Point llm.tiers.embed.backend at `local` or `inprocess`."
+   ]
+  },
+  "on_no_card_no_key": {
+   "client_refused": [
+    "backend 'frontier' for tier 'embed' is external; embeddings have no online path. Point llm.tiers.embed.backend at `local` or `inprocess`."
+   ],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "ExternalBackendError: backend 'frontier' for tier 'embed' is external; embeddings have no online path. Point llm.tiers.embed.backend at `local` or `inprocess`."
+   ]
+  },
+  "on_no_card_with_key": {
+   "client_refused": [
+    "backend 'frontier' for tier 'embed' is external; embeddings have no online path. Point llm.tiers.embed.backend at `local` or `inprocess`."
+   ],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "ExternalBackendError: backend 'frontier' for tier 'embed' is external; embeddings have no online path. Point llm.tiers.embed.backend at `local` or `inprocess`."
+   ]
+  },
+  "online_chosen": {
+   "client_refused": [
+    "backend 'frontier' for tier 'embed' is external; embeddings have no online path. Point llm.tiers.embed.backend at `local` or `inprocess`."
+   ],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "ExternalBackendError: backend 'frontier' for tier 'embed' is external; embeddings have no online path. Point llm.tiers.embed.backend at `local` or `inprocess`."
+   ]
+  },
+  "switched_off": {
+   "client_refused": [
+    "backend 'frontier' for tier 'embed' is external; embeddings have no online path. Point llm.tiers.embed.backend at `local` or `inprocess`."
+   ],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "ExternalBackendError: backend 'frontier' for tier 'embed' is external; embeddings have no online path. Point llm.tiers.embed.backend at `local` or `inprocess`."
+   ]
+  },
+  "tick_stale": {
+   "client_refused": [
+    "backend 'frontier' for tier 'embed' is external; embeddings have no online path. Point llm.tiers.embed.backend at `local` or `inprocess`."
+   ],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "ExternalBackendError: backend 'frontier' for tier 'embed' is external; embeddings have no online path. Point llm.tiers.embed.backend at `local` or `inprocess`."
+   ]
+  }
+ },
+ "first_request": {
+  "both_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  },
+  "db_unreadable": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "held: online destination changed or was not confirmed"
+   ]
+  },
+  "local_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  },
+  "never_set_up": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  },
+  "on_no_card_no_key": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  },
+  "on_no_card_with_key": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  },
+  "online_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "POST openrouter.ai/api/v1/chat/completions"
+   ],
+   "shown": []
+  },
+  "switched_off": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  },
+  "tick_stale": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  }
+ },
+ "mcp_tools": {
+  "both_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  },
+  "db_unreadable": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "get_run_status: error",
+    "get_shortlist: error",
+    "list_opportunities: error",
+    "search_opportunities: error"
+   ]
+  },
+  "local_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  },
+  "never_set_up": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  },
+  "on_no_card_no_key": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  },
+  "on_no_card_with_key": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  },
+  "online_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  },
+  "switched_off": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  },
+  "tick_stale": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  }
+ },
+ "mock_interview": {
+  "both_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  },
+  "db_unreadable": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "HTTP 500",
+    "raised OperationalError"
+   ]
+  },
+  "local_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  },
+  "never_set_up": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  },
+  "on_no_card_no_key": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  },
+  "on_no_card_with_key": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  },
+  "online_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 4,
+   "requests": [
+    "GET openrouter.ai/api/v1/key",
+    "GET openrouter.ai/api/v1/models",
+    "POST openrouter.ai/api/v1/chat/completions",
+    "POST openrouter.ai/api/v1/chat/completions"
+   ],
+   "shown": []
+  },
+  "switched_off": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  },
+  "tick_stale": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  }
+ },
+ "model_list_read": {
+  "both_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "GET openrouter.ai/api/v1/models"
+   ],
+   "shown": []
+  },
+  "db_unreadable": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "raised OperationalError"
+   ]
+  },
+  "local_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "On this computer is chosen under Settings > This computer, so online models are not in use. Choose Online model or Both there to use them."
+   ]
+  },
+  "never_set_up": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "No key is saved for frontier (OPENROUTER_API_KEY). Connect under Settings > This computer."
+   ]
+  },
+  "on_no_card_no_key": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "No key is saved for frontier (OPENROUTER_API_KEY). Connect under Settings > This computer."
+   ]
+  },
+  "on_no_card_with_key": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "GET openrouter.ai/api/v1/models"
+   ],
+   "shown": []
+  },
+  "online_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "GET openrouter.ai/api/v1/models"
+   ],
+   "shown": []
+  },
+  "switched_off": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "Online models are off. To turn them on, under Settings > Online models (linked from Settings > This computer), read what is sent, tick I understand what each online step sends and press Turn on online models, or Connect if no provider is set up yet."
+   ]
+  },
+  "tick_stale": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "Online models are off. To turn them on, under Settings > Online models (linked from Settings > This computer), read what is sent, tick I understand what each online step sends and press Turn on online models, or Connect if no provider is set up yet."
+   ]
+  }
+ },
+ "page_views": {
+  "both_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1",
+    "openrouter.ai"
+   ],
+   "provider_requests": 2,
+   "requests": [
+    "GET openrouter.ai/api/v1/key",
+    "GET openrouter.ai/api/v1/models"
+   ],
+   "shown": []
+  },
+  "db_unreadable": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "HTTP 500"
+   ]
+  },
+  "local_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  },
+  "never_set_up": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  },
+  "on_no_card_no_key": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  },
+  "on_no_card_with_key": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1",
+    "openrouter.ai"
+   ],
+   "provider_requests": 2,
+   "requests": [
+    "GET openrouter.ai/api/v1/key",
+    "GET openrouter.ai/api/v1/models"
+   ],
+   "shown": []
+  },
+  "online_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1",
+    "openrouter.ai"
+   ],
+   "provider_requests": 2,
+   "requests": [
+    "GET openrouter.ai/api/v1/key",
+    "GET openrouter.ai/api/v1/models"
+   ],
+   "shown": []
+  },
+  "switched_off": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  },
+  "tick_stale": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  }
+ },
+ "retry_after_429": {
+  "both_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "POST openrouter.ai/api/v1/chat/completions"
+   ],
+   "shown": []
+  },
+  "db_unreadable": {
+   "client_refused": [
+    "backend 'frontier' for tier 'tier2' is external and online models are not in use now (Kestrel could not read whether online models are in use right now, so nothing was sent.); nothing was sent"
+   ],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "request error: The AI request failed. Try again; the details are in the log."
+   ]
+  },
+  "local_chosen": {
+   "client_refused": [
+    "backend 'frontier' for tier 'tier2' is external and online models are not in use now (On this computer is chosen under Settings > This computer, so online models are not in use. Choose Online model or Both there to use them.); nothing was sent"
+   ],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "request error: The AI request failed. Try again; the details are in the log."
+   ]
+  },
+  "never_set_up": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "POST openrouter.ai/api/v1/chat/completions"
+   ],
+   "shown": []
+  },
+  "on_no_card_no_key": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "POST openrouter.ai/api/v1/chat/completions"
+   ],
+   "shown": []
+  },
+  "on_no_card_with_key": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "POST openrouter.ai/api/v1/chat/completions"
+   ],
+   "shown": []
+  },
+  "online_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "POST openrouter.ai/api/v1/chat/completions"
+   ],
+   "shown": []
+  },
+  "switched_off": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "hosted send refused: Hosted mode was turned off before sending"
+   ]
+  },
+  "tick_stale": {
+   "client_refused": [
+    "backend 'frontier' for tier 'tier2' is external and online models are not in use now (Online models are off. To turn them on, under Settings > Online models (linked from Settings > This computer), read what is sent, tick I understand what each online step sends and press Turn on online models, or Connect if no provider is set up yet.); nothing was sent"
+   ],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "request error: Kestrel could not reach the AI."
+   ]
+  }
+ },
+ "retry_after_connect_error": {
+  "both_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "POST openrouter.ai/api/v1/chat/completions"
+   ],
+   "shown": []
+  },
+  "db_unreadable": {
+   "client_refused": [
+    "backend 'frontier' for tier 'tier2' is external and online models are not in use now (Kestrel could not read whether online models are in use right now, so nothing was sent.); nothing was sent"
+   ],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "request error: The AI request failed. Try again; the details are in the log."
+   ]
+  },
+  "local_chosen": {
+   "client_refused": [
+    "backend 'frontier' for tier 'tier2' is external and online models are not in use now (On this computer is chosen under Settings > This computer, so online models are not in use. Choose Online model or Both there to use them.); nothing was sent"
+   ],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "request error: The AI request failed. Try again; the details are in the log."
+   ]
+  },
+  "never_set_up": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "POST openrouter.ai/api/v1/chat/completions"
+   ],
+   "shown": []
+  },
+  "on_no_card_no_key": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "POST openrouter.ai/api/v1/chat/completions"
+   ],
+   "shown": []
+  },
+  "on_no_card_with_key": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "POST openrouter.ai/api/v1/chat/completions"
+   ],
+   "shown": []
+  },
+  "online_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "POST openrouter.ai/api/v1/chat/completions"
+   ],
+   "shown": []
+  },
+  "switched_off": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "hosted send refused: Hosted mode was turned off before sending"
+   ]
+  },
+  "tick_stale": {
+   "client_refused": [
+    "backend 'frontier' for tier 'tier2' is external and online models are not in use now (Online models are off. To turn them on, under Settings > Online models (linked from Settings > This computer), read what is sent, tick I understand what each online step sends and press Turn on online models, or Connect if no provider is set up yet.); nothing was sent"
+   ],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "request error: Kestrel could not reach the AI."
+   ]
+  }
+ },
+ "schema_repair": {
+  "both_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  },
+  "db_unreadable": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "held: online destination changed or was not confirmed"
+   ]
+  },
+  "local_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  },
+  "never_set_up": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  },
+  "on_no_card_no_key": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  },
+  "on_no_card_with_key": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  },
+  "online_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 2,
+   "requests": [
+    "POST openrouter.ai/api/v1/chat/completions",
+    "POST openrouter.ai/api/v1/chat/completions"
+   ],
+   "shown": []
+  },
+  "switched_off": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  },
+  "tick_stale": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  }
+ },
+ "test_press_computer_card": {
+  "both_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "GET openrouter.ai/api/v1/key"
+   ],
+   "shown": [
+    "Your saved key works with OpenRouter."
+   ]
+  },
+  "db_unreadable": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "HTTP 500"
+   ]
+  },
+  "local_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "GET openrouter.ai/api/v1/key"
+   ],
+   "shown": [
+    "Your saved key works with OpenRouter."
+   ]
+  },
+  "never_set_up": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  },
+  "on_no_card_no_key": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  },
+  "on_no_card_with_key": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "GET openrouter.ai/api/v1/key"
+   ],
+   "shown": [
+    "Your saved key works with OpenRouter."
+   ]
+  },
+  "online_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "GET openrouter.ai/api/v1/key"
+   ],
+   "shown": [
+    "Your saved key works with OpenRouter."
+   ]
+  },
+  "switched_off": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "GET openrouter.ai/api/v1/key"
+   ],
+   "shown": [
+    "Your saved key works with OpenRouter."
+   ]
+  },
+  "tick_stale": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "GET openrouter.ai/api/v1/key"
+   ],
+   "shown": [
+    "Your saved key works with OpenRouter."
+   ]
+  }
+ },
+ "test_press_keybox": {
+  "both_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "GET openrouter.ai/api/v1/key"
+   ],
+   "shown": [
+    "Your saved key works with OpenRouter."
+   ]
+  },
+  "db_unreadable": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "HTTP 500"
+   ]
+  },
+  "local_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "GET openrouter.ai/api/v1/key"
+   ],
+   "shown": [
+    "Your saved key works with OpenRouter."
+   ]
+  },
+  "never_set_up": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  },
+  "on_no_card_no_key": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  },
+  "on_no_card_with_key": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "GET openrouter.ai/api/v1/key"
+   ],
+   "shown": [
+    "Your saved key works with OpenRouter."
+   ]
+  },
+  "online_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "GET openrouter.ai/api/v1/key"
+   ],
+   "shown": [
+    "Your saved key works with OpenRouter."
+   ]
+  },
+  "switched_off": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "GET openrouter.ai/api/v1/key"
+   ],
+   "shown": [
+    "Your saved key works with OpenRouter."
+   ]
+  },
+  "tick_stale": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "GET openrouter.ai/api/v1/key"
+   ],
+   "shown": [
+    "Your saved key works with OpenRouter."
+   ]
+  }
+ },
+ "test_press_online_models": {
+  "both_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 2,
+   "requests": [
+    "GET openrouter.ai/api/v1/key",
+    "GET openrouter.ai/api/v1/models"
+   ],
+   "shown": []
+  },
+  "db_unreadable": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "HTTP 500"
+   ]
+  },
+  "local_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "Nothing was sent. On this computer is chosen under Settings > This computer, so online models are not in use. Choose Online model or Both there to use them."
+   ]
+  },
+  "never_set_up": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "Nothing was sent. Online models are off. To turn them on, under Settings > Online models (linked from Settings > This computer), read what is sent, tick I understand what each online step sends and press Turn on online models, or Connect if no provider is set up yet."
+   ]
+  },
+  "on_no_card_no_key": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "Nothing was sent. On this computer is chosen under Settings > This computer, so online models are not in use. Choose Online model or Both there to use them."
+   ]
+  },
+  "on_no_card_with_key": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 2,
+   "requests": [
+    "GET openrouter.ai/api/v1/key",
+    "GET openrouter.ai/api/v1/models"
+   ],
+   "shown": []
+  },
+  "online_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 2,
+   "requests": [
+    "GET openrouter.ai/api/v1/key",
+    "GET openrouter.ai/api/v1/models"
+   ],
+   "shown": []
+  },
+  "switched_off": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "Nothing was sent. Online models are off. To turn them on, under Settings > Online models (linked from Settings > This computer), read what is sent, tick I understand what each online step sends and press Turn on online models, or Connect if no provider is set up yet."
+   ]
+  },
+  "tick_stale": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "Nothing was sent. Online models are paused because the disclosure changed since you accepted it; accept the updated disclosure first, then test the key."
+   ]
+  }
+ },
+ "test_press_other_service": {
+  "both_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "api.invented-model-service.example"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "GET api.invented-model-service.example/v1/models"
+   ],
+   "shown": [
+    "The connection works. Press Save to keep it."
+   ]
+  },
+  "db_unreadable": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "HTTP 500"
+   ]
+  },
+  "local_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "api.invented-model-service.example"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "GET api.invented-model-service.example/v1/models"
+   ],
+   "shown": [
+    "The connection works. Press Save to keep it."
+   ]
+  },
+  "never_set_up": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "api.invented-model-service.example"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "GET api.invented-model-service.example/v1/models"
+   ],
+   "shown": [
+    "The connection works. Press Save to keep it."
+   ]
+  },
+  "on_no_card_no_key": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "api.invented-model-service.example"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "GET api.invented-model-service.example/v1/models"
+   ],
+   "shown": [
+    "The connection works. Press Save to keep it."
+   ]
+  },
+  "on_no_card_with_key": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "api.invented-model-service.example"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "GET api.invented-model-service.example/v1/models"
+   ],
+   "shown": [
+    "The connection works. Press Save to keep it."
+   ]
+  },
+  "online_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "api.invented-model-service.example"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "GET api.invented-model-service.example/v1/models"
+   ],
+   "shown": [
+    "The connection works. Press Save to keep it."
+   ]
+  },
+  "switched_off": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "api.invented-model-service.example"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "GET api.invented-model-service.example/v1/models"
+   ],
+   "shown": [
+    "The connection works. Press Save to keep it."
+   ]
+  },
+  "tick_stale": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "api.invented-model-service.example"
+   ],
+   "provider_requests": 1,
+   "requests": [
+    "GET api.invented-model-service.example/v1/models"
+   ],
+   "shown": [
+    "The connection works. Press Save to keep it."
+   ]
+  }
+ },
+ "web_import_confidential": {
+  "both_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  },
+  "db_unreadable": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "HTTP 500"
+   ]
+  },
+  "local_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  },
+  "never_set_up": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  },
+  "on_no_card_no_key": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  },
+  "on_no_card_with_key": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  },
+  "online_chosen": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "openrouter.ai"
+   ],
+   "provider_requests": 2,
+   "requests": [
+    "POST openrouter.ai/api/v1/chat/completions",
+    "POST openrouter.ai/api/v1/chat/completions"
+   ],
+   "shown": []
+  },
+  "switched_off": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  },
+  "tick_stale": {
+   "client_refused": [],
+   "employer_in_body": false,
+   "hosts": [
+    "127.0.0.1"
+   ],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": []
+  }
+ }
+}

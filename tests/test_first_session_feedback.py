@@ -168,7 +168,7 @@ def test_status_rail_follows_the_stored_mode_not_the_idle_workers_last_cycle(mon
 
     monkeypatch.setattr(routes_control, "load_settings_with_db", _load)
     row = asyncio.run(routes_control._model_row(s, s.llm.mode))
-    assert row["label"].startswith("Hosted mode") and not probed
+    assert row["label"].startswith("Online models") and not probed
     src = Path(routes_control.__file__).read_text(encoding="utf-8")
     # Idle: the row follows the stored settings; a working run shows its own (#103).
     assert "shown = run_settings or settings" in src

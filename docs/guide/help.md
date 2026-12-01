@@ -26,7 +26,7 @@ The cards under **The four steps every role goes through** are **Rules check**, 
 
 Use the three **Show details** sections for reference information:
 
-- **Show details: the model names on Settings** maps model names to their work. Online assignments are used in Hosted mode, and an online deeper read waits for your confirmation. See the [Models guide](models.md) for setup.
+- **Show details: the model names on Settings** maps model names to their work. Online assignments are used while online models are on, and an online deeper read waits for your confirmation. See the [Models guide](models.md) for setup.
 - **Show details: Where opportunities come from** lists the source types, what each reads, required settings, region support, and rate limits. It also explains LinkedIn, RemoteRocketship, and regions. **Sources** opens the Sources page in the app.
 - **Show details: Kestrel from another device** explains optional LAN access. It is off by default, and your computer must stay running. The switch is in [Settings](settings.md), under Privacy and access.
 
