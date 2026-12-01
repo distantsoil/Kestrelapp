@@ -46,7 +46,8 @@ _DOMAIN = "northwindfreight.com"
 
 
 async def _seed(
-    *, confidential: bool = False, master: bool = True, employer_web: bool = False
+    *, confidential: bool = False, master: bool = True, employer_web: bool = False,
+    failed_error: str | None = None,
 ) -> dict[str, int]:
     """`employer_web`: the org carries its website, the posting sits on a board slug that names
     the employer, the source is named after it, and a dedup copy on the careers host exists."""
@@ -140,6 +141,17 @@ async def _seed(
                 prompt_tokens=3350, completion_tokens=900, cost_usd=0.0213,
             )
         )
+        if failed_error is not None:
+            # A failed deeper read, stored the way a send that raised used to be stored.
+            s.add(
+                FrontierTransmission(
+                    opportunity_id=opp.id, created_at="2026-10-12T10:05:00+00:00",
+                    provider="frontier", base_url="https://openrouter.ai/api/v1",
+                    model="anthropic/claude-sonnet-4.6", confidential=False, payload=[],
+                    payload_sha256="failed-send", prompt_tokens_estimate=1200,
+                    status="failed", error=failed_error,
+                )
+            )
         s.add(
             OrgResearch(
                 org_id=org.id, summary_md=f"{_EMPLOYER} is eighteen months into a roll-up.",
@@ -289,6 +301,141 @@ def test_tab_partials_return_their_content():
         assert c.get("/opportunities/999999/tab/posting").status_code == 404
         assert c.get("/opportunities/999999/posting").status_code == 404
         assert c.get("/opportunities/999999").status_code == 404
+
+
+def test_a_failed_deeper_read_hides_the_raw_exception_on_the_history_tab():
+    """A send that raised is stored as 'send failed: RuntimeError: ...'. The History tab must
+    show the same plain sentence as every other unexpected failure, never that text."""
+    from kestrel.web.errors import GENERIC
+
+    raw = "send failed: RuntimeError: invented internal detail"
+    ids = asyncio.run(_seed(failed_error=raw))
+    with _client() as c:
+        hist = c.get(f"/opportunities/{ids['opp']}/tab/history")
+    assert hist.status_code == 200
+    assert raw not in hist.text
+    assert "invented internal detail" not in hist.text
+    assert "RuntimeError" not in hist.text
+    assert GENERIC in hist.text
+    assert "Deeper read sent to OpenRouter" in hist.text
+
+
+def test_a_refused_deeper_read_on_the_history_tab_uses_the_approved_words():
+    """The same row can hold the internal refusal. The person reads the approved sentence."""
+    from kestrel.errors import REFUSED_OFF
+    from kestrel.pipeline._shared import SWITCHED_OFF_REFUSAL
+
+    ids = asyncio.run(_seed(failed_error=SWITCHED_OFF_REFUSAL))
+    with _client() as c:
+        hist = c.get(f"/opportunities/{ids['opp']}/tab/history")
+    assert hist.status_code == 200
+    assert "hosted send refused" not in hist.text.lower()
+    assert REFUSED_OFF in hist.text
+
+
+def test_an_authored_deeper_read_failure_stays_as_written_on_the_history_tab():
+    """A reason Kestrel wrote itself ('cancelled during the send') is already plain words."""
+    words = "cancelled during the send"
+    ids = asyncio.run(_seed(failed_error=words))
+    with _client() as c:
+        hist = c.get(f"/opportunities/{ids['opp']}/tab/history")
+    assert hist.status_code == 200
+    assert words in hist.text
+
+
+def test_a_legacy_unknown_exception_class_hides_its_diagnostic_on_the_history_tab():
+    """A post-send failure stored before the sentence form names a class that is not a
+    builtin, and the rest is the driver's own diagnostic. The person gets the same plain
+    sentence as any other unexpected failure."""
+    from kestrel.web.errors import GENERIC
+
+    raw = (
+        "OperationalError: (sqlite3.OperationalError) invented diagnostic "
+        "[SQL: SELECT secret_column FROM invented_table]"
+    )
+    ids = asyncio.run(_seed(failed_error=raw))
+    with _client() as c:
+        hist = c.get(f"/opportunities/{ids['opp']}/tab/history")
+    assert hist.status_code == 200
+    assert "secret_column" not in hist.text
+    assert "invented_table" not in hist.text
+    assert "OperationalError" not in hist.text
+    assert "sqlite3" not in hist.text
+    assert GENERIC in hist.text
+
+
+def test_a_private_detail_that_mentions_a_refusal_is_not_called_nothing_was_sent():
+    """The refusal words come from the record's own refusal, not from an exception message
+    kept after the detail mark. A RuntimeError whose message merely quotes a refusal still
+    reads as an unexpected failure."""
+    from kestrel.errors import failure_record
+    from kestrel.web.errors import GENERIC
+
+    stored = failure_record(RuntimeError(
+        "hosted send refused: hosted mode was turned off before sending"
+    ))
+    ids = asyncio.run(_seed(failed_error=stored))
+    with _client() as c:
+        hist = c.get(f"/opportunities/{ids['opp']}/tab/history")
+    assert hist.status_code == 200
+    assert "Nothing was sent" not in hist.text
+    assert "hosted send refused" not in hist.text.lower()
+    assert "turned off before sending" not in hist.text
+    assert GENERIC in hist.text
+
+
+def test_an_exception_line_that_quotes_a_refusal_is_not_called_nothing_was_sent():
+    """The same rule for a legacy line: the text after the class name is the exception's
+    own message, not a refusal the record decided."""
+    from kestrel.web.errors import GENERIC
+
+    raw = (
+        "send failed: RuntimeError: hosted send refused: hosted mode was turned off "
+        "before sending"
+    )
+    ids = asyncio.run(_seed(failed_error=raw))
+    with _client() as c:
+        hist = c.get(f"/opportunities/{ids['opp']}/tab/history")
+    assert hist.status_code == 200
+    assert "Nothing was sent" not in hist.text
+    assert "hosted send refused" not in hist.text.lower()
+    assert GENERIC in hist.text
+
+
+def test_a_provider_decline_is_not_called_nothing_was_sent():
+    """The provider received the request and declined it. That stored line is the provider's
+    own text after Kestrel's prefix, not Kestrel's refusal marker, so the page uses the
+    sentence already written for a provider refusal."""
+    from kestrel.errors import MODEL_REFUSED
+
+    raw = (
+        "the provider declined this request: hosted send refused: "
+        "invented provider policy"
+    )
+    ids = asyncio.run(_seed(failed_error=raw))
+    with _client() as c:
+        hist = c.get(f"/opportunities/{ids['opp']}/tab/history")
+    assert hist.status_code == 200
+    assert "Nothing was sent" not in hist.text
+    assert "hosted send refused" not in hist.text.lower()
+    assert "invented provider policy" not in hist.text
+    assert MODEL_REFUSED in hist.text
+
+
+def test_a_recorded_deeper_read_failure_shows_its_sentence_not_the_detail():
+    """A row stored like every other task failure keeps the cause after the detail mark.
+    The History tab shows the sentence only."""
+    from kestrel.errors import failure_record
+    from kestrel.web.errors import GENERIC
+
+    stored = failure_record(RuntimeError("invented internal detail"))
+    ids = asyncio.run(_seed(failed_error=stored))
+    with _client() as c:
+        hist = c.get(f"/opportunities/{ids['opp']}/tab/history")
+    assert hist.status_code == 200
+    assert "invented internal detail" not in hist.text
+    assert "RuntimeError" not in hist.text
+    assert GENERIC in hist.text
 
 
 def test_deeper_read_asks_first_and_sends_nothing():

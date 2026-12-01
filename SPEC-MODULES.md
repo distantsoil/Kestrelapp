@@ -127,8 +127,8 @@ json (per-slot model reason), `template`, `pdf_path`, `filename`, `page_count`,
 ### 1.3 Selection flow
 
 1. Selection runs on demand: `kestrel render <master> --opportunity <id>` or the Tailor page on
-   the role. Nothing queues a `doc_select` task today, so an `apply`/`pursue` verdict does not
-   trigger it by itself.
+   the role, and as the first step of a suggested tailored resume, which every Shortlist and
+   Generate tailored resume queue (1.7). A verdict alone, without a Shortlist, queues nothing.
 2. The prompt receives the key requirements from evaluation Block B (employment) or the
    engagement thesis from Block B (consulting), plus, for each slot, the available variants as
    `{key, tags, text}`.
@@ -329,6 +329,93 @@ Download PDF and a warning while an unverified claim remains. A failure shows on
 a reply that fails its schema twice is quarantined with the raw reply kept.
 
 **The system never sends either.**
+
+### 1.7 Suggested tailored resume, with lines drafted from stories (issue #242)
+
+A shortlisted role gets a suggested tailored resume without being asked for, and the person's
+accepted stories may offer new resume lines. A drafted line is a suggestion until the person
+approves it; nothing reaches a resume, a preview, a PDF or an export that is not either the
+person's existing line, word for word, or a line they approved (D-DOC-961 to D-DOC-967).
+
+**Invariant.** Every line in a generated resume is the person's existing `doc_variant.text`, byte
+for byte, or a story-drafted line the person approved, stored as a new `doc_variant` with exactly
+the approved text. A pending draft is stored outside the catalog and the render config, so the
+selection schema, the preview, the PDF and every export cannot see it.
+
+**Trigger.** Every Shortlist, whatever the score, goes through one function (the add-to-list
+service every Shortlist path calls: the role page, the Pipeline decision and its bulk action, the
+actions panel and the extension) and queues one `resume_suggest` task for the role; a live task is
+joined, never doubled. Bulk Shortlist queues one per role. **Generate tailored resume** on the role
+page queues the same task on demand. Removing the role from the shortlist cancels a task that has
+not started; approved lines are never removed.
+
+**The task** (a `task` row, resumable, drained by the serve worker after the scoring tiers, like a
+letter draft):
+1. The resume master is the newest active resume master for the role's track; Generate offers a
+   choice when there are several.
+2. Selection of existing lines runs exactly as 1.3 (P3, the per-slot enum schema, `docsel`), and
+   the render is stored as 1.3 step 6 stores it.
+3. The story step (PROMPTS.md P18, `tier3`): candidates are accepted stories only (canonical and
+   saved by the person, as cover letters use them, 1.6), ranked against the posting, at most
+   five (owner, item 81, 2026-12-01: "Up to 5"). A story that already has an approved line is
+   skipped (one story gives one line; that line is reused by selection like any other). A story whose earlier draft was refused stays a
+   candidate, and the refused text is dropped as a repeat (step 4). Each story is sent as
+   numbered sentences, leaving out every sentence that still carries a #216 suggestion mark
+   (SPEC-MODULES 3.1). Numbers run on across the stories of one call (1, 2, 3 for the first
+   story, 4, 5 for the second), so a number names one sentence of one story. The schema is built
+   per call: the story key is an enum of the stories sent, the section an enum of the master's
+   role sections, each cited sentence an enum of all the numbers sent (one enum, because a
+   per-story enum would need `oneOf`, which constrained decoding cannot use); validation then
+   rejects a number cited under a story it does not belong to. A draft citing anything else is
+   impossible or rejected.
+4. Every draft is checked by script, never by a model, in this order:
+   - **Length:** no longer than the longest existing line in that section, and never over 220
+     characters. A longer draft is dropped, never cut.
+   - **Facts:** every number, date, proper name, job title, company and certification in the draft
+     must appear in the sentences it cites (names may also come from the person's resume). A
+     draft that fails is dropped and never shown; only a count is logged.
+   - **Wording:** the #216 sentence check (story_grounding) compares the draft with the person's
+     own text: resume lines, proof points, notes and the cited sentences themselves (unmarked
+     sentences of a story the person accepted are their own text; the check adds them). A
+     sentence it does not support is shown with the same suggestion mark a story draft gets; the
+     draft is still offered and the person may use it. Marks never delete.
+   - **Repeats:** a draft that repeats an existing line or a refused draft for the same story is
+     dropped.
+5. What is left is stored as `story_line_draft` rows (pending) beside the render.
+
+**Approval** on the Tailor page. **Use this line** (or Edit, then save) adds, in one transaction,
+a new optional slot in the drafted section holding one `doc_variant` whose text is exactly what the
+person approved; the draft records the variant and the story it came from; this render picks it
+and is marked stale. The approve step itself only writes rows (it flushes; the route commits) and
+never makes a file; the route makes the PDF again after the commit, as a swap does. Approving a
+draft twice adds no second line. Later roles may pick that line like any other, with no new
+question. **Not this** records a refusal, and that draft for that story is never offered again.
+
+**Routes and the queue.** Like the cover letter: `GET /opportunities/{id}/role/tailored-resume/start`
+opens the ask-first dialog (online) or starts at once (on this computer), `POST
+/opportunities/{id}/role/tailored-resume/generate` queues or confirms (online: with `confirmed=1`
+and the consent fields the dialog carries, checked again on the server), and `GET
+/opportunities/{id}/role/tailored-resume/status` answers the role's state. The drain runs queued
+tasks one at a time until none can be leased (held tasks are left alone) and returns how many it
+ran; its optional `stop` is an `asyncio.Event`, checked before each lease. Each task's send is
+judged on the settings as the setting rows hold them when that task runs, never on settings
+passed in or loaded earlier, and the client checks again before every request.
+
+**Consent.** On this computer the task runs by itself. On an online model the task is queued held
+and is never leased until the person confirms this send in an ask-first dialog that lists exactly
+what is sent: the resume line texts and posting summary for the selection, and per story the
+numbered sentences and the posting excerpt for the drafting. One confirmation covers both
+destinations; a changed model or destination holds the task again; an online task that may
+already have sent is never run again by itself. A confirmed task whose send is no longer allowed
+when it runs (online switched off, On this computer chosen, another model) is held again, never
+sent and never moved to this computer by itself; the role shows it waiting, and Generate on this
+computer replaces it and runs at once. Nothing is sent without that confirmation,
+including retries and repairs, and every send also passes the one gate for online sends (online
+models in use at that moment). The standing disclosure text does not change. Confidential mode
+codes the current employer before anything is sent, as everywhere else, and the checks run on the
+restored text.
+
+**Never acts externally.** It drafts and hands over; it never applies, sends or submits anything.
 
 ---
 

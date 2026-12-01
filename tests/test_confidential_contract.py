@@ -79,6 +79,7 @@ WRAPPED = {
     "kestrel/research/contacts.py::discover_contacts",
     "kestrel/research/org_summary.py::summarize.run",
     "kestrel/services/follow_up.py::_write.run",
+    "kestrel/services/resume_suggest.py::_draft_lines",
     "kestrel/services/title_suggest.py::generate",
 }
 

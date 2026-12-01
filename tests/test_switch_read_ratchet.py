@@ -113,3 +113,58 @@ def test_lowering_the_code_without_the_record_fails(tmp_path):
     root = _tree(tmp_path, {"kestrel/m.py": "a = s.hosted_mode.active\n"})
     assert inv.owner_problems("switch_reads", _owners('"kestrel/m.py" = 2\n'), root) == [
         "switch_reads: kestrel/m.py has 1, the record says 2. Lower the record to 1."]
+
+
+# ---- #230 step 3: every read left is listed with its reason ---------------------------------
+def _listed(listed: str, sites: str = "") -> dict:
+    return tomllib.loads(f"[switch_reads]\nowner = 'x'\n[switch_reads.sites]\n{sites}\n"
+                         f"[switch_reads.listed]\n{listed}")
+
+
+def test_every_read_left_in_the_tree_is_listed_with_a_reason():
+    listed = inv.load_toml("owners.toml")["switch_reads"]["listed"]
+    assert listed and all(str(why).strip() for why in listed.values())
+    assert not inv.listed_problems("switch_reads", listed, inv.switch_read_sites())
+
+
+def test_a_read_in_a_function_nobody_listed_fails_by_name(tmp_path):
+    root = _tree(tmp_path, {"kestrel/web/__init__.py": "",
+                            "kestrel/web/scratch.py":
+                            "def page(settings):\n"
+                            "    return settings.llm.hosted_mode.acknowledgement_current\n"})
+    record = _listed('"kestrel/web/other.py::shown" = "display"\n',
+                     '"kestrel/web/scratch.py" = 1\n')
+    assert inv.owner_problems("switch_reads", record, root) == [
+        "switch_reads: kestrel/web/scratch.py:2 in page: hosted_mode.acknowledgement_current is "
+        "not listed; ask the owner's predicates (setup_state.switched_on, tick_current) or list "
+        '"kestrel/web/scratch.py::page" in [switch_reads.listed] with the reason it stays.',
+        "switch_reads: kestrel/web/other.py::shown is listed but has no read; remove it."]
+
+
+def test_a_listed_read_needs_a_reason(tmp_path):
+    root = _tree(tmp_path, {"kestrel/m.py": "def f(s):\n    return s.hosted_mode.enabled\n"})
+    record = _listed('"kestrel/m.py::f" = " "\n', '"kestrel/m.py" = 1\n')
+    assert inv.owner_problems("switch_reads", record, root) == [
+        "switch_reads: kestrel/m.py::f is listed with no reason."]
+
+
+def test_a_listed_read_with_a_reason_passes(tmp_path):
+    root = _tree(tmp_path, {"kestrel/m.py": "def f(s):\n    return s.hosted_mode.enabled\n"})
+    record = _listed('"kestrel/m.py::f" = "display: a row"\n', '"kestrel/m.py" = 1\n')
+    assert inv.owner_problems("switch_reads", record, root) == []
+
+
+def test_a_record_without_the_listed_table_fails_the_check(tmp_path):
+    """The listed check runs only when the table is there, so the whole check names its absence
+    (a re-record once dropped it and every read passed unlisted)."""
+    import shutil
+
+    contracts = tmp_path / "contracts"
+    shutil.copytree(inv.CONTRACTS, contracts)
+    owners = contracts / "owners.toml"
+    text = owners.read_text(encoding="utf-8")
+    start = text.index("[switch_reads.listed]")
+    end = text.index("\n[consent_checks]")
+    owners.write_text(text[:start] + text[end:], encoding="utf-8")
+    assert "switch_reads: [switch_reads.listed] is missing from the record." in inv.all_problems(
+        contracts=contracts)

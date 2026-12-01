@@ -20,6 +20,7 @@ from kestrel.llm import engine_cycle
 from kestrel.llm.client import (
     LLMClient,
     ModelDeclined,
+    OnlineSendHeld,
     _never_left,
     json_schema_for,
     strip_think_text,
@@ -551,6 +552,15 @@ async def run_guarded(
                 latency_ms=latency, cost_usd=cost,
             )
         except Exception as exc:  # request/transport error: not a quarantine, the caller can retry
+            if isinstance(exc, OnlineSendHeld) and exc.refusal is not None:
+                # Online went off for now before this request (#282): a refusal in the send
+                # plan's words, never a failed connection. Nothing left on this attempt.
+                log.warning("llm_request_refused", reason="online_off")
+                return GuardResult(
+                    ok=False, error=exc.refusal, egressed=exhausted, refused=True,
+                    prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
+                    latency_ms=latency, cost_usd=cost,
+                )
             code, status, sentence = classify_model_failure(exc)
             log.warning("llm_request_failed", error_type=type(exc).__name__, status=status,
                         reason=code)
@@ -666,6 +676,17 @@ async def run_guarded(
     except Exception as exc:
         # The first attempt already went out, so a failure on the REPAIR is never a "never left"
         # case: the payload has been sent at least once regardless of what this attempt did.
+        if isinstance(exc, OnlineSendHeld) and exc.refusal is not None:
+            # Online went off for now between the first attempt and the repair (#282): the
+            # repair is not sent, and the refusal reads as the send plan's, never as a failed
+            # connection.
+            log.warning("llm_repair_refused", reason="online_off")
+            return GuardResult(
+                ok=False, raw=first_content, error=exc.repair_refusal or exc.refusal,
+                egressed=True, refused=True,
+                prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
+                latency_ms=latency, cost_usd=cost,
+            )
         code, status, sentence = classify_model_failure(exc)
         log.warning("llm_repair_request_failed", error_type=type(exc).__name__, status=status,
                     reason=code)

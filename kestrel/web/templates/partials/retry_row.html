@@ -61,7 +61,7 @@
       <pre class="rt-mono">{{ q.raw_response or '(empty)' }}</pre>
       <div class="rt-kind">Which model</div>
       <p class="rt-meta">{{ q.model or 'Unknown' }}</p>
-      {% if q.error %}<div class="rt-kind">What Kestrel recorded</div><p class="rt-meta">{{ row.error or q.error }}</p>{% endif %}
+      {% if q.error %}<div class="rt-kind">What Kestrel recorded</div><p class="rt-meta">{{ row.recorded or q.error }}</p>{% endif %}
     </details>
   </div>
 </div>

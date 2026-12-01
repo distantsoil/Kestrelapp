@@ -52,9 +52,8 @@ def facts(settings: Any) -> dict[str, Any]:
     equal."""
     from kestrel.services import setup_state
 
-    hm = settings.llm.hosted_mode
     held_by = setup_state.online_send_held(settings)
-    online_on = hm.active
+    online_on = setup_state.switched_on(settings) and setup_state.tick_current(settings)
     sending = steps_sending(settings)
     rows = prov.assignment_status(settings)
     return {
@@ -62,7 +61,7 @@ def facts(settings: Any) -> dict[str, Any]:
         "online_on": online_on,
         "sending": online_on and not held_by,
         "held": online_on and bool(held_by),
-        "paused": bool(hm.enabled and hm.acknowledged_at and not hm.acknowledgement_current),
+        "paused": setup_state.switched_on(settings) and setup_state.tick_stale(settings),
         "has_provider": any(
             r.external and r.tier in ("tier1", "tier2") and r.model for r in rows),
         "steps_sending": sending,

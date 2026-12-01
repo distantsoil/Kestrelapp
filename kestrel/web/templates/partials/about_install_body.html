@@ -1,0 +1,48 @@
+{# The body of About this install (#204 part 2): the ID card and the history. Also the answer to
+   a New install ID post, swapped in for #ai-body. Show details (the full ID and New install ID)
+   sits below the history, at the end of the page. `install_id` is {short, full} on this computer,
+   AWAY ({away}) on another device, None when the database could not answer. #}
+<div id="ai-body" class="ai-body" data-testid="ai-body">
+{% if install_id and install_id.full %}
+  <section class="k-card ai-card" data-testid="ai-id">
+    <h2 class="ai-h">Install ID</h2>
+    <div class="k-iid">
+      <span class="k-sr-only" role="status" data-iid-said></span>
+      <div class="k-iid__row">
+        <code class="k-iid__v" id="ai-iid-short" data-testid="ai-iid-short">{{ install_id.short }}</code>
+        <button type="button" class="k-btn k-btn--sm k-iid__copy" data-copy-target="ai-iid-short" data-testid="ai-iid-copy">Copy</button>
+      </div>
+    </div>
+    <p class="ai-p">Your install ID is a random code made on this computer. It says nothing about you or this computer, and it never leaves this computer unless you copy it.</p>
+    <p class="ai-p">To include it in a bug report, copy it here and paste it into the report's Install ID field.</p>
+  </section>
+  <section class="k-card ai-hist" data-testid="ai-history">
+    <h2 class="ai-h">History</h2>
+    {% if restored %}<p class="ai-note">{{ from_backup }}</p>{% endif %}
+    <ol class="ai-rows">
+      {% for e in history %}
+      <li class="ai-row ai-row--{{ e.kind }}"><p>{{ e.line }}</p>{% if e.sub %}<p class="ai-sub">{{ e.sub }}</p>{% endif %}</li>
+      {% endfor %}
+    </ol>
+  </section>
+  <section class="k-card ai-card" data-testid="ai-more">
+    <details class="k-iid__more" data-k-fold data-testid="ai-details">
+      <summary>Show details</summary>
+      <div class="k-iid">
+        <span class="k-sr-only" role="status" data-iid-said></span>
+        <div class="k-iid__row">
+          <code class="k-iid__full" id="ai-iid-full" data-testid="ai-iid-full">{{ install_id.full }}</code>
+          <button type="button" class="k-btn k-btn--sm k-iid__copy" data-copy-target="ai-iid-full" data-testid="ai-iid-copy-full">Copy full ID</button>
+        </div>
+      </div>
+      <form id="ai-new-form" class="ai-new" action="{{ new_id_path }}" method="post" data-testid="ai-new-form">
+        <input type="hidden" name="confirm" value="{{ confirm }}">
+        <button type="button" class="k-btn k-btn--sm" data-k-modal="#ai-new-dialog" aria-haspopup="dialog" data-testid="ai-new">New install ID</button>
+        <p class="ai-note">Gives this install a new random ID. Your history keeps the old one.</p>
+      </form>
+    </details>
+  </section>
+{% elif install_id and install_id.away %}
+  <section class="k-card ai-card"><p class="k-iid__away" data-testid="ai-away">{{ install_id.away }}</p></section>
+{% endif %}
+</div>

@@ -1,0 +1,10 @@
+{# A task confirmed for an online model while the steps now run on this computer: it is held,
+   never moved here by itself (D-DOC-965). Generate here replaces it and runs at once. #}
+<div class="cl-failed" role="status" data-testid="tailored-waiting">
+  <b>{{ texts.S7 }}</b>
+  <p class="rl-quiet">{{ waiting_note }}</p>
+  <div class="rl-btns">
+    <button type="button" class="k-btn k-btn--primary" hx-post="/opportunities/{{ opp_id }}/role/tailored-resume/generate" hx-target="#cl-main" hx-swap="innerHTML" data-testid="tailored-here">Generate on this computer</button>
+    <button type="button" class="k-btn" data-k-close>Close</button>
+  </div>
+</div>

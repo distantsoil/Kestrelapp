@@ -242,11 +242,22 @@
    strength, the chip gets what is left: the window (100cqw of kwin) less the sidebar, the content
    padding, nine tenths of the art and about 230px for the heading, the button and the gaps; never
    more than the caps above, never under 120px so "Running" and the start of the step show
-   (D-UI-953). At 1100px or less the art is dimmed and the caps above apply unchanged. */
+   (D-UI-953). At 1100px or less the art is dimmed and the caps above apply unchanged. From 1101
+   to 1160 the 120px floor is wider than that gap, so the art box starts later instead (D-UI-954). */
 @container kwin (min-width: 1101px) {
   .rn-chip {
     max-width: min(520px, max(120px, calc(100cqw - var(--side-w-now) - var(--content-pad)
       - 0.9 * min(620px, 0.7 * (100cqw - var(--side-w-now))) - 230px)));
+  }
+}
+/* 1101 to 1160: the floor holds the chip at 120px, and the title row ends at 601px, 40px into
+   the winter art in dark at 1101 (15px into canyon in light). The art is right-aligned, so a
+   narrower box starts further right. 371px is the page's 8px pad, the 331px title row and 32px
+   of margin, so the box's left edge is past the title even when a scene draws from that edge.
+   "Running" stays whole. From 1170 the chip formula alone clears the art. */
+@container kwin (min-width: 1101px) and (max-width: 1160px) {
+  .rn-page .k-scene__art {
+    width: min(620px, calc(100cqw - var(--side-w-now) - var(--content-pad) - 371px));
   }
 }
 @media (prefers-reduced-motion: reduce) {

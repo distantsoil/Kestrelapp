@@ -1,0 +1,12 @@
+{# The suggested tailored resume sheet (issue #242, SPEC-MODULES 1.7). It reuses the cover letter
+   sheet (the same id and classes), so the ask-first box, Close and keep working and the slide-up
+   behave the same. One swappable area, #cl-main, holds the ask-first dialog (online), the
+   drafting card, the finished resume or the reason it stopped. Opening it sends nothing. #}
+{% from "partials/role_icons.html" import ric %}
+<div class="k-modal k-modal--sheet rl-preview cl-sheet" id="rl-letter" role="dialog" aria-modal="true" aria-labelledby="rl-letter-t" aria-hidden="true" data-k-static data-testid="tailored-dialog">
+  <div class="rl-pvh">
+    <div class="k-grow"><b id="rl-letter-t">{{ texts.S1 }}</b><div class="rl-dsm">{{ opp.title or 'This role' }}{% if opp.org_name %} · {{ opp.org_name }}{% endif %}</div></div>
+    <button type="button" class="k-iconbtn" data-k-close aria-label="Close">{{ ric('x') }}</button>
+  </div>
+  <div id="cl-main" class="cl-main">{% include "partials/" ~ part ~ ".html" %}</div>
+</div>

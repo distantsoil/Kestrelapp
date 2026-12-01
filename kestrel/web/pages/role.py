@@ -531,6 +531,9 @@ async def page_context(request: Request, opp_id: int, tab: str) -> dict[str, Any
         }
 
         ltask = letter_task.summary(await letter_task.latest_task(s2, opp_id))
+        from kestrel.web.pages.tailored_resume import role_state
+
+        tailored = await role_state(s2, opp_id)
     fit = detail["fit"]
     reqs_wheel = rv.wheel(reqs)
     w = words(track)
@@ -591,6 +594,7 @@ async def page_context(request: Request, opp_id: int, tab: str) -> dict[str, Any
             "next_id": None,
             "drafting": ltask["state"] == "drafting",
             "letter_task": ltask,
+            "tailored": tailored,
             "nf_reasons": pv.reasons_for(track),
             "request": request,
         }
@@ -1640,7 +1644,12 @@ async def deeper_send(request: Request, opp_id: int):
                 "rl-refresh": True,
             }
         )
-    return _answer({"k-toast": _toast(f"Nothing was sent: {res.error}", tone="warn")})
+    from kestrel.errors import refused_send_words
+
+    # A refused send reads in the person's words, never the plan's internal refusal (#230).
+    refused = refused_send_words(res.error)
+    message = refused if refused is not None else f"Nothing was sent: {res.error}"
+    return _answer({"k-toast": _toast(message, tone="warn")})
 
 
 # ------------------------------------------------------------------------------ Document preview
@@ -1930,9 +1939,12 @@ def _failure_sentence(draft) -> str:
 def _refusal_sentence(reason: str | None) -> str:
     """Why Kestrel did not send a hosted draft, as one of its own sentences (the plan's reason
     is a log line, not copy). A refusal has no reply, so there is nothing to look at."""
+    from kestrel.errors import REFUSED_OFF_AFTER_SEND, refused_send_words
     from kestrel.pipeline._shared import HOSTED_REFUSAL
     from kestrel.services.online_consent import HELD
 
+    if refused_send_words(reason) == REFUSED_OFF_AFTER_SEND:
+        return REFUSED_OFF_AFTER_SEND  # the first request went out: never "Nothing was sent"
     if reason == HOSTED_REFUSAL:
         return HELD
     if "turned off" in (reason or ""):

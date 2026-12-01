@@ -53,12 +53,15 @@ from kestrel.web import desktop_bridge
 from kestrel.web.auth import LOCAL_DOWNLOAD, LOCAL_ONLY
 from kestrel.web.deps import sessionmaker, templates
 from kestrel.web.errors import fixed_reason, plain_error
+from kestrel.web.pages import about_install
 from kestrel.web.pages import help as help_page
 from kestrel.web.redact import redaction_map
 
 log = structlog.get_logger()
 router = APIRouter()
 router.include_router(help_page.router)
+# About this install (#204 part 2) has its own module; included here for the same reason as Help.
+router.include_router(about_install.router)
 
 # Only a file this page saved can be revealed: a bare name of this shape, in one of the folders
 # the save writes to.

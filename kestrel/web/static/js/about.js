@@ -126,20 +126,30 @@
     });
   }
 
-  root.KUI.page.define('about', {
-    mount: function (main, ctx) {
-      cx = ctx; taps = 0; tapTimer = 0;
-      notices = doc.getElementById('ab-notices');
-      ctx.on(root, 'hashchange', openHash);
-      openHash();
-      ctx.on(doc, 'click', onClick);
-      if (notices) {
-        ctx.on(notices, 'toggle', onNoticesToggle);
-        onNoticesToggle();  // left open mid-fetch on an earlier visit: finish the load
-      }
-      ctx.onUnmount(function () {
-        if (cx === ctx) { cx = null; notices = null; }
-      });
+  /* About this install (#204 part 2): the Make a new ID button carries the toast it shows once
+     its post succeeded (data-done, from the page). A failed post shows htmx's own error. */
+  function onAfterRequest(e) {
+    var t = e.target, d = e.detail || {};
+    var btn = t && t.closest ? t.closest('[data-done]') : null;
+    if (btn && d.successful) root.KUI.toast(btn.getAttribute('data-done'));
+  }
+
+  function mountAbout(main, ctx) {
+    cx = ctx; taps = 0; tapTimer = 0;
+    notices = doc.getElementById('ab-notices');
+    ctx.on(root, 'hashchange', openHash);
+    openHash();
+    ctx.on(doc, 'click', onClick);
+    if (notices) {
+      ctx.on(notices, 'toggle', onNoticesToggle);
+      onNoticesToggle();  // left open mid-fetch on an earlier visit: finish the load
     }
-  });
+    ctx.on(doc, 'htmx:afterRequest', onAfterRequest);
+    ctx.onUnmount(function () {
+      if (cx === ctx) { cx = null; notices = null; }
+    });
+  }
+
+  root.KUI.page.define('about', { mount: mountAbout });
+  root.KUI.page.define('about-install', { mount: mountAbout });
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -155,6 +155,21 @@ async def ensure(session: AsyncSession) -> dict[str, Any]:
     return _decode(await _read_raw(session)) or {}
 
 
+async def renew(session: AsyncSession) -> tuple[dict[str, Any], dict[str, Any]]:
+    """A new random ID for this install (#204 part 2, H15): the record is replaced with a fresh
+    one, made now by this version. Returns (old, new); the caller records the old one's short form
+    in the history. Neither value is logged (D-INST-2)."""
+    old = await ensure(session)
+    fresh = _new_record()
+    await session.execute(
+        text("UPDATE install_identity SET install_id = :i, created_at = :c, version = :v, "
+             "updated_at = :u WHERE slot = 1"),
+        {"i": fresh["id"], "c": fresh["created_at"], "v": fresh["version"], "u": utcnow_iso()},
+    )
+    log.info("install_id_renewed")
+    return old, (_decode(await _read_raw(session)) or fresh)
+
+
 # ------------------------------------------------------------- files outside the live session
 _SELECT_SYNC = _SELECT
 
@@ -250,6 +265,11 @@ class RestoreCounts:
     def __init__(self) -> None:
         self.stripped = 0  # install-shaped leaves and rows removed
         self.unchecked = 0  # section rows dropped because they could not be checked
+        # Whose install the backup came from (#204 part 2, D-INST-34): "other", "this" or "none"
+        # (no well-formed ID in it), and the other install's short ID for the history row. Set
+        # only when SOURCE_DB was given.
+        self.source: str | None = None
+        self.source_short: str | None = None
 
 
 def keep_across_restore(staged_db: Path, live_db: Path,
@@ -303,6 +323,11 @@ def keep_across_restore(staged_db: Path, live_db: Path,
             source = read_record_sync(con)
         finally:
             con.close()
+    if source_db is not None:
+        counts.source = ("none" if source is None
+                         else "this" if source["id"] == keep["id"] else "other")
+        if counts.source == "other" and source is not None:
+            counts.source_short = short_form(source["id"])
     if source is not None and source["id"] != keep["id"]:
         # That the IDs differed, never either value: the log is in the diagnostics bundle the
         # person shares, and only this computer's ID belongs there (D-INST-4).

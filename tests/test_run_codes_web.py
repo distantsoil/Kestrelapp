@@ -234,3 +234,23 @@ def test_runs_and_sources_color_a_coded_search_the_same(idle, status, code, fail
     assert sv.run_char(scrape) == as_char
     src.consecutive_failures = fails
     assert sv.build_view(src, [scrape]).health == as_char
+
+
+def test_a_refused_online_send_in_a_search_shows_the_words(idle):
+    """#230 step 3 review round 2: the Runs drawer's per-search error is shown in the person's
+    words when the search's model step was refused, never "hosted send refused: ..."."""
+    from kestrel.pipeline._shared import SWITCHED_OFF_REFUSAL
+    from kestrel.services.online_consent import HOSTED_OFF
+
+    sid = _partial_scrape_id()
+    rid = _run_of_partial()
+
+    async def go(s):
+        await s.execute(update(ScrapeRun).where(ScrapeRun.id == sid).values(
+            status="partial", counts={"new": 0}, error=SWITCHED_OFF_REFUSAL))
+        await s.flush()
+        return await rp.sources_in(s, await s.get(Run, rid))
+
+    errors = [r["error"] for r in _db(go) if r["error"]]
+    assert HOSTED_OFF in errors
+    assert not any("hosted send refused" in e.lower() for e in errors)

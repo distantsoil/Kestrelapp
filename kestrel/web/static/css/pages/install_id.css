@@ -27,3 +27,24 @@
 @media (prefers-reduced-motion: reduce) {
   .k-iid__copy, .k-iid__copy.is-copied, .k-iid__more > summary { animation: none; transition: none; }
 }
+
+/* About this install (#204 part 2): the ID card and the history. Theme tokens only. */
+.ai-back { width: fit-content; font-size: 13px; }
+.ai-body { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
+.ai-card, .ai-hist { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.ai-h { margin: 0; font-size: 15px; }
+.ai-p { margin: 0; font-size: 13.5px; color: var(--ink); }
+.ai-note { margin: 0; font-size: 13px; color: var(--muted); }
+.ai-new { display: flex; flex-direction: column; align-items: flex-start; gap: 6px;
+  margin-top: 10px; }
+.ai-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.ai-row { padding: 8px 0; border-top: 1px solid var(--line); min-width: 0;
+  overflow-wrap: anywhere; }
+.ai-row:first-child { border-top: 0; }
+.ai-row p { margin: 0; font-size: 13.5px; color: var(--ink); }
+.ai-row .ai-sub { margin-top: 2px; font-size: 13px; color: var(--muted); }
+.ai-row.htmx-added, .ai-body.htmx-added { animation: k-ai-in var(--dur-2) var(--ease); }
+@keyframes k-ai-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .ai-row.htmx-added, .ai-body.htmx-added { animation: none; }
+}

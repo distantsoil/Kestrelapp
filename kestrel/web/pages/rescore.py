@@ -41,6 +41,7 @@ from kestrel.queue import row_retry
 from kestrel.queue.rescore import MAX_ROLES, enqueue_rescore, parse_ids
 from kestrel.services.online_consent import HOSTED_OFF, read_approval
 from kestrel.services.setting_overrides import load_settings_with_db
+from kestrel.services.setup_state import switched_on, tick_current
 from kestrel.web import models_view as mv
 from kestrel.web.auth import refuse_unless_local, release_credit_hold
 from kestrel.web.deps import sessionmaker, templates
@@ -87,7 +88,7 @@ async def _hosted_models(settings) -> tuple[str, str | None, list, list, dict, s
         return "", None, [], [], {}, None
     name, backend = found
     label = next((p["label"] for p in prov.PRESETS.values() if p["backend"] == name), name)
-    if not settings.llm.hosted_mode.active:
+    if not (switched_on(settings) and tick_current(settings)):
         return label, name, [], [], {}, (
             f"{label} models are offered here once online models are on: {ONLINE_CONSENT_HOW}."
         )
@@ -481,7 +482,7 @@ async def choose(request: Request):
         "role_org": (role.org_name or None) if role is not None else None,
         "local_labels": {m: friendly_name(m, bases) for m in local},
         "consent": consent,
-        "hosted_on": bool(settings.llm.hosted_mode.active),
+        "hosted_on": switched_on(settings) and tick_current(settings),
         "local_models": local,
         "local_note": local_note,
         "hosted_label": label,

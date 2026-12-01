@@ -837,6 +837,36 @@ def test_a_refused_send_that_is_not_held_says_not_sent_without_blaming_the_emplo
     assert "different model" not in message
 
 
+@pytest.mark.parametrize("error,recorded", [
+    ("hosted send refused: Hosted mode was turned off before sending",
+     "Nothing was sent. Online models are off."),
+    ("hosted send refused: invalid confidential mode",
+     "Kestrel could not read your privacy setting, so nothing was sent."),
+])
+def test_show_details_never_shows_the_internal_refusal_string(seeded, error, recorded):
+    """#282 round 1: the row's Show details said "What Kestrel recorded: hosted send refused:
+    Hosted mode was turned off before sending", the internal string. A refused online send is
+    recorded in the person's words; online off reads as the online models refusal (#228)."""
+    from html import unescape
+
+    client, ids = seeded
+    oid = ids["Operations Analyst"]["opp"]
+
+    async def refused(s):
+        q = Quarantine(opportunity_id=oid, tier=2, model="m", error=error, attempts=0,
+                       created_at=iso(datetime.now(UTC) + timedelta(minutes=1)))
+        s.add(q)
+        await s.flush()
+        return q.id
+
+    new_id = _write(refused)
+    for html in (_row_html(client.get("/quarantine").text, new_id),
+                 client.get(f"/quarantine/{new_id}/row").text):
+        text = unescape(html)
+        assert "hosted send refused" not in text.lower()
+        assert f"What Kestrel recorded</div><p class=\"rt-meta\">{recorded}</p>" in text
+
+
 def test_an_online_pick_is_refused_server_side_when_hosted_mode_is_off(seeded, monkeypatch):
     client, ids = seeded
     _online(monkeypatch, hosted_on=False)

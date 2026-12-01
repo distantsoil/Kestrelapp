@@ -767,6 +767,16 @@ async def test_t2_a_failure_after_the_send_does_not_leave_the_row_pending(monkey
             "a row left `pending` after the payload was sent is indistinguishable from a send in "
             "flight, and permanently blocks that payload from ever being re-sent"
         )
+        from kestrel.errors import DETAIL_MARK, DURING_SEND_FIELD, shown_failure
+
+        # The cause stays on the row, after the same detail mark as every other stored failure.
+        # A failure after the payload left is not marked as during the send.
+        # The sentence a page shows does not carry the exception's text.
+        assert DETAIL_MARK in (rows[0].error or "")
+        assert DURING_SEND_FIELD not in (rows[0].error or "")
+        shown = shown_failure(rows[0].error)
+        assert "post-send scoring blew up" not in shown
+        assert "RuntimeError" not in shown
 
 
 # --------------------------------------------------------------------------------------- R1

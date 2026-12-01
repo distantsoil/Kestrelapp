@@ -19,8 +19,8 @@ def test_prompts_registered():
     # evaluate/v3 and evaluate_consulting/v3 (the operator's stated facts, D-SCORE-1) sit beside
     # their /v2. evaluate/v4 and evaluate_consulting/v4 (issue #208, D-SCORE-24) sit beside v3.
     # story_consolidate/v4 (a reflection only when a sketch or note states one, D-STORY-219)
-    # sits beside v3.
-    assert len(all_versions()) == 43
+    # sits beside v3. story_line/v1 (P18, story-drafted resume lines, #242) is new.
+    assert len(all_versions()) == 44
 
 
 def test_every_prompt_loads_and_substitutes_global_rules():

@@ -99,8 +99,9 @@ _RUN_TASKS = ("scrape", "t1", "t2")
 _WORK_TASKS = ("scrape", "embed", "t1", "t2")
 # Work the person asked for that the worker runs between search steps (D-WORKER-1), and how the
 # status names it while a search waits behind it.
-_OWN_WORK = ("build_stories", "letter_draft")
-_OWN_WORDS = {"build_stories": "Building your stories", "letter_draft": "Drafting your letter"}
+_OWN_WORK = ("build_stories", "letter_draft", "resume_suggest")
+_OWN_WORDS = {"build_stories": "Building your stories", "letter_draft": "Drafting your letter",
+              "resume_suggest": "Drafting your tailored resume"}  # S12 (#242, D-DOC-966)
 EVENTS_SHOWN = 10
 # A run that is open with no new row for this long reads as stalled on the Runs page.
 STALL_MINUTES = 10

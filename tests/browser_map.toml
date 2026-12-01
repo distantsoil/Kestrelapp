@@ -329,6 +329,23 @@ patterns = [
 ]
 files = ["test_tailor_browser.py", "test_import_progress_browser.py"]
 
+# The suggested tailored resume (#242): the role page's line and sheet, the Tailor page's panel.
+[[rule]]
+patterns = [
+  "kestrel/web/pages/tailored_resume.py",
+  "kestrel/docs/resume_suggest_task.py",
+  "kestrel/services/resume_suggest.py",
+  "kestrel/docs/story_lines.py",
+  "kestrel/web/templates/partials/role_tailored*.html",
+  "kestrel/web/templates/partials/role_side.html",
+  "kestrel/web/templates/partials/tailor_macros.html",
+  "kestrel/web/templates/partials/render_review.html",
+  "kestrel/web/static/js/tailor.js",
+  "kestrel/web/static/css/pages/tailor.css",
+  "kestrel/web/static/css/pages/role.css",
+]
+files = ["test_tailored_resume_browser.py", "test_tailor_browser.py", "test_role_browser.py"]
+
 [[rule]]
 patterns = ["kestrel/docs/service.py"]
 files = ["test_tailor_browser.py", "test_cover_letter_browser.py"]
@@ -540,6 +557,8 @@ files = ["test_onboarding_browser.py", "test_busy_idle_browser.py", "test_model_
 patterns = [
   "kestrel/web/templates/help.html",
   "kestrel/web/templates/about.html",
+  "kestrel/web/templates/about_install.html",
+  "kestrel/web/pages/about_install.py",
   "kestrel/web/static/js/help.js",
   "kestrel/web/static/js/about.js",
   "kestrel/web/static/css/pages/help.css",
@@ -553,6 +572,7 @@ patterns = [
 files = [
   "test_help_about_browser.py", "test_applied_panel_browser.py", "test_install_id_browser.py",
   "test_deferred_schemes_browser.py", "test_deferred_high_contrast_browser.py",
+  "test_install_history_specblind_browser.py",
 ]
 
 # ---- Shared page style sheets ------------------------------------------------------------------
@@ -580,7 +600,10 @@ patterns = [
   "kestrel/web/static/css/pages/install_id.css",
   "kestrel/web/install_id_view.py",
 ]
-files = ["test_install_id_browser.py", "test_help_about_browser.py", "test_settings_browser.py"]
+files = [
+  "test_install_id_browser.py", "test_help_about_browser.py", "test_settings_browser.py",
+  "test_install_history_specblind_browser.py",
+]
 
 # ---- The extension capture notice (issue #267): a toast on any open page, from the rail poll ----
 [[rule]]

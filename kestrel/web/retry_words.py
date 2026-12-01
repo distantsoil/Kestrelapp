@@ -96,6 +96,16 @@ def not_sent(error: str | None) -> bool:
     return (error or "").lower().startswith("hosted send refused")
 
 
+def recorded_words(error: str | None) -> str | None:
+    """What a row's Show details says Kestrel recorded. A refused online send is recorded in the
+    person's words, never the internal "hosted send refused: ..." string: online switched off
+    (or its tick gone stale) reads as the online models refusal (#228), any other refusal as
+    "Nothing was sent." with its plain reason. Every other error passes through (#282 round 1)."""
+    from kestrel.errors import refused_send_words
+
+    return refused_send_words(error) or error
+
+
 def refused_key(error: str | None) -> bool:
     """True when the online service refused the key, so the row can point at Models."""
     return plain_reason(error) == "Online service refused the key"

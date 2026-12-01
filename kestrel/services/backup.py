@@ -409,8 +409,12 @@ def create_backup(out_dir: str | Path | None = None, *, left_out: list[str] | No
     migrate.run_migrations()  # ensure the db exists and is at head before it is copied into the zip
     out = Path(out_dir) if out_dir else paths.data_dir()
     out.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    made = datetime.now(UTC)
+    stamp = made.strftime("%Y%m%dT%H%M%SZ")
     archive = out / f"kestrel-backup-{stamp}.zip"
+    from kestrel.services import install_history
+
+    made_at = made.isoformat(timespec="seconds")
 
     db = paths.db_path()
     with (
@@ -421,6 +425,11 @@ def create_backup(out_dir: str | Path | None = None, *, left_out: list[str] | No
             _refuse_a_linked_database(db)
             snapshot = Path(snap_dir) / DB_NAME
             snapshot_database(db, snapshot)
+            # The backup's own row and no other history row (#204 part 2, H11, D-INST-37): a
+            # restore reads when and by which version it was made from here (H6). The file name
+            # only, never the folder (Q2). Before the scrub, whose VACUUM then leaves no bytes of
+            # the rows it removed (D-INST-38).
+            install_history.stamp_snapshot(snapshot, archive.name, made_at)
             _strip_secrets(snapshot)  # the LAN shared key stays on this machine
             z.write(snapshot, DB_NAME)
         # Every other file comes through paths.shareable_files (D-SEC-55): only regular files
@@ -453,6 +462,11 @@ def create_backup(out_dir: str | Path | None = None, *, left_out: list[str] | No
             log.warning("backup_files_left_out", count=len(skipped))
     if left_out is not None:
         left_out.extend(skipped)
+    if db.exists():
+        try:
+            install_history.note_backup(db, archive.name, made_at)
+        except sqlite3.Error as exc:  # the archive is written; only its history row is lost
+            log.warning("install_history_not_noted", error_type=type(exc).__name__)
     return archive
 
 
@@ -1003,11 +1017,15 @@ RESTORED_TABLES: frozenset[str] = frozenset({
     "offer", "opportunity", "opportunity_embedding", "org", "org_research", "org_summary",
     "outcome", "outreach_draft", "prep_pack", "profile", "pursuit", "quarantine",
     "requirement_correction", "run", "saved_view", "scrape_run", "selection_override", "setting",
-    "source", "status_event", "story", "story_usage", "title_suggestion", "verdict_override",
+    "source", "status_event", "story", "story_line_draft", "story_usage", "title_suggestion",
+    "verdict_override",
 })
 # The install ID's table is carried in the backup file but never imported: a restore rebuilds it
 # from this computer's record (D-INST-15, install_id.keep_across_restore).
-NOT_RESTORED_TABLES: frozenset[str] = frozenset({"task", "alembic_version", "install_identity"})
+# Its history is never imported either: the restored database keeps this computer's rows and gets
+# one row that describes the backup (#204 part 2, install_history.carry_across_restore, D-INST-34).
+NOT_RESTORED_TABLES: frozenset[str] = frozenset(
+    {"task", "alembic_version", "install_identity", "install_history"})
 
 # Setting rows that stand for queued work or a one-time token, never data a person expects back
 # (D-SEC-20): a run's one-run model waiting for Tier 0, the queued one-shot run mode (it carried a
@@ -2105,6 +2123,14 @@ def restore_backup(path: str | Path, *, restore_local_settings: bool = False) ->
             removed = install_id.keep_across_restore(fresh, db, source_db=work)
             result.settings_unchecked_dropped += removed.unchecked
             result.install_values_removed += removed.stripped
+            # The history (#204 part 2, D-INST-34): this computer's rows, never the backup's, and
+            # what the backup says of itself, read through an allowlist, for the row noted below.
+            from kestrel.services import install_history
+
+            source = removed.source or "none"
+            source_short = removed.source_short
+            backup_at, backup_version = install_history.backup_details(work)
+            install_history.carry_across_restore(fresh, db)
             # D-SEC-10: the model route, keys and server switches stay this computer's.
             result.settings_kept = _keep_local_settings(
                 fresh, db, opt_in, keyed, counts, live_confidential
@@ -2144,6 +2170,14 @@ def restore_backup(path: str | Path, *, restore_local_settings: bool = False) ->
             log.warning("restore_part_failed", part="documents", error_type=type(exc).__name__,
                         error=str(exc))
             result.parts_failed.append("generated documents")
+        # The restore's history row, with what was restored (H6 to H9).
+        try:
+            install_history.note_restore(
+                db, source=source, other_short=source_short, backup_at=backup_at,
+                backup_version=backup_version, settings=len(result.config_files),
+                documents=len(result.document_files))
+        except sqlite3.Error as exc:  # the restore itself is done; only its history row is lost
+            log.warning("install_history_not_noted", error_type=type(exc).__name__)
 
     return result
 

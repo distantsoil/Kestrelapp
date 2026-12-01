@@ -369,6 +369,24 @@
     }
     if (t.closest('[data-tl-anyway]')) { goAnyway(); return; }
     if (t.closest('[data-tl-choose]')) { chooseNow(); return; }
+    if ((n = t.closest('[data-tl-sug-edit]'))) { slEdit(n.closest('.tl-sug__row'), true); return; }
+    if ((n = t.closest('[data-tl-sug-cancel]'))) { slEdit(n.closest('.tl-sug__row'), false); }
+  }
+
+  /* Suggested lines from stories (issue 242): Edit opens the line's text box in place; Use this line
+     posts it, Cancel puts the buttons back. Nothing reaches the resume until it is used. */
+  function slEdit(row, on) {
+    if (!row) return;
+    var form = row.querySelector('[data-tl-sug-form]'), acts = row.querySelector('[data-tl-sug-acts]');
+    if (!form || !acts) return;
+    form.hidden = !on; acts.hidden = on;
+    var shown = on ? form : acts;
+    if (shown.animate && !reduced()) {
+      shown.animate([{ opacity: 0, transform: 'translateY(-3px)' }, { opacity: 1, transform: 'none' }],
+        { duration: 180, easing: 'cubic-bezier(.22,.8,.3,1)' });
+    }
+    if (on) { var ta = form.querySelector('textarea'); if (ta) ta.focus(); }
+    else { var b = row.querySelector('[data-tl-sug-edit]'); if (b) b.focus(); }
   }
 
   /* ------------------------------------------------------------------ toasts and Undo */

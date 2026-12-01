@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from kestrel.config import Settings
 from kestrel.db.models import Evaluation, FrontierTransmission, Opportunity, Org, Source
+from kestrel.errors import DURING_SEND_FIELD, failure_record
 from kestrel.ingest.tokens import count_tokens
 from kestrel.llm.client import LLMClient
 from kestrel.llm.guard import run_guarded
@@ -473,7 +474,7 @@ async def transmit_escalation(
         await _fail_reservation(session, trans, "cancelled during the send")
         raise
     except Exception as exc:  # noqa: BLE001 - the reservation must reflect what happened
-        await _fail_reservation(session, trans, f"send failed: {type(exc).__name__}: {exc}")
+        await _fail_reservation(session, trans, failure_record(exc) + DURING_SEND_FIELD)
         raise
     if preview.mapping is not None:
         await _forget_codebook(session, opp.id)  # the next escalation draws fresh codes
@@ -513,8 +514,17 @@ async def transmit_escalation(
         await _fail_reservation(session, trans, "cancelled after the payload was sent")
         raise
     except Exception as exc:  # noqa: BLE001 - the audit row must reflect what actually happened
-        await _fail_reservation(session, trans, f"{type(exc).__name__}: {exc}")
+        await _fail_reservation(session, trans, failure_record(exc))
         raise
+
+
+def _bounded_reason(reason: str) -> str:
+    """At most 2000 characters. A during-send field at the end is kept; the detail is shortened."""
+    if len(reason) <= 2000:
+        return reason
+    if reason.endswith(DURING_SEND_FIELD):
+        return reason[:2000 - len(DURING_SEND_FIELD)] + DURING_SEND_FIELD
+    return reason[:2000]
 
 
 async def _fail_reservation(session: AsyncSession, trans: Any, reason: str) -> None:
@@ -526,7 +536,7 @@ async def _fail_reservation(session: AsyncSession, trans: Any, reason: str) -> N
     resolved to something the guard can reason about."""
     try:
         trans.status = "failed"
-        trans.error = reason[:2000]
+        trans.error = _bounded_reason(reason)
         trans.egressed = True
         await session.commit()
     except Exception:  # noqa: BLE001 - never mask the original failure with the cleanup's

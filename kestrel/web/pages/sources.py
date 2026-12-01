@@ -1326,7 +1326,10 @@ async def _trigger_run(
                 )
         text = f"{outcome.status}: {outcome.counts}"
         if outcome.error:
-            text += f" ({outcome.error})"
+            from kestrel.errors import refused_send_words
+
+            # A refused online send, in the person's words, never the internal refusal (#230).
+            text += f" ({refused_send_words(outcome.error) or outcome.error})"
         return text
     except Exception as exc:  # never let a dead network/model/adapter 500 the run-now button
         log.warning("run_now_failed_immediately", source_id=source_id,

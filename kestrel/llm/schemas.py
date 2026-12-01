@@ -856,6 +856,25 @@ class P16OrgSummary(_Base):
     insufficient: bool
 
 
+class P18Line(_Base):
+    """One story-drafted resume line (PROMPTS.md P18). The per-call model in kestrel.llm.storyline
+    narrows `story`, `section` and `sentences` to what the call sent."""
+
+    story: str
+    section: str
+    sentences: list[int]
+    text: str
+
+
+# One line per story, from up to five stories (owner, item 81, 2026-12-01: "Up to 5"). The one
+# cap: kestrel.llm.storyline.MAX_LINES is this constant.
+P18_MAX_LINES = 5
+
+
+class P18StoryLines(_Base):
+    lines: Annotated[list[P18Line], _cap(P18_MAX_LINES), _max_items(P18_MAX_LINES)]
+
+
 class P17FollowUp(_Base):
     subject: Annotated[str, _truncate(160)]
     body: Annotated[str, _truncate(1200)]
@@ -910,6 +929,7 @@ SCHEMA_BY_VERSION: dict[str, type[BaseModel]] = {
     "interview_questions/v2": P14InterviewQuestions,
     "org_summary/v2": P16OrgSummary,
     "follow_up/v2": P17FollowUp,
+    "story_line/v1": P18StoryLines,
     "doc_select/v1": P3DocSelect,
     "cover/v1": P4Cover,
     "engagement_outline/v1": P4CEngagement,

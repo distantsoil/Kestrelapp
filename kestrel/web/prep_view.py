@@ -555,10 +555,12 @@ async def route_info(session: AsyncSession, settings, *, with_models: bool = Fal
     current employer. Models are fetched only for the dialog (`with_models`)."""
     from kestrel.llm.providers import is_free_variant
     from kestrel.services.online_consent import destination_id
+    from kestrel.services.setup_state import switched_on, tick_current
     from kestrel.web.pages.needs_try import _employer_state, _offered_models, _sentence
 
     info: dict = {
-        "online": False, "native": False, "can_switch": settings.llm.hosted_mode.active,
+        "online": False, "native": False,
+        "can_switch": switched_on(settings) and tick_current(settings),
         "employer": await _employer_state(session, settings),
         "practice_sends": _PRACTICE_SENDS,
         "reask": True,

@@ -397,6 +397,28 @@ class InstallIdentity(Base):
     updated_at: Mapped[str] = mapped_column(String)
 
 
+class InstallHistory(Base):
+    """The install ID's history on this computer (#204 part 2, D-INST-33): written only by
+    kestrel.services.install_history, never imported from a backup (D-INST-34). `kind` is one of
+    made, restored, backup, new_id; the columns that do not apply to a kind are NULL."""
+
+    __tablename__ = "install_history"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    kind: Mapped[str] = mapped_column(String)
+    at: Mapped[str] = mapped_column(String)
+    version: Mapped[str | None] = mapped_column(String, nullable=True)
+    # restored: "other", "this" or "none" (whose install the backup came from)
+    source: Mapped[str | None] = mapped_column(String, nullable=True)
+    # restored from another install: its short ID; new_id: the previous short ID
+    other_short: Mapped[str | None] = mapped_column(String, nullable=True)
+    # backup: the file name only, never the folder (Q2)
+    file_name: Mapped[str | None] = mapped_column(String, nullable=True)
+    backup_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    backup_version: Mapped[str | None] = mapped_column(String, nullable=True)
+    settings_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    documents_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
 class SavedView(Base):
     __tablename__ = "saved_view"
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -518,6 +540,36 @@ class DocRender(Base):
     page_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     defaults_used: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[str] = mapped_column(String, default=utcnow_iso)
+
+
+class StoryLineDraft(Base):
+    """A resume line drafted from one of the person's stories (issue #242, SPEC-MODULES 1.7,
+    D-DOC-964). It is a suggestion until approved: it lives here, never in `doc_variant` or a
+    render's config, so no preview, PDF or export can include it. `status` is `pending`,
+    `approved` (`variant_id` names the new variant holding exactly the approved text) or
+    `refused` (never offered again for that story)."""
+
+    __tablename__ = "story_line_draft"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    opportunity_id: Mapped[int] = mapped_column(
+        ForeignKey("opportunity.id", ondelete="CASCADE"), index=True)
+    doc_render_id: Mapped[int | None] = mapped_column(
+        ForeignKey("doc_render.id", ondelete="SET NULL"), nullable=True)
+    story_id: Mapped[int | None] = mapped_column(
+        ForeignKey("story.id", ondelete="SET NULL"), nullable=True, index=True)
+    story_title: Mapped[str | None] = mapped_column(String, nullable=True)
+    doc_section_id: Mapped[int | None] = mapped_column(
+        ForeignKey("doc_section.id", ondelete="SET NULL"), nullable=True)
+    text: Mapped[str] = mapped_column(Text)
+    # The cited story sentences exactly as they were sent.
+    cited: Mapped[list | None] = mapped_column(JSON, default=list)
+    marks: Mapped[list | None] = mapped_column(JSON, default=list)
+    status: Mapped[str] = mapped_column(String, default="pending", server_default="pending")
+    variant_id: Mapped[int | None] = mapped_column(
+        ForeignKey("doc_variant.id", ondelete="SET NULL"), nullable=True)
+    prompt_version: Mapped[str | None] = mapped_column(String, nullable=True)
+    created_at: Mapped[str] = mapped_column(String, default=utcnow_iso)
+    updated_at: Mapped[str] = mapped_column(String, default=utcnow_iso, onupdate=utcnow_iso)
 
 
 class Letter(Base):

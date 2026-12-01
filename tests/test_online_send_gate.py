@@ -546,16 +546,8 @@ def test_a_stored_row_or_a_yaml_key_cannot_supply_the_card(key):
 # read anywhere else fails here: an online send asks setup_state.online_send_held instead.
 ACTIVE_READS = {
     "doctor.py": 3,                    # the Hosted mode report rows and hosted_only: no sends
-    "llm/client.py": 1,                # the refusal's wording, after the owner has decided
     "llm/providers.py": 2,             # assignment_status / tier_status rows on Settings
-    "pipeline/worker.py": 1,           # the log line's wording, after the owner has decided
     "services/diagnostics.py": 1,      # the bundle's summary
-    "services/hosted_balance.py": 1,   # eligible_backend, behind online_not_in_use_now
-    "services/setup_state.py": 2,      # online_not_in_use and online_send_held: the rule
-    "web/pages/documents.py": 1,       # the picker's "offered once Hosted mode is on" note
-    "web/hosted_flow.py": 1,           # the picture's "on" state, beside the gate's own answer
-    "web/pages/rescore.py": 2,         # the same note, and the dialog's hosted_on flag
-    "web/prep_view.py": 1,             # can_switch: whether the practice page offers a switch
 }
 _ACTIVE_READ = re.compile(r"\b(?:hosted_mode|hosted|hm|live)\.active\b")
 
@@ -644,6 +636,33 @@ def test_a_repair_is_not_sent_once_online_is_not_in_use(state, monkeypatch, key)
         sent, result = asyncio.run(_guarded_call_with_a_choice_mid_flight(monkeypatch, state))
     assert len(sent) == 1, f"the repair went online after the change: {sent}"
     assert result.ok is False
+
+
+@pytest.mark.parametrize("state", ["off", "stale"])
+def test_a_repair_refused_because_online_went_off_says_so(state, monkeypatch, key):
+    """#282 on the repair path: online switched off, or its tick gone stale, between the first
+    attempt and the repair. Nothing more is sent, and the person reads the online-off refusal
+    the send plan gives, never "could not reach the AI" (the off sentence names Connect, which
+    the failure classifier read as a failed connection)."""
+    with _client():
+        sent, result = asyncio.run(_guarded_call_with_a_choice_mid_flight(monkeypatch, state))
+    assert len(sent) == 1, f"the repair went online after the change: {sent}"
+    assert result.ok is False
+    # The first request went out, so the refusal says so (round 3): never "not sent".
+    assert result.error == ("hosted send refused: online sending was turned off after the "
+                            "first request was sent, so the repair was not sent")
+    assert result.egressed is True  # the first attempt did go out
+    assert result.refused is True  # pages pick their refusal sentence by this flag (round 2)
+
+
+def test_a_repair_refused_for_on_this_computer_keeps_its_answer(monkeypatch, key):
+    """Only the online-off reasons change (#282); On this computer chosen keeps the classified
+    failure it had."""
+    with _client():
+        sent, result = asyncio.run(_guarded_call_with_a_choice_mid_flight(monkeypatch, "local"))
+    assert len(sent) == 1
+    assert result.error == ("repair request error: The AI request failed. Try again; the details "
+                            "are in the log.")
 
 
 def test_a_second_call_on_the_same_client_is_refused_after_the_local_choice(wire, key):

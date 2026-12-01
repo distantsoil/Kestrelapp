@@ -168,6 +168,9 @@ def _reads(rec):
     [
         ({"enabled": True, "choice": "local", "mode": "local"}, "Local chosen, switch still on"),
         ({"enabled": False, "choice": "hosted", "mode": "hosted"}, "switched off"),
+        # No card row: the card shows Both, from the key, but only as a default, and a default
+        # keeps the provider reads off (#283, #230 step 3; this case read before).
+        ({"enabled": True, "choice": None, "mode": "local"}, "no card saved, a default"),
     ],
 )
 def test_the_balance_and_model_list_are_not_read_when_online_is_not_in_use(
@@ -191,7 +194,6 @@ def test_the_balance_and_model_list_are_not_read_when_online_is_not_in_use(
     [
         {"enabled": True, "choice": "hosted", "mode": "hosted"},
         {"enabled": True, "choice": "both", "mode": "local"},
-        {"enabled": True, "choice": None, "mode": "local"},  # no card row: Both, from the key
     ],
 )
 def test_the_reads_run_while_online_is_in_use(recorder, monkeypatch, seed):

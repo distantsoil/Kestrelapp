@@ -751,7 +751,7 @@ async def store_snapshot(s: AsyncSession, tier: str, value: dict[str, Any]) -> s
 def online_problem(settings: Settings) -> str | None:
     """An online model is only used once the operator accepted the current disclosure (Settings);
     the client refuses a send without it, so Models and Model check say so up front."""
-    if not settings.llm.hosted_mode.acknowledgement_current:
+    if not ss.tick_current(settings):
         from kestrel.config import ONLINE_APPROVE_FIRST
 
         return ONLINE_APPROVE_FIRST

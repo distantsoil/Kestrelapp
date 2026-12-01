@@ -13,6 +13,7 @@ import time
 
 import httpx
 import pytest
+import pytest_asyncio
 import respx
 from httpx import Response
 
@@ -23,8 +24,15 @@ from tests.test_hosted_balance import (
     _fresh,
     _key_json,
     _ollama,
+    _save_choice,
     _seed_web,
 )
+
+
+@pytest_asyncio.fixture
+async def sm(sm):
+    """The conftest database with a saved run choice (#283): see test_hosted_balance."""
+    return await _save_choice(sm)
 
 
 @pytest.fixture(autouse=True)

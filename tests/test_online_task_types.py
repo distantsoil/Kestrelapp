@@ -37,8 +37,9 @@ FAMILY = {
     "org_summary": "online_flag",
     "org_research": "online_flag",
     "org_contacts": "online_flag",
+    "resume_suggest": "approval",
 }
-TIER = {"follow_up": "tier3", "t1": "tier1"}
+TIER = {"follow_up": "tier3", "t1": "tier1", "resume_suggest": "tier3"}
 
 
 def _online_settings(tier: str):

@@ -15,6 +15,7 @@ import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse
 
+from kestrel.errors import refused_send_words
 from kestrel.llm import client as llm_client
 from kestrel.llm.service_name import service_name
 from kestrel.pipeline.tier3 import build_escalation_preview, transmit_escalation
@@ -115,4 +116,8 @@ async def escalate_confirm(opp_id: int, request: Request):
             f'<div class="warnbox">Sent (record #{res.transmission_id}) but no usable '
             f"answer came back: {_esc(res.error)}</div>"
         )
+    # A refused send reads in the person's words, never the plan's internal refusal (#230).
+    refused = refused_send_words(res.error)
+    if refused is not None:
+        return HTMLResponse(f'<div class="warnbox">{_esc(refused)}</div>')
     return HTMLResponse(f'<div class="warnbox">Nothing was sent: {_esc(res.error)}</div>')

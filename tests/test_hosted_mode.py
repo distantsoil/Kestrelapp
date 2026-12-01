@@ -570,6 +570,8 @@ def test_settings_test_lists_free_models_with_the_filter(monkeypatch):
             {"key": "llm.hosted_mode.acknowledged_at", "value": _ACK},
             {"key": "llm.hosted_mode.acknowledged_terms",
              "value": HostedMode().disclosure_terms()},
+            # A saved run choice: a default card keeps the provider reads off (#283).
+            {"key": "setup.run_choice", "value": "hosted"},
         ])
     engine.dispose()
     with respx.mock:

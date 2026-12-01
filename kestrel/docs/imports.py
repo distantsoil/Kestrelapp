@@ -836,9 +836,12 @@ def _plain_failure(err: object) -> str:
     text, or the exception itself) becomes a fixed sentence by kind, never the URL, status line or
     provider text it carried; the type, status and reason code go to the log. Kestrel's own
     reference errors (line numbers, a role label) pass through unchanged."""
-    from kestrel.errors import classify_model_failure, is_model_failure
+    from kestrel.errors import classify_model_failure, is_model_failure, refused_send_words
 
     text = str(err)
+    refused = refused_send_words(text)
+    if refused is not None:
+        return refused  # a refused online send, in the person's words (#230 step 3)
     for prefix in ("request error: ", "repair request error: "):
         if text.startswith(prefix) and "HTTP " not in text and "://" not in text:
             return text[len(prefix):]  # the guard's own fixed sentence

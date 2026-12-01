@@ -687,7 +687,9 @@ def test_score_again_model_list_failure_names_the_provider_and_nothing_else(monk
 
     preset = next(iter(prov.PRESETS.values()))
     backend = SimpleNamespace(api_key="k", api_key_env="SOME_API_KEY")
-    settings = SimpleNamespace(llm=SimpleNamespace(hosted_mode=SimpleNamespace(active=True)))
+    # Online on, as the owner's predicates read it (switched_on, tick_current; #230 step 3).
+    hosted = SimpleNamespace(active=True, enabled=True, acknowledgement_current=True)
+    settings = SimpleNamespace(llm=SimpleNamespace(hosted_mode=hosted))
     monkeypatch.setattr(hm, "catalog_backend", lambda s: (preset["backend"], backend))
     monkeypatch.setattr(hm, "fetch_models", boom)
     override, _label, why = asyncio.run(rescore._override_for(settings, "hosted:vendor/x"))

@@ -69,6 +69,7 @@
     <div class="rl-row2">
       {{ prep('Discovery call prep' if consulting else 'Prep pack', 'calibrate', '/prep/' ~ opp.id ~ '?auto=1', '', 'interview-prep') }}
     </div>
+    {% set opp_id = opp.id %}{% include "partials/role_tailored_line.html" %}
     {% if not unlocked %}<div class="rl-locknote">{{ ric('info') }}<span>Greyed out until you {{ 'add it to your leads' if consulting else 'shortlist' }}. <a href="#" data-rl-open="rl-why" id="rl-why-link" data-testid="why-link">Why?</a></span></div>{% endif %}
 
     <div class="rl-lbl">RESEARCH</div>
@@ -82,6 +83,7 @@
       <div class="rl-menu" role="menu" hidden>
         <button type="button" role="menuitem" hx-get="{{ base }}/role/deeper" hx-target="#rl-dialog" hx-swap="innerHTML" data-busy-text="Preparing what would be sent…" data-testid="escalate">Deeper read<small>Asks first, with what is sent and the cost</small></button>
         <a role="menuitem" href="/rescore/choose?opp_ids={{ opp.id }}&page=1&next={{ base }}" data-testid="score-again">Score again…</a>
+        <button type="button" role="menuitem" hx-get="{{ base }}/role/tailored-resume" hx-target="#rl-dialog" hx-swap="innerHTML" data-busy-text="Opening…" data-testid="generate-tailored">Generate tailored resume<small>Your own lines, plus lines drafted from your stories</small></button>
         {% if not hidden %}<button type="button" role="menuitem" hx-post="{{ base }}/role/archive" hx-target="#rl-side" hx-swap="outerHTML" data-testid="archive">Archive</button>{% endif %}
         {% if prep_ready %}<a role="menuitem" href="/mock/{{ opp.id }}" data-testid="mock-interview">Mock interview</a>{% endif %}
         <button type="button" role="menuitem" data-rl-copy data-testid="copy-link">Copy link</button>

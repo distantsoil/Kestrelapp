@@ -176,7 +176,7 @@ async def _connect_provider(
         from kestrel.services import setup_state
 
         # Before any request: with no ticked form, only online already in use may connect.
-        why_not = await setup_state.online_not_in_use_now(session, settings)
+        why_not = await setup_state.connect_refusal_now(session, settings)
         if why_not is not None:
             return _refused(provider, "online_not_in_use", f"{why_not} Nothing was changed.",
                             label=label)

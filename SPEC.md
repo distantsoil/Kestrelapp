@@ -417,6 +417,7 @@ work with no restart. Only keys declared in the typed settings model are overrid
 | Score cutoffs | `thresholds.apply`, `thresholds.consider` |
 | Onboarding | `onboarding.state` (step, visited, skipped, completed) |
 | Install ID | the one row of its own table `install_identity` (`slot` = 1, `install_id`, `created_at`, `version`, `updated_at`; D-INST-1, D-INST-15), read and written only by the install ID module, never a `setting` row: a random UUIDv4 from the OS random source, written once by the first start or the first read that finds none, never derived from the hardware, the person or anything else; shown short as `K-XXXX-XXXX` (the first eight hex digits, uppercased) with the full value under Show details. State, never configuration. It is not `ids.salt` and is never derived from it, and its short form cannot be mistaken for an application's Kestrel ID (`K-XXXXX-XXXXX`, §5.6). It never leaves the computer unless the person copies it (D-INST-2) |
+| Install ID history | the rows of its own table `install_history` (`kind` made, restored, backup or new_id; `at`; per kind `version`, `source`, `other_short`, `file_name`, `backup_at`, `backup_version`, `settings_count`, `documents_count`; D-INST-33), written only by the install history module and shown on About this install (SPEC-INTERFACES `/about/install`). A backup row holds the file name only, never the folder, and a backup's archive carries only its own row (D-INST-37). A restore never imports the backup's rows: it keeps this computer's and adds one row that describes the backup as the backup gives it (D-INST-34). Never leaves the computer unless the person copies it |
 | Contacts import | `contact_import`, `connection_position`, and `contact.source` = `linkedin_import` (SPEC-MODULES.md §2.3) |
 | Company summary | `org_summary` (SPEC-MODULES.md §2.1) |
 | Near-floor margin | `profile.employment_terms.comp_floor_margin_pct`, `consulting_terms.day_rate_floor_margin_pct` (§4.1) |
@@ -1479,7 +1480,7 @@ alike, and it is the primary input to the active-learning queue.
 
 | score | verdict | treatment |
 |---|---|---|
-| ≥ 4.0 | `apply` (employment) / `pursue` (consulting) | Shortlist. Auto-queue document selection. |
+| ≥ 4.0 | `apply` (employment) / `pursue` (consulting) | Shortlist. A Shortlist (of any score) queues a suggested tailored resume (SPEC-MODULES 1.7). |
 | 3.0 - 3.99 | `consider` | Review queue. No automatic work. |
 | < 3.0 | `pass` | Archived, still searchable |
 

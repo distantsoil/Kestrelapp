@@ -571,6 +571,7 @@ _case("/stories/build", {"model": MODEL})
 _case("/profile/stories/build", {"model": MODEL})
 _case("/title-suggestions/refresh", {"model": MODEL})
 _case("/opportunities/{opp_id}/role/cover-letter/generate", {"model": MODEL})
+_case("/opportunities/{opp_id}/role/tailored-resume/generate", {})
 _case("/opportunities/{opp_id}/role/research", {"model": MODEL})
 _case("/opportunities/{opp_id}/role/story", {"situation": "An invented situation.", "rescore": "1"})
 _case("/opportunities/{opp_id}/role/deeper/send", {"model": MODEL})
@@ -1225,6 +1226,8 @@ REFUSES_NO_WINDOW = ("the desktop window's own channel: without the shell's wind
                      "(every test app) it is not there: 404, nothing done (D-SEC-61)")
 SWEEP_REFUSES = {
     "/api/window/call/{name}": REFUSES_NO_WINDOW,
+    # #204: New install ID acts only on confirm=new, so the generic form gets 400 (D-TEST-1004).
+    "/about/install/new-id": REFUSES_FORM,
     "/api/diag/page": REFUSES_FORM,
     "/api/extension/features": REFUSES_KEY,
     "/api/extension/open": REFUSES_KEY,
@@ -1272,6 +1275,8 @@ SWEEP_REFUSES = {
     "/profile/undo": REFUSES_STATE,
     "/profile/{track}/{section}": REFUSES_NO_ROW,
     "/renders/{render_id}/skills": REFUSES_FORM,
+    "/renders/{render_id}/story-lines/{draft_id}/refuse": REFUSES_NO_ROW,
+    "/renders/{render_id}/story-lines/{draft_id}/use": REFUSES_NO_ROW,
     "/renders/{render_id}/swap": REFUSES_FORM,
     # A retry the row cannot run now (here the role is already waiting, from the Needs another
     # try route swept just before) queues nothing and spends no try: 409 (D-UI-790).

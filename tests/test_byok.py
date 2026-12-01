@@ -403,6 +403,10 @@ def test_settings_hosted_flow(monkeypatch):
     # Tick the disclosure through the real form, so online models are in use.
     r = client.post("/settings/hosted/mode", data={"action": "on", "ack": ["off", "on"]})
     assert r.status_code == 200 and "Disclosure acknowledged" in r.text
+    # Choose Both on the This computer card: with no choice saved the card only shows a default,
+    # and a default keeps the provider reads (Test among them) off (#283, #230 step 3).
+    r = client.post("/settings/computer/mode", data={"mode": "both"})
+    assert r.status_code == 200
 
     # Test it against a mocked provider: key status and a model list appear.
     with respx.mock:

@@ -1,0 +1,11 @@
+{# The finished suggested tailored resume: open it on the Tailor page, where any suggested line
+   waits until the person uses it. #}
+<div class="cl-failed" role="status" data-testid="tailored-done">
+  <b>{{ texts.S8 }}</b>
+  <p class="rl-quiet">Every line on it is your own. Suggested lines from your stories wait on the Tailor page until you use them.</p>
+  <div class="rl-btns">
+    <a class="k-btn k-btn--primary" href="/renders/{{ render_id }}?from=/opportunities/{{ opp_id }}" data-testid="tailored-open">Open</a>
+    <button type="button" class="k-btn" hx-get="/opportunities/{{ opp_id }}/role/tailored-resume/start?again=1" hx-target="#cl-main" hx-swap="innerHTML" data-testid="tailored-again">Generate again</button>
+    <button type="button" class="k-btn" data-k-close>Close</button>
+  </div>
+</div>

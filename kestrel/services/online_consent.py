@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from kestrel import netloc
 from kestrel.config import Settings
+from kestrel.errors import REFUSED_HELD, REFUSED_OFF
 
 CONSENT_KEY = "consented_model"
 CONSENT_DEST_KEY = "consented_destination"
@@ -43,7 +44,7 @@ CONSENT_PAYLOAD_KEYS = (
 # first needs a test that a restored one is held.
 ONLINE_TASK_TYPES = frozenset({
     "t1", "t2", "letter_draft", "build_stories", "interview_questions", "title_suggestions",
-    "org_summary", "org_research", "org_contacts", "follow_up", "bench",
+    "org_summary", "org_research", "org_contacts", "follow_up", "bench", "resume_suggest",
 })
 LOCAL_TASK_TYPES = frozenset({
     "embed", "scrape", "t0_recheck", "suggestion_check", "train_reranker", "ollama_pull",
@@ -59,11 +60,8 @@ CHANGED = (
 NOT_CONFIRMED = (
     "Nothing was sent. Confirm the online send first: tick the box that says what will be sent."
 )
-HELD = (
-    "Nothing was sent. Confidential mode is on and no current employer is chosen, so Kestrel "
-    "will not send this. Choose your employer in Settings."
-)
-HOSTED_OFF = "Nothing was sent. Online models are off."  # owner, item 84 (#228 N3)
+HELD = REFUSED_HELD  # defined in kestrel.errors, so a stored refusal reads the same (#230)
+HOSTED_OFF = REFUSED_OFF  # owner, item 84 (#228 N3)
 # The registry code for each refusal above, keyed by the sentence itself, so a code and its
 # words are one decision (#174, D-ERR-512). Wording and codes only: nothing here decides whether
 # anything is sent.

@@ -1,0 +1,55 @@
+{# The ask-first dialog for a suggested tailored resume on an online model (#242, D-DOC-965). It
+   lists exactly what each step sends, built by the same code the task runs: the resume line
+   texts and the posting summary for the selection, and per story the numbered sentences and the
+   posting excerpt for the drafting. The box is the form's own `confirmed` field; the server
+   checks it, and the destinations in `online_approval`, again before anything is queued to
+   send, and the task checks them once more when it runs. #}
+<form id="cl-ask" class="cl-ask" hx-post="/opportunities/{{ opp_id }}/role/tailored-resume/generate" hx-target="#cl-main" hx-swap="innerHTML" hx-sync="this:drop" data-testid="tailored-ask">
+  <div class="cl-ask__body">
+    <h3>{{ texts.S7 }}</h3>
+    {% if held %}<p class="rl-quiet" role="status" data-testid="tailored-held"><b>On hold. Nothing was sent.</b> The model or online service changed since you confirmed, so Kestrel stopped before sending. Check the details below and confirm again.</p>{% endif %}
+    <p class="rl-quiet">{{ route.provider }}, using your own credit. Kestrel picks your resume lines for {{ opp.title or 'this role' }}{% if opp.org_name %} at {{ opp.org_name }}{% endif %} and drafts up to 5 new lines from your stories. Nothing is sent until you press the button, and nothing goes on your resume until you use it.</p>
+    <div class="cl-panel rl-send">
+      <b>What will be sent</b>
+      <ul>
+        {% for step in route.steps %}<li data-testid="tailored-step">{{ step.label }}: {{ step.provider }}, <b>{{ step.model }}</b>.</li>{% endfor %}
+      </ul>
+      <b>{{ texts.S13 }}</b>
+      {% if story_groups %}
+      <div data-testid="tailored-story-sentences">
+        {% for g in story_groups %}<p class="rl-dsm"><b>{{ g.title }}</b></p>
+        <ol class="rl-list">{% for n, sentence in g.sentences %}<li value="{{ n }}">{{ sentence }}</li>{% endfor %}</ol>{% endfor %}
+      </div>
+      {% else %}<p class="rl-dsm" data-testid="tailored-no-stories">No accepted story to draft from, so no story sentence is sent.</p>{% endif %}
+      <b>{{ texts.S14 }}</b>
+      <p class="rl-dsm rl-trs-pre" data-testid="tailored-posting">{{ posting }}</p>
+      {% if p3_user %}<details class="rl-details"><summary>Your resume lines ({{ resume_lines|length }})</summary>
+        {# Exactly what the selection step sends: the posting lines, your resume lines, summary wordings and skills groups. #}
+        <pre class="rl-dsm rl-trs-pre" data-testid="tailored-selection-prompt">{{ p3_user }}</pre>
+      </details>{% endif %}
+      {% if route.employer == 'hidden' %}<p data-testid="rl-employer">Confidential mode is on: your current employer is hidden before anything is sent.</p>
+      {% elif route.employer == 'held' %}<p data-testid="rl-employer-held"><b>This send will be held.</b> Confidential mode is on and no current employer is chosen, so Kestrel will not send it. <a class="k-link" href="/settings">Choose your employer in Settings</a>, then try again.</p>
+      {% else %}<p data-testid="rl-employer">Confidential mode is off, so the employer's name is not hidden.</p>{% endif %}
+      <b>What is not sent</b>
+      <p>Your name, contact details and your resume file.</p>
+      <p>{{ route.provider }} handles what it receives under its own terms, and Kestrel cannot recall it.</p>
+    </div>
+    <label class="cl-ack"><input type="checkbox" name="confirmed" value="1" data-cl-ack data-testid="tailored-ack" aria-describedby="cl-tick-hint"> I have read what will be sent and I want to send it to {{ route.provider }}.</label>
+    <p class="cl-tick" id="cl-tick-hint" data-cl-tick role="status">Tick the box to send</p>
+    <input type="hidden" name="online_approval" value="{{ route.approval_json }}">
+    <input type="hidden" name="shown" value="{{ shown }}">
+    {% if master_id %}<input type="hidden" name="master_id" value="{{ master_id }}">{% endif %}
+    <div class="rl-btns">
+      <button type="button" class="k-btn" data-k-close>Cancel</button>
+      {% if route.employer != 'held' %}<button type="submit" class="k-btn k-btn--primary" data-cl-send data-testid="tailored-send">Send and draft</button>{% endif %}
+    </div>
+  </div>
+  <div class="cl-wait cl-wait--sent" role="status" aria-live="polite">
+    <span class="cl-pulse" aria-hidden="true"></span>
+    <div>
+      <b>{{ texts.S6 }}</b>
+      <p class="rl-quiet">You can close this and keep working. Your tailored resume opens from Documents when it is ready. Kestrel never sends it.</p>
+      <div class="rl-btns"><button type="button" class="k-btn" data-cl-leave>Close and keep working</button></div>
+    </div>
+  </div>
+</form>

@@ -509,6 +509,7 @@ CONSENT_CHECKS = frozenset({
     "_hosted_now", "_hosted_switched_off", "_online_not_in_use", "any_held", "apply_mode",
     "approval_covers", "approval_problem", "confirmation_matches", "consent_problem",
     "encode_send", "held_at_run_time", "held_for_approval", "held_for_consent",
+    "inference_now", "connect_refusal_now",
     "hosted_mode_problem", "online_not_in_use", "online_not_in_use_now", "online_problem",
     "online_refusal", "online_route", "online_run_refusal", "online_send_held",
     "online_send_held_now", "plan_hosted_send", "run_choice", "run_prompt_hosted",
@@ -844,7 +845,27 @@ def owner_problems(kind: str, record: dict, root: Path = ROOT) -> list[str]:
     if kind == "outbound":
         return outbound_problems(record, root)
     sites = counted_sites(kind, root)
-    return compare_counts(kind, _sites_table(record, kind), per_file(sites), sites)
+    problems = compare_counts(kind, _sites_table(record, kind), per_file(sites), sites)
+    if kind == "switch_reads" and "listed" in record.get(kind, {}):
+        problems += listed_problems(kind, record[kind]["listed"], sites)
+    return problems
+
+
+def listed_problems(kind: str, listed: dict[str, str], sites: Iterable[Site]) -> list[str]:
+    """#230 step 3: every direct read left is named by file and function with the reason it
+    stays (the owner's own predicate, a display, or a read the step that moves the owner takes),
+    and every name still has a read. A new read in a function nobody listed fails by name."""
+    sites = list(sites)
+    present = {outbound_key(s) for s in sites}
+    problems = [f"{kind}: {s.render()} is not listed; ask the owner's predicates "
+                f"(setup_state.switched_on, tick_current) or list \"{outbound_key(s)}\" in "
+                f"[{kind}.listed] with the reason it stays."
+                for s in sites if outbound_key(s) not in listed]
+    problems += [f"{kind}: {k} is listed but has no read; remove it." for k in sorted(listed)
+                 if k not in present]
+    problems += [f"{kind}: {k} is listed with no reason." for k, why in sorted(listed.items())
+                 if not str(why).strip()]
+    return problems
 
 
 def outbound_fresh(record: dict, root: Path = ROOT) -> dict[str, int]:
@@ -890,6 +911,9 @@ def all_problems(root: Path = ROOT, contracts: Path = CONTRACTS) -> list[str]:
     problems = layer_problems(load_toml("layers.toml", contracts), root)
     for kind in (*COUNTED, "outbound"):
         problems += owner_problems(kind, owners, root)
+    if "listed" not in owners.get("switch_reads", {}):
+        # Without the table the listed check above is skipped, so its absence fails here.
+        problems.append("switch_reads: [switch_reads.listed] is missing from the record.")
     return problems
 
 

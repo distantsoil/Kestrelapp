@@ -401,7 +401,10 @@ def test_online_refusal_covers_confirm_hosted_mode_and_confidential_hold(monkeyp
     from kestrel.web.pages import rescore
 
     def settings(active: bool):
-        return SimpleNamespace(llm=SimpleNamespace(hosted_mode=SimpleNamespace(active=active)))
+        # The fields HostedMode.active is made of, as the one rule reads them (#230 step 3).
+        hm = SimpleNamespace(active=active, enabled=active, acknowledgement_current=active,
+                             acknowledged_at="2026-10-01T00:00:00+00:00" if active else None)
+        return SimpleNamespace(llm=SimpleNamespace(hosted_mode=hm))
 
     # The send names its destination (D-UI-178): the dialog showed "d" and the form posts it back.
     monkeypatch.setattr(rescore, "_approval_for_override", lambda _s, _o: {"tier2": ["d"]})

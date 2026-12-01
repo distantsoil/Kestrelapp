@@ -94,7 +94,58 @@ MODEL_NO_PRIVATE_ENDPOINT = (
 MODEL_TOO_BIG = "Your OpenRouter credit is too low for this request size."
 MODEL_BUSY = "The online service is busy (rate limit). Wait a minute and try again."
 MODEL_REFUSED = "The AI service refused the request."
+# A provider safety refusal, as the client stores it: this prefix is Kestrel's, and the text
+# after it is the provider's own. A page must not read that text as Kestrel's refusal marker.
+PROVIDER_DECLINED_PREFIX = "the provider declined this request: "
 MODEL_FAILED = "The AI request failed. Try again; the details are in the log."
+
+# A refused online send, in the person's words (#230 step 3 review round 2). The send plan and
+# the guard store a refusal as "hosted send refused: ..." (pipeline._shared, setup_state), which
+# logs and quarantine rows keep; a person reads one of these instead, through
+# `refused_send_words`. REFUSED_OFF and REFUSED_HELD are the route refusals of
+# services/online_consent (HOSTED_OFF, HELD), defined once here so they cannot drift.
+REFUSED_OFF = "Nothing was sent. Online models are off."  # owner, item 84 (#228 N3)
+REFUSED_HELD = (
+    "Nothing was sent. Confidential mode is on and no current employer is chosen, so Kestrel "
+    "will not send this. Choose your employer in Settings."
+)
+REFUSED_UNREADABLE = "Kestrel could not read your privacy setting, so nothing was sent."
+REFUSED_OTHER = "Nothing was sent. Kestrel refused this online send."
+# A repair withheld after the call's first request had already gone to the online model
+# (#230 step 3 round 3). Owner, 2026-12-01: "Approved as written"; pinned by a test.
+REFUSED_OFF_AFTER_SEND = (
+    "The first request went to the online model, but online models were turned off before "
+    "Kestrel asked again, so the second request was not sent."
+)
+_REFUSED_MARK = "hosted send refused"
+
+
+def refusal_shown(text: str) -> str:
+    """`text` as a person may read it: a stored line that carries a refused online send (a saved
+    research summary, "Research failed: hosted send refused: ...") keeps what comes before the
+    refusal and shows the refusal in the person's words; any other text is returned as it is."""
+    words = refused_send_words(text)
+    if words is None:
+        return text
+    return text[: text.lower().index(_REFUSED_MARK)] + words
+
+
+def refused_send_words(error: str | None) -> str | None:
+    """The person's words for a stored refusal of an online send, or None when `error` is not
+    one. Matches Kestrel's own fixed refusal strings (the plan's and the guard's), wherever they
+    sit in a stored line, never a library's or a provider's text."""
+    low = (error or "").lower()
+    if _REFUSED_MARK not in low:
+        return None
+    if "no redaction map is configured" in low:
+        return REFUSED_HELD
+    if "after the first request was sent" in low:
+        return REFUSED_OFF_AFTER_SEND
+    if "hosted mode was turned off" in low:
+        return REFUSED_OFF
+    if "invalid confidential mode" in low:
+        return REFUSED_UNREADABLE
+    return REFUSED_OTHER
 
 
 class ModelFailure(NamedTuple):
@@ -237,6 +288,9 @@ def task_failure_text(exc: BaseException) -> str:
 # export) still sees the cause. Anything that shows a task's error on a page goes through
 # `shown_failure`, which cuts the stored detail off (D-SEC-2, D-SEC-4).
 DETAIL_MARK = "\n[detail] "
+# A deeper-read failure during the send. The old audit row started "send failed:". The field
+# is written after the detail, so a page that shows the sentence never reads it.
+DURING_SEND_FIELD = "\n[during send]"
 # An error code, when the failure has one, sits on its own line between the sentence and the
 # detail: "sentence\n[code] MDL-003\n[detail] ..." (SPEC-INTERFACES.md §2.7, D-ERR-5). Task C of
 # #174 writes it (`coded_record`); old rows and new rows both read cleanly.
@@ -273,8 +327,10 @@ def _before_detail(stored: str | None) -> str:
 
 def shown_failure(stored: str | None) -> str:
     """The part of a stored task error that may reach a page: the sentence, without the detail
-    and without the code line (a page shows the code on its own, through `shown_code`)."""
-    return _before_detail(stored).split(CODE_MARK, 1)[0]
+    and without the code line (a page shows the code on its own, through `shown_code`). A refused
+    online send shows in the person's words, never the internal refusal (refused_send_words)."""
+    sentence = _before_detail(stored).split(CODE_MARK, 1)[0]
+    return refused_send_words(sentence) or sentence
 
 
 def shown_code(stored: str | None) -> str | None:

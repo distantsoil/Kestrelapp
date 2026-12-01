@@ -26,6 +26,7 @@ from kestrel.web.retry_words import (
     not_sent,
     place_for,
     plain_reason,
+    recorded_words,
     refused_key,
     step_for,
     tries_words,
@@ -186,6 +187,7 @@ def view(r: dict) -> dict:
         "step_label": label,
         "kind": kind,
         "error": error,  # without the kind line: that is stored typing, not a message
+        "recorded": recorded_words(error),
         "reason": plain_reason(error),
         "refused_key": refused_key(error),
         "on_hold": is_held(error),
