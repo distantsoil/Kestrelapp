@@ -1,6 +1,7 @@
 {# The story cards, swapped in place by Add, Build and Delete. Same data as /stories. #}
 {% import "ui/macros.html" as ui %}
 {% import "partials/online_ask.html" as online_ask %}
+{% import "partials/pp_story_text.html" as stx %}
 <div id="pf-stories-list" class="pf-stories">
   <div class="pf-stories__head">
     <p class="pf-lede k-grow">Your stories feed matching, cover letters and interview prep. They are always your own words, and Kestrel never rewrites them.
@@ -34,7 +35,9 @@
                 hx-post="/profile/stories/{{ st.id }}/delete" hx-target="#pf-stories-list" hx-swap="outerHTML"
                 hx-confirm="{{ 'Delete' if st.operator_edited else 'Dismiss' }} &quot;{{ st.title }}&quot;? {{ 'This cannot be undone.' if st.operator_edited else 'Build stories will not propose it again.' }}">{{ ui.icon('x', 'k-ic--sm') }}</button>
       </header>
-      {% if st.themes %}<div class="pf-tags">{% for t in st.themes %}<span class="k-tag">{{ t | replace('_', ' ') }}</span>{% endfor %}</div>{% endif %}
+      {#- A theme a draft only suggests says so (issue #216): it does not count toward coverage. -#}
+      {%- set held = st.live_flags | selectattr('kind', 'equalto', 'theme') | map(attribute='phrase') | list %}
+      {% if st.themes %}<div class="pf-tags">{% for t in st.themes %}<span class="k-tag{{ ' is-suggested' if t in held }}"{% if t in held %} data-testid="pf-theme-suggested"{% endif %}>{{ t | replace('_', ' ') }}{% if t in held %} &middot; {{ stx.SUGGESTED_CHIP }}{% endif %}</span>{% endfor %}</div>{% endif %}
       {% for label, text in (('Situation', st.situation), ('What I did', st.action), ('What changed', st.result)) %}
         {% if text %}<div class="pf-sp"><i>{{ label }}</i>{{ text }}</div>{% endif %}
       {% endfor %}

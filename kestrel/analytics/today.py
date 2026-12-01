@@ -954,8 +954,8 @@ async def system_asks(
     if env:
         asks.append(
             _ask(
-                "hosted_key", "Add the hosted key",
-                f"Hosted mode is on but {env} is not set, so hosted runs cannot start.",
+                "hosted_key", "Add the online model key",
+                f"Online models are on but {env} is not set, so online runs cannot start.",
                 "/settings", "Add key", 2,
             )
         )

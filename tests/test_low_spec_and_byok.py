@@ -6,8 +6,8 @@
      tier is not special-cased.
   3. doctor: with no tier on Ollama, every Ollama row is INFO "not needed", nothing is probed and
      nothing blocks; with a tier on Ollama the FAIL is unchanged.
-  4. The Setup page warning: shown under Local or Both where Hosted is recommended, never under
-     Hosted or on a capable machine.
+  4. The Setup page warning: shown under Local or Both where Online model is recommended,
+     never under Online model or on a capable machine.
   5. Today's derived-models ask and the status rail stay quiet about Ollama when it is not needed.
 Every network call is faked or poisoned; nothing live."""
 
@@ -60,23 +60,22 @@ def test_local_is_recommended_only_on_a_supported_gpu(hw, expected):
     name, reason = profiles.recommend_profile(hw)
     assert name == expected
     assert reason and "—" not in reason  # no em dashes in operator-facing copy
-    if expected == profiles.HOSTED_PROFILE:
-        assert reason.endswith("use a hosted provider")
+    assert expected != profiles.HOSTED_PROFILE or reason.endswith("use an online service")
 
 
 def test_hosted_reasons_are_plain_and_specific():
     assert profiles.recommend_profile(HW_SMALL_MAC) == (
         "hosted_only",
         "Apple silicon with 8 GB unified memory: too little to run the models alongside the OS; "
-        "use a hosted provider",
+        "use an online service",
     )
     small_card = profiles.Hardware(os="windows", gpu_vendor="nvidia", vram_gb=8.0, ram_gb=64.0)
     assert profiles.recommend_profile(small_card)[1] == (
-        "NVIDIA GPU with 8 GB VRAM: too little to hold the evaluation model; use a hosted provider"
+        "NVIDIA GPU with 8 GB VRAM: too little to hold the evaluation model; use an online service"
     )
     assert profiles.recommend_profile(HW_BIG_CPU)[1] == (
         "no supported GPU detected (128 GB RAM): on the CPU an evaluation takes minutes per job; "
-        "use a hosted provider"
+        "use an online service"
     )
 
 
@@ -227,7 +226,7 @@ def test_assess_warns_when_local_is_chosen_where_hosted_is_recommended(setup_env
 def test_warning_copy_leads_with_the_decision():
     w = ss.LOW_SPEC_WARNING
     assert w.startswith("This machine can't run Kestrel's models at a usable speed.")
-    assert "Use a hosted provider (bring your own key)." in w
+    assert "Use an online model (bring your own key)." in w
     assert "Local mode stays available" in w
     assert "—" not in w and "—" not in ss.LOCAL_FALLBACK_REASON
 

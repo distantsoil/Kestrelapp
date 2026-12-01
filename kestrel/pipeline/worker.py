@@ -51,7 +51,12 @@ from kestrel.queue.queue import (
     claimable,
     in_lane,
 )
-from kestrel.services.run_model import SWITCHED_TO_COMPUTER_NOTE, T2_ONLY_KEY
+from kestrel.services.run_model import (
+    SWITCHED_TO_COMPUTER_NOTE,
+    SWITCHED_TO_ONLINE_NOTE,
+    T2_ONLY_KEY,
+    fell_back_note,
+)
 
 log = structlog.get_logger()
 
@@ -124,6 +129,21 @@ _ENGINE_TIER = {**_OVERRIDE_TIER, "embed": "embed"}
 # Every tier a drain may send to Ollama (the scoring and embed tiers, and tier3 for letters,
 # follow-ups and research): a cycle probes once when any of them is on Ollama.
 _PROBED_TIERS = ("tier1", "tier2", "tier3", "embed")
+
+
+# Payload keys that tie a task to a route of its own: an approval stamp or a confirmed model, a
+# Score again model, a one-run model pick, or the local-only lane. Such a task is never switched
+# to online models mid-run (#240, Codex round 1): it runs on the route it was queued for.
+def _carries_its_own(payload: dict) -> bool:
+    from kestrel.services.online_consent import APPROVAL_KEY, CONSENT_KEY
+
+    # A stamp counts when it is there at all: an EMPTY approval is what a Local run writes
+    # ("approves no online destination"), so it ties the task to this computer; read by
+    # truthiness it was switched online and then held forever (Codex round 2, owner item 82).
+    if any(payload.get(k) is not None for k in (APPROVAL_KEY, CONSENT_KEY)):
+        return True
+    keys = ("model_override", T2_ONLY_KEY, lane.LOCAL_ONLY, "lane")
+    return any(payload.get(k) for k in keys)
 
 
 def _tier_external(settings: Settings, tier: str) -> bool:
@@ -329,6 +349,15 @@ class Worker:
         self._settings = settings
         self._online_approval: dict | None = None
         self._mid_run_switch_note: str | None = None
+        # Whether this run follows the stored choice (no one-run mode was asked for): only then
+        # does online turned on mid-run reach it, at the next role (#240, D-PRIV-942). A run the
+        # person asked to be local stays local.
+        self._follows_stored = False
+        # The stored settings a local run switched to when online was turned on mid-run, or None.
+        self._switched: Settings | None = None
+        self._fell_back_note: str | None = None
+        # Told when the run switches to online models or back (the app's run card, #240).
+        self.on_switch: Callable[[Settings | None], None] | None = None
         self._queue = TaskQueue(sessionmaker)
         self._stop = stop or asyncio.Event()
         self._progress = progress or (lambda _m: None)
@@ -343,16 +372,41 @@ class Worker:
         """Stop requested or worker paused: claim nothing more (finding 2)."""
         return self._stop.is_set() or self._paused()
 
-    def apply_settings(self, settings: Settings, *, online_approval: dict | None = None) -> None:
+    def apply_settings(
+        self, settings: Settings, *, online_approval: dict | None = None,
+        follows_stored: bool = False,
+    ) -> None:
         """Swap in freshly resolved settings for the worker AND its client. The client resolves
         each tier's backend and model from its own `settings`, so updating only the worker's copy
         (what the serve loop used to do) left the client on the settings it was built with and
-        a Settings-page change to a tier never reached the model call."""
+        a Settings-page change to a tier never reached the model call.
+
+        `follows_stored`: these are the stored choice's settings (no one-run mode was asked
+        for), so online turned on mid-run is picked up at the next role (#240)."""
         self._settings = settings
         self._online_approval = online_approval
+        self._follows_stored = follows_stored
+        self._set_switched(None)
+        self._fell_back_note = fell_back_note(settings)
         if hasattr(self._client, "settings"):
             self._client.settings = settings
         self.refresh_profiles()
+
+    def begin_run(self) -> None:
+        """A new run starts: no switch note carries over from the last one."""
+        self._mid_run_switch_note = None
+
+    @property
+    def run_note(self) -> str | None:
+        """The note for this run's row: a mid-run switch (to online or back to this computer),
+        else why a stored online choice fell back to local at the start (#240, D-PRIV-942)."""
+        return self._mid_run_switch_note or self._fell_back_note
+
+    def _set_switched(self, settings: Settings | None) -> None:
+        changed = settings is not self._switched
+        self._switched = settings
+        if changed and self.on_switch is not None:
+            self.on_switch(settings)
 
     def refresh_profiles(self) -> None:
         """Re-read profile.yml when it has changed on disk (the Profile page writes it, D-UI-21),
@@ -625,6 +679,8 @@ class Worker:
                     await session.commit()
                 payload = fresh if fresh is not None else {
                     **payload, "online_approval": self._online_approval}
+            # A local-only role carries lane.LOCAL_ONLY on its payload by now (stamped above), so
+            # _carries_its_own keeps it off the mid-run switch to online models (#240).
             settings, client = await self._task_settings(task_type, payload)
             from kestrel.services.online_consent import held_for_approval
 
@@ -1010,12 +1066,22 @@ class Worker:
                 settings = settings_with_override(self._settings, tier, override)
             except ModelOverrideError as exc:
                 log.warning("model_override_unavailable", type=task_type, reason=str(exc))
+        elif (self._follows_stored and not _carries_its_own(payload)
+              and not _tier_external(settings, tier)):
+            settings = await self._online_now(tier) or settings
         if _tier_external(settings, tier):
             from kestrel.services.setup_state import online_send_held
 
             now = await self._settings_now(settings)
             live = now.llm.hosted_mode
             if online_send_held(now) is not None:
+                if settings is self._switched:
+                    # Online was turned on mid-run and is off again: back to the run's own
+                    # local settings, never a refused send (#240).
+                    log.warning("hosted_mode_off_mid_run", type=task_type, tier=tier)
+                    self._set_switched(None)
+                    self._mid_run_switch_note = SWITCHED_TO_COMPUTER_NOTE
+                    return self._settings, self._client
                 if settings is not self._settings:
                     log.warning(
                         "model_override_unavailable", type=task_type,
@@ -1034,6 +1100,36 @@ class Worker:
         if settings is self._settings:
             return self._settings, self._client
         return settings, client_for(self._client, settings)
+
+    async def _online_now(self, tier: str) -> Settings | None:
+        """The stored settings, when online models were turned on since this run began and `tier`
+        now runs online under them; None otherwise (#240, owner item 42: picked up at the next
+        role). One small read of the hosted rows per local task; the full stored settings are
+        loaded only when online is in use now. The caller still asks the one gate for online
+        sends (online_send_held) on the rows as they are at that moment, and the client asks
+        again before every request, so this never decides a send by itself."""
+        if self._switched is not None:
+            return self._switched if _tier_external(self._switched, tier) else None
+        if not (await self._hosted_now()).active:
+            return None
+        from kestrel.services.setting_overrides import load_settings_with_db
+        from kestrel.services.setup_state import online_send_held
+
+        try:
+            async with self._sm() as s:
+                stored = await load_settings_with_db(s)
+        except (SQLAlchemyError, ValueError) as exc:  # unsure: stay on this computer
+            log.warning("online_switch_read_failed", error=type(exc).__name__)
+            return None
+        if (stored.llm.mode not in ("hosted", "both") or not _tier_external(stored, tier)
+                or online_send_held(stored) is not None):
+            return None
+        if credit.any_held() and tier_credit_hold(stored, tier) is not None:
+            return None  # out of credit online (D-LLM-8): the role keeps scoring here
+        log.info("hosted_mode_on_mid_run", tier=tier)
+        self._set_switched(stored)
+        self._mid_run_switch_note = SWITCHED_TO_ONLINE_NOTE
+        return stored
 
     async def _settings_now(self, settings: Settings) -> Settings:
         """`settings` as a shallow copy whose Hosted mode and run card are what the setting rows
@@ -1224,8 +1320,8 @@ class Worker:
         `running` after the process that owned it has moved on. `mode` ("local" or "hosted")
         resolves the tier set for this whole run and is recorded on the Run row; an explicit
         "hosted" that cannot run raises config.HostedModeError before any row is written."""
-        self.apply_settings(await self.resolve_settings(mode))
-        self._mid_run_switch_note = None
+        self.apply_settings(await self.resolve_settings(mode), follows_stored=mode is None)
+        self.begin_run()
         stats = RunStats()
         run_id = await runlog.open_run(
             self._sm, name="pipeline", track=track, mode=self._settings.llm.mode
@@ -1237,7 +1333,7 @@ class Worker:
             await runlog.finish_run(
                 self._sm, run_id, status="failed",
                 counts={"error": f"{type(exc).__name__}: {exc}"[:500]},
-                notes=self._mid_run_switch_note,
+                notes=self.run_note,
             )
             raise
         finally:
@@ -1299,7 +1395,7 @@ class Worker:
             self._sm, run_id,
             status="stopping" if self._stop.is_set() else "done",
             counts=runlog.stats_counts(stats),
-            notes=self._mid_run_switch_note,
+            notes=self.run_note,
         )
         # Notify the operator that the run is done (#109, #110, #111, #125 to #127). A stopped
         # run says nothing. Building the notice never fails a finished run.

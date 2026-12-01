@@ -78,7 +78,7 @@ MODEL_LOCAL_STOPPED = (
 )
 MODEL_ONLINE_ERROR = "The online model returned an error. Try again in a minute."
 MODEL_KEY_REJECTED = (
-    "The online service did not accept the API key. Check it under Settings > Hosted."
+    "The online service did not accept the API key. Check it under Settings > Online models."
 )
 MODEL_NO_CREDIT = (
     "The online account is out of credit or over its limit. Top up at the provider, then try again."
@@ -88,7 +88,8 @@ MODEL_NOT_FOUND = (
 )
 MODEL_NO_PRIVATE_ENDPOINT = (
     "No provider serves this model under Kestrel's privacy setting, which blocks providers that "
-    "may train on your data. Pick a paid model, or allow those providers under Settings > Hosted."
+    "may train on your data. Pick a paid model, or allow those providers under Settings > "
+    "Online models."
 )
 MODEL_TOO_BIG = "Your OpenRouter credit is too low for this request size."
 MODEL_BUSY = "The online service is busy (rate limit). Wait a minute and try again."

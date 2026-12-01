@@ -142,6 +142,16 @@ def test_helper_cards_say_what_the_mockup_says():
     assert "Ctrl K" in keys and "Esc" in keys and ">/<" in keys
 
 
+def test_the_shortcuts_panel_has_no_separate_mac_line():
+    """D-TEST-903 (owner, 2026-11-30: "drop it"): every key Help names shows the Mac key on a Mac
+    (D-UI-949, D-UI-950), so the Shortcuts panel no longer tells Mac users to read Cmd for Ctrl."""
+    with _client() as c:
+        body = c.get("/help").text
+    panel = body.split('id="hp-fly-keys"')[1].split('id="hp-fly-more"')[0]
+    assert "<h6>Sidebar</h6>" in panel  # the panel itself is still there
+    assert "On a Mac" not in panel and "Cmd in place of Ctrl" not in body
+
+
 def test_walkthrough_and_site_controls_are_on_the_more_help_card():
     from kestrel.db import migrate
 

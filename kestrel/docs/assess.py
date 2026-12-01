@@ -145,7 +145,7 @@ _EMPLOYER_REFUSAL = "no redaction map is configured"
 def refusal_error(error: str) -> str:
     """Plain words for a refused hosted send. Nothing was sent in every case."""
     if _EMPLOYER_REFUSAL in error.lower():
-        return ("Not sent: confidential mode is on and tier 2 runs on a hosted model, "
+        return ("Not sent: confidential mode is on and Full review runs on an online model, "
                 "but no current employer is chosen, so your employer's name would "
                 "leave this machine. Choose it under Settings > Privacy and access, "
                 "run tier 2 on a local model, or turn off confidential mode.")

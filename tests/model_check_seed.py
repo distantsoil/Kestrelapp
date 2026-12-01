@@ -10,7 +10,7 @@ from typing import Any
 from kestrel.bench import check
 from kestrel.bench.check import StepResult
 from kestrel.db.engine import get_sessionmaker
-from kestrel.db.models import Label, Opportunity
+from kestrel.db.models import Evaluation, Label, Opportunity
 from tests import throwaway
 
 
@@ -26,6 +26,31 @@ def seed_labels(n: int) -> None:
                 await s.flush()
                 s.add(Label(opportunity_id=o.id, track="employment", score=4.0,
                             verdict="pass" if i % 3 == 0 else "apply"))
+            await s.commit()
+
+    asyncio.run(go())
+
+
+def seed_evaluations(n: int) -> None:
+    """`n` stored scoring reads on fictional roles, so the history tables on the Models page
+    have rows to draw (long model and prompt names, the widest a row gets)."""
+    throwaway.require_throwaway_home("model_check_seed")
+
+    async def go() -> None:
+        async with get_sessionmaker()() as s:
+            for i in range(n):
+                # The first role's title is one unbroken 120-character token, the widest a
+                # title can make the Recent evaluations table.
+                title = ("Coordinator" + "x" * 109) if i == 0 else \
+                    f"Senior example coordinator role {i}"
+                o = Opportunity(track="employment", opp_type="posting", title=title,
+                                org_name="Example Fictional Holdings")
+                s.add(o)
+                await s.flush()
+                s.add(Evaluation(opportunity_id=o.id, tier=1 + i % 2, track="employment",
+                                 model="qwen3:4b-instruct-2507-q4_K_M", prompt_version="p2-v14",
+                                 verdict="keep" if i % 2 == 0 else "apply", score=3.4,
+                                 prompt_tokens=4120, completion_tokens=212, latency_ms=1834))
             await s.commit()
 
     asyncio.run(go())

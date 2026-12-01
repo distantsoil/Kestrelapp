@@ -128,7 +128,7 @@ def test_unticked_switch_while_hosted_says_hosted(monkeypatch):
             data={"provider": "openrouter", "ack": "on", "switch": "on"},
         )
         r = client.post("/settings/hosted/connect", data={"provider": "openrouter", "ack": "on"})
-    assert "now runs on hosted models" in r.text and "Local models stay active" not in r.text
+    assert "now runs on online models" in r.text and "Local models stay active" not in r.text
 
 
 def test_connect_without_ack_saves_nothing(monkeypatch):

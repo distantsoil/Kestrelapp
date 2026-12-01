@@ -75,7 +75,7 @@ def test_the_popup_offers_the_current_model_and_the_local_models(app):
     assert 'value="kestrel-tier3:latest"' in body and 'data-testid="assess-pick"' in body
     assert "this run only" in body and "—" not in body
     # Hosted mode is off: no hosted model is offered, and the note says where to turn it on.
-    assert "hosted:" not in body and "once Hosted mode is on" in body
+    assert "hosted:" not in body and "once online models are on" in body
     assert not _Fake.sent
 
 
@@ -96,7 +96,7 @@ def test_the_current_model_is_the_default_and_a_bad_pick_is_refused_by_name(app)
     r = client.post(f"/documents/{master_id}/assess", data={"model": "llama3:8b"})
     assert "Not assessed" in r.text and "&#39;llama3:8b&#39;" in r.text
     r = client.post(f"/documents/{master_id}/assess", data={"model": "hosted:vendor/x"})
-    assert "Not assessed" in r.text and "once Hosted mode is on" in r.text
+    assert "Not assessed" in r.text and "once online models are on" in r.text
     assert len(_Fake.sent) == n  # nothing was sent for either
 
 

@@ -2176,6 +2176,15 @@ log line and a help entry all point at the same thing (D-ERR-1).
   seen recently, with counts. It reads only structured fields (the `[code]` line of a stored
   failure and the `error_code` field of a log record) and counts only registered codes; a
   code-shaped string anywhere in free text (a message, a hash such as SHA-256) is never counted.
+  As built (D-ERR-981 to D-ERR-984): the field is added by one helper (`web.errors.json_error`,
+  `coded`) where the sentence is chosen, so the sentence, status and headers are unchanged; the
+  extension's API keeps its `error` word and `message` and gains `code`; the local-only 403 is
+  plain text, so its code rides in the `X-Error-Code` header; the `/auth` page for a wrong key
+  shows "Code NET-003" under its sentence; the update check's "Couldn't reach" answer shows
+  "Code UPD-001". Each coded refusal writes one `coded_refusal` log line holding only the code and
+  the matched route's template, at most once a minute per code and route. `summary.json`
+  `codes_seen` covers 14 days and lists up to 50 codes with a count and the last time seen,
+  from log records, stored task failures and source runs.
 - **Stored failures.** A stored failure keeps the sentence, then an optional code line, then the
   detail: `sentence`, `\n[code] MDL-003`, `\n[detail] ...`. Task C makes `failure_record` write
   the code line, and makes sure the sentence it writes never contains a line break, so text inside

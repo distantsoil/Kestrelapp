@@ -30,7 +30,7 @@ from kestrel.interview.mock import (
 )
 from kestrel.interview.prep import live_view
 from kestrel.pipeline._shared import settings_with_override, tier_is_hosted
-from kestrel.services.online_consent import confirmation_matches
+from kestrel.services.online_consent import HOSTED_OFF, confirmation_matches
 from kestrel.services.setting_overrides import load_settings_with_db
 from kestrel.services.setup_state import online_send_held, send_refusal
 from kestrel.web import prep_view as pv
@@ -89,7 +89,7 @@ async def _client_settings(session: AsyncSession, form) -> tuple[object | None, 
     return settings, None, "computer"
 
 
-_HOSTED_OFF = "Nothing was sent. Online models need Hosted mode, which is off."
+_HOSTED_OFF = HOSTED_OFF  # one sentence (online_consent.HOSTED_OFF)
 _HELD = (
     "Nothing was sent. Confidential mode is on and no current employer is chosen, so Kestrel "
     "will not send this. Choose your employer in Settings, or practice on your computer."

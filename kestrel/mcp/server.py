@@ -33,6 +33,7 @@ from kestrel.services.export_terms import (
     restricted_ids,
     shareable_clause,
 )
+from kestrel.web.errors import coded
 from kestrel.web.redact import confidential, redact_json, redact_name, redact_text
 
 TOOL_NAMES = [
@@ -126,9 +127,9 @@ def build_mcp() -> FastMCP:
         async with sm()() as s:
             opp = await s.get(Opportunity, opportunity_id)
             if opp is None:
-                return {"error": "not found"}
+                return coded({"error": "not found"}, "MCP-001", "get_opportunity")
             if await restricted_ids(s, [opportunity_id]):  # source terms (D-SRC-19)
-                return {"error": RESTRICTED_SENTENCE}
+                return coded({"error": RESTRICTED_SENTENCE}, "MCP-002", "get_opportunity")
             ev = (
                 await s.execute(
                     select(Evaluation).where(Evaluation.opportunity_id == opportunity_id)
@@ -233,6 +234,8 @@ def build_mcp() -> FastMCP:
         async with sm()() as s:
             org = await s.get(Org, org_id)
             if org is None:
+                # No code: MCP-001's approved meaning names a role or an application, not an
+                # organization, and no code is better than a wrong one (D-ERR-973, D-ERR-984).
                 return {"error": "not found"}
             research = (
                 await s.execute(
@@ -327,7 +330,7 @@ def build_mcp() -> FastMCP:
             opp = await manual_ingest(s, url=url, text=text, title=title, org_name=org_name,
                                       track=track)
         if opp is None:
-            return {"error": "provide a url or text"}
+            return coded({"error": "provide a url or text"}, "MCP-003", "ingest_opportunity")
         return {"id": opp.id, "title": opp.title, "stage": opp.stage, "track": opp.track}
 
     @tool
@@ -341,10 +344,15 @@ def build_mcp() -> FastMCP:
                 await s.execute(select(Source).where(Source.name == source_name))
             ).scalar_one_or_none()
             if src is None:
-                return {"error": f"no source named {source_name!r}"}
+                return coded(
+                    {"error": f"no source named {source_name!r}"}, "MCP-004", "trigger_scan"
+                )
             if src.kind == "manual":
                 # A manual source has no scrape adapter; enqueuing it would just churn a task.
-                return {"error": "manual sources are not scrapeable; capture pages instead"}
+                return coded(
+                    {"error": "manual sources are not scrapeable; capture pages instead"},
+                    "MCP-005", "trigger_scan",
+                )
         # Asked for by name: a switched-off track never holds it (finding 10).
         await TaskQueue(sm()).enqueue("scrape", {"source_id": src.id, "requested": True})
         return {"enqueued": True, "source_id": src.id}
@@ -355,7 +363,7 @@ def build_mcp() -> FastMCP:
         async with sm()() as s:
             opp = await s.get(Opportunity, opportunity_id)
             if opp is None:
-                return {"error": "not found"}
+                return coded({"error": "not found"}, "MCP-001", "trigger_evaluation")
             opp.stage = "new"
             # A re-evaluation runs on the configured models: no one-run pick rides along.
             from kestrel.services import run_model
@@ -371,9 +379,12 @@ def build_mcp() -> FastMCP:
         async with sm()() as s:
             p = await s.get(Pursuit, pursuit_id)
             if p is None:
-                return {"error": "not found"}
+                return coded({"error": "not found"}, "MCP-001", "set_pursuit_status")
             if not valid_pursuit_status(p.track, status):
-                return {"error": f"invalid status {status!r} for track {p.track}"}
+                return coded(
+                    {"error": f"invalid status {status!r} for track {p.track}"},
+                    "MCP-006", "set_pursuit_status",
+                )
             if status != p.status:
                 s.add(StatusEvent(pursuit_id=p.id, from_status=p.status, to_status=status,
                                   note=note, occurred_at=utcnow_iso()))
@@ -388,7 +399,7 @@ def build_mcp() -> FastMCP:
         async with sm()() as s:
             p = await s.get(Pursuit, pursuit_id)
             if p is None:
-                return {"error": "not found"}
+                return coded({"error": "not found"}, "MCP-001", "add_note")
             line = f"[{utcnow_iso()[:16]}] {note}"
             p.notes_md = (p.notes_md + "\n\n" + line) if p.notes_md else line
             p.last_activity_at = utcnow_iso()
@@ -437,8 +448,12 @@ class RequireLanKey:
                 if not expected
                 else "present it as the X-Kestrel-Key header"
             )
+            # The hint and its code are one choice (KF-038): no key yet, or missing or wrong.
+            code = "MCP-007" if not expected else "MCP-008"
             response = JSONResponse(
-                {"detail": f"Kestrel MCP requires the LAN shared secret: {hint}"}, status_code=401
+                coded({"detail": f"Kestrel MCP requires the LAN shared secret: {hint}"}, code,
+                      "MCP key check"),
+                status_code=401,
             )
             await response(scope, receive, send)
             return

@@ -388,6 +388,11 @@ async def save_state(session: AsyncSession, state: UpdateState) -> None:
     await session.commit()
 
 
+# Every failure below makes the page say "Couldn't reach kestrelapp.co", which carries UPD-001
+# (D-ERR-980), so each one logs that code for the diagnostics counter (D-ERR-982).
+UPDATE_CHECK_CODE = "UPD-001"
+
+
 async def fetch_feed(
     feed_url: str, etag: str | None, *, transport: httpx.AsyncBaseTransport | None = None
 ) -> tuple[LatestFeed | None, str | None, bool]:
@@ -406,21 +411,41 @@ async def fetch_feed(
                 await asyncio.sleep(_RETRY_BACKOFF_SECONDS)
                 resp = await client.get(feed_url)
     except httpx.HTTPError as exc:
-        log.warning("update_feed_failed", url=feed_url, error_type=type(exc).__name__)
+        log.warning(
+            "update_feed_failed",
+            error_code=UPDATE_CHECK_CODE,
+            url=feed_url,
+            error_type=type(exc).__name__,
+        )
         return None, etag, False
     if resp.status_code == 304:
         return None, etag, True
     if not 200 <= resp.status_code < 300:
-        log.warning("update_feed_status", url=feed_url, status=resp.status_code)
+        log.warning(
+            "update_feed_status",
+            error_code=UPDATE_CHECK_CODE,
+            url=feed_url,
+            status=resp.status_code,
+        )
         return None, etag, False
     try:
         data = resp.json()
         if not isinstance(data, dict) or data.get("schema") != FEED_SCHEMA:
-            log.warning("update_feed_schema", url=feed_url, error_type="SchemaMismatch")
+            log.warning(
+                "update_feed_schema",
+                error_code=UPDATE_CHECK_CODE,
+                url=feed_url,
+                error_type="SchemaMismatch",
+            )
             return None, etag, False
         feed = LatestFeed.model_validate(data)
     except (ValueError, json.JSONDecodeError, ValidationError) as exc:
-        log.warning("update_feed_invalid", url=feed_url, error_type=type(exc).__name__)
+        log.warning(
+            "update_feed_invalid",
+            error_code=UPDATE_CHECK_CODE,
+            url=feed_url,
+            error_type=type(exc).__name__,
+        )
         return None, etag, False
     feed.releases = feed.releases[:MAX_RELEASES_IN_FEED]
     return feed, resp.headers.get("etag") or etag, False

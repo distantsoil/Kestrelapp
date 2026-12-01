@@ -137,8 +137,9 @@ def status_of(run: Run) -> dict[str, Any]:
         key = "finished"
         done = int(scrape.get("completed", 0) or 0)
         why = f"All {done} searches answered." if done > 1 else "All searches answered."
-    # A mid-run switch to local is important context: show it on every finished run.
-    if note and run_model.SWITCHED_TO_COMPUTER_MARK in note and key != "stopped":
+    # A mid-run switch (to local or to online) and a stored online choice that fell back to local
+    # are important context: show them on every finished run (#240).
+    if note and any(m in note for m in run_model.RUN_NOTE_MARKS) and key != "stopped":
         why = note
     label, tone = _STATUS[key]
     return {"key": key, "label": label, "tone": tone, "why": why, "code": code}
@@ -913,7 +914,8 @@ async def start(request: Request):
             return _note(f"Not started: {hosted_problem}.", status=409)
         if mode or online_choice:
             try:
-                await queue_run_mode(s, chosen, online_approval=selected_approval)
+                await queue_run_mode(s, chosen, online_approval=selected_approval,
+                                     explicit=bool(mode))
                 await s.commit()
             except HostedModeError:  # the settings changed since the check above
                 return _note(f"Not started: {HOSTED_CHANGED}.", status=409)

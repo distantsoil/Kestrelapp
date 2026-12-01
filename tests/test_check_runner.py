@@ -1215,6 +1215,48 @@ def test_error_code_base_refuses_frozen_titles_or_ever_retired_edited(code_repo)
     assert len(found) == 1 and "EVER_RETIRED" in found[0] and "APP-001" in found[0]
 
 
+_RENAME = ('TITLE_RENAMES: dict[str, tuple[str, str, str, str]] = {\n'
+           '    "STA-001": ("First sample", "First sample reworded", "2026-11-29", "D-ERR-985"),\n'
+           '}\n')
+
+
+def test_error_code_base_passes_a_recorded_title_rename_and_nothing_else(code_repo):
+    """D-ERR-985: a wording update of the same problem passes only through a recorded rename
+    of exactly that code, from exactly the base's title to exactly the new one."""
+    module, base, registry, issued = code_repo
+    renamed = [("STA-001", "First sample reworded"), _BASE_LIVE[1]]
+    registry.write_text(_registry_source(renamed, _BASE_OLD), encoding="utf-8")
+    found = module.problems(base)  # no record: the frozen-title rule refuses it
+    assert len(found) == 1 and "STA-001's title changed" in found[0]
+    issued.write_text(_issued_source(_BASE_ISSUED, extra=_RENAME), encoding="utf-8")
+    assert module.problems(base) == []
+    # The record names other words: refused.
+    issued.write_text(_issued_source(_BASE_ISSUED, extra=_RENAME.replace(
+        "First sample reworded", "Something else")), encoding="utf-8")
+    assert any("STA-001's title changed" in p for p in module.problems(base))
+    # A record for one code lets no other code change.
+    registry.write_text(_registry_source(
+        [("STA-001", "First sample reworded"), ("STA-002", "Second changed")], _BASE_OLD),
+        encoding="utf-8")
+    issued.write_text(_issued_source(_BASE_ISSUED, extra=_RENAME), encoding="utf-8")
+    found = module.problems(base)
+    assert len(found) == 1 and "STA-002's title changed" in found[0]
+
+
+def test_error_code_base_keeps_a_recorded_rename_once_it_is_on_the_base(code_repo):
+    module, _base, registry, issued = code_repo
+    registry.write_text(_registry_source([("STA-001", "First sample reworded"), _BASE_LIVE[1]],
+                                         _BASE_OLD), encoding="utf-8")
+    issued.write_text(_issued_source(_BASE_ISSUED, extra=_RENAME), encoding="utf-8")
+    _git_in(module.ROOT, "add", "-A")
+    _git_in(module.ROOT, "commit", "-q", "-m", "rename")
+    base = _git_in(module.ROOT, "rev-parse", "HEAD")
+    assert module.problems(base) == []
+    issued.write_text(_issued_source(_BASE_ISSUED), encoding="utf-8")
+    found = module.problems(base)
+    assert any("TITLE_RENAMES" in p and "STA-001" in p for p in found)
+
+
 def _two_bases(tmp_path, monkeypatch):
     """main has no registry; the integration branch has one; HEAD deletes a code from it."""
     module = _load_error_code_base()
@@ -1318,3 +1360,55 @@ def test_a_character_the_output_cannot_hold_never_crashes_the_gate(monkeypatch):
     print("a test said �")
     out.flush()
     assert raw.getvalue().decode("cp1252").startswith("a test said \\ufffd")
+
+
+def _toy_with_unchecked_fix(tmp_path) -> tuple[Path, str]:
+    import subprocess
+
+    repo = tmp_path / "toy"
+    (repo / "tests").mkdir(parents=True)
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+             "-c", "commit.gpgsign=false", *args],
+            cwd=repo, capture_output=True, text=True, encoding="utf-8", check=True,
+        ).stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    (repo / "INSTRUCTIONS.md").write_text("private\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-q", "-m", "chore: start")
+    base = git("rev-parse", "HEAD")
+    (repo / "tests" / "test_late.py").write_text("def test_a():\n    assert 0\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-q", "-m", "fix: a fix the budget never reached")
+    return repo, base
+
+
+def test_an_over_budget_red_first_stage_fails_the_gate_and_records_the_unchecked_commit(
+    monkeypatch, capsys, tmp_path
+):
+    """#280: the stage ran out of time and the gate still ended "Ready to push."; now the stage
+    fails and .gate/red-first.json lists the commit it never checked."""
+    runner = _load_check()
+    repo, base = _toy_with_unchecked_fix(tmp_path)
+    real_run = runner.test_floor.red_first_run
+    monkeypatch.setattr(runner.diff_gate, "diff_base", lambda: (base, "note"))
+    monkeypatch.setattr(runner.test_floor, "red_first_run",
+                        lambda b: real_run(b, budget=-1, repo=repo, log=lambda _l: None))
+    record_file = tmp_path / "gate" / "red-first.json"
+    monkeypatch.setattr(runner, "RED_FIRST_RECORD", record_file)
+    monkeypatch.setenv("KESTREL_GATE_RUN_ID", "run-from-gate-py")
+    assert runner._red_first_gate() is False
+    out = capsys.readouterr().out
+    assert "Not ready to push" in out and "fix: a fix the budget never reached" in out
+    assert "Ready to push." not in out.replace("Not ready to push", "")
+    import json
+
+    record = json.loads(record_file.read_text(encoding="utf-8"))
+    assert record["checked"] == []
+    assert [e["subject"] for e in record["unchecked"]] == ["fix: a fix the budget never reached"]
+    assert record["waived"] == [] and record["problems"] and record["written"]
+    # gate.py matches the sidecar to its own run by this id, not by the clock (D-GATE-960).
+    assert record["run_id"] == "run-from-gate-py"

@@ -711,10 +711,19 @@ class Story(Base):
     operator_edited: Mapped[bool] = mapped_column(Boolean, default=False)
     embedding_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # Marks the plain-writing and grounding checks left on a PROPOSED story (issue #93): a list of
-    # {kind, field, phrase[, rule]}. Cleared when the person edits the story, since it is theirs.
+    # {kind, field, phrase[, rule]}. A save clears the marks of the fields it carried and keeps the
+    # rest with "kept" (D-STORY-220); `live_flags` is the one rule for which of them still apply.
     style_flags: Mapped[list | None] = mapped_column(JSON, default=list)
     created_at: Mapped[str] = mapped_column(String, default=utcnow_iso)
     updated_at: Mapped[str] = mapped_column(String, default=utcnow_iso, onupdate=utcnow_iso)
+
+    @property
+    def live_flags(self) -> list[dict]:
+        """The marks that still apply: every mark on a draft, only the kept ones on a saved story.
+        The sheet, the Profile story list and theme coverage all read this, never style_flags."""
+        from kestrel.interview.story_grounding import live_marks
+
+        return live_marks(self.style_flags, operator_edited=bool(self.operator_edited))
 
 
 class StoryUsage(Base):

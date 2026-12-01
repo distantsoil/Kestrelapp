@@ -13,9 +13,9 @@ The defaults below describe a new install before you change settings. Platform, 
 | Exact label or choice | Effect | New-install default |
 |---|---|---|
 | **On this computer** | Runs AI models locally. | Selected unless an online model has already been configured. |
-| **Online model** | Uses a hosted model. Kestrel asks before sending data. | Not selected. It stays on local models until online setup is ready. |
-| **Both** | Uses local models for most roles and a hosted model for the deep read. Kestrel asks before going online. | Not selected. |
-| **Online service** | Chooses the provider for the hosted model. | No universal provider default. The first saved provider is selected, or the first provider if none is saved. |
+| **Online model** | Uses an online model. Kestrel asks before sending data. | Not selected. It stays on local models until online setup is ready. |
+| **Both** | Uses local models for most roles and an online model for the deep read. Kestrel asks before going online. | Not selected. |
+| **Online service** | Chooses the provider for the online model. | No universal provider default. The first saved provider is selected, or the first provider if none is saved. |
 | **Service address** | Base API address for **Other** services. | Empty unless previously configured. HTTPS is required unless the service runs on this computer. |
 | **Key** | API key for the selected provider. **Test key** or **Test connection** checks it; **Save key** or **Save** stores it. | No key is supplied. Testing does not save the key. |
 

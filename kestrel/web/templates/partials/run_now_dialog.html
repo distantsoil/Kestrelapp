@@ -85,7 +85,7 @@
           {% endif %}
           <div class="sf-ln">{{ kicon('info') }}<span>{{ scope_note or "Applies to the full review of the roles this run finds, and only to this run. The quick screen always uses your usual model. Your settings do not change, and later scans use your usual models." }}</span></div>
         </div>
-        {% if can_pick and hosted_models and hosted_while_local %}<p class="score-again-note sf-small" data-testid="run-now-external-note"><b>Kestrel is on local models. If you pick an online model, the roles this run finds are scored on {{ hosted_label }}: what Hosted mode sends for a full review leaves this computer, with the same redaction. Kestrel asks first.</b></p>{% endif %}
+        {% if can_pick and hosted_models and hosted_while_local %}<p class="score-again-note sf-small" data-testid="run-now-external-note"><b>Kestrel is on local models. If you pick an online model, the roles this run finds are scored on {{ hosted_label }}: what online models send for a full review leaves this computer, with the same redaction. Kestrel asks first.</b></p>{% endif %}
         {% if can_pick and local_note %}<p class="score-again-note sf-small sf-muted">{{ local_note }}</p>{% endif %}
         {% if can_pick and hosted_note %}<p class="score-again-note sf-small sf-muted">{{ hosted_note }}</p>{% endif %}
         <p class="score-again-note sf-small sf-muted">Free models are often much slower and less reliable than paid ones. Local models depend on your hardware.</p>

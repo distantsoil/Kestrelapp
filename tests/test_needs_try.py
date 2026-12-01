@@ -843,7 +843,7 @@ def test_an_online_pick_is_refused_server_side_when_hosted_mode_is_off(seeded, m
     qid = ids["Operations Analyst"]["q"]
     r = client.post(f"/quarantine/{qid}/model",
                     data={"model": "hosted:vendor/model-a", "confirmed": "1"}, headers=_hx(qid))
-    assert "Nothing was sent. Online models need Hosted mode" in r.text and not _tasks()
+    assert "Nothing was sent. Online models are off" in r.text and not _tasks()
 
 
 def test_an_online_pick_must_be_a_model_the_dialog_lists(seeded, monkeypatch):

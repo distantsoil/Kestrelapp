@@ -92,6 +92,53 @@
 .mo-prog::-webkit-progress-value { background: var(--brand); border-radius: 5px; transition: width .25s linear; }
 .mo-prog::-moz-progress-bar { background: var(--brand); border-radius: 5px; }
 .mo-scroll { overflow-x: auto; }
+/* Narrower windows (#233 item 6): a table wider than its card used to scroll sideways inside
+   it, so at phone width the cells past the edge were cut off. Below the width each table needs,
+   every row reads as a short list, each cell prefixed with its column name (data-label), and
+   nothing leaves the card. The scoring steps need about 780 px of card, the eleven-column
+   history tables about 950. */
+@container kwin (max-width: 1000px) {
+  #mo-steps .mo-scroll { overflow-x: visible; }
+  #mo-steps .mo-scroll > table, #mo-steps .mo-scroll tbody, #mo-steps .mo-scroll tr,
+  #mo-steps .mo-scroll td { display: block; width: auto; min-width: 0; }
+  #mo-steps .mo-scroll thead { display: none; }
+  #mo-steps .mo-scroll tr { padding: 10px 0; border-bottom: 1px solid var(--line); }
+  #mo-steps .mo-scroll tr:last-child { border-bottom: 0; }
+  #mo-steps .mo-scroll td, #mo-steps .mo-scroll tr:last-child td {
+    border-bottom: 0; padding: 3px 0; overflow-wrap: anywhere;
+  }
+  /* After the rule above, at a higher weight, so the last row keeps its room for the name. */
+  #mo-steps .mo-scroll tr td[data-label] { position: relative; padding-left: 112px; }
+  #mo-steps .mo-scroll td .k-link, #mo-steps .mo-scroll td .k-pill { white-space: normal; max-width: 100%; }
+  #mo-steps .mo-scroll td[data-label]::before {
+    content: attr(data-label); position: absolute; left: 0; top: 3px; width: 104px;
+    color: var(--muted); font-size: 12px; font-weight: 700; overflow-wrap: break-word;
+  }
+  #mo-steps .mo-scroll tbody tr:hover td { background: transparent; }
+  #mo-steps .mo-tbl td:nth-child(2), #mo-steps .mo-tbl td:nth-child(3) { min-width: 0; }
+  #mo-steps .mo-tbl td.mo-act:empty { display: none; }
+}
+@container kwin (max-width: 1160px) {
+  #mo-history .mo-scroll { overflow-x: visible; }
+  #mo-history .mo-scroll > table, #mo-history .mo-scroll tbody, #mo-history .mo-scroll tr,
+  #mo-history .mo-scroll td { display: block; width: auto; min-width: 0; }
+  #mo-history .mo-scroll thead { display: none; }
+  /* No header to click, so no hint to click one. */
+  #mo-history .mo-sorthint { display: none; }
+  #mo-history .mo-scroll tr { padding: 10px 0; border-bottom: 1px solid var(--line); }
+  #mo-history .mo-scroll tr:last-child { border-bottom: 0; }
+  #mo-history .mo-scroll td, #mo-history .mo-scroll tr:last-child td {
+    border-bottom: 0; padding: 3px 0; overflow-wrap: anywhere;
+  }
+  /* After the rule above, at a higher weight, so the last row keeps its room for the name. */
+  #mo-history .mo-scroll tr td[data-label] { position: relative; padding-left: 112px; }
+  #mo-history .mo-scroll td .k-link, #mo-history .mo-scroll td .k-pill { white-space: normal; max-width: 100%; }
+  #mo-history .mo-scroll td[data-label]::before {
+    content: attr(data-label); position: absolute; left: 0; top: 3px; width: 104px;
+    color: var(--muted); font-size: 12px; font-weight: 700; overflow-wrap: break-word;
+  }
+  #mo-history .mo-scroll tbody tr:hover td { background: transparent; }
+}
 .mo-drawer-body { display: flex; flex-direction: column; gap: 12px; }
 
 /* ---------------------------------------------------------------------- the scoring steps */
@@ -169,6 +216,14 @@
 .mo-history > summary { display: flex; align-items: center; gap: 10px; cursor: pointer; list-style: none; }
 .mo-history > summary::-webkit-details-marker { display: none; }
 .mo-history h4 { margin: 12px 0 4px; }
+/* The history tables (#233 item 6): wide, the headers and the long model and prompt names wrap
+   so all eleven columns fit the card instead of scrolling the last ones out of sight. */
+.mo-history .k-table th { white-space: normal; letter-spacing: .03em; padding: 8px 5px; }
+.mo-history .k-table { font-size: 13px; }
+.mo-history .k-table td { padding: 10px 5px; }
+.mo-history .k-table .mo-mono { overflow-wrap: anywhere; }
+.mo-history .k-table .k-pill { white-space: normal; }
+.mo-history .k-table td .k-link { display: inline; white-space: normal; overflow-wrap: anywhere; }
 .mo-filter { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 
 /* ------------------------------------------------------------------------- Model check */

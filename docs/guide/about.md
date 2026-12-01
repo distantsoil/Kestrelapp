@@ -41,7 +41,7 @@ In a browser session, choose **Download diagnostics**. The browser downloads the
 The ZIP contains:
 
 - **README.txt**: a contents list and privacy notes.
-- **summary.json**: app and system details, hardware, active profile, data-folder path, database schema, run mode, hosted-mode state, counts, and recent runs and scans.
+- **summary.json**: app and system details, hardware, active profile, data-folder path, database schema, run mode, whether online models are on, counts, and recent runs and scans.
 - **doctor.json**: the saved preflight report, or a quick check if no report has been saved.
 - **settings.redacted.yml**: effective settings with secret values replaced and backend addresses hidden.
 - **logs/**: the last 2,000 lines from each log file.

@@ -984,9 +984,9 @@ def test_a_paused_run_carried_into_the_next_cycle_keeps_its_held_settings(monkey
     applied: list[int] = []
     real_apply = Worker.apply_settings
 
-    def _apply(self, settings, *, online_approval=None):
+    def _apply(self, settings, **kwargs):  # passes every keyword on (follows_stored, #240)
         applied.append(settings.concurrency.tier1)
-        real_apply(self, settings, online_approval=online_approval)
+        real_apply(self, settings, **kwargs)
 
     monkeypatch.setattr(Worker, "apply_settings", _apply)
     held_in_cycle: list[int | None] = []

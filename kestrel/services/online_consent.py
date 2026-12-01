@@ -63,7 +63,7 @@ HELD = (
     "Nothing was sent. Confidential mode is on and no current employer is chosen, so Kestrel "
     "will not send this. Choose your employer in Settings."
 )
-HOSTED_OFF = "Nothing was sent. Online models need Hosted mode, which is off."
+HOSTED_OFF = "Nothing was sent. Online models are off."  # owner, item 84 (#228 N3)
 # The registry code for each refusal above, keyed by the sentence itself, so a code and its
 # words are one decision (#174, D-ERR-512). Wording and codes only: nothing here decides whether
 # anything is sent.

@@ -32,7 +32,7 @@ from typing import Any
 
 import structlog
 from fastapi import Depends, FastAPI, Request, Response
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 from sqlalchemy.exc import SQLAlchemyError
 
 from kestrel.services import viewer
@@ -275,8 +275,16 @@ LOCAL_DOWNLOAD = Depends(require_local_download)
 
 
 async def _local_only_refused(request: Request, exc: Exception) -> Response:
+    from kestrel.web.errors import code_headers, note_refusal, route_of
+
     sentence = exc.sentence if isinstance(exc, LocalOnlyRefused) else LOCAL_ONLY_CHANGE
-    return PlainTextResponse(sentence, status_code=403, headers={"Cache-Control": "no-store"})
+    # Plain text has no field for a code, so it rides in the header the page's script reads
+    # (htmx's failure toast shows it under the sentence, D-ERR-971, D-ERR-981).
+    note_refusal("NET-001", route_of(request))
+    return PlainTextResponse(
+        sentence, status_code=403,
+        headers={"Cache-Control": "no-store", **code_headers("NET-001")},
+    )
 
 
 def refuse_unless_local(request: Request, sentence: str = LOCAL_ONLY_CHANGE) -> None:
@@ -348,14 +356,22 @@ def install_lan_auth(app: FastAPI) -> None:
             return await call_next(request)
         expected = await _load_key_once()
         if not key_is_valid(_presented_key(request), expected):
-            hint = (
-                "no shared secret has been generated yet; open Kestrel on the host machine and "
-                "generate one under Settings > LAN"
+            from kestrel.web.errors import json_error
+
+            # The hint and its code are one choice (KF-038): no key yet, or a key missing or wrong.
+            hint, code = (
+                (
+                    "no shared secret has been generated yet; open Kestrel on the host machine "
+                    "and generate one under Settings > LAN",
+                    "NET-002",
+                )
                 if not expected
-                else "present it as the X-Kestrel-Key header, or open /auth?key=... once"
+                else ("present it as the X-Kestrel-Key header, or open /auth?key=... once",
+                      "NET-003")
             )
-            return JSONResponse(
-                {"detail": f"Kestrel requires the LAN shared secret: {hint}"}, status_code=401
+            return json_error(
+                f"Kestrel requires the LAN shared secret: {hint}", code, 401,
+                route="LAN key check", key="detail",
             )
         return await call_next(request)
 
@@ -370,8 +386,16 @@ def auth_response(key: str | None, expected: str | None, next_path: str = "/") -
     cookie would simply never be stored.
     """
     if not key_is_valid(key, expected):
+        from kestrel.web.errors import code_html, note_refusal
+
+        # The page's code line (owner, item 86: "Yes", D-ERR-983). Like the LAN key check, the
+        # code is chosen by the cause (KF-038): no key made yet, or a key missing or wrong.
+        code = "NET-003" if expected else "NET-002"
+        note_refusal(code, "/auth")
         return HTMLResponse(
-            "<h1>Kestrel</h1><p>That key is not valid for this instance.</p>", status_code=401
+            "<h1>Kestrel</h1><p>That key is not valid for this instance.</p>"
+            f"<p>{code_html(code)}</p>",
+            status_code=401,
         )
     # Only ever redirect to a path on this app. An open redirect here would let a crafted link
     # bounce the operator somewhere else while looking like a Kestrel URL.

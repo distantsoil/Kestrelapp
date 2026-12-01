@@ -195,9 +195,9 @@ def models_ready(st: ss.SetupState) -> tuple[bool, str]:
     has_key = any(st.hosted_keys.values())
     hosted_ok = st.hosted_problem is None and has_key
     if hosted_ok:
-        hosted_line = "Hosted provider connected"
+        hosted_line = "Online service connected"
     elif has_key and st.hosted_problem:
-        hosted_line = f"Hosted provider not ready: {st.hosted_problem}"
+        hosted_line = f"Online service not ready: {st.hosted_problem}"
     else:
         hosted_line = "No provider connected"
     if st.choice == "local":
@@ -205,12 +205,12 @@ def models_ready(st: ss.SetupState) -> tuple[bool, str]:
     if st.choice == "hosted":
         return hosted_ok, hosted_line
     if local_ok and hosted_ok:
-        return True, "Local and hosted ready"
+        return True, "Local and online ready"
     if hosted_ok:
-        return False, "Hosted provider connected; local models not ready yet"
+        return False, "Online service connected; local models not ready yet"
     if local_ok:
-        return False, "Local models ready; no hosted provider connected yet"
-    return False, "Local and hosted not both ready yet"
+        return False, "Local models ready; no online service connected yet"
+    return False, "Local and online not both ready yet"
 
 
 def models_status(
@@ -224,7 +224,7 @@ def models_status(
     ready, line = models_ready(st)
     if not (st.choice_explicit and st.choice in ("hosted", "both")):
         return ready, line
-    if line.startswith("Hosted provider connected") or line == "Local and hosted ready":
+    if line.startswith("Online service connected") or line == "Local and online ready":
         t1 = settings.llm.hosted_tiers.get("tier1")
         t2 = settings.llm.hosted_tiers.get("tier2")
         tiers = tiers_sentence(t1.model if t1 else None, t2.model if t2 else None)
@@ -536,7 +536,7 @@ async def _ctx(request: Request, key: str | None = None, **extra) -> dict[str, A
 
             label = await _import_model_label()
             ctx["import_label"] = label
-            ctx["import_online"] = settings.llm.mode == "hosted" or "(hosted)" in label
+            ctx["import_online"] = settings.llm.mode == "hosted" or "(online)" in label
         elif key == "wants":
             ctx.update(_wants_ctx(tracks, pstate))
         elif key == "searches":

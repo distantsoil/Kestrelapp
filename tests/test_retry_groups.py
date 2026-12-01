@@ -428,7 +428,7 @@ def test_an_online_pick_for_a_group_is_refused_when_hosted_mode_is_off(make, mon
     key = _group_key(client)
     r = client.post(f"/quarantine/group/{quote(key)}/model",
                     data={"model": "hosted:vendor/model-b:free", "confirmed": "1"}, headers=HX)
-    assert "Hosted mode, which is off" in r.headers["HX-Trigger"] and not _tasks()
+    assert "Online models are off" in r.headers["HX-Trigger"] and not _tasks()
 
 
 def test_a_group_goes_through_the_same_approval_check_as_one_role(make, monkeypatch):

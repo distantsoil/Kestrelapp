@@ -40,7 +40,7 @@ If you select an online model in the dialog, that choice applies only to this pr
 
 - If there is no matching story for a question, **Show a hint** explains that and points to the **Prep pack** tab.
 - If there are no finished sessions, **Your practice so far** displays **No finished sessions yet. Answer a question and the score shows here.**
-- If Hosted mode is off, the route says **Online models need Hosted mode, which is off** and links to **Open Models**. If no online model is available, the dialog says **No online model is available** and explains what setup is needed. Practice remains available on your computer.
+- If online models are off, the route says **Online models are off.** and links to **Open Models**. If no online model is available, the dialog says **No online model is available** and explains what setup is needed. Practice remains available on your computer.
 - An online request that lacks confirmation, uses a changed or unavailable model, or is blocked by Confidential mode is refused with a **Nothing was sent** message. Reopen the dialog to review the current provider and disclosure, or practice on your computer.
 - If the model is not running or cannot be reached, the alert begins **Practice needs the model running**. If the feedback cannot be validated, it says **The feedback failed and was set aside for review. Try again.** The answer was not saved, so copy it before retrying if you want to keep it.
 - An empty answer prompts **Write an answer before submitting.** If a page action takes time, the page shows **Getting the first question.** or **Saving the session.** while it works.

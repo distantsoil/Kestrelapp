@@ -459,12 +459,13 @@ async def _pick_problem(form: Any, pick: str) -> str | None:
             return "Nothing was sent. Confirm in the dialog first."
         async with sessionmaker()() as s:
             settings = await load_settings_with_db(s)
+        from kestrel.services.online_consent import HOSTED_OFF
         from kestrel.services.setup_state import online_send_held, send_refusal
 
         why_not = online_send_held(settings)
         if why_not is not None:
             return send_refusal(
-                why_not, "Nothing was sent. Online models need Hosted mode, which is off."
+                why_not, HOSTED_OFF
             )
         offered, _ = await _offered_models(settings, None)
         if pick.removeprefix(HOSTED_PREFIX) not in {m["id"] for m in offered}:

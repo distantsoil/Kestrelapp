@@ -144,7 +144,7 @@ def test_weak_machine_is_recommended_the_hosted_profile(quiet):
     assert name == "hosted_only"
     assert reason == (
         "no supported GPU detected (8 GB RAM): on the CPU an evaluation takes minutes per job; "
-        "use a hosted provider"
+        "use an online service"
     )
     out = runner.invoke(root, ["setup", "--dry-run"]).output
     assert "Hardware: windows, no supported GPU detected, 8 GB RAM" in out
@@ -185,14 +185,14 @@ def test_hosted_setup_writes_key_rows_and_acknowledgement(quiet):
     assert "Read before turning this on." in out and "first 1200 tokens" in out
     assert "Hosted-only setup also routes two tiers" in out
     assert "Tier 3 work sends the opportunity" in out and "Trigger classification sends" in out
-    assert "Hosted mode on (acknowledged" in out
+    assert "Online models on (accepted" in out
     assert "Embeddings: on this machine with the bundled in-process model" in out
     assert "(doctor report)" in out and "Setup complete" in out
     assert "Traceback" not in out and "—" not in out
     # the rows: exactly the keys Settings > Hosted writes, plus tier3 and trigger. They are
     # hosted ASSIGNMENTS (llm.hosted_tiers) plus the switch (llm.mode=hosted); the effective
     # tiers carry them because the mode is hosted, and the local set is untouched.
-    assert "Run mode: hosted" in out
+    assert "Run mode: online" in out
     st = _db_settings()
     hm = st.llm.hosted_mode
     assert hm.enabled is True and hm.acknowledged_at and hm.active
@@ -257,11 +257,11 @@ def test_yes_never_accepts_the_disclosure_and_turns_nothing_on(quiet, monkeypatc
         out = result.output
         assert result.exit_code == 1, out
         assert "Read before turning this on." in out  # the disclosure is still printed
-        assert "--yes does not accept the Hosted mode disclosure" in out
+        assert "--yes does not accept the online models disclosure" in out
         assert "--accept-hosted-disclosure" in out
         assert "nothing was turned on and no row written" in out
         assert "Disclosure acknowledged" not in out and "Hosted mode on" not in out
-        assert "Setup did not finish: Hosted" in out
+        assert "Setup did not finish: Online models" in out
         assert not paths.db_path().exists() or not _rows()
         assert not profiles.active_profile_path().exists()
 
@@ -305,8 +305,8 @@ def test_hosted_setup_refuses_without_yes_and_writes_nothing(quiet):
     out = result.output
     assert result.exit_code == 1, out
     assert "disclosure not accepted; nothing was turned on and no row written" in out
-    assert "Setup did not finish: Hosted" in out
-    assert "Doctor: skipped, hosted setup did not finish" in out
+    assert "Setup did not finish: Online models" in out
+    assert "Doctor: skipped, online setup did not finish" in out
     assert not paths.db_path().exists() or not _rows()
     assert not profiles.active_profile_path().exists()
 
@@ -356,14 +356,14 @@ def test_rejected_key_fails_in_one_line(quiet):
     out = result.output
     assert result.exit_code == 1, out
     assert "OpenRouter rejected the key" in out and "Traceback" not in out
-    assert "Setup did not finish: Hosted" in out
+    assert "Setup did not finish: Online models" in out
 
 
 def test_end_of_input_at_a_prompt_is_one_line_not_a_trace(quiet):
     result = runner.invoke(root, ["setup", "--hosted"], input="")
     out = result.output
     assert result.exit_code == 1, out
-    assert "Hosted: aborted at a prompt" in out and "Traceback" not in out
+    assert "Online models: aborted at a prompt" in out and "Traceback" not in out
 
 
 def test_yes_without_a_key_says_where_to_put_it(quiet):
@@ -400,7 +400,7 @@ def test_dry_run_hosted_prints_every_step_and_runs_nothing(quiet, monkeypatch):
     assert "would run: GET https://api.openmodel.ai/v1/models (verify the key" in out
     assert "would run: GET https://api.openmodel.ai/v1/models (list the schema-capable" in out
     assert "would run: choose a model per tier: tier1, tier2, docsel" in out
-    assert "would run: print the Hosted mode disclosure and require `yes`" in out
+    assert "would run: print the online models disclosure and require `yes`" in out
     assert "would run: kestrel db upgrade" in out
     assert "llm.hosted_mode.acknowledged_at" in out and "llm.mode=hosted" in out
     assert "llm.hosted_tiers.<tier>.backend" in out
@@ -497,7 +497,7 @@ def test_doctor_hosted_only_skips_the_ollama_checks_and_warns_on_embeddings():
     rows = {r.name: r for r in rep.results}
     for name in ("Ollama reachable", "Models present", "num_ctx", "needle", "thinking off",
                  "schema honored"):
-        assert rows[name].status == d.INFO and rows[name].detail == "skipped: every tier is hosted"
+        assert rows[name].status == d.INFO and rows[name].detail == "skipped: every step is online"
         assert not rows[name].blocking
     emb = rows["Embeddings"]
     assert emb.status == d.WARN and not emb.blocking
@@ -562,10 +562,10 @@ def test_run_doctor_in_hosted_only_mode_has_no_blocking_failure(monkeypatch):
     assert rows["Models present"].status == d.INFO
     assert rows["OLLAMA_NUM_PARALLEL"].status == d.INFO
     assert rows["Embeddings"].status == d.WARN
-    assert rows["Hosted mode"].status == d.PASS and "tier1 -> frontier/b/gratis:free" in (
-        rows["Hosted mode"].detail
+    assert rows["Online models"].status == d.PASS and "tier1 -> frontier/b/gratis:free" in (
+        rows["Online models"].detail
     )
-    assert rows["Hosted key"].status == d.PASS
+    assert rows["Online key"].status == d.PASS
     assert rows["Model fit"].status == d.INFO
     assert not rep.has_blocking_failure
     assert not [r for r in rep.results if r.status == d.FAIL]
@@ -601,7 +601,7 @@ def test_openmodel_rows_carry_the_protocol_and_refuse_a_mix(quiet):
         yes=True, hosted_opts=setup_mod.HostedOptions(model_tier1="x/one", model_tier2="x/three")
     )
     assert setup_mod.choose_models(st, [m1, m2, m3], backend) is None
-    assert st.failed == ["Hosted"]
+    assert st.failed == ["Online models"]
     with pytest.raises(ValueError, match="share one"):
         setup_mod.shared_protocol({"tier1": m1, "tier2": m3})
     assert setup_mod.shared_protocol({"tier1": prov.ModelInfo(id="x/none")}) is None

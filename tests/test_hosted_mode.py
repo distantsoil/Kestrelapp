@@ -445,7 +445,7 @@ def test_settings_hosted_mode_flow(monkeypatch):
     body = client.get("/settings/hosted").text
     # #224: the run switch moved to Settings > This computer; a chip names the run mode.
     assert _run_mode(body) == "Kestrel runs on local models" and "Status: not acknowledged" in body
-    assert "Turn on hosted mode" in body and "Not configured yet" in body
+    assert "Turn on online models" in body and "Not configured yet" in body
     assert "may train on your inputs" in body and "first 1200 tokens" in body
     for tier in ("tier1", "tier2", "docsel", "frontier"):
         assert f'name="backend.{tier}"' in body
@@ -453,7 +453,7 @@ def test_settings_hosted_mode_flow(monkeypatch):
 
     # Switching to hosted before the acknowledgement is refused with the reason; mode unchanged.
     r = client.post("/settings/hosted/switch", data={"mode": "hosted"})
-    assert "Still on local models" in r.text and "not been acknowledged" in r.text
+    assert "Still on local models" in r.text and "not been accepted" in r.text
     assert _db_settings().llm.mode == "local"
 
     # Turning it on without the acknowledgement is refused and writes nothing.
@@ -512,7 +512,7 @@ def test_settings_hosted_mode_flow(monkeypatch):
         "/settings/hosted/tiers", data={"backend.tier2": "frontier", "model.tier2": "a/strong"}
     )
     r = client.post("/settings/hosted/switch", data={"mode": "hosted"})
-    assert "now runs on hosted models" in r.text
+    assert "now runs on online models" in r.text
     assert _run_mode(r.text) == "Kestrel runs on online models"
     assert "online, sending" in r.text
     st = _db_settings()
@@ -542,7 +542,7 @@ def test_settings_hosted_mode_flow(monkeypatch):
     # Turn off: enabled clears, the mode is local, the acknowledgement stays as a record, the
     # remaining assignments keep their rows.
     r = client.post("/settings/hosted/mode", data={"action": "off"})
-    assert "Hosted mode is off" in r.text and _run_mode(r.text) == "Kestrel runs on local models"
+    assert "Online models are off" in r.text and _run_mode(r.text) == "Kestrel runs on local models"
     st = _db_settings()
     assert st.llm.hosted_mode.enabled is False and st.llm.hosted_mode.acknowledged_at
     assert st.llm.mode == "local"
@@ -640,30 +640,30 @@ def test_doctor_rows_for_off_on_and_warn(monkeypatch):
 
     # off, nothing routed
     off = rows(get_settings())
-    hm = next(c for c in off if c.name == "Hosted mode")
+    hm = next(c for c in off if c.name == "Online models")
     assert hm.status == INFO and "off" in hm.detail
-    assert not [c for c in off if c.name == "Hosted routing"]
+    assert not [c for c in off if c.name == "Online routing"]
 
     # off, but a tier names an external backend: WARN, not FAIL
     warn = rows(_hosted_settings("tier1", ack=False))
-    hr = next(c for c in warn if c.name == "Hosted routing")
+    hr = next(c for c in warn if c.name == "Online routing")
     assert hr.status == WARN and "tier1 -> frontier" in hr.detail
-    assert next(c for c in warn if c.name == "Hosted mode" and "never acknowledged" in c.detail)
+    assert next(c for c in warn if c.name == "Online models" and "never accepted" in c.detail)
 
     # on: PASS with the date and the routed tiers; key missing is a WARN on the backend
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     on = rows(_hosted_settings("tier1", "tier2"))
-    hm = next(c for c in on if c.name == "Hosted mode")
+    hm = next(c for c in on if c.name == "Online models")
     assert hm.status == PASS and f"on since {_ACK}" in hm.detail
     assert "tier1 -> frontier/meta-llama/llama-3.3-70b-instruct:free" in hm.detail
     assert "tier2 -> frontier/" in hm.detail
-    key = next(c for c in on if c.name == "Hosted key")
+    key = next(c for c in on if c.name == "Online key")
     assert key.status == WARN and "no key saved" in key.detail
     assert key.remediation == "Add your OpenRouter key in Settings > This computer."
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
     on = rows(_hosted_settings("tier1"))
-    key = next(c for c in on if c.name == "Hosted key")
+    key = next(c for c in on if c.name == "Online key")
     assert key.status == PASS and "sk-or-test" not in key.detail
 
 
@@ -788,7 +788,7 @@ def test_doctor_lists_tier3_and_trigger_and_warns_on_a_hosted_embed(monkeypatch)
     s = _hosted_settings("tier1", "tier3", "trigger")
     rep = DoctorReport()
     _check_hosted(rep, s)
-    hm = next(c for c in rep.results if c.name == "Hosted mode")
+    hm = next(c for c in rep.results if c.name == "Online models")
     assert hm.status == PASS and "tier3 -> frontier/" in hm.detail
     assert "trigger -> frontier/" in hm.detail
     assert not [c for c in rep.results if c.name == "Embeddings"]
@@ -797,7 +797,7 @@ def test_doctor_lists_tier3_and_trigger_and_warns_on_a_hosted_embed(monkeypatch)
     rep = DoctorReport()
     _check_hosted(rep, s)
     emb = next(c for c in rep.results if c.name == "Embeddings")
-    assert emb.status == WARN and "no hosted path" in emb.detail
+    assert emb.status == WARN and "no online path" in emb.detail
     assert "llm.tiers.embed.backend" in emb.detail and "local" in emb.remediation
     assert not [c for c in rep.results if c.status == FAIL]
 

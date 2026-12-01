@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kestrel.db.models import Story
+from kestrel.interview.story_grounding import suggested_themes
 
 # The common behavioral themes an interview loop draws on (SPEC-MODULES 3.1). This is the coverage
 # axis; the P8 theme enum is wider, but coverage is reported against the themes interviewers
@@ -57,8 +58,12 @@ async def theme_coverage(session: AsyncSession) -> CoverageReport:
     )
     by_theme: dict[str, list[int]] = {t: [] for t in COMMON_THEMES}
     for s in stories:
+        # A theme a draft only suggests (no supported sentence shows it) is not coverage until the
+        # person keeps it and saves (D-STORY-217): a false "failure" tag would hide the gap. The
+        # sheet shows the same marks (Story.live_flags, D-STORY-220).
+        held = suggested_themes(s.live_flags)
         for theme in s.themes or []:
-            if theme in by_theme:
+            if theme in by_theme and theme not in held:
                 by_theme[theme].append(s.id)
 
     themes = [

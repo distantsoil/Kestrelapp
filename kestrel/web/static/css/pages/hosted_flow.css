@@ -1,0 +1,40 @@
+/* What leaves this machine, the picture (#274): one drawing for Settings > Online models and
+   Settings > This computer. Token colors only (tests/test_ui_tokens.py). The line moves only
+   while a step sends; the OS reduced-motion setting and Settings > Reduce motion stop it. */
+
+.ho-flow { margin: 0; display: flex; flex-direction: column; gap: 12px; align-items: center; }
+.ho-flow svg { display: block; width: 100%; height: auto; overflow: visible; }
+.ho-flow__wide { max-width: 640px; }
+.ho-flow .ho-flow__narrow { display: none; max-width: 300px; }
+.ho-f-box { fill: var(--soft); stroke: var(--line); }
+.ho-f-pill { fill: var(--paper); stroke: var(--line); }
+.ho-f-ic { fill: none; stroke: var(--brand); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.ho-f-lock { fill: none; stroke: var(--good-ink); stroke-width: 2; stroke-linecap: round; }
+.ho-f-t { fill: var(--ink); font-size: 15px; font-weight: 700; font-family: var(--font); }
+.ho-f-s, .ho-f-note { fill: var(--muted); font-size: 12.5px; font-family: var(--font); }
+.ho-f-note { font-weight: 700; }
+.ho-f-k { fill: var(--ink); font-size: 13.5px; font-weight: 600; font-family: var(--font); }
+.ho-f-line { fill: none; stroke: var(--line); stroke-width: 2.2; stroke-dasharray: 6 7; }
+.ho-f-line--on { stroke: var(--brand); animation: ho-flow 1.4s linear infinite; }
+.ho-f-arrow { fill: none; stroke: var(--brand); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+@keyframes ho-flow { from { stroke-dashoffset: 26; } to { stroke-dashoffset: 0; } }
+.ho-facts { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap;
+  gap: 8px 20px; justify-content: center; font-size: 14px; font-weight: 600; }
+.ho-facts li { display: flex; gap: 6px; align-items: flex-start; min-width: 0; }
+.ho-facts .k-ic { flex: none; width: 16px; height: 16px; margin-top: 2px; color: var(--good-ink); stroke-width: 2.6; }
+.ho-flow__where { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column;
+  gap: 4px; align-items: center; text-align: center; font-size: 13.5px; color: var(--muted); }
+.ho-flow__where li { overflow-wrap: anywhere; min-width: 0; }
+.st-flow { margin-top: 12px; min-width: 0; }
+
+@media (max-width: 640px) {
+  .ho-flow .ho-flow__wide { display: none; }
+  .ho-flow .ho-flow__narrow { display: block; }
+  .ho-facts { flex-direction: column; align-items: flex-start; }
+  .ho-flow__where { align-items: flex-start; text-align: left; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ho-flow *, .ho-flow *::before, .ho-flow *::after { animation: none !important;
+    transition: none !important; }
+}

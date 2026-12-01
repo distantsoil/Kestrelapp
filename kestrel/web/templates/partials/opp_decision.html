@@ -89,7 +89,7 @@
        sends nothing; the preview route renders the payload and the confirm form, and only that
        confirmation transmits. #}
     <p class="quiet decision-note" id="tier3-card">
-      A one-off read by a bigger hosted model{% if tier3 is defined and tier3 %}, <b>{{ tier3.provider }} · {{ tier3.model }}</b>{% endif %}.
+      A one-off read by a bigger online model{% if tier3 is defined and tier3 %}, <b>{{ tier3.provider }} · {{ tier3.model }}</b>{% endif %}.
       It sends this posting, the org context and your profile off this computer.
       {% if tier3 is defined and tier3 %}
         {% if tier3.redacted %}Employer redacted.{% elif confidential %}Employer not redacted: no redaction map.{% else %}Employer not redacted (confidential mode off).{% endif %}

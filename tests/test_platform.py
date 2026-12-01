@@ -679,7 +679,13 @@ def test_poller_rebinds_last_status_whole_and_redraws_on_a_pause_change(shell, m
     class _Done(Exception):
         pass
 
+    # Process-wide fake: only this test's thread counts ticks or gets _Done (D-TEST-1002).
+    real_sleep, own_thread = time.sleep, threading.get_ident()
+
     def _sleep(_s: float) -> None:
+        if threading.get_ident() != own_thread:
+            real_sleep(_s)
+            return
         ticks.append(1)
         if len(ticks) == 4:
             raise _Done
@@ -803,7 +809,15 @@ def test_run_desktop_falls_back_to_the_browser_when_webview_is_unavailable(shell
         shell.server, shell.server_thread = fake_server, fake_thread
         return 8765
 
+    # `shell.time` is the process-wide `time` module, so this fake is seen by every thread. Only
+    # this test's own thread gets the Ctrl+C; any other thread (a daemon such as a doctor run's
+    # `local-ai-egress` watcher, still alive in this worker) sleeps for real (D-TEST-1002).
+    real_sleep, own_thread = time.sleep, threading.get_ident()
+
     def _sleep(_s: float) -> None:
+        if threading.get_ident() != own_thread:
+            real_sleep(_s)
+            return
         raise KeyboardInterrupt  # the operator's Ctrl+C after the first wait tick
 
     monkeypatch.setattr(shell, "IS_WINDOWS", False)

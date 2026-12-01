@@ -9,6 +9,8 @@ Gated like the other live-browser tests: set KESTREL_LIVE_BROWSER=1."""
 from __future__ import annotations
 
 import os
+import sqlite3
+from contextlib import closing
 
 import pytest
 
@@ -31,8 +33,28 @@ _FIT_JS = """() => {
           wide: document.documentElement.scrollWidth > innerWidth + 1};
 }"""
 
+# Tables the top row's own requests read (/status/rail, /status/counts, /notifications/bell,
+# /updates/banner). Unmigrated, each answered "no such table" after seconds of traceback, and
+# under -n 4 the polls never let wait_for_layout's no-.htmx-request condition hold (D-TEST-904).
+_TOP_ROW_TABLES = {"task", "setting", "notification", "opportunity"}
 
-@pytest.fixture(scope="module")
+
+def _served_tables() -> set[str]:
+    """The tables in the database the served app reads now. It resolves paths.db_path() per
+    request, and that follows this test's own data home."""
+    from kestrel import paths
+
+    db = paths.db_path()
+    if not db.exists():
+        return set()
+    with closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True)) as conn:
+        return {r[0] for r in conn.execute("select name from sqlite_master where type='table'")}
+
+
+# Function scope, like every other *_browser.py `live` (D-TEST-904): the per-test autouse
+# _isolate_data_home moves KESTREL_DATA_HOME to a new empty home after a module fixture has
+# migrated, so a module-scoped server served an unmigrated database to every test.
+@pytest.fixture
 def live():
     from playwright.sync_api import sync_playwright
 
@@ -50,6 +72,8 @@ def live():
 @pytest.mark.parametrize("width", [320, 380, 390, 420, 1280])
 def test_the_search_label_is_whole(live, theme, width):
     base, browser = live
+    missing = _TOP_ROW_TABLES - _served_tables()
+    assert not missing, f"the served database is not migrated: missing {sorted(missing)}"
     ctx = browser.new_context(viewport={"width": width, "height": 800}, color_scheme=theme)
     try:
         page = ctx.new_page()

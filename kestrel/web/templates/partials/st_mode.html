@@ -6,6 +6,7 @@
 {% import "partials/local_only.html" as lo with context %}
 {% import "partials/st_macros.html" as st with context %}
 {% import "ui/macros.html" as ui %}
+{% from "partials/hosted_flow.html" import figure %}
 <section class="k-card st-card" id="st-mode" data-testid="st-mode">
   {{ st.head('How should Kestrel run?', 'laptop') }}
   {% call lo.fence(request) %}
@@ -25,6 +26,10 @@
   </div>
   {% if mode_message %}<p class="st-note st-note--{{ 'good' if mode_ok else 'bad' }} u-mt-06" role="status" data-testid="st-mode-message">{{ mode_message }}</p>{% endif %}
   <p class="st-note u-mt-06" data-testid="st-online-models-note">What online models send, and the disclosure you accept to use them: <a class="k-link" href="/settings/hosted/review" data-testid="st-online-models">Settings &gt; Online models</a>.</p>
+
+  {# What leaves this machine, for the choice made above (#274): the same picture as Settings >
+     Online models, from the same rules, in every choice. #}
+  <div class="st-flow" data-testid="st-flow">{{ figure(flow.runs_online, flow.held, flow.sending, flow.paused, flow.has_provider, flow.steps_sending, flow.steps_blocked) }}</div>
 
   <div class="st-fold{% if choice != 'local' %} is-on{% endif %}" id="st-online"{% if choice == 'local' %} inert aria-hidden="true"{% endif %}>
     <div class="st-pan">
@@ -71,11 +76,13 @@
 Saved keys: {{ provider_names|join(', ') or 'none yet' }}</pre></details>
       <div class="st-kind st-kind--gap">Where each step runs</div>
       <div class="st-strip">
-        {% for name, what in steps %}
-        {% set online = choice == 'hosted' or loop.index == 3 %}
+        {% for tier, name, what in steps %}
+        {# A refused online call (credit hold, closed gate) reads Held (owner, item 79). #}
+        {% set online = flow.deeper_online if tier == 'frontier' else tier in flow.steps_sending %}
+        {% set held_step = tier != 'frontier' and tier in flow.steps_blocked %}
         <div class="st-step"><b>{{ name }}</b><span class="st-dsm">{{ what }}</span>
           <span class="st-run"><small>Runs on</small>
-            <span class="k-pill {{ 'k-pill--info' if online else 'k-pill--good' }}">{{ st.sic('cloud' if online else 'laptop', 'k-ic--sm') }}{% if online %}{{ 'Online, asks first' if choice == 'both' else 'Online' }}{% else %}This computer{% endif %}</span></span>
+            <span class="k-pill {{ 'k-pill--info' if online else ('k-pill--warn' if held_step else 'k-pill--good') }}">{{ st.sic('cloud' if online or held_step else 'laptop', 'k-ic--sm') }}{% if online %}{{ 'Online, asks first' if tier == 'frontier' else 'Online' }}{% elif held_step %}Held{% else %}This computer{% endif %}</span></span>
         </div>
         {% endfor %}
       </div>

@@ -128,7 +128,7 @@ def test_missing_ollama_prints_install_command_and_does_not_run_it(calls):
     assert "Ollama not found on PATH" in out
     assert "winget install --id Ollama.Ollama -e" in out
     assert "1) Install Ollama" in out
-    assert "2) Use a hosted provider instead (OpenRouter, OpenModel, Anthropic or OpenAI)" in out
+    assert "2) Use an online service instead (OpenRouter, OpenModel, Anthropic or OpenAI)" in out
     assert "3) Quit" in out
     assert any("Install Ollama now" in q for q in calls.confirms)
     assert calls.run == [] and calls.popen == []
@@ -159,7 +159,7 @@ def test_missing_ollama_hosted_choice_switches_to_the_hosted_path(calls, monkeyp
     assert "Provider: OpenRouter" in out
     assert "no key entered" in out
     assert "Pull models" not in out and "Build models" not in out
-    assert "Doctor: skipped, hosted setup did not finish" in out
+    assert "Doctor: skipped, online setup did not finish" in out
     assert "Record profile: skipped" in out
     assert calls.run == [] and calls.popen == []
     assert not profiles.active_profile_path().exists()

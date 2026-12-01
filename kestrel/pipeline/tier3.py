@@ -598,7 +598,7 @@ async def _record_escalation(
     trans.evaluation_id = ev.id
     session.add(trans)
     opp.stage = "t3_done"
-    opp.stage_reason = f"t3 {post.verdict} ({post.displayed_score:.2f}, hosted {preview.model})"
+    opp.stage_reason = f"t3 {post.verdict} ({post.displayed_score:.2f}, online {preview.model})"
     from kestrel.learning.corrections import after_evaluation
 
     await after_evaluation(session, opp.id)  # agrees_now, archive a gone posting note

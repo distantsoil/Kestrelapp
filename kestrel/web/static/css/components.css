@@ -1296,3 +1296,8 @@ html[data-reduce-motion="1"] .k-consent__hint.is-on { animation: none; opacity: 
    swap (Mark as read) never paints this state. */
 .k-leave-row { transition: opacity .18s var(--ease), transform .18s var(--ease); }
 .htmx-swapping .k-leave-row:has(> details[open]) { opacity: 0; transform: translateX(24px); }
+
+/* A Ctrl shortcut, named for the platform (ui.mod_key, D-UI-949): k-side.js sets k-mac. */
+.k-key-mac { display: none; }
+.k-mac .k-key-mac { display: inline; }
+.k-mac .k-key-pc { display: none; }

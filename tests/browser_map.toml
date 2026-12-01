@@ -397,6 +397,8 @@ patterns = [
   "kestrel/web/static/js/settings.js",
   "kestrel/web/static/css/pages/settings.css",
   "kestrel/web/static/css/pages/hosted.css",
+  "kestrel/web/static/css/pages/hosted_flow.css",
+  "kestrel/web/hosted_flow.py",
   "kestrel/web/templates/partials/st_*.html",
   "kestrel/web/templates/partials/settings_*.html",
   "kestrel/web/templates/partials/diagnostics_saved.html",

@@ -119,7 +119,7 @@ def test_chips_and_groups_in_light_dark_and_narrow(live, theme, width):
                 " ct: c.top, cb: c.bottom, tt: t.top, tb: t.bottom}; }")
             assert box["h"] < 30, box
             # Clear of the score column on both axes (D-TEST-902): under 700 px the score moves
-            # to its own line below the role (D-UI-918), where it may share x with the chip.
+            # to its own line below the role (D-UI-928), where it may share x with the chip.
             across = box["cl"] < box["er"] - 1 and box["cr"] > box["el"] + 1
             down = box["ct"] < box["eb"] - 1 and box["cb"] > box["et"] + 1
             assert not (across and down), box

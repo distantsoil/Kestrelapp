@@ -543,6 +543,14 @@ whose merge failed is not sent again by the same build, only by the next one.
 **Gap analysis is the point.** Knowing you have no good failure story is more useful than
 having forty mediocre ones.
 
+**A draft marks what the person did not say (issue #216, D-STORY-216, D-STORY-217).** Every
+sentence of a draft is checked on the person's computer against their own text (resume, proof
+points and notes), never against the model-written sketches. A sentence none of it supports is
+marked as Kestrel's suggestion and kept as written, for the person to keep, change or remove. A
+theme no supported sentence shows is a suggested theme: it does not count toward coverage until
+the person keeps it and saves the story. The merge writes a reflection only when a sketch or a
+note states one (D-STORY-219).
+
 **Stories the operator writes (D-UI-97, D-UI-121).** The operator can add a story from a gap or
 evidence line on a role, from Interview prep, or from Profile > Stories. The sheet has three
 labeled boxes (what was the situation, what did you do, what changed), stored as `situation`,

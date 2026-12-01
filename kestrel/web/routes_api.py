@@ -19,7 +19,7 @@ from kestrel.ingest.manual import NAME_MAX, TEXT_MAX, URL_MAX
 from kestrel.services.export_terms import RESTRICTED_SENTENCE
 from kestrel.web.auth import LOCAL_ONLY
 from kestrel.web.deps import sessionmaker, templates
-from kestrel.web.errors import authored_error
+from kestrel.web.errors import authored_error, json_error, route_of
 from kestrel.web.fit import fit_word_for_verdict, verdict_for_fit
 from kestrel.web.queries import (
     OppFilters,
@@ -184,7 +184,7 @@ async def opportunities_lookup(request: Request):
     try:
         body = await request.json()
     except (ValueError, TypeError):
-        return JSONResponse({"error": "invalid JSON body"}, status_code=400)
+        return json_error("invalid JSON body", "NET-005", 400, route=route_of(request))
     urls = body.get("urls") if isinstance(body, dict) else None
     # The extension sends at most 100 per page; anything past that is not a board page's links.
     urls = [u[:INGEST_URL_MAX] for u in (urls if isinstance(urls, list) else [])
@@ -223,16 +223,16 @@ async def opportunities_ingest(request: Request):
     try:
         raw = await request.json()
     except (ValueError, TypeError):
-        return JSONResponse({"error": "invalid JSON body"}, status_code=400)
+        return json_error("invalid JSON body", "NET-005", 400, route=route_of(request))
     # Page text is hostile input (D-SEC-20): only these fields, only these types, and each one cut
     # to a length a real posting fits in (the extension reads at most 40,000 characters).
     try:
         body = IngestBody.model_validate(raw if isinstance(raw, dict) else None, strict=True)
     except ValidationError:
-        return JSONResponse({"error": "a field has the wrong type"}, status_code=400)
+        return json_error("a field has the wrong type", "NET-005", 400, route=route_of(request))
     url, text = _cut(body.url, INGEST_URL_MAX), _cut(body.text, INGEST_TEXT_MAX)
     if not (url or text):
-        return JSONResponse({"error": "provide a url or text"}, status_code=400)
+        return json_error("provide a url or text", "NET-007", 400, route=route_of(request))
     from kestrel.services.extension import is_linkedin
 
     origin = request.headers.get("origin") or ""
@@ -242,7 +242,7 @@ async def opportunities_ingest(request: Request):
         "chrome-extension", "moz-extension", "safari-web-extension")
     if from_extension and is_linkedin(url):
         # D-SRC-5: the extension never reads LinkedIn; a LinkedIn posting is pasted by hand.
-        return JSONResponse({"error": "linkedin"}, status_code=422)
+        return json_error("linkedin", "NET-010", 422, route=route_of(request))
     # The "from the browser extension" label follows the key check, never the Origin or the mere
     # presence of the header: only a request that carries the shared key (the check every
     # /api/extension route makes) is labeled (D-EXT-885).
@@ -272,7 +272,7 @@ async def opportunities_ingest(request: Request):
             )
             await s.commit()
         if opp is None:
-            return JSONResponse({"error": "nothing to ingest"}, status_code=400)
+            return json_error("nothing to ingest", "NET-007", 400, route=route_of(request))
         # The answer, read now as plain values: nothing after this point can expire them.
         answer = {"id": opp.id, "title": opp.title, "stage": opp.stage, "track": opp.track}
         notify = key_ok and s.info.get("manual_ingest_new") == opp.id
@@ -316,11 +316,13 @@ async def api_opportunity(opp_id: int):
     async with sessionmaker()() as s:
         detail = await get_detail(s, opp_id)
         if detail is None:
-            return JSONResponse({"error": "not found"}, status_code=404)
+            return json_error("not found", "NET-008", 404, route="/api/opportunities/{opp_id}")
         from kestrel.services.export_terms import restricted_ids
 
         if await restricted_ids(s, [opp_id]):
-            return JSONResponse({"error": RESTRICTED_SENTENCE}, status_code=403)
+            return json_error(
+                RESTRICTED_SENTENCE, "NET-009", 403, route="/api/opportunities/{opp_id}"
+            )
         hidden = await restricted_ids(s, [m.id for m in detail["dedup_members"]])
         conf, mapping = await confidential(s)
     o, e = detail["opp"], detail["ev"]
@@ -357,7 +359,7 @@ async def api_pursuits(request: Request):
     try:
         limit = int(q.get("limit") or pursuit_api.DEFAULT_LIMIT)
     except ValueError:
-        return JSONResponse({"error": "limit must be a whole number"}, status_code=400)
+        return json_error("limit must be a whole number", "NET-006", 400, route=route_of(request))
     async with sessionmaker()() as s:
         try:
             page = await pursuit_api.list_applications(
@@ -367,7 +369,7 @@ async def api_pursuits(request: Request):
         except pursuit_api.BadQuery as exc:
             _log.info("pursuits_query_refused", error_type=type(exc).__name__, error=str(exc))
             said = authored_error(exc, pursuit_api.QUERY_REFUSALS, pursuit_api.QUERY_FALLBACK)
-            return JSONResponse({"error": said}, status_code=400)
+            return json_error(said, "NET-006", 400, route=route_of(request))
     return {"rows": page.rows, "next_cursor": page.next_cursor}
 
 
@@ -401,11 +403,11 @@ async def api_override(opp_id: int, request: Request):
         try:
             data = await request.json()
         except (ValueError, TypeError):
-            return JSONResponse({"error": "invalid JSON body"}, status_code=400)
+            return json_error("invalid JSON body", "NET-005", 400, route=route_of(request))
     else:
         data = dict(await request.form())
     if not isinstance(data, dict):
-        return JSONResponse({"error": "body must be an object"}, status_code=400)
+        return json_error("body must be an object", "NET-005", 400, route=route_of(request))
     mode = str(data.get("mode") or "agree")
     reason = (data.get("reason") or "").strip() or None
     # The Disagree control sends a fit word (D-UI-45); it is mapped to the stored verdict and a
@@ -417,16 +419,19 @@ async def api_override(opp_id: int, request: Request):
         try:
             verdict_for_fit(fit_word)
         except ValueError:
-            return JSONResponse({"error": f"not a fit word: {fit_word}"}, status_code=422)
+            return json_error(
+                f"not a fit word: {fit_word}", "NET-006", 422, route=route_of(request)
+            )
     if mode == "override" and not reason:
         # A full verdict override is a disagreement label; the "why" is the point (learning loop).
-        return JSONResponse({"error": "override requires a reason"}, status_code=400)
+        return json_error("override requires a reason", "NET-006", 400, route=route_of(request))
     operator_verdict = data.get("operator_verdict") or None
     if operator_verdict is not None and operator_verdict not in VERDICTS:
         # The override is a label the learning loop trains on; an arbitrary string here would
         # poison calibration silently rather than fail loudly.
-        return JSONResponse(
-            {"error": f"operator_verdict must be one of {', '.join(VERDICTS)}"}, status_code=422
+        return json_error(
+            f"operator_verdict must be one of {', '.join(VERDICTS)}", "NET-006", 422,
+            route=route_of(request),
         )
     score = data.get("operator_score")
     try:
@@ -437,7 +442,7 @@ async def api_override(opp_id: int, request: Request):
         if fit_word is not None:
             opp = await s.get(Opportunity, opp_id)
             if opp is None:
-                return JSONResponse({"error": "not found"}, status_code=404)
+                return json_error("not found", "NET-008", 404, route=route_of(request))
             operator_verdict, score = verdict_for_fit(fit_word, opp.track)
         row = await record_override(
             s,
@@ -448,7 +453,7 @@ async def api_override(opp_id: int, request: Request):
             reason=reason,
         )
         if row is None:
-            return JSONResponse({"error": "not found"}, status_code=404)
+            return json_error("not found", "NET-008", 404, route=route_of(request))
         override_json = _override_json(row)
         word = fit_word_for_verdict(row.operator_verdict, row.operator_score)
         # The row's "you said" pill and the badges follow the save (D-UI-45): the badges out of

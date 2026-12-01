@@ -70,14 +70,14 @@ OLLAMA_CONNECT_TIMEOUT_S = 0.5  # loopback: a live Ollama accepts in ms; Windows
 PROBE_TTL_UP_S = 5.0
 PROBE_TTL_DOWN_S = 15.0
 REPORT_FILENAME = "doctor_report.json"
-SKIPPED_HOSTED = "skipped: Hosted"
+SKIPPED_HOSTED = "skipped: Online model"
 LOCAL_FALLBACK_REASON = (
-    "this machine has no supported GPU: expect slow local runs; Hosted is recommended"
+    "this machine has no supported GPU: expect slow local runs; Online model is recommended"
 )
 # Shown above the steps when Hosted is recommended for a hardware reason and the operator chose
 # Local or Both (D-SETUP-7). Leads with the decision; the reason line follows it on the page.
 LOW_SPEC_WARNING = (
-    "This machine can't run Kestrel's models at a usable speed. Use a hosted provider (bring "
+    "This machine can't run Kestrel's models at a usable speed. Use an online model (bring "
     "your own key). Local mode stays available, but expect slow runs and partial results."
 )
 # No GPU reported is also what a failed nvidia-smi looks like on a capable machine.
@@ -87,7 +87,7 @@ NO_GPU_NOTE = "If this machine has an NVIDIA GPU, detection failed: choose its p
 UNKNOWN_HW_WARNING = (
     "Kestrel could not confirm this machine can run its models. If it has an NVIDIA GPU with "
     "12 GB or more, or Apple silicon with 16 GB or more, choose its profile; otherwise use a "
-    "hosted provider (bring your own key)."
+    "online model (bring your own key)."
 )
 # The doctor rows that say the derived models really work (SPEC.md 8.2, CLAUDE.md traps).
 VERIFY_ROWS: tuple[str, ...] = ("num_ctx", "needle", "thinking off", "schema honored")
@@ -798,7 +798,7 @@ def build_steps(st: SetupState, cat: profiles.ModelCatalog) -> list[StepState]:
         pill6 = "ok" if keys else "optional"
     steps.append(
         StepState(
-            "hosted", 6, "Hosted provider and key", status6,
+            "hosted", 6, "Online service and key", status6,
             detail=detail6,
             explanation="On Settings > This computer: pick a provider (OpenRouter first: free "
             "models "
@@ -806,7 +806,7 @@ def build_steps(st: SetupState, cat: profiles.ModelCatalog) -> list[StepState]:
             "tier sends, and connect. Kestrel tests the key and picks a model per tier (a "
             "free-only filter is available). "
             + (
-                "Required for Hosted and Both."
+                "Required for Online model and Both."
                 if st.hosted_needed
                 else "Optional for Local: it enables deeper reads only."
             ),
@@ -963,7 +963,7 @@ async def _set(session: AsyncSession, key: str, value: Any) -> None:
         row.updated_at = utcnow_iso()
 
 
-HOSTED_PENDING = "Hosted mode will apply once step 6 is complete"
+HOSTED_PENDING = "Online models will apply once step 6 is complete"
 
 
 def _record_hosted_profile() -> None:
@@ -1013,10 +1013,10 @@ async def set_run_mode(session: AsyncSession, choice: str, settings: Settings) -
     if choice == "local":
         return "Kestrel runs on local models. Steps 2 to 5 apply."
     if choice == "both":
-        return "Local models for daily runs, a hosted set ready to switch to. Steps 2 to 7 apply."
+        return "Local models for daily runs, an online set ready to switch to. Steps 2 to 7 apply."
     await asyncio.to_thread(_record_hosted_profile)
     if problem is None:
-        return "Kestrel runs on hosted models."
+        return "Kestrel runs on online models."
     return f"{HOSTED_PENDING} under Settings > This computer: {problem}."
 
 

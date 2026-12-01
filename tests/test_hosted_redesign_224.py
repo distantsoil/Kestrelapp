@@ -29,9 +29,9 @@ pytestmark = pytest.mark.usefixtures("_isolate_data_home")
 # Invented: an OpenRouter-shaped key and a model id that belong to nothing real.
 FAKE_KEY = "sk-or-v1-" + "0123456789abcdef" * 4
 MODEL = "vendor/invented-model"
-TICK = "I understand what each hosted tier sends and that the provider's retention rules apply."
+TICK = "I understand what each online step sends and that the provider's retention rules apply."
 # The first sentence of the disclosure macro (partials/hosted_disclosure.html, D-REL-41 wording).
-DISCLOSURE_HEAD = "Read before turning this on. Hosted mode sends opportunity and profile text"
+DISCLOSURE_HEAD = "Read before turning this on. Online models send opportunity and profile text"
 URLS = ("/settings/hosted", "/settings/hosted/review")
 
 # Every route a form on this page posted to at the base (1ed8608e), with the field names each

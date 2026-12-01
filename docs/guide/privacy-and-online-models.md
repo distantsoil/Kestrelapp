@@ -1,6 +1,6 @@
 # Your data and privacy
 
-To keep model work on this computer, choose **On this computer** in **Settings > This computer**. To use an online model, connect your own provider key, review the hosted data disclosure, and approve online actions when Kestrel asks; the confirmation names the provider, model, and information for that action.
+To keep model work on this computer, choose **On this computer** in **Settings > This computer**. To use an online model, connect your own provider key, review the online data disclosure, and approve online actions when Kestrel asks; the confirmation names the provider, model, and information for that action.
 
 ![Choose where Kestrel runs its models](../images/walk/settings-computer-light.png)
 
@@ -8,9 +8,9 @@ To keep model work on this computer, choose **On this computer** in **Settings >
 
 In **Settings > This computer**, use **How should Kestrel run?** to choose **On this computer**, **Online model**, or **Both**. **On this computer** is the local option. It runs prompts on your device. **Online model** uses a provider you choose and your own key. **Both** uses local and online models for different steps. See [Settings](settings.md) for setup and [Models](models.md) for choosing a model for a specific step.
 
-Before hosted work can run, accept **I understand what each hosted tier sends and that the provider's retention rules apply**. This disclosure describes what each tier may send. Routing a tier to an online model allows scheduled work for that tier to run under this standing approval, without asking again for every role. A user-started run shows its online scope before you start; choosing a one-time online model also requires a separate send confirmation.
+Before online work can run, accept **I understand what each online step sends and that the provider's retention rules apply**. This disclosure describes what each tier may send. Routing a tier to an online model allows scheduled work for that tier to run under this standing approval, without asking again for every role. A user-started run shows its online scope before you start; choosing a one-time online model also requires a separate send confirmation.
 
-An online model runs on the provider's computers. Its requests send the role and profile text listed in the hosted disclosure. Depending on the step, this can include a role title, organization, location and description; organization context; your profile; research about the role; or resume text and selected resume variants. For example, resume text is sent when you choose **Assess** on **Profile > Documents** or **Suggest again** on **Profile**. The disclosure and the action prompt state the information for the selected tier and task.
+An online model runs on the provider's computers. Its requests send the role and profile text listed in the online disclosure. Depending on the step, this can include a role title, organization, location and description; organization context; your profile; research about the role; or resume text and selected resume variants. For example, resume text is sent when you choose **Assess** on **Profile > Documents** or **Suggest again** on **Profile**. The disclosure and the action prompt state the information for the selected tier and task.
 
 The provider handles received data under its own terms, and Kestrel cannot recall it. A free model may use its inputs for training. OpenRouter free models may train on inputs unless its data collection option is set to deny; denying collection can leave no free model available.
 
@@ -20,7 +20,7 @@ When an action needs your approval, Kestrel shows the provider and model, what t
 
 ![Online model disclosure before an action](../images/walk/role-refused-online-light.png)
 
-Read **What will be sent** before confirming. The general ask-first card also says **Not sent: your name, contact details and your resume file**. Some actions explicitly send resume text, as listed in the disclosure. Press **Cancel** to leave without sending. If hosted approval is missing, the provider or model changed, or the action cannot safely proceed, Kestrel refuses it and says that nothing was sent. For runs where you select a one-time online model, review the send details in the run dialog and choose **Send and start** to proceed.
+Read **What will be sent** before confirming. The general ask-first card also says **Not sent: your name, contact details and your resume file**. Some actions explicitly send resume text, as listed in the disclosure. Press **Cancel** to leave without sending. If approval for online models is missing, the provider or model changed, or the action cannot safely proceed, Kestrel refuses it and says that nothing was sent. For runs where you select a one-time online model, review the send details in the run dialog and choose **Send and start** to proceed.
 
 Kestrel never submits applications or sends emails or messages for you. An online model request goes to the provider you selected. Kestrel drafts and prepares information for you to review and hand over.
 

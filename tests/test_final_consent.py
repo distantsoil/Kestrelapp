@@ -277,7 +277,7 @@ async def test_c5_single_tier_consent_refuses_inactive_hosted_mode(sm):
         route = await online_route(s, settings, "tier2")
     assert route["online"]
     form = {"confirmed": "1", "model": route["model"], "dest": route["dest"]}
-    assert "Hosted mode" in (consent_problem(route, form) or "")
+    assert "Online models" in (consent_problem(route, form) or "")
 
 
 @pytest.mark.parametrize("assigned", [False, True])
@@ -408,7 +408,7 @@ async def test_c9_role_gate_has_the_same_inactive_hosted_refusal(sm):
     assert route is not None
     assert gate(route, {}) == "ask"
     form = {"confirmed": "1", "model": route["model"], "dest": route["dest"]}
-    assert "Hosted mode" in (gate(route, form) or "")
+    assert "Online models" in (gate(route, form) or "")
 
 
 async def test_c1_local_only_approval_survives_the_quick_screen(sm):

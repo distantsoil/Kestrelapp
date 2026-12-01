@@ -39,7 +39,7 @@ from kestrel.pipeline._shared import derived_num_ctx
 from kestrel.pipeline.profile import load_profile
 from kestrel.queue import row_retry
 from kestrel.queue.rescore import MAX_ROLES, enqueue_rescore, parse_ids
-from kestrel.services.online_consent import read_approval
+from kestrel.services.online_consent import HOSTED_OFF, read_approval
 from kestrel.services.setting_overrides import load_settings_with_db
 from kestrel.web import models_view as mv
 from kestrel.web.auth import refuse_unless_local, release_credit_hold
@@ -89,7 +89,7 @@ async def _hosted_models(settings) -> tuple[str, str | None, list, list, dict, s
     label = next((p["label"] for p in prov.PRESETS.values() if p["backend"] == name), name)
     if not settings.llm.hosted_mode.active:
         return label, name, [], [], {}, (
-            f"{label} models are offered here once Hosted mode is on: {ONLINE_CONSENT_HOW}."
+            f"{label} models are offered here once online models are on: {ONLINE_CONSENT_HOW}."
         )
     if not (backend.api_key or prov.secret_present(backend.api_key_env)):
         return label, name, [], [], {}, None
@@ -115,7 +115,7 @@ async def _override_for(settings, pick: str) -> tuple[dict | None, str, str | No
         _label, name, raw, _picker, reasons, note = await _hosted_models(settings)
         info = next((m for m in raw if m.id == model_id), None)
         if info is None or name is None:
-            return None, "", note or f"{model_id!r} is not in the hosted model list."
+            return None, "", note or f"{model_id!r} is not in the online model list."
         if reasons.get(model_id):
             return None, "", f"{model_id} cannot score roles: {reasons[model_id]}."
         override = {
@@ -283,7 +283,7 @@ async def online_refusal(session, settings, form) -> str | None:
         return None
     if problem == NOT_CONFIRMED:
         return "not_confirmed"
-    if problem == "Nothing was sent. Online models need Hosted mode, which is off.":
+    if problem == HOSTED_OFF:
         return "hosted_off"
     if problem == HELD:
         return "held"
@@ -314,8 +314,7 @@ OUTCOMES: dict[str, tuple[bool, str]] = {
     "not_queued": (False, "Not queued. Open the role to see why, or try again."),
     "not_confirmed": (False, "Not queued: nothing was sent. Confirm the online send first."),
     "bad_model": (False, "Not queued: that model is not available right now. Pick another."),
-    "hosted_off": (False, "Not queued: nothing was sent. Online models need Hosted mode, "
-                         "which is off."),
+    "hosted_off": (False, "Not queued: " + HOSTED_OFF[0].lower() + HOSTED_OFF[1:]),
     "held": (False, "Not queued: nothing was sent. Confidential mode is on and no current "
                     "employer is chosen. Choose it in Settings, then try again."),
     "running": (False, "Nothing queued: that role is already running."),

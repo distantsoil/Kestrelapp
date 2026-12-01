@@ -11,8 +11,8 @@
   <div class="warnbox msg" role="alert" data-testid="low-spec-warning">
     <b>{{ st.low_spec_warning }}</b>
     <div class="d">Why: {{ st.recommended_reason }}.
-      Hosted uses none of this machine's memory. Connect a key on the
-      <a href="/settings#hosted">Hosted (BYOK)</a> tab, then choose Hosted below.</div>
+      Online models use none of this machine's memory. Connect a key on the
+      <a href="/settings#computer">Online model</a> choice, then choose Online model below.</div>
   </div>
   {% endif %}
 
@@ -24,8 +24,8 @@
         <div class="cards">
           {% for value, label, blurb in [
             ('local', 'Local', 'Models on this machine through Ollama. Nothing leaves it. Recommended with an NVIDIA GPU with 12 GB of VRAM, or Apple silicon with 16 GB; slower machines can still choose it.'),
-            ('hosted', 'Hosted', 'Every tier on a provider you choose under your own key: OpenRouter (free models available), OpenModel, Anthropic or OpenAI. No Ollama, no downloads. You read and accept what each tier sends.'),
-            ('both', 'Both', 'Local models for daily runs, a hosted set ready to switch to per run or for Tier 3. Steps 2 to 6 all apply.'),
+            ('hosted', 'Online model', 'Every step on a provider you choose under your own key: OpenRouter (free models available), OpenModel, Anthropic or OpenAI. No Ollama, no downloads. You read and accept what each tier sends.'),
+            ('both', 'Both', 'Local models for daily runs, an online set ready to switch to per run or for Tier 3. Steps 2 to 6 all apply.'),
           ] %}
           {% call lo.fence(request) %}
           <form hx-post="/setup/mode" hx-target="#system-panel" hx-swap="outerHTML" method="post" action="/setup/mode">
@@ -38,10 +38,10 @@
           {% endfor %}
         </div>
         <div class="d">Detected: {{ st.hardware_line }}.
-          {% if st.recommended == 'hosted_only' %}Hosted is recommended on this machine: {{ st.recommended_reason }}.
-          {% else %}Local is recommended on this machine ({{ st.recommended_reason }}); a machine without a supported GPU gets Hosted recommended instead.{% endif %}</div>
+          {% if st.recommended == 'hosted_only' %}Online model is recommended on this machine: {{ st.recommended_reason }}.
+          {% else %}Local is recommended on this machine ({{ st.recommended_reason }}); a machine without a supported GPU gets Online model recommended instead.{% endif %}</div>
         {% if st.choice == 'hosted' and st.hosted_problem %}
-        <div class="d" data-testid="hosted-pending">Hosted mode will apply once step 6 is complete ({{ st.hosted_problem }}); until then runs use local models.</div>
+        <div class="d" data-testid="hosted-pending">Online models will apply once step 6 is complete ({{ st.hosted_problem }}); until then runs use local models.</div>
         {% endif %}
       </div>
     </div>
@@ -52,7 +52,7 @@
   <details class="setup-details u-mt-1" data-testid="system-terminal-details">
     <summary>Show details</summary>
     <p class="quiet">The same setup from a terminal, on Windows, macOS or Linux: <span class="mono">kestrel setup</span> (Local),
-      <span class="mono">kestrel setup --hosted</span> or <span class="mono">--hosted --free</span> (Hosted),
+      <span class="mono">kestrel setup --hosted</span> or <span class="mono">--hosted --free</span> (Online model),
       and either followed by <span class="mono">kestrel provider set-key</span> for Both.</p>
   </details>
 

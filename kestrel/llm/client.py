@@ -263,7 +263,7 @@ def strict_schema(node: Any) -> Any:
         # here turns a would-be HTTP 400 after the send into a clear error before it.
         raise ValueError(
             "strict schema: free-form dict fields (additionalProperties as a schema) cannot be "
-            "sent to a hosted strict endpoint"
+            "sent to an online strict endpoint"
         )
     if isinstance(node.get("properties"), dict):
         required = set(node.get("required") or [])
@@ -889,11 +889,11 @@ def chat_stop_problem(
     if setting:
         return (
             f"the reply hit {cap} before the structured object was complete{spent}. Raise "
-            f"{setting}, or lower the reasoning effort under Settings > Hosted"
+            f"{setting}, or lower the reasoning effort under Settings > Online models"
         )
     return (
         f"the reply hit {cap} before the structured object was complete{spent}. Raise the "
-        "prompt's max_tokens, or lower the reasoning effort under Settings > Hosted"
+        "prompt's max_tokens, or lower the reasoning effort under Settings > Online models"
     )
 
 
@@ -1320,8 +1320,8 @@ class LLMClient:
             if why_not is not None:
                 raise ExternalBackendError(
                     f"backend '{tcfg.backend}' for tier '{tier}' is external; it may be reached "
-                    "only through operator-confirmed Tier 3 escalation or after Hosted mode is "
-                    "turned on with what it sends confirmed, never automatically"
+                    "only through operator-confirmed Tier 3 escalation or after online models are "
+                    "turned on with what they send confirmed, never automatically"
                 )
             _announce_hosted(tcfg.backend, tcfg.model, tier)
         temp = temperature if temperature is not None else tcfg.temperature
@@ -1598,7 +1598,7 @@ class LLMClient:
         if backend.external:
             raise ExternalBackendError(
                 f"backend '{tcfg.backend}' for tier '{tier}' is external; embeddings have no "
-                "hosted path. Point llm.tiers.embed.backend at `local` or `inprocess`."
+                "online path. Point llm.tiers.embed.backend at `local` or `inprocess`."
             )
         if backend.engine == "inprocess":
             from kestrel.llm import inprocess_embed

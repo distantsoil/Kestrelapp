@@ -174,7 +174,7 @@
       "area": "ONL",
       "title": "The online service did not accept the key",
       "what_happened": "The online service said the API key Kestrel sent is not valid or not allowed.",
-      "what_to_do": "Check the key for that service under Settings, Hosted, then try again."
+      "what_to_do": "Check the key for that service under Settings, Online models, then try again."
     },
     {
       "code": "ONL-002",
@@ -207,9 +207,9 @@
     {
       "code": "ONL-006",
       "area": "ONL",
-      "title": "Nothing was sent: Hosted mode is off",
-      "what_happened": "Kestrel sent nothing online because online models need Hosted mode, which is off.",
-      "what_to_do": "Turn on Hosted mode under Settings, Hosted, or pick a model on this computer."
+      "title": "Nothing was sent: online models are off",
+      "what_happened": "Kestrel sent nothing online because online models are off.",
+      "what_to_do": "Turn on online models under Settings, Online models, or pick a model on this computer."
     },
     {
       "code": "SRC-001",
@@ -406,6 +406,181 @@
       "title": "Photo not kept",
       "what_happened": "Kestrel could not keep that photo.",
       "what_to_do": "Use a PNG, JPG, WebP or GIF picture smaller than the size the page shows."
+    },
+    {
+      "code": "NET-001",
+      "area": "NET",
+      "title": "Only this computer can do that",
+      "what_happened": "Another device asked Kestrel for something only the computer running Kestrel may do, so nothing was changed.",
+      "what_to_do": "Do it on the computer where Kestrel runs."
+    },
+    {
+      "code": "NET-002",
+      "area": "NET",
+      "title": "No access key is set up yet",
+      "what_happened": "A phone, another computer or the browser extension tried to connect, but Kestrel has no access key yet, so it said no.",
+      "what_to_do": "On the computer running Kestrel, open Settings, LAN and make a key. Then enter it on the other device or in the extension's options."
+    },
+    {
+      "code": "NET-003",
+      "area": "NET",
+      "title": "The access key is missing or wrong",
+      "what_happened": "A phone, another computer or the browser extension connected without Kestrel's access key, or with an old one, so Kestrel said no.",
+      "what_to_do": "Copy the key from Settings, LAN on the computer running Kestrel and enter it again."
+    },
+    {
+      "code": "NET-004",
+      "area": "NET",
+      "title": "Another website was stopped",
+      "what_happened": "A page from another website tried to make Kestrel change something, so Kestrel refused. Nothing was changed.",
+      "what_to_do": "If you did not expect this, close that page and use Kestrel from its own window."
+    },
+    {
+      "code": "NET-005",
+      "area": "NET",
+      "title": "The request could not be read",
+      "what_happened": "A request to Kestrel's API was not in a form Kestrel reads, so nothing was done.",
+      "what_to_do": "Check the request against the API guide and send it again."
+    },
+    {
+      "code": "NET-006",
+      "area": "NET",
+      "title": "A value was not accepted",
+      "what_happened": "A request to Kestrel's API had a value Kestrel does not take, or left out one it needs, so nothing was saved.",
+      "what_to_do": "Use a value the API guide lists, then send it again."
+    },
+    {
+      "code": "NET-007",
+      "area": "NET",
+      "title": "There was nothing to add",
+      "what_happened": "A request to add a role had no link and no page text, so nothing was added.",
+      "what_to_do": "Send the role's link or the text of its page."
+    },
+    {
+      "code": "NET-008",
+      "area": "NET",
+      "title": "Not found",
+      "what_happened": "The role or item a request asked for is not in Kestrel.",
+      "what_to_do": "Check the number. The item may have been removed."
+    },
+    {
+      "code": "NET-009",
+      "area": "NET",
+      "title": "This source does not allow sharing",
+      "what_happened": "The posting comes from a source whose terms do not allow passing it on, so Kestrel kept it out of the answer.",
+      "what_to_do": "Open the role in Kestrel itself."
+    },
+    {
+      "code": "NET-010",
+      "area": "NET",
+      "title": "LinkedIn pages are not read",
+      "what_happened": "Kestrel does not read LinkedIn pages, so the role was not added.",
+      "what_to_do": "Copy the posting's text and paste it into Kestrel."
+    },
+    {
+      "code": "NET-011",
+      "area": "NET",
+      "title": "The role already has a description",
+      "what_happened": "The browser extension tried to add a description to a role that already has one, so nothing was changed.",
+      "what_to_do": "Open the role in Kestrel to see its description."
+    },
+    {
+      "code": "NET-012",
+      "area": "NET",
+      "title": "The page looks like a check page",
+      "what_happened": "The page the extension read looks like a website's security check, not a job posting, so nothing was saved.",
+      "what_to_do": "Finish the check in your browser, open the posting, then try again."
+    },
+    {
+      "code": "NET-013",
+      "area": "NET",
+      "title": "The page has too little text",
+      "what_happened": "The page the extension read had too little text to be a job posting, so nothing was saved.",
+      "what_to_do": "Open the full posting page, then try again."
+    },
+    {
+      "code": "NET-014",
+      "area": "NET",
+      "title": "The role is hidden",
+      "what_happened": "The extension tried to mark a role as applied while the role is hidden in Kestrel.",
+      "what_to_do": "Put the role back in Kestrel, then try again."
+    },
+    {
+      "code": "NET-015",
+      "area": "NET",
+      "title": "That change is not available",
+      "what_happened": "Kestrel could not make that change to the role as it stands now, so nothing changed.",
+      "what_to_do": "Read the message with the code, then make the change in Kestrel."
+    },
+    {
+      "code": "NET-016",
+      "area": "NET",
+      "title": "The change was not recorded",
+      "what_happened": "Kestrel could not save the change.",
+      "what_to_do": "Try again in Kestrel itself."
+    },
+    {
+      "code": "MCP-001",
+      "area": "MCP",
+      "title": "Not found",
+      "what_happened": "An MCP tool asked for a role or application that is not in Kestrel.",
+      "what_to_do": "Check the number. The item may have been removed."
+    },
+    {
+      "code": "MCP-002",
+      "area": "MCP",
+      "title": "This source does not allow sharing",
+      "what_happened": "An MCP tool asked for a posting from a source whose terms do not allow passing it on, so Kestrel kept it back.",
+      "what_to_do": "Open the role in Kestrel itself."
+    },
+    {
+      "code": "MCP-003",
+      "area": "MCP",
+      "title": "There was nothing to add",
+      "what_happened": "An MCP tool asked Kestrel to add a role with no link and no page text.",
+      "what_to_do": "Give the tool the role's link or the text of its page."
+    },
+    {
+      "code": "MCP-004",
+      "area": "MCP",
+      "title": "No search by that name",
+      "what_happened": "An MCP tool named a search that Kestrel does not have.",
+      "what_to_do": "Use the search's name as it appears on Sources."
+    },
+    {
+      "code": "MCP-005",
+      "area": "MCP",
+      "title": "That search cannot be run",
+      "what_happened": "An MCP tool asked Kestrel to run a hand-added search, and those have nothing to read.",
+      "what_to_do": "Add roles to it by pasting them, or pick another search."
+    },
+    {
+      "code": "MCP-006",
+      "area": "MCP",
+      "title": "Not a status for this application",
+      "what_happened": "An MCP tool asked for a status that this kind of application does not have, so nothing changed.",
+      "what_to_do": "Use one of the statuses the application shows in Kestrel."
+    },
+    {
+      "code": "MCP-007",
+      "area": "MCP",
+      "title": "No access key is set up yet",
+      "what_happened": "Another device tried to use Kestrel's MCP server, but Kestrel has no access key yet, so it said no.",
+      "what_to_do": "On the computer running Kestrel, open Settings, LAN and make a key, then add it to the MCP client."
+    },
+    {
+      "code": "MCP-008",
+      "area": "MCP",
+      "title": "The access key is missing or wrong",
+      "what_happened": "Another device used Kestrel's MCP server without the access key, or with an old one, so Kestrel said no.",
+      "what_to_do": "Copy the key from Settings, LAN and enter it in the MCP client again."
+    },
+    {
+      "code": "UPD-001",
+      "area": "UPD",
+      "title": "Kestrel could not check for updates",
+      "what_happened": "Kestrel could not reach its website, or could not read what it sent back, to see if a new version is out.",
+      "what_to_do": "Check your internet connection. Kestrel tries again later, or choose Check now."
     },
     {
       "code": "CHK-001",

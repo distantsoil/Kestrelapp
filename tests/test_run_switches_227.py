@@ -320,9 +320,11 @@ def test_rows_left_by_the_old_switch_say_sending_nowhere_on_the_panel():
         # not in use now. Deeper reads is not one of them: it can still be sent, asking first.
         assert panel.count("assigned, used on an online run") == 2
         assert panel.count(DEEPER_ASKS) == 1
-        assert HELD_STATUS in html.unescape(panel)
+        assert HELD_ON_HOLD_STATUS in html.unescape(panel)
         assert "nothing is sent" not in _status_line(panel)
-        assert _picture_label(panel) == PICTURE_LEAD + "Held: " + HELD_LEAD + " " + LOCAL_SAYS
+        # Both scoring calls go to the online service and the gate refuses them: on hold, not
+        # on this computer (#274, owner item 79, 2026-11-26: "Yes, fix that way").
+        assert _picture_label(panel) == PICTURE_LEAD + HELD_ON_HOLD
 
 
 def test_online_chosen_and_running_says_sending_in_every_place():
@@ -405,9 +407,15 @@ def test_the_panel_says_sending_only_when_the_gate_lets_a_send_go(combination, m
         # Lit while the everyday steps run on this computer: the label says so, in the owner's
         # words, and never "Sending now.".
         state = (enabled, gate_open, sending_now)
-        assert _picture_label(panel) == PICTURE_LEAD + PICTURE_ENDS[state], combination
+        # Held with the mode row on hosted: both scoring calls name the online service and the
+        # gate refuses them, so scoring runs nowhere (#274, owner item 79, 2026-11-26).
+        ends = HELD_ON_HOLD if (enabled and not gate_open and resolved == "hosted") else (
+            PICTURE_ENDS[state])
+        assert _picture_label(panel) == PICTURE_LEAD + ends, combination
         assert _picture_notes(panel) == PICTURE_NOTE[state], combination
-        assert _status_line(panel).endswith(STATUS_ENDS[state]), combination
+        status_ends = HELD_ON_HOLD_STATUS if (
+            enabled and not gate_open and resolved == "hosted") else STATUS_ENDS[state]
+        assert _status_line(panel).endswith(status_ends), combination
 
 
 def test_no_row_of_the_table_says_sending_while_the_gate_holds():
@@ -439,6 +447,12 @@ PICTURE_ENDS = {
     (True, False, False): "Held: " + HELD_LEAD + " " + LOCAL_SAYS,
     (False, False, False): "Off until you turn it on.",
 }
+# Owner, item 79 (2026-11-26): the picture's words when both scoring calls are refused now.
+ON_HOLD = "Scoring is on hold until online models can be used again. " + DEEPER_CONFIRM
+HELD_ON_HOLD = "Held: " + HELD_LEAD + " " + ON_HOLD
+# The status line in that state, with the same sentence (coordinator for the owner, item 79).
+HELD_ON_HOLD_STATUS = (HELD_LEAD + " " + ON_HOLD
+                       + " Choose Online model or Both there to use online models for scoring.")
 # The short note drawn on the unlit picture (once on each of its two drawings), same key. With
 # online models on, a send allowed and scoring on this computer there is none (owner, item 63:
 # "Unlit, no new words").
@@ -632,8 +646,11 @@ def test_a_deeper_reads_step_that_names_no_online_service_says_it_stays_local():
 def test_every_place_the_panel_says_sending_reads_the_gate_in_its_own_line():
     """The template itself: each of those words sits on a line that reads the gate's variable,
     and those variables are defined from the gate's answer (`send_held`) and nothing else."""
-    source = resources.files("kestrel").joinpath(
-        "web", "templates", "partials", "hosted_status.html").read_text(encoding="utf-8")
+    # The panel and the picture it draws (#274: the picture is one macro, partials/hosted_flow.html,
+    # shared with Settings > This computer); read as one source, so each word is still said once.
+    partials = resources.files("kestrel").joinpath("web", "templates", "partials")
+    source = "\n".join(partials.joinpath(name).read_text(encoding="utf-8")
+                       for name in ("hosted_status.html", "hosted_flow.html"))
     lines = source.splitlines()
     for words, variable in _SOURCE_READS.items():
         holding = [line for line in lines if words in line]
@@ -757,7 +774,10 @@ def test_with_a_row_from_before_the_choice_the_panel_says_what_each_step_does(
         status = re.sub(r"\s+", " ", _status_line(panel)).strip()
         assert (ONLINE_RUN_ONLY in status) == only_online_run, (combination, status)
         state = (enabled, gate_open, only_online_run)
-        assert status.endswith(LEGACY_STATUS_ENDS[state]), (combination, status)
+        # Held with the mode row on hosted: both scoring calls are refused (#274, item 79).
+        ends = HELD_ON_HOLD_STATUS if (enabled and not gate_open and resolved == "hosted") else (
+            LEGACY_STATUS_ENDS[state])
+        assert status.endswith(ends), (combination, status)
         assert ("Status: acknowledged" in status) == enabled, (combination, status)
 
 

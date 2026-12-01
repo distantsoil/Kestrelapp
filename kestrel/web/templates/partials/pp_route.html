@@ -20,7 +20,7 @@
     {%- if route.can_switch %}
     <a class="k-link" href="#" role="button" hx-get="/mock/{{ opp_id }}/online" hx-target="#pp-dialog" hx-swap="innerHTML" data-testid="pp-go-online">Use an online model instead</a>
     {%- else %}
-    <span class="k-muted">Online models need Hosted mode, which is off. <a class="k-link" href="/models">Open Models</a></span>
+    <span class="k-muted">Online models are off. <a class="k-link" href="/models">Open Models</a></span>
     {%- endif %}
   {%- endif %}
 </div>

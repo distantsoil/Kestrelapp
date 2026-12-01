@@ -92,7 +92,8 @@
         <span class="k-badge">{{ icon('gpu') }}</span>
         <span class="k-grow">
           <span class="td-k" data-testid="model-title">{{ st.model.title }}</span>
-          <span class="td-v" data-testid="model-detail">{{ st.model.detail }}</span>
+          <span class="td-v{% if st.model.tone == 'warn' %} td-bad{% endif %}" data-testid="model-detail"
+                {%- if st.model.tone == 'warn' %} title="{{ st.model.detail }}"{% endif %}>{{ st.model.detail }}</span>
         </span>
         {{ icon('chev', 'td-chev') }}
       </a>

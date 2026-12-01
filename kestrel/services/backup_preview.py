@@ -57,7 +57,7 @@ class SettingsPreview:
     switches: list[Item] = field(default_factory=list)
     other_count: int = 0
     kept_here: list[str] = field(default_factory=lambda: [
-        "Hosted mode, its accepted disclosure and whether online sends hide your current "
+        "Online models, their accepted disclosure and whether online sends hide your current "
         "employer stay as they are on this computer.",
         "Your own online service keys are never in a backup and are not restored.",
         "Which key each model server uses is kept from this computer.",

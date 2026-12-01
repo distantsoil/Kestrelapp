@@ -39,7 +39,7 @@
 {% endcall %}
 {% else %}
 {% call ui.modal('pp-online', 'No online model is available', [{'label': 'Stay on my computer', 'close': True}], static=True) %}
-  <p data-testid="pp-online-none">{{ route.note or 'Turn on Hosted mode under Settings and add a key under Models to practice with an online model.' }}</p>
+  <p data-testid="pp-online-none">{{ route.note or 'Turn on online models under Settings > Online models and add a key under Models to practice with an online model.' }}</p>
   <p class="k-muted">Practice keeps running on your computer. Nothing was sent.</p>
 {% endcall %}
 {% endif %}

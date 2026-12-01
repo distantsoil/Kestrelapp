@@ -176,9 +176,9 @@ def test_a_refused_query_answers_with_kestrels_own_sentence():
         bad_since = c.get("/api/pursuits", params={"since": "last tuesday"})
         bad_cursor = c.get("/api/pursuits", params={"cursor": "x; drop"})
     assert bad_since.status_code == 400
-    assert bad_since.json() == {"error": pursuit_api.SINCE_INVALID}
+    assert bad_since.json() == {"error": pursuit_api.SINCE_INVALID, "code": "NET-006"}
     assert bad_cursor.status_code == 400
-    assert bad_cursor.json() == {"error": pursuit_api.CURSOR_INVALID}
+    assert bad_cursor.json() == {"error": pursuit_api.CURSOR_INVALID, "code": "NET-006"}
 
 
 def test_a_refused_query_never_carries_the_exceptions_own_text(monkeypatch):
@@ -195,7 +195,7 @@ def test_a_refused_query_never_carries_the_exceptions_own_text(monkeypatch):
     with _client() as c:
         r = c.get("/api/pursuits")
     assert r.status_code == 400
-    assert r.json() == {"error": pursuit_api.QUERY_FALLBACK}
+    assert r.json() == {"error": pursuit_api.QUERY_FALLBACK, "code": "NET-006"}
     assert "private-folder" not in r.text and "Users" not in r.text
 
 

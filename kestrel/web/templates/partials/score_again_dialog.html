@@ -101,7 +101,7 @@
           <ul class="sf-small sf-lines" data-testid="score-again-correction-lines">{% for line in correction_lines %}<li>{{ line }}</li>{% endfor %}</ul>
         </div>
         {% endif %}
-        {% if hosted_models and hosted_while_local %}<p class="score-again-note sf-small" data-testid="score-again-external-note"><b>Kestrel is on local models. If you pick an online model, these {{ roles }} are scored on {{ hosted_label }}: what Hosted mode sends for a full review leaves this computer, with the same redaction. Kestrel asks first.</b></p>{% endif %}
+        {% if hosted_models and hosted_while_local %}<p class="score-again-note sf-small" data-testid="score-again-external-note"><b>Kestrel is on local models. If you pick an online model, these {{ roles }} are scored on {{ hosted_label }}: what online models send for a full review leaves this computer, with the same redaction. Kestrel asks first.</b></p>{% endif %}
         {% if preselect_note %}<p class="score-again-note sf-small" data-testid="score-again-preselect-note">{{ preselect_note }}</p>{% endif %}
         {% if local_note %}<p class="score-again-note sf-small sf-muted">{{ local_note }}</p>{% endif %}
         {% if hosted_note %}<p class="score-again-note sf-small sf-muted">{{ hosted_note }}</p>{% endif %}

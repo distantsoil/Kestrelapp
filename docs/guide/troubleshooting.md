@@ -26,7 +26,7 @@ Use this guide to match a message or symptom to its cause and next in-app action
 
 **A provider rejects a key or cannot list models.** Open **Models**, choose **Manage keys** under **Online with your key**, select the provider, paste the key into **Key**, and select **Test**. Copy the key again from that provider's site if the test fails. If the test succeeds, select **Save**. A failed test does not save the typed key; a failed connection attempt does not replace an earlier working connection. See [Models](models.md).
 
-**The page says no online provider is connected, hosted approval is missing, or an online action was not started.** Set up a provider under **Online with your key** on **Models** (choose **Manage keys** or **Set up**), then accept the disclosure and turn on online models there. For the specific run or action, review **What will be sent** and check its approval box if you want to proceed. If you cancel or decline, nothing is sent and the action does not start. To keep information on this computer, choose a local model. See [Settings](settings.md) and [Runs](runs.md).
+**The page says no online provider is connected, approval for online models is missing, or an online action was not started.** Set up a provider under **Online with your key** on **Models** (choose **Manage keys** or **Set up**), then accept the disclosure and turn on online models there. For the specific run or action, review **What will be sent** and check its approval box if you want to proceed. If you cancel or decline, nothing is sent and the action does not start. To keep information on this computer, choose a local model. See [Settings](settings.md) and [Runs](runs.md).
 
 ## Sources find no roles or need attention
 

@@ -15,7 +15,7 @@ from kestrel.interview.stories import consolidate_stories
 from kestrel.llm.plain_repair import repair_request
 from kestrel.writing_check import ungrounded_details, ungrounded_names
 from tests.test_interview_stories import _add_eval, _seed_opp, _sketch
-from tests.test_story_plain_writing import _reply, _Scripted
+from tests.test_story_plain_writing import DELTA_LINES, _reply, _Scripted, seed_person_lines
 
 SKETCH = ["The delta platform was in trouble. I led the delta turnaround with Mira Okonkwo."]
 RESUME = ["Brightwater Freight", "Operations Lead", "Partnered with Tobias Vellacourt on routing."]
@@ -99,6 +99,9 @@ async def _seed_resume(sm, *, marked: bool = False) -> None:
         s.add(DocVariant(doc_slot_id=slot.id, key="v1",
                          text="Partnered with Tobias Vellacourt on routing."))
         await s.commit()
+    # The person's own lines behind the base reply's sentences, so the sentence check (#216)
+    # leaves these name tests only the name marks to look at.
+    await seed_person_lines(sm, DELTA_LINES)
 
 
 async def _build(sm, client):

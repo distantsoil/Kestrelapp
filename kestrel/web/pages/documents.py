@@ -1398,7 +1398,7 @@ async def _hosted_assess_models(settings) -> tuple[str, list, list, dict, str | 
     label = next((p["label"] for p in prov.PRESETS.values() if p["backend"] == name), name)
     if not settings.llm.hosted_mode.active:
         return label, [], [], {}, (
-            f"{label} models are offered here once Hosted mode is on: {ONLINE_CONSENT_HOW}."
+            f"{label} models are offered here once online models are on: {ONLINE_CONSENT_HOW}."
         )
     if not (backend.api_key or prov.secret_present(backend.api_key_env)):
         return label, [], [], {}, None
@@ -1467,7 +1467,7 @@ async def _assess_settings(settings, pick: str):
         info = next((m for m in raw if m.id == model_id), None)
         found = hm.catalog_backend(settings)
         if info is None or found is None:
-            return None, "", note or f"{model_id!r} is not in the hosted model list."
+            return None, "", note or f"{model_id!r} is not in the online model list."
         if reasons.get(model_id):
             return None, "", f"{model_id} cannot run this: {reasons[model_id]}."
         run.llm.tiers[tier] = tcfg.model_copy(update={
@@ -1771,9 +1771,9 @@ async def _import_model_label(version: str = "resume_outline/v1") -> str:
     if not external:
         where = "local"
     elif settings.llm.mode == "hosted":
-        where = "hosted"
+        where = "online"
     else:
-        where = "external backend, but Hosted mode is off: the call will be refused"
+        where = "external backend, but online models are off: the call will be refused"
     return f"{tier.model} ({where})"
 
 

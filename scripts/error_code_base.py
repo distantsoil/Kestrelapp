@@ -300,6 +300,8 @@ class TestLists:
     issued: list[str] = field(default_factory=list)
     frozen_titles: dict[str, str] = field(default_factory=dict)
     ever_retired: list[str] = field(default_factory=list)
+    # Recorded title renames (D-ERR-985): code -> (frozen title, current title, date, decision).
+    title_renames: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 _INDIRECT = {"globals", "locals", "vars", "exec", "eval"}
@@ -368,7 +370,32 @@ def parse_test_lists(source: str) -> TestLists:
         k.value: v.value  # type: ignore[union-attr]
         for k, v in zip(titles.keys, titles.values, strict=True)
     }
+    lists.title_renames = _title_renames(tree)
     return lists
+
+
+def _title_renames(tree: ast.Module) -> dict[str, tuple[str, ...]]:
+    """The optional TITLE_RENAMES of the guard test (D-ERR-985): a plain dict of code to a tuple
+    of four plain strings (frozen title, current title, date, decision). Absent means none (an
+    older base). Bound once and never reached indirectly, like the other lists."""
+    if not any(isinstance(n, ast.Name) and n.id == "TITLE_RENAMES" for n in ast.walk(tree)):
+        return {}
+    value = _bound_once(tree, "TITLE_RENAMES")
+    ok = isinstance(value, ast.Dict) and all(
+        isinstance(k, ast.Constant) and isinstance(k.value, str) for k in value.keys
+    ) and all(
+        isinstance(v, ast.Tuple) and len(v.elts) == 4
+        and all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in v.elts)
+        for v in value.values
+    )
+    if not ok:
+        raise ValueError(
+            f"{ISSUED_FILE}: TITLE_RENAMES must be a dict of a code to four plain strings "
+            "(frozen title, current title, date, decision)")
+    return {
+        k.value: tuple(e.value for e in v.elts)  # type: ignore[union-attr,attr-defined]
+        for k, v in zip(value.keys, value.values, strict=True)
+    }
 
 
 def parse_issued(source: str) -> list[str]:
@@ -409,7 +436,8 @@ def compare(
                 f"{REGISTRY}. A code is never deleted or renumbered. Fix: put it back; to stop "
                 'using it, move it whole to _RETIRED_ALL with _retired(_code(...), "YYYY-MM-DD").'
             )
-        elif reg.titles[code] != title:
+        elif reg.titles[code] != title and not _recorded_rename(lists, code, title,
+                                                                reg.titles[code]):
             problems.append(
                 f'RULE error codes: {code}\'s title changed from "{title}" to '
                 f'"{reg.titles[code]}". A code is never reused for a different problem. Fix: '
@@ -438,6 +466,12 @@ def compare(
                     f'RULE error codes: FROZEN_TITLES in {ISSUED_FILE} no longer holds {code} as '
                     f'"{title}". It is append only. Fix: restore the base\'s entry.'
                 )
+        for code, entry in sorted(base_lists.title_renames.items()):
+            if lists.title_renames.get(code) != entry:
+                problems.append(
+                    f"RULE error codes: TITLE_RENAMES in {ISSUED_FILE} no longer holds {code} as "
+                    f"it was recorded. It is append only. Fix: restore the base's entry."
+                )
         problems += [
             f"RULE error codes: EVER_RETIRED in {ISSUED_FILE} lost {code}. It is append only. "
             "Fix: restore it."
@@ -453,6 +487,13 @@ def compare(
                 "entries and add new codes after them."
             )
     return problems
+
+
+def _recorded_rename(lists: TestLists | None, code: str, was: str, now: str) -> bool:
+    """A title change the guard test records as a rename (D-ERR-985): an entry for exactly this
+    code, from exactly the base's title to exactly the current one. Nothing else passes."""
+    entry = (lists.title_renames if lists is not None else {}).get(code)
+    return entry is not None and tuple(entry[:2]) == (was, now)
 
 
 def _git(*args: str) -> subprocess.CompletedProcess[str]:

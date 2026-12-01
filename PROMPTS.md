@@ -147,7 +147,7 @@ follow-up.
 percentages; "2,5" is not 25). A number in the story found in no sketch or proof point is flagged.
 Named details are not checked (deferred).
 
-**Version history.** `cover/v4` (D-LETTER-2: accepted stories are a third source, with their own claim keys), `cover/v3` and `engagement_outline/v3` (D-UI-241: first person, to the employer or organization), `cover/v2`, `engagement_outline/v2`, `story_consolidate/v3` (D-LLM-13: themes narrowed to the 8 behavioral themes with at most 3 per story, and the story prompt names the plain-writing rules it should avoid up front), `story_consolidate/v2`,
+**Version history.** `cover/v4` (D-LETTER-2: accepted stories are a third source, with their own claim keys), `cover/v3` and `engagement_outline/v3` (D-UI-241: first person, to the employer or organization), `cover/v2`, `engagement_outline/v2`, `story_consolidate/v4` (D-STORY-219: a reflection only when a sketch or a note states one, otherwise empty), `story_consolidate/v3` (D-LLM-13: themes narrowed to the 8 behavioral themes with at most 3 per story, and the story prompt names the plain-writing rules it should avoid up front), `story_consolidate/v2`,
 `mock_critique/v2`, `negotiate/v2`, `analytics_summary/v2`, `interview_questions/v2`,
 `org_summary/v2`, `follow_up/v2` (the block). `evaluate/v2` is unchanged. The `/v1` files stay for stored rows; a queued
 follow-up task written under `follow_up/v1` is drafted with `v2`.
@@ -1769,7 +1769,7 @@ least three entries, or regenerate once with an explicit correction. Banned-phra
 
 ## P8 — Story Consolidation
 
-**Version:** `story_consolidate/v3` · **Tier:** `tier2` · **Temp:** 0.2 · **Max tokens:** 3000
+**Version:** `story_consolidate/v4` · **Tier:** `tier2` · **Temp:** 0.2 · **Max tokens:** 3000
 
 Merges a cluster of STAR+Reflection sketches produced across many evaluations into one canonical
 story for operator review.
@@ -1795,9 +1795,9 @@ Rules:
    name in the story must appear in a sketch or a proof point. Do not add people, reactions,
    feelings, dialogue or the order of events that no sketch states.
 
-3. Produce one story in STAR+Reflection form. The Reflection is what most candidates omit and
-   what most interviewers remember: what the candidate would do differently, or what the
-   experience changed about how they work.
+3. Produce one story in STAR+Reflection form. The Reflection says what the candidate would do
+   differently, or what the experience changed about how they work, and only when a sketch or a
+   note states it. If none does, leave reflection empty. Never write one yourself.
 
 4. Keep it tellable in 90 to 120 seconds when spoken. Situation and Task together should be
    under a quarter of the total; Action and Result carry the weight.
@@ -1853,6 +1853,19 @@ none of them is stored as an `ungrounded` mark on the draft, and it counts as a 
 one plain-writing re-ask. The model's own `unsupported_claims` and `uncertain_details` are stored
 as marks too, shown as questions for the person. Nothing is rewritten in code. The marks are
 cleared when the person saves the story, since the words are then theirs.
+
+**Sentence check against the person's own text (issue #216, D-STORY-216, D-STORY-217).** The
+grounding check above compares with the sketches, which are model-written with the job posting in
+front of the model. So after the plain-writing re-ask, code also compares every sentence of
+situation, task, action, result and reflection with the person's own text only: their resume
+(the same text as the named-detail check), their proof points and their notes, never a sketch. A
+sentence is supported when one line of that text shares at least 2 content stems with it and
+covers at least half of them, and an inflating verb in it (led, managed, designed, owned and the
+like) is in that line too. A sentence with fewer than 2 content stems is not judged. An
+unsupported sentence is stored as a `suggestion` mark, as written; it is never removed, rewritten
+or re-asked. A theme is supported when one of its cue words is in a supported sentence; otherwise
+it is stored as a `theme` mark, and theme coverage does not count it until the person saves the
+story.
 
 An `operator_edited` story is **never** overwritten by a later merge. New sketches attach to it
 as usage instead. This is absolute: the operator's own words about their own career outrank any

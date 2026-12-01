@@ -150,7 +150,7 @@ def test_the_rail_keeps_showing_the_online_run_after_the_person_switches_to_loca
     assert run_settings.llm.mode == "local"  # what is stored
     api = c.get("/api/status").json()
     assert api["settings_mode"] == "hosted" and api["run_confirmed"]["diverged"] is True
-    assert api["model"]["label"] == "Hosted mode · some/model:free"
+    assert api["model"]["label"] == "Online models · some/model:free"
     assert "some/model:free online" in api["run_confirmed"]["text"]
     rail = c.get("/status/rail").text
     assert "Your change applies to the next run" in rail
@@ -158,7 +158,7 @@ def test_the_rail_keeps_showing_the_online_run_after_the_person_switches_to_loca
     app_mod._release_run()
     api = c.get("/api/status").json()
     assert api["settings_mode"] == "local" and api["run_confirmed"] is None
-    assert "Hosted mode" not in (api["model"] or {}).get("label", "")
+    assert "Online models" not in (api["model"] or {}).get("label", "")
 
 
 def test_the_run_card_keeps_the_runs_mode_until_it_ends(working):

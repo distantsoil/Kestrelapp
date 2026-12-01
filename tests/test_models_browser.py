@@ -474,3 +474,99 @@ def test_the_private_line_is_qualified_and_its_details_open_without_overlap(live
         assert not errors, errors
     finally:
         ctx.close()
+
+
+# #233 item 6: every table on the Models page keeps its cells inside the card. A table wider
+# than the column used to scroll sideways inside its card, so at phone width the cells past the
+# edge were cut off. Narrow, each row reads as a short labeled list; wide, it stays a table.
+_CELLS_OUTSIDE = """() => { const out = [];
+  for (const wrap of document.querySelectorAll('.mo-page .mo-scroll')) {
+    if (!wrap.offsetParent) continue;
+    const w = wrap.getBoundingClientRect();
+    if (wrap.scrollWidth > wrap.clientWidth + 1) out.push(['scrolls', wrap.scrollWidth,
+      wrap.clientWidth, (wrap.textContent || '').trim().slice(0, 30)]);
+    for (const c of wrap.querySelectorAll('td, th, td *')) {
+      if (!c.offsetParent) continue;
+      const b = c.getBoundingClientRect();
+      if (b.width === 0) continue;
+      if (b.left < w.left - 1 || b.right > w.right + 1) out.push(['cell', Math.round(b.left),
+        Math.round(b.right), Math.round(w.left), Math.round(w.right),
+        (c.textContent || '').trim().slice(0, 30)]);
+    }
+  }
+  return out; }"""
+
+# Whether the words "Click a column header to sort" take up any room on the page.
+_HINT_SHOWN = """() => { const walk = document.createTreeWalker(
+    document.querySelector('#mo-history'), NodeFilter.SHOW_TEXT);
+  const phrase = 'Click a column header to sort.';
+  for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+    const at = n.data.indexOf(phrase);
+    if (at < 0) continue;
+    const r = document.createRange(); r.setStart(n, at); r.setEnd(n, at + phrase.length);
+    return Array.from(r.getClientRects()).some(b => b.width > 0 && b.height > 0); }
+  throw new Error('the sort hint is missing'); }"""
+
+# Per table: is its header row shown, and what each labeled cell's ::before says.
+_TABLES = """() => Array.from(document.querySelectorAll('.mo-page .mo-scroll'))
+  .filter(w => w.offsetParent).map(w => ({
+    head: !!(w.querySelector('thead') && w.querySelector('thead').offsetParent),
+    cells: Array.from(w.querySelectorAll('td[data-label]')).filter(c => c.offsetParent)
+      .map(c => {
+        // Where the cell's own content starts, against the end of its column name.
+        const r = document.createRange(); r.selectNodeContents(c);
+        const rects = Array.from(r.getClientRects()).filter(b => b.width > 0);
+        const left = rects.length ? Math.min(...rects.map(b => b.left)) : null;
+        const pre = getComputedStyle(c, '::before');
+        const labelEnd = c.getBoundingClientRect().left + (parseFloat(pre.width) || 0);
+        return [c.dataset.label, pre.content, left === null || left >= labelEnd - 1,
+                Math.round(left), Math.round(labelEnd)]; })}))"""
+
+
+@pytest.mark.parametrize("theme,width", [
+    ("light", 390), ("dark", 390), ("light", 720), ("light", 900), ("light", 1100),
+    ("light", 1161), ("light", 1280), ("dark", 1280), ("light", 1680)])
+def test_models_tables_keep_every_cell_inside_the_card(live, theme, width):
+    import threading
+
+    from tests.model_check_seed import seed_evaluations
+
+    # The browser fixture owns this thread's event loop, so the write runs on a thread of its own.
+    worker = threading.Thread(target=seed_evaluations, args=(4,))
+    worker.start()
+    worker.join()
+    ctx, page, errors = _open(live, "/models", theme, width)
+    try:
+        page.locator("#mo-history summary").click()
+        page.wait_for_function("() => document.querySelector('#mo-history').open")
+        wait_for_layout(page)
+        # The seeded reads reach the tables, so the widest rows are what is measured.
+        assert "qwen3:4b-instruct-2507-q4_K_M" in page.inner_text("#model-compare")
+        assert "Coordinator" + "x" * 109 in page.inner_text("#mo-history")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth") is True
+        assert page.evaluate(_CELLS_OUTSIDE) == [], (theme, width)
+        tables = page.evaluate(_TABLES)
+        assert len(tables) >= 4 and all(t["cells"] for t in tables), tables
+        heads = [t["head"] for t in tables]
+        # Phone width stacks every table; the widest window keeps every one a table. Between
+        # them it depends on the table, and the cell checks below cover both forms.
+        pinned = {390: [False] * len(heads), 1680: [True] * len(heads)}
+        assert heads == pinned.get(width, heads), (width, heads)
+        # The sort hint is shown exactly when the comparison's sortable headers are (a stacked
+        # table has no header to click).
+        compare_head = page.locator("#model-compare thead").is_visible()
+        assert page.evaluate(_HINT_SHOWN) == compare_head, (width, compare_head)
+        for t in tables:
+            for label, before, clear, left, label_end in t["cells"]:
+                # Stacked, each cell names its column, since the header row is not shown, and
+                # the value starts after the name instead of printing over it.
+                assert before == (f'"{label}"' if not t["head"] else "none"), (label, before)
+                assert clear, (label, left, label_end, theme, width)
+        shots = os.environ.get("KESTREL_SHOTS_DIR")
+        if shots:
+            os.makedirs(shots, exist_ok=True)
+            page.screenshot(path=os.path.join(shots, f"models-tables-{theme}-{width}.png"),
+                            full_page=True)
+        assert not errors, errors
+    finally:
+        ctx.close()

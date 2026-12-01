@@ -139,8 +139,11 @@ def test_base_renders_the_three_groups_and_every_link():
     # the employment-only default and this line wrongly passed with the switch absent.
     assert 'class="track-switch"' in html
     assert "serviceWorker" in html and "kestrel-track" in html
-    # The shortcut label follows the OS (D-UI-91): Ctrl K as rendered, the Cmd sign on a Mac.
-    assert '<kbd data-k-kbd>Ctrl K</kbd>' in html and "\\u2318K" in html
+    # The shortcut label follows the OS (D-UI-91): both names rendered, the k-mac rule picks the
+    # Cmd sign on a Mac and Ctrl K elsewhere (D-UI-950).
+    assert ('<kbd data-k-kbd><span class="k-key-pc">Ctrl K</span>'
+            '<span class="k-key-mac">⌘K</span></kbd>') in html
+    assert "classList.toggle('k-mac', mac)" in html
     assert 'hx-get="/notifications/bell"' in html
 
 

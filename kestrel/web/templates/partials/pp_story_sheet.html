@@ -1,14 +1,23 @@
-{# The story sheet: a story in three short prompts, in the operator's own words. Opened to add
+{# The story sheet: a story in five short prompts (situation, task, action, result,
+   reflection) and, on an edit, its themes, in the operator's own words. Opened to add
    one for a question, a theme, a claim from practice or the bank, or to edit one. Saving keeps
    the words exactly as typed, and Kestrel will not rewrite them. #}
 {% import "partials/pp_icons.html" as i %}
 {% set s = story %}
-{# Marks left by the plain-writing and grounding checks on a draft Kestrel wrote (issue #93).
-   Shown only on a draft, never on text the person wrote; Kestrel does not rewrite either. #}
+{# Marks left by the plain-writing and grounding checks on a draft Kestrel wrote (issue #93), and
+   the sentence and theme marks of the check against the person's own text (issue #216).
+   Every mark on a draft is shown; on a saved story only the marks a save kept because its form
+   did not carry their field (Story.live_flags). Kestrel does not rewrite either. #}
 {% import "partials/style_marks.html" as smk %}
+{% import "partials/pp_story_text.html" as stx %}
+{# A sentence the person's own text does not support is Kestrel's suggestion (issue #216): it is
+   marked where it stands, quoted as written, and never removed. #}
 {% macro marks(field) -%}
-  {%- if s and not s.operator_edited and s.style_flags -%}{{ smk.marks(s.style_flags, field) }}{%- endif -%}
+  {%- if s and s.live_flags -%}{{ smk.marks(s.live_flags, field) }}
+  {%- for f in s.live_flags if f.kind == 'suggestion' and f.field == field %}<span class="pp-mark" data-testid="pp-suggestion-mark" data-kind="suggestion" data-field="{{ field }}">{{ i.pi('alert', 'k-ic--sm') }}<span>&ldquo;{{ f.phrase }}&rdquo; {{ stx.SUGGESTION }}</span></span>{% endfor %}
+  {%- endif -%}
 {%- endmacro %}
+{% set held = (s.live_flags | selectattr('kind', 'equalto', 'theme') | map(attribute='phrase') | list) if s else [] %}
 <div class="k-modal pp-sheet" id="pp-story-sheet" role="dialog" aria-modal="true" aria-labelledby="pp-story-sheet-t" aria-hidden="true" data-k-static data-testid="pp-story-sheet">
   <form hx-post="{{ ('/stories/' ~ s.id) if s else '/stories' }}" hx-swap="none" hx-disabled-elt="find button[type=submit]" data-busy-text="Saving your story.">
     <input type="hidden" name="from" value="{{ from }}">
@@ -21,11 +30,22 @@
       <div><span class="pp-sub">For</span> <span class="k-pill k-pill--info" data-testid="pp-sheet-for">{{ label }}</span></div>
       <div class="pp-wsheet">
         <label class="pp-wp"><span class="pp-wpl">What was the situation?</span><textarea class="pp-wpt" name="situation" rows="2" data-k-autofocus placeholder="Our three sites reported differently, so leadership never saw one picture.">{{ s.situation if s and s.situation else '' }}</textarea>{{ marks('situation') }}</label>
+        <label class="pp-wp"><span class="pp-wpl">{{ stx.TASK_LABEL }}</span><textarea class="pp-wpt" name="task" rows="2" placeholder="{{ stx.TASK_PLACEHOLDER }}" data-testid="pp-sheet-task">{{ s.task if s and s.task else '' }}</textarea>{{ marks('task') }}</label>
         <label class="pp-wp"><span class="pp-wpl">What did you do?</span><textarea class="pp-wpt" name="action" rows="2" placeholder="I built one weekly report and ran the review with the site leads.">{{ s.action if s and s.action else '' }}</textarea>{{ marks('action') }}</label>
         <label class="pp-wp"><span class="pp-wpl">What changed?</span><textarea class="pp-wpt" name="result" rows="2" placeholder="Late shipments fell 15% in a quarter.">{{ s.result if s and s.result else '' }}</textarea>{{ marks('result') }}</label>
+        <label class="pp-wp"><span class="pp-wpl">{{ stx.REFLECTION_LABEL }}</span><textarea class="pp-wpt" name="reflection" rows="2" placeholder="{{ stx.REFLECTION_PLACEHOLDER }}" data-testid="pp-sheet-reflection">{{ s.reflection if s and s.reflection else '' }}</textarea>{{ marks('reflection') }}</label>
       </div>
-      {%- if s and not s.operator_edited and s.style_flags %}
-      {%- set loose = s.style_flags | selectattr('field', 'equalto', '') | list %}
+      {%- if s and theme_words %}
+      <fieldset class="pp-tpick" data-testid="pp-sheet-themes"><legend class="pp-wpl">{{ stx.THEMES_LABEL }}</legend>
+        <input type="hidden" name="themes_shown" value="1">
+        <div class="pp-tpick__row">
+        {%- for key, word in theme_words.items() %}<label class="pp-tpick__chip{{ ' is-suggested' if key in held }}" data-testid="pp-theme-{{ key }}"><input type="checkbox" name="themes" value="{{ key }}"{{ ' checked' if key in (s.themes or []) }}><span>{{ word }}{% if key in held %} <i class="pp-tpick__sugg">{{ stx.SUGGESTED_CHIP }}</i>{% endif %}</span></label>{% endfor %}
+        </div>
+        {%- if held %}<p class="pp-mark" data-testid="pp-theme-suggestion" data-kind="theme">{{ i.pi('alert', 'k-ic--sm') }}<span>{{ stx.THEME_SUGGESTION }}</span></p>{% endif %}
+      </fieldset>
+      {%- endif %}
+      {%- if s and s.live_flags %}
+      {%- set loose = s.live_flags | selectattr('field', 'equalto', '') | list %}
       {%- if loose %}
       <ul class="pp-marks" data-testid="pp-style-questions">
         {%- for f in loose %}<li class="pp-mark" data-testid="pp-style-mark" data-kind="{{ f.kind }}">{{ i.pi('alert', 'k-ic--sm') }}<span>{% if f.kind == 'question' %}For you to answer: {{ f.phrase }}{% elif f.kind == 'style_dropped' %}{{ f.phrase }} stock phrases are not marked.{% else %}No source for: {{ f.phrase }}{% endif %}</span></li>{% endfor %}

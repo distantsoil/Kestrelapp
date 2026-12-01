@@ -17,21 +17,41 @@ helpers run git, locally.
 from __future__ import annotations
 
 import ast
+import importlib.util
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tomllib
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[1]
 DECISION_ID = re.compile(r"\bD-[A-Z]+-[0-9]+\b")
 REMOVALS_FILE = "tests/.removals.toml"
+# Red-first budget (#280, D-GATE-961): never less than the old 600 s, and scaled with the work.
+# Measured on wave 3 (2026-11-26): a commit without a browser test took 18 to 80 s (mean 41 s);
+# two browser commits took at least 545 s together. The allowances are about 2 to 3 times that.
 RED_FIRST_BUDGET_SECONDS = 600
+RED_FIRST_SECONDS_PER_COMMIT = 120
+RED_FIRST_SECONDS_PER_BROWSER_COMMIT = 420
+RED_FIRST_MAX_WORKERS = 4
+# The owner's switch for browser commits (about 50 minutes on a wave like 3). Off, each browser
+# fix commit is listed as unchecked and needs a waiver, like a commit past the budget.
+RED_FIRST_CHECK_BROWSER = True
+# Recorded waivers for fix commits the stage did not check (D-GATE-962). Private file.
+RED_FIRST_WAIVERS = "docs/handoff/red-first-waivers.toml"
+# Every red-first run keeps its temporary worktrees under one folder with this prefix, with the
+# owning process id in RED_FIRST_OWNER, so a later run can tell a dead run's leftovers from a live
+# run's worktrees (D-GATE-960, amended 2026-11-29).
+RED_FIRST_SCRATCH_PREFIX = "kestrel-redfirst-"
+RED_FIRST_OWNER = "owner.pid"
 FIX_SUBJECT = re.compile(r"^fix(\([^)]*\))?!?:")
 
 # Paths whose change needs a decision ID (D-TEST-8). A trailing slash means "anything under it".
@@ -46,6 +66,7 @@ PROTECTED_PATHS = (
     "tests/browser_plugin.py",
     "tests/browser_map.toml",
     REMOVALS_FILE,
+    RED_FIRST_WAIVERS,
     ".gitignore",
     "CLAUDE.md",
     "AGENTS.md",
@@ -509,22 +530,160 @@ def failed_test_ids(pytest_output: str) -> list[str]:
     ]
 
 
-def red_first_verdict(parent_exit: int, fix_exit: int | None) -> str | None:
-    """None when the tests prove the fix; otherwise the reason they do not.
-    parent_exit: pytest exit code on the commit's parent (1 failed, 2 collection error, 0 passed,
-    5 nothing collected); fix_exit: exit code of the failing tests re-run on the fix commit."""
+class NotProven(str):
+    """A red-first reason that means "not shown either way", never "passes" (D-GATE-963): the
+    tests skipped or were not collected, so the run says nothing about the fix. The gate treats
+    the commit as not checked: a problem unless a waiver names it (D-GATE-960, D-GATE-962)."""
+
+
+@dataclass(frozen=True)
+class RunOutcome:
+    """Each test's outcome in one red-first pytest run, read from the record the run itself
+    writes (_REPORT_PLUGIN), never from pytest's printed summary, which a -q in PYTEST_ADDOPTS
+    or a plugin can change (D-GATE-963). tests: node id -> (outcome, skip reason); outcome is
+    "passed", "failed", "error" (collection) or "skipped"."""
+
+    tests: dict[str, tuple[str, str]]
+
+    def ids(self, *outcomes: str) -> list[str]:
+        return [nodeid for nodeid, (kind, _r) in self.tests.items() if kind in outcomes]
+
+    def count(self, outcome: str) -> int:
+        return len(self.ids(outcome))
+
+    def why_skipped(self) -> str:
+        reasons = list(
+            dict.fromkeys(r for kind, r in self.tests.values() if kind == "skipped" and r)
+        )
+        return "; ".join(reasons[:3]) if reasons else "no skip reason recorded"
+
+
+# Loaded into each red-first pytest run with -p; writes every test's outcome to the JSON file
+# named by RED_FIRST_REPORT_ENV when the session ends.
+RED_FIRST_REPORT_ENV = "KESTREL_RED_FIRST_REPORT"
+RED_FIRST_REPORT_PLUGIN = "kestrel_red_first_report"
+_REPORT_PLUGIN = """\
+import json
+import os
+
+_TESTS = {}
+
+
+def _skip_reason(report):
+    longrepr = report.longrepr
+    text = longrepr[2] if isinstance(longrepr, tuple) and len(longrepr) == 3 else str(longrepr)
+    return text[len("Skipped: "):] if text.startswith("Skipped: ") else text
+
+
+def pytest_collectreport(report):
+    if report.failed:
+        _TESTS[report.nodeid] = ["error", ""]
+
+
+def pytest_runtest_logreport(report):
+    seen = _TESTS.get(report.nodeid)
+    if report.failed:
+        _TESTS[report.nodeid] = ["failed", ""]
+    elif report.skipped and (seen is None or seen[0] != "failed"):
+        _TESTS[report.nodeid] = ["skipped", _skip_reason(report)]
+    elif report.when == "call" and report.passed and seen is None:
+        _TESTS[report.nodeid] = ["passed", ""]
+
+
+def pytest_sessionfinish(session, exitstatus):
+    with open(os.environ["REPORT_ENV"], "w", encoding="utf-8") as f:
+        json.dump(_TESTS, f)
+""".replace("REPORT_ENV", RED_FIRST_REPORT_ENV)
+
+
+def read_outcome(path: Path) -> RunOutcome | None:
+    """The run's record, or None when it is missing or not the shape the plugin writes."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    tests: dict[str, tuple[str, str]] = {}
+    for nodeid, row in data.items():
+        if not (isinstance(row, list) and len(row) == 2 and all(isinstance(x, str) for x in row)):
+            return None
+        tests[str(nodeid)] = (row[0], row[1])
+    return RunOutcome(tests)
+
+
+def red_first_verdict(
+    parent_exit: int,
+    fix_exit: int | None,
+    parent: RunOutcome | None = None,
+    fix: RunOutcome | None = None,
+) -> str | None:
+    """None when the tests prove the fix; otherwise the reason they do not. A NotProven reason
+    means a run skipped, ran nothing or left no record, which is neither a pass nor a failure
+    (D-GATE-963). parent_exit: pytest exit code on the commit's parent (1 failed, 2 collection
+    error, 0 passed, 5 nothing collected); fix_exit: exit code of the failing tests re-run on
+    the fix commit (None when not re-run); parent, fix: those runs' per-test records."""
     if parent_exit == 0:
+        if parent is None:
+            return NotProven("not proven: the parent run left no per-test record")
+        skipped, passed = parent.count("skipped"), parent.count("passed")
+        if skipped or not passed:
+            return NotProven(
+                f"not proven: on the parent {skipped} new test(s) were skipped, {passed} passed "
+                f"and none failed, so the run shows nothing (skipped because: "
+                f"{parent.why_skipped()})"
+            )
         return "every new test PASSES on the parent commit, so none of them proves the fix"
     if parent_exit == 5:
-        return "pytest collected no tests from the commit's test files"
+        return NotProven("not proven: pytest collected no tests from the commit's test files")
     if parent_exit not in (1, 2):
         return f"pytest on the parent commit ended with status {parent_exit}, not a test failure"
-    if fix_exit not in (None, 0):
+    # Fail closed (Codex round 2): the proof needs the parent's record of what failed, and a
+    # recorded pass on the fix commit for every one of those tests.
+    if parent is None:
+        return NotProven(
+            f"not proven: the parent run ended with status {parent_exit} but left no per-test "
+            "record, so nothing shows which tests failed"
+        )
+    failing = parent.ids("failed", "error")
+    if not failing:
+        return NotProven(
+            f"not proven: the parent run ended with status {parent_exit} but recorded no failing "
+            "test"
+        )
+    if fix_exit is None:
+        return NotProven("not proven: the tests that fail on the parent were not re-run on the fix")
+    if fix_exit in (4, 5):
+        return NotProven(
+            f"not proven: re-run on the fix commit, the tests that fail on the parent ran "
+            f"nothing (pytest status {fix_exit})"
+        )
+    if fix_exit != 0:
         return (
             "the tests that fail on the parent also fail on the fix commit, so the failure "
             "is not evidence the fix works (environment, order, or a broken test)"
         )
+    if fix is None:
+        return NotProven("not proven: the re-run on the fix commit left no per-test record")
+    unproved = [nodeid for nodeid in failing if not _passes_on_fix(nodeid, fix)]
+    if unproved:
+        skipped = f" (skipped because: {fix.why_skipped()})" if fix.count("skipped") else ""
+        return NotProven(
+            "not proven: on the fix commit no recorded pass for "
+            + ", ".join(unproved[:5])
+            + (f" and {len(unproved) - 5} more" if len(unproved) > 5 else "")
+            + f", which fail on the parent (skipped, deselected or not run){skipped}"
+        )
     return None
+
+
+def _passes_on_fix(nodeid: str, fix: RunOutcome) -> bool:
+    """A test that failed on the parent is proved fixed only by a recorded pass for it. A
+    collection error names a module: every test recorded under it passed, and at least one."""
+    if nodeid in fix.tests:
+        return fix.tests[nodeid][0] == "passed"
+    under = [kind for test, (kind, _r) in fix.tests.items() if test.startswith(nodeid + "::")]
+    return bool(under) and all(kind == "passed" for kind in under)
 
 
 def _git(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
@@ -539,40 +698,65 @@ def _git(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str
     )
 
 
-def _pytest(worktree: Path, files: list[str], *, ids: list[str] | None = None) -> tuple[int, str]:
-    env = {**os.environ, "KESTREL_HEADLESS": "1", "PYTHONPATH": str(worktree)}
-    # A browser test skips unless KESTREL_LIVE_BROWSER=1, and a skipped test would read as a pass
-    # on the parent. So browser files get a live browser; every other file runs without one.
-    if any(PurePosixPath(f.split("::")[0]).name.endswith("_browser.py") for f in files):
-        env["KESTREL_LIVE_BROWSER"] = "1"
-    else:
-        env.pop("KESTREL_LIVE_BROWSER", None)
-    cmd = [
-        sys.executable,
-        "-m",
-        "pytest",
-        "-q",
-        "-p",
-        "no:cacheprovider",
-        "-rfE",
-        "--tb=no",
-        "-n",
-        "0",
-        "--timeout",
-        "120",
-        *(ids or files),
-    ]
-    proc = subprocess.run(
-        cmd,
-        cwd=worktree,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-        encoding="utf-8",
-        errors="replace",
-    )
-    return proc.returncode, proc.stdout + proc.stderr
+def _pytest(
+    worktree: Path,
+    files: list[str],
+    *,
+    ids: list[str] | None = None,
+    browser_path: str | None = None,
+) -> tuple[int, RunOutcome | None]:
+    """One pytest run in a worktree: its exit code and its per-test record (D-GATE-963)."""
+    work = Path(tempfile.mkdtemp(prefix="kestrel-redfirst-report-"))
+    try:
+        (work / f"{RED_FIRST_REPORT_PLUGIN}.py").write_text(_REPORT_PLUGIN, encoding="utf-8")
+        report = work / "outcome.json"
+        env = {
+            **os.environ,
+            "KESTREL_HEADLESS": "1",
+            "PYTHONPATH": os.pathsep.join([str(worktree), str(work)]),
+            # Ambient options (a -q, a -p no:...) must not change how the run is read.
+            "PYTEST_ADDOPTS": "",
+            RED_FIRST_REPORT_ENV: str(report),
+        }
+        # A browser test skips unless KESTREL_LIVE_BROWSER=1, and a skipped test would read as
+        # a pass on the parent. So browser files get a live browser; every other file runs
+        # without one.
+        if any(PurePosixPath(f.split("::")[0]).name.endswith("_browser.py") for f in files):
+            env["KESTREL_LIVE_BROWSER"] = "1"
+            if browser_path and not env.get(BROWSER_PATH_ENV):
+                env[BROWSER_PATH_ENV] = browser_path
+        else:
+            env.pop("KESTREL_LIVE_BROWSER", None)
+        cmd = [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            "-p",
+            RED_FIRST_REPORT_PLUGIN,
+            "-rfEs",
+            "--tb=no",
+            "-n",
+            "0",
+            "--timeout",
+            "120",
+            *(ids or files),
+        ]
+        proc = subprocess.run(
+            cmd,
+            cwd=worktree,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+            encoding="utf-8",
+            errors="replace",
+        )
+        return proc.returncode, read_outcome(report)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def _make_worktree(sha: str, parent: Path, repo: Path) -> Path:
@@ -581,11 +765,40 @@ def _make_worktree(sha: str, parent: Path, repo: Path) -> Path:
     return path
 
 
+# Only browser DISCOVERY comes from the gated head, never its launch configuration
+# (D-GATE-963): the head's tests/browser.py finds the browser on this machine (a parent that
+# predates the Chrome for Testing lookup on macOS finds none and skips), and the path reaches
+# the commit's own harness as KESTREL_BROWSER_PATH, which every tests/browser.py has honored
+# since 2026-10-17. The commit's own launch switches still apply, so its result is its own.
+BROWSER_PATH_ENV = "KESTREL_BROWSER_PATH"
+
+
+def head_browser_path(repo: Path) -> str | None:
+    """The browser the gated head's tests/browser.py finds (its fallback_chromium), or None."""
+    harness = repo / "tests" / "browser.py"
+    if not harness.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("_kestrel_red_first_head_browser", harness)
+    if spec is None or spec.loader is None:
+        return None
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+        find = getattr(module, "fallback_chromium", None)
+        path = find() if callable(find) else None
+    except Exception as exc:  # noqa: BLE001 (a harness that cannot load finds no browser)
+        print(f"    red-first: the head's browser discovery failed ({exc!r})", file=sys.stderr)
+        return None
+    return path if isinstance(path, str) and Path(path).is_file() else None
+
+
 def red_first_commit(
     sha: str, test_files: list[str], scratch: Path, repo: Path | None = None
 ) -> str | None:
-    """Run one fix commit's tests on its parent. Returns None (proved) or the reason."""
+    """Run one fix commit's tests on its parent. Returns None (proved) or the reason; a
+    NotProven reason when the tests skipped, ran nothing or left no record (D-GATE-963)."""
     repo = repo or ROOT
+    browser = head_browser_path(repo) if any(_is_browser_test(f) for f in test_files) else None
     wt = _make_worktree(f"{sha}^", scratch, repo)
     try:
         _git("checkout", sha, "--", *test_files, cwd=wt)
@@ -596,82 +809,411 @@ def red_first_commit(
             for f in test_files
             if PurePosixPath(f).name.startswith("test_") and f.endswith(".py")
         ]
-        code, out = _pytest(wt, targets)
-        failing = failed_test_ids(out)
+        code, parent = _pytest(wt, targets, browser_path=browser)
+        failing = parent.ids("failed", "error") if parent else []
         fix_exit = None
-        if code == 1 and failing:
+        fix = None
+        if code in (1, 2) and failing:
             fixed = _make_worktree(sha, scratch / "fix", repo)
             try:
-                fix_exit, _ = _pytest(fixed, test_files, ids=failing)
+                fix_exit, fix = _pytest(fixed, test_files, ids=failing, browser_path=browser)
             finally:
                 _git("worktree", "remove", "--force", str(fixed), cwd=repo)
-        return red_first_verdict(code, fix_exit)
+        return red_first_verdict(code, fix_exit, parent, fix)
     finally:
         _git("worktree", "remove", "--force", str(wt), cwd=repo)
 
 
+def _registered_worktrees(repo: Path) -> list[str]:
+    out = _git("worktree", "list", "--porcelain", cwd=repo).stdout.splitlines()
+    return [line[len("worktree ") :] for line in out if line.startswith("worktree ")]
+
+
+def _scratch_parent() -> Path:
+    """The folder every run makes its kestrel-redfirst- folder in (the system temporary folder)."""
+    return Path(tempfile.gettempdir()).resolve()
+
+
+def _scratch_root(path: str, parent: Path) -> Path | None:
+    """The run folder a worktree path lies under: a kestrel-redfirst- folder directly inside
+    `parent`, or None. A folder of that name anywhere else is not one of ours (round 2 of #280)."""
+    try:
+        rel = Path(path).resolve().relative_to(parent)
+    except ValueError:
+        return None
+    if len(rel.parts) < 2 or not rel.parts[0].startswith(RED_FIRST_SCRATCH_PREFIX):
+        return None
+    return parent / rel.parts[0]
+
+
+def _pid_alive(pid: int) -> bool:
+    """True unless the process is proven gone. Never os.kill(pid, 0) on Windows: signal 0 is
+    CTRL_C_EVENT there (KF-083)."""
+    try:
+        import psutil  # noqa: PLC0415  (a runtime dependency; imported where it is needed)
+    except ImportError:
+        if sys.platform == "win32":
+            return True  # unknown: keep the worktrees rather than remove a live run's
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except (OSError, ValueError):
+            return True  # PermissionError: it exists and is someone else's; anything else: unknown
+        return True
+    return psutil.pid_exists(pid)
+
+
+def _owner_pid(root: Path) -> int | None:
+    """The pid in a run folder's owner record, or None when there is no valid record: missing,
+    unreadable, not a regular file, or anything but a positive decimal number."""
+    owner = root / RED_FIRST_OWNER
+    try:
+        if owner.is_symlink() or not owner.is_file():
+            return None
+        text = owner.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return None
+    match = re.fullmatch(r"([1-9][0-9]{0,9})\n?", text)
+    return int(match.group(1)) if match else None
+
+
+def _owner_dead(root: Path) -> bool:
+    """True only when the owner record reads cleanly and its process is proven gone. An owner
+    that cannot be read is unknown, and an unknown owner's worktrees stay (round 2 of #280)."""
+    pid = _owner_pid(root)
+    return pid is not None and not _pid_alive(pid)
+
+
+def _drop_worktree(path: str, repo: Path) -> None:
+    # Locked worktrees (a git killed mid-add leaves one locked) need the second --force, and a
+    # locked registration whose folder is gone survives `prune` until it is unlocked.
+    _git("worktree", "unlock", path, cwd=repo)
+    _git("worktree", "remove", "--force", "--force", path, cwd=repo)
+
+
+def remove_red_first_worktrees(repo: Path, scratch: Path | None = None) -> list[str]:
+    """Remove red-first temporary worktrees and their folders, then prune. Only a worktree under
+    a kestrel-redfirst- folder directly in the temporary folder is ever a candidate. With
+    `scratch` (the caller's own run folder), every one under that folder; without, every one
+    whose folder holds a valid owner record (written by red_first_run) of a process proven dead.
+    Every other worktree, whatever its name or location, is never touched. Returns the paths
+    removed."""
+    parent = _scratch_parent()
+    own = scratch.resolve() if scratch is not None else None
+    removed: list[str] = []
+    roots: set[Path] = set()
+    for path in _registered_worktrees(repo):
+        root = _scratch_root(path, parent)
+        if root is None:
+            continue
+        if own is not None:
+            if root != own:  # the caller's own folder: it wrote the record itself
+                continue
+        elif not _owner_dead(root):  # no valid record, a live owner, or an unknown one
+            continue
+        _drop_worktree(path, repo)
+        removed.append(path)
+        roots.add(root)
+    if own is not None and own.parent == parent and own.name.startswith(RED_FIRST_SCRATCH_PREFIX):
+        roots.add(own)
+    for root in roots:
+        shutil.rmtree(root, ignore_errors=True)
+    _git("worktree", "prune", cwd=repo)
+    return removed
+
+
+@dataclass
+class RedFirstResult:
+    """Everything one red-first run decided (#280, D-GATE-960 to D-GATE-962). `checked` holds one
+    entry per fix commit that ran (sha, subject, kind, verdict, seconds); `unchecked` the ones the
+    budget or the browser switch left out; `waived` the unchecked ones a recorded waiver names."""
+
+    problems: list[str]
+    warnings: list[str]
+    checked: list[dict]
+    unchecked: list[dict]
+    waived: list[dict]
+    budget_s: float
+    elapsed_s: float
+    workers: int
+
+    def record(self, commit: str) -> dict:
+        """The red-first part of the gate record (.gate/red-first.json, copied into full.json)."""
+        return {
+            "commit": commit,
+            "budget_s": round(self.budget_s),
+            "elapsed_s": round(self.elapsed_s),
+            "workers": self.workers,
+            "checked": self.checked,
+            "unchecked": self.unchecked,
+            "waived": self.waived,
+            "problems": self.problems,
+        }
+
+
+def red_first_workers() -> int:
+    """Parallel red-first runs for commits without a browser test: a quarter of the CPUs, at most
+    four (measured on wave 3: 8 commits in 97 s on four workers against about 327 s serial)."""
+    return max(1, min(RED_FIRST_MAX_WORKERS, (os.cpu_count() or 1) // 4))
+
+
+def red_first_budget(plain: int, browser: int, workers: int) -> float:
+    """The stage's time budget, scaled with the work it has to do (#280, D-GATE-961): the old
+    600 s floor, or the allowance for each pool round plus each serial browser commit, whichever
+    is larger."""
+    rounds = -(-plain // max(1, workers))
+    return float(
+        max(
+            RED_FIRST_BUDGET_SECONDS,
+            rounds * RED_FIRST_SECONDS_PER_COMMIT + browser * RED_FIRST_SECONDS_PER_BROWSER_COMMIT,
+        )
+    )
+
+
+def _is_browser_test(path: str) -> bool:
+    return PurePosixPath(path).name.endswith("_browser.py")
+
+
+def read_waivers(text: str | None, decisions: str) -> tuple[list[dict], list[str]]:
+    """(valid waivers, warnings) from docs/handoff/red-first-waivers.toml (D-GATE-962).
+
+    A waiver is a `[[waiver]]` table with `commit` (at least 10 hex characters of the sha),
+    `decision` (an ID that opens an entry in
+    the private decision log) and a `reason` that is a non-empty string
+    (`reason = false` is no reason).
+    An entry that misses any of them waives nothing, and a warning says why."""
+    if not text:
+        return [], []
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        return [], [
+            f"WARNING red-first: {RED_FIRST_WAIVERS} is not valid TOML ({exc}); no waiver applies."
+        ]
+    known = recorded_ids(decisions)
+    valid: list[dict] = []
+    warnings: list[str] = []
+    entries = data.get("waiver", [])
+    for entry in entries if isinstance(entries, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        commit = str(entry.get("commit", "")).strip().lower()
+        decision = str(entry.get("decision", "")).strip()
+        # A reason is a TOML string; str(False) would read as the reason "False" (KF-091).
+        raw_reason = entry.get("reason")
+        reason = raw_reason.strip() if isinstance(raw_reason, str) else ""
+        why = None
+        if not re.fullmatch(r"[0-9a-f]{10,40}", commit):
+            why = "commit must be at least 10 hex characters of the sha"
+        elif decision not in known:
+            why = f"decision {decision or '(none)'} opens no entry in the private decision log"
+        elif not reason:
+            why = "it gives no reason"
+        if why:
+            warnings.append(
+                f"WARNING red-first: the waiver for {commit or '(no commit)'} in "
+                f"{RED_FIRST_WAIVERS} waives nothing: {why}."
+            )
+            continue
+        valid.append({"commit": commit, "decision": decision, "reason": reason})
+    return valid, warnings
+
+
 def red_first_problems(
-    base: str, *, budget: float = RED_FIRST_BUDGET_SECONDS, log=print, repo: Path | None = None
+    base: str, *, budget: float | None = None, log=print, repo: Path | None = None
 ) -> tuple[list[str], list[str]]:
     """(problems, warnings) for every `fix:` commit on base..HEAD that adds or changes tests."""
+    result = red_first_run(base, budget=budget, log=log, repo=repo)
+    return result.problems, result.warnings
+
+
+def _fix_commits(revs: list[str], repo: Path, log) -> list[tuple[str, str, list[str], bool]]:
+    """(sha, subject, changed files under tests/, has a browser test) for each fix commit that
+    changes a test module."""
+    out: list[tuple[str, str, list[str], bool]] = []
+    for sha in revs:
+        subject = _git("show", "-s", "--format=%s", sha, cwd=repo).stdout.strip()
+        if not is_fix_subject(subject):
+            continue
+        files = [
+            f
+            for f in _git(
+                "diff-tree",
+                "--no-commit-id",
+                "--name-only",
+                "-r",
+                "--diff-filter=AM",
+                sha,
+                cwd=repo,
+            ).stdout.splitlines()
+            if f.startswith("tests/")
+        ]
+        tests = [
+            f for f in files if PurePosixPath(f).name.startswith("test_") and f.endswith(".py")
+        ]
+        if not tests:
+            log(f"    red-first {sha[:10]} {subject[:60]}: no test file changed, skipped")
+            continue
+        out.append((sha, subject, files, any(_is_browser_test(f) for f in tests)))
+    return out
+
+
+def red_first_run(
+    base: str,
+    *,
+    budget: float | None = None,
+    log=print,
+    repo: Path | None = None,
+    workers: int | None = None,
+) -> RedFirstResult:
+    """Check every `fix:` commit on base..HEAD that adds or changes a test module (D-TEST-6).
+
+    Commits without a browser test run in a pool, each in its own temporary worktrees; browser
+    commits run one at a time after them. `budget` None scales it with the work
+    (red_first_budget). A commit not checked within the budget, or a browser commit while
+    RED_FIRST_CHECK_BROWSER is off, is a problem unless a recorded waiver names it (#280): the
+    stage can no longer end incomplete with only a warning."""
     repo = repo or ROOT
+    workers = workers or red_first_workers()
     note = public_export_note(repo)
     if note:
-        return [], [note]
+        return RedFirstResult([], [note], [], [], [], 0.0, 0.0, workers)
+    stale = remove_red_first_worktrees(repo)
+    if stale:
+        log(f"    red-first: removed {len(stale)} worktree(s) an earlier run left behind")
     revs = _git("rev-list", "--no-merges", "--reverse", f"{base}..HEAD", cwd=repo).stdout.split()
     started = time.monotonic()
+    commits = _fix_commits(revs, repo, log)
+    plain = [c for c in commits if not c[3]]
+    browser = [c for c in commits if c[3]]
+    if budget is None:
+        budget = red_first_budget(
+            len(plain), len(browser) if RED_FIRST_CHECK_BROWSER else 0, workers
+        )
     problems: list[str] = []
     warnings: list[str] = []
-    skipped: list[str] = []
-    scratch = Path(tempfile.mkdtemp(prefix="kestrel-redfirst-"))
-    try:
-        for sha in revs:
-            subject = _git("show", "-s", "--format=%s", sha, cwd=repo).stdout.strip()
-            if not is_fix_subject(subject):
-                continue
-            files = [
-                f
-                for f in _git(
-                    "diff-tree",
-                    "--no-commit-id",
-                    "--name-only",
-                    "-r",
-                    "--diff-filter=AM",
-                    sha,
-                    cwd=repo,
-                ).stdout.splitlines()
-                if f.startswith("tests/")
-            ]
-            tests = [
-                f for f in files if PurePosixPath(f).name.startswith("test_") and f.endswith(".py")
-            ]
-            if not tests:
-                log(f"    red-first {sha[:10]} {subject[:60]}: no test file changed, skipped")
-                continue
-            if time.monotonic() - started > budget:
-                skipped.append(f"{sha[:10]} {subject[:60]}")
-                continue
-            reason = red_first_commit(sha, files, scratch, repo)
-            if reason is None:
-                log(f"    red-first {sha[:10]} {subject[:60]}: ok (a new test fails on the parent)")
-            else:
-                log(f"    red-first {sha[:10]} {subject[:60]}: FAILED")
-                problems.append(
-                    f"RULE red-first: commit {sha[:10]} ({subject[:70]}): {reason}. Fix: write a "
-                    f"test that drives the real route or entry point and fails on the old code "
-                    f"(run `git stash` or check out {sha[:10]}^ and run the test to see it fail), "
-                    "then amend the commit; see D-TEST-6."
-                )
-    finally:
-        shutil.rmtree(scratch, ignore_errors=True)
-        _git("worktree", "prune", cwd=repo)
-    if skipped:
-        warnings.append(
-            f"WARNING red-first: stopped after the {budget:.0f}s budget; NOT checked: "
-            + "; ".join(skipped)
-            + ". Run them on a machine with time, or raise the budget."
+    checked: list[dict] = []
+    unchecked: list[dict] = []
+    stop = threading.Event()
+    scratch = Path(tempfile.mkdtemp(prefix=RED_FIRST_SCRATCH_PREFIX, dir=_scratch_parent()))
+
+    def one(item: tuple[str, str, list[str], bool]) -> None:
+        if stop.is_set():  # interrupted or timed out: start nothing new
+            return
+        try:
+            check(item)
+        except BaseException:
+            stop.set()  # a timeout or crash anywhere in one commit's step starts no other
+            raise
+
+    def check(item: tuple[str, str, list[str], bool]) -> None:
+        sha, subject, files, is_browser = item
+        entry = {"sha": sha, "subject": subject, "kind": "browser" if is_browser else "plain"}
+        if is_browser and not RED_FIRST_CHECK_BROWSER:
+            unchecked.append({**entry, "why": "browser commits are switched off"})
+            return
+        if time.monotonic() - started > budget:
+            unchecked.append({**entry, "why": f"over the {budget:.0f}s budget"})
+            return
+        began = time.monotonic()
+        own = scratch / sha[:12]
+        own.mkdir()
+        reason = red_first_commit(sha, files, own, repo)
+        seconds = round(time.monotonic() - began, 1)
+        if isinstance(reason, NotProven):
+            # A skip proves nothing: the commit counts as not checked, so it fails the gate
+            # unless a waiver names it (D-GATE-963, D-GATE-960, D-GATE-962).
+            unchecked.append({**entry, "why": str(reason), "seconds": seconds})
+            log(
+                f"    red-first {sha[:10]} {subject[:60]}: NOT PROVEN [{entry['kind']}, "
+                f"{seconds:.0f}s]: {reason}"
+            )
+            return
+        verdict = "ok" if reason is None else "failed"
+        checked.append({**entry, "verdict": verdict, "seconds": seconds})
+        if reason is None:
+            log(
+                f"    red-first {sha[:10]} {subject[:60]}: ok (a new test fails on the parent)"
+                f" [{entry['kind']}, {seconds:.0f}s]"
+            )
+            return
+        log(f"    red-first {sha[:10]} {subject[:60]}: FAILED [{entry['kind']}, {seconds:.0f}s]")
+        problems.append(
+            f"RULE red-first: commit {sha[:10]} ({subject[:70]}): {reason}. Fix: write a "
+            f"test that drives the real route or entry point and fails on the old code "
+            f"(run `git stash` or check out {sha[:10]}^ and run the test to see it fail), "
+            "then amend the commit; see D-TEST-6."
         )
-    return problems, warnings
+
+    pool: ThreadPoolExecutor | None = None
+    # Everything after the folder exists runs inside this try, so every exception path (the
+    # owner record, the pool, a commit, a timeout or Ctrl+C) reaches the same cleanup.
+    try:
+        (scratch / RED_FIRST_OWNER).write_text(str(os.getpid()), encoding="utf-8")
+        pool = ThreadPoolExecutor(max_workers=workers)
+        # Plain commits in parallel: each has its own worktrees, and a test without a browser
+        # binds no fixed port. Browser commits after them, one at a time.
+        list(pool.map(one, plain))
+        pool.shutdown(wait=True)
+        for item in browser:
+            one(item)
+    finally:
+        # Also on a timeout or Ctrl+C (BaseException): queued commits are dropped, the ones in
+        # flight finish their current step, then every worktree of this run goes, locked or not.
+        stop.set()
+        if pool is not None:
+            pool.shutdown(wait=True, cancel_futures=True)
+        remove_red_first_worktrees(repo, scratch)
+    order = {sha: i for i, sha in enumerate(revs)}
+    checked.sort(key=lambda e: order[e["sha"]])
+    unchecked.sort(key=lambda e: order[e["sha"]])
+    problems.sort()
+    waivers, waiver_warnings = read_waivers(
+        _file_text(repo / RED_FIRST_WAIVERS), _file_text(repo / "the private decision log") or ""
+    )
+    warnings += waiver_warnings
+    waived: list[dict] = []
+    still_open: list[dict] = []
+    for entry in unchecked:
+        match = next((w for w in waivers if entry["sha"].startswith(w["commit"])), None)
+        if match:
+            waived.append({**entry, "decision": match["decision"], "reason": match["reason"]})
+        else:
+            still_open.append(entry)
+    if waived:
+        warnings.append(
+            f"WARNING red-first: {len(waived)} fix commit(s) NOT checked, waived in "
+            f"{RED_FIRST_WAIVERS}: "
+            + "; ".join(
+                f"{e['sha'][:10]} {e['subject'][:60]} ({e['decision']}: {e['reason']})"
+                for e in waived
+            )
+        )
+    if still_open:
+        problems.append(
+            f"RULE red-first: {len(still_open)} fix commit(s) were NOT checked or NOT proven "
+            f"(budget {budget:.0f}s, {len(checked)} checked): "
+            + "; ".join(f"{e['sha'][:10]} {e['subject'][:60]} ({e['why']})" for e in still_open)
+            + ". Fix: run the full gate on a machine with time, and where a test was skipped, "
+            "on one where it can run (the reason says why it skipped), or record a waiver for each "
+            f"commit in {RED_FIRST_WAIVERS} (commit, a decision recorded in "
+            "the private decision log, reason); see D-GATE-960."
+        )
+    return RedFirstResult(
+        problems,
+        warnings,
+        checked,
+        unchecked,
+        waived,
+        budget,
+        time.monotonic() - started,
+        workers,
+    )
+
+
+def _file_text(path: Path) -> str | None:
+    return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else None
 
 
 # ---- check 5: user-facing commits come with release notes (D-CI-17) ----------------------------

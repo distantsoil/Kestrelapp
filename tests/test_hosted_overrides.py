@@ -309,7 +309,7 @@ def test_bench_has_no_free_text_model_entry_and_offers_hosted_models_after_load(
     with respx.mock as router:
         _mock(router)
         body = client.get("/bench?hosted=1").text
-    assert '<optgroup label="Hosted (OpenRouter)">' in body
+    assert '<optgroup label="Online (OpenRouter)">' in body
     assert f'value="hosted:{_NEMOTRON}"' in body and "128,000 context" in body
 
     # Promoting a hosted pick saves it as that tier's override.

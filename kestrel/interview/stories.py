@@ -41,6 +41,7 @@ from kestrel.db.models import (
     Story,
     StoryUsage,
 )
+from kestrel.interview.story_grounding import check_story
 from kestrel.llm.embeddings import cosine
 from kestrel.llm.guard import QuarantineHook
 from kestrel.llm.plain_repair import enforce
@@ -50,7 +51,7 @@ from kestrel.writing_check import operator_spans, ungrounded_details
 
 log = structlog.get_logger()
 
-PROMPT = "story_consolidate/v3"
+PROMPT = "story_consolidate/v4"
 _WATERMARK_KEY = "consolidation.stories_watermark"
 _PROOF_MARKER = '{for each: "- {claim} | evidence: {evidence} | metric: {metric}"}'
 _SKETCH_MARKER = (
@@ -571,6 +572,18 @@ def _grounding_sources(sketches: list[Sketch], proof_points: list) -> list[str]:
     return out
 
 
+def _person_texts(sketches: list[Sketch], proof_points: list, resume: list[str]) -> list[str]:
+    """What the sentence check reads (D-STORY-216): the person's own text only, their resume, their
+    proof points and their notes. The model-written sketches are never a source here: they were
+    written with the job posting in front of the model, so a posting phrase in one would otherwise
+    vouch for itself."""
+    out = list(resume)
+    for p in proof_points:
+        out.append(" ".join(str(_pp(p, a) or "") for a in ("claim", "evidence", "metric")))
+    out += [s.situation for s in sketches if s.kind == "note"]
+    return out
+
+
 def _operator_spans(sketches: list[Sketch]) -> list[str]:
     """The person's own words (notes): quoted back in a story they are copied bytes, not model
     prose, so the writing check skips them by span."""
@@ -662,6 +675,13 @@ async def _merge_cluster(
         {"kind": "question", "field": "", "phrase": q.strip()}
         for q in v.uncertain_details if q and q.strip()
     ]
+    # After the plain-writing re-ask, so these marks never ask the model again: a false one would
+    # make it delete a real fact. Marks only; nothing is removed (D-STORY-216, D-STORY-217).
+    style_flags += check_story(
+        {f: getattr(v, f) for f in _STAR_FIELDS},
+        [t.value if hasattr(t, "value") else t for t in v.themes],
+        _person_texts(sketches, proof_points, resume or []),
+    )
     keys = {s.proof_point_key for s in sketches if s.proof_point_key}
     story = Story(
         title=v.title,

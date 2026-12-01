@@ -44,7 +44,7 @@ When the current filter has no items, the page says **Nothing in this step needs
 
 When an action cannot be queued, Kestrel shows an explanation on the row or in a notice. For example, **Pick a model first.** asks you to choose a model, and **Not queued** gives the reason a model choice was refused. If the online service refused its key, open [Models](models.md) to check the key or choose a local model. If no online service is configured, the model menu says **No online service is set up. Add a key under Models to use one.** If no online model can score the item, the dialog says **No online model can score a role right now. Check Models.**
 
-If Confidential mode is on but no current employer is selected, Kestrel says **Held, not sent.** Choose the employer in [Settings](settings.md), then retry. If confirmation is missing, Hosted mode is off, or the chosen model is no longer available, Kestrel says **Nothing was sent** and leaves the item waiting. Review the current dialog before confirming an online retry.
+If Confidential mode is on but no current employer is selected, Kestrel says **Held, not sent.** Choose the employer in [Settings](settings.md), then retry. If confirmation is missing, online models are off, or the chosen model is no longer available, Kestrel says **Nothing was sent** and leaves the item waiting. Review the current dialog before confirming an online retry.
 
 ## Related guides and screenshots
 
