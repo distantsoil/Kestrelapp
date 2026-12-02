@@ -38,6 +38,7 @@ from kestrel.db.models import (
     RequirementCorrection,
     SelectionOverride,
     Setting,
+    StoryLineDraft,
     StoryUsage,
     Task,
     VerdictOverride,
@@ -56,6 +57,7 @@ PERSON_TABLES = (
     OutreachDraft,  # a message drafted about it
     Interaction,  # a contact logged against it
     StoryUsage,  # a story they used for it
+    StoryLineDraft,  # a suggested resume line, from a Shortlist or Generate they pressed
     PrepPack,  # interview preparation they asked for
     InterviewQuestionSet,  # interview questions they asked for
     MockSession,  # a practice interview

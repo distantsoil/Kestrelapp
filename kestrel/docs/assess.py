@@ -155,6 +155,25 @@ def refusal_error(error: str) -> str:
             "machine. Check Settings > Privacy and access, then try again.")
 
 
+def failure_error(res) -> str:
+    """What the Documents page says when no assessment came back. A refused online send reads as
+    this page's own refusal sentence whether or not it left a quarantine row (the guard refuses a
+    repair whose tick went stale without one, #230 step 3 review round 2), never as "Could not
+    reach the model" and never in its internal words."""
+    from kestrel.errors import REFUSED_OFF_AFTER_SEND, refused_send_words
+
+    words = refused_send_words(res.error)
+    if words == REFUSED_OFF_AFTER_SEND:
+        return words  # the first request went out: never "Not sent" (round 3)
+    if words is not None:
+        return refusal_error(res.error)
+    if res.quarantined:
+        return ("The model's answer could not be used, even after one retry, so no "
+                "assessment is shown. It was kept for review on the Quarantine page. "
+                "Try again, or pick a different model for tier 2 on the Models page.")
+    return f"Could not reach the model: {res.error}"
+
+
 async def assess_master(
     client, catalog: MasterCatalog, *, session=None, redact: bool = False
 ) -> Assessment:
@@ -224,14 +243,7 @@ async def assess_master(
     if not res.ok or res.value is None:
         out.quarantined = res.quarantined
         log.warning("resume_assess_failed", quarantined=res.quarantined, error=res.error)
-        if res.quarantined and res.error and res.error.startswith("hosted send refused"):
-            out.error = refusal_error(res.error)
-        elif res.quarantined:
-            out.error = ("The model's answer could not be used, even after one retry, so no "
-                         "assessment is shown. It was kept for review on the Quarantine page. "
-                         "Try again, or pick a different model for tier 2 on the Models page.")
-        else:
-            out.error = f"Could not reach the model: {res.error}"
+        out.error = failure_error(res)
         return out
     out.value = res.value  # type: ignore[assignment]
     return out

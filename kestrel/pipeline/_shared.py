@@ -21,6 +21,7 @@ from kestrel.llm.failure_kind import kind_of, tag
 from kestrel.llm.guard import GuardResult, QuarantineHook, run_prompt
 from kestrel.llm.prompts import PromptSpec, load_prompt
 from kestrel.privacy import EmployerMap
+from kestrel.services import setup_state
 
 log = structlog.get_logger()
 
@@ -133,9 +134,7 @@ def tier_is_hosted(settings: Settings, tier: str) -> bool:
     backend = settings.llm.backends.get(tcfg.backend) if tcfg else None
     if not (backend and backend.external):
         return False
-    from kestrel.services.setup_state import online_send_held
-
-    return online_send_held(settings) is None
+    return setup_state.online_send_held(settings) is None
 
 
 def _sender_settings(sender: object) -> Settings | None:
@@ -151,6 +150,8 @@ def _sender_settings(sender: object) -> Settings | None:
 # database session to read it from (D-PRIV-801). One refusal, which the pages already put into
 # plain words ("Kestrel could not read your privacy setting, so nothing was sent").
 UNREADABLE_REFUSAL = "hosted send refused: invalid confidential mode"
+# Online switched off, or its tick gone stale, since the client was built (#282).
+SWITCHED_OFF_REFUSAL = setup_state.SWITCHED_OFF_REFUSAL
 NO_SESSION_REFUSAL = UNREADABLE_REFUSAL
 
 
@@ -186,11 +187,13 @@ async def plan_hosted_send(
         return HostedPlan()
     if session is None or not both:
         return HostedPlan(external=True, refuse=NO_SESSION_REFUSAL)
-    if not escalation and await _hosted_switched_off(session):
-        return HostedPlan(
-            external=True,
-            refuse="hosted send refused: Hosted mode was turned off before sending",
-        )
+    if not escalation and (
+        await _hosted_switched_off(session) or await _tick_stale_now(session, both[0])
+    ):
+        # A stale tick is refused here in the same words as the switch turned off, as every
+        # route does (setup_state.send_refusal), never left to the client, whose refusal the
+        # guard reported as a failed connection (#282).
+        return HostedPlan(external=True, refuse=SWITCHED_OFF_REFUSAL)
     status, mapping = await employer_hiding(session, both[0], master_id=master_id,
                                             also=both[-1], always=escalation)
     if status == "invalid":
@@ -205,10 +208,27 @@ async def _hosted_switched_off(session: AsyncSession) -> bool:
     client was built from settings read earlier (a cycle, or before a public fetch); Hosted mode
     turned off since then must stop the send, whatever the client still holds."""
     keys = ("llm.hosted_mode.enabled", "llm.hosted_mode.acknowledged_at")
-    rows = (await session.execute(
-        select(Setting.key, Setting.value).where(Setting.key.in_(keys))
-    )).all()
-    return any(not value for _key, value in rows)
+    rows = await session.run_sync(setup_state.state_now, keys)
+    # A row that is not stored is not "off": only a stored falsy value is.
+    return any(not value for value in rows.values())
+
+
+async def _tick_stale_now(session: AsyncSession, settings: Settings) -> bool:
+    """A read, never a write: whether the stored tick is stale now (ticked under an older
+    disclosure), judged by the one rule (`setup_state.may_send`, inference). Only the switch and
+    tick rows are read; a row the switch check already judged as off never reaches here. A tick
+    row that no longer decodes is left to the client's own check before the request, which
+    refuses it, exactly as before (#282)."""
+    keys = ("llm.hosted_mode.enabled", "llm.hosted_mode.acknowledged_at",
+            "llm.hosted_mode.acknowledged_terms")
+    try:
+        rows = await session.run_sync(setup_state.state_now, keys)
+    except ValueError:
+        return False
+    live = setup_state.hosted_mode_from_rows(settings.llm.hosted_mode, rows)
+    now = settings.model_copy(update={"llm": settings.llm.model_copy(update={"hosted_mode": live})})
+    decision = setup_state.may_send(setup_state.state_of(now), "inference")
+    return decision.reason == "tick_stale"
 
 
 async def plan_client_send(
@@ -462,10 +482,8 @@ def settings_with_override(settings: Settings, tier: str, override: dict | None)
     if backend is None or not model or tcfg is None:
         raise ModelOverrideError(f"no backend {backend_name!r} or tier {tier!r} for {model!r}")
     if backend.external:
-        from kestrel.services.setup_state import ONLINE_OFF, online_send_held
-
-        why_not = online_send_held(settings)
-        if why_not == ONLINE_OFF:
+        why_not = setup_state.online_send_held(settings)
+        if why_not == setup_state.ONLINE_OFF:
             raise ModelOverrideError(f"{model} is an online model and online models are off")
         if why_not is not None:
             raise ModelOverrideError(

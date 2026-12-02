@@ -54,7 +54,7 @@ _PAGE_MODULES = (
     "backup", "applied", "rescore", "updates", "announcements", "pipeline", "role",
     "role_corrections", "settings_prefs", "settings_roles", "settings_learn", "settings_data",
     "settings_computer", "settings_privacy", "settings_extension", "work_search_log",
-    "extension_api", "ollama_env", "phone", "proof_points",
+    "extension_api", "ollama_env", "phone", "proof_points", "tailored_resume",
 )
 
 # Worker pause is a process-wide flag the tray toggles via /api/worker/pause|resume. A paused
@@ -694,6 +694,15 @@ async def _worker_loop(stop: asyncio.Event) -> None:
                             await run_letter_drafts(stop=stop, settings=settings)
                         except Exception as exc:  # noqa: BLE001 - isolated; the next cycle retries
                             log.warning("letter_drafts_pass_error", error_type=type(exc).__name__)
+                    # Suggested tailored resumes (#242): queued by a Shortlist, held online until
+                    # the person confirms. Both steps local: here; either online: the online lane.
+                    if not any(tier_goes_online(settings, t) for t in ("docsel", "tier3")):
+                        from kestrel.web.pages.tailored_resume import run_queued
+
+                        try:  # isolated like the letters: never takes the cycle with it
+                            await run_queued(stop=stop, settings=settings)
+                        except Exception as exc:  # noqa: BLE001 - the next cycle retries
+                            log.warning("resume_suggest_pass_error", error_type=type(exc).__name__)
                 # Idle after every normal tier: free the day's share of roles waiting in the
                 # background lane (found company boards); they then drain tier by tier.
                 lane_n = await worker.release_lane()
@@ -870,6 +879,14 @@ async def _online_lane(stop: asyncio.Event) -> None:
                     await run_letter_drafts(stop=stop, settings=settings)
             except Exception as exc:  # noqa: BLE001 - the next pass retries
                 log.warning("online_lane_letters_error", error_type=type(exc).__name__)
+            try:  # a suggested tailored resume with an online step (#242); held until confirmed
+                if any(tier_goes_online(settings, t) for t in ("docsel", "tier3")):
+                    from kestrel.web.pages.tailored_resume import run_queued
+
+                    active = True
+                    await run_queued(stop=stop, settings=settings)
+            except Exception as exc:  # noqa: BLE001 - the next pass retries
+                log.warning("online_lane_resume_error", error_type=type(exc).__name__)
             # With no online tier the lane drains nothing, so it waits ~15 s between settings
             # reads; the moment either tier is online it returns to 2 s so a queued draft is
             # picked up quickly.

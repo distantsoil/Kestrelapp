@@ -87,8 +87,10 @@ def _cache_key(name: str, backend: BackendConfig) -> tuple[str, str, str]:
 # ------------------------------------------------------------------------------- who is asked
 def eligible_backend(settings: Settings, *, show_balance: bool) -> tuple[str, BackendConfig] | None:
     """The OpenRouter backend whose balance may be fetched now, else None (no network at all)."""
+    from kestrel.services.setup_state import switched_on, tick_current
+
     hosted = settings.llm.hosted_mode
-    if not hosted.active:
+    if not (switched_on(settings) and tick_current(settings)):
         return None
     if hosted.free_only and not show_balance:
         return None

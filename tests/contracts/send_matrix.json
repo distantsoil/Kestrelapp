@@ -49,13 +49,9 @@
   "on_no_card_with_key": {
    "client_refused": [],
    "employer_in_body": false,
-   "hosts": [
-    "openrouter.ai"
-   ],
-   "provider_requests": 1,
-   "requests": [
-    "GET openrouter.ai/api/v1/key"
-   ],
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
    "shown": []
   },
   "online_chosen": {
@@ -183,15 +179,13 @@
    ]
   },
   "tick_stale": {
-   "client_refused": [
-    "backend 'frontier' for tier 'tier2' is external and online models are not in use now (Online models are off. To turn them on, under Settings > Online models (linked from Settings > This computer), read what is sent, tick I understand what each online step sends and press Turn on online models, or Connect if no provider is set up yet.); nothing was sent"
-   ],
+   "client_refused": [],
    "employer_in_body": false,
    "hosts": [],
    "provider_requests": 0,
    "requests": [],
    "shown": [
-    "request error: Kestrel could not reach the AI."
+    "hosted send refused: Hosted mode was turned off before sending"
    ]
   }
  },
@@ -1237,14 +1231,12 @@
   "on_no_card_with_key": {
    "client_refused": [],
    "employer_in_body": false,
-   "hosts": [
-    "openrouter.ai"
-   ],
-   "provider_requests": 1,
-   "requests": [
-    "GET openrouter.ai/api/v1/models"
-   ],
-   "shown": []
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "No choice is saved under Settings > This computer, so online models are not in use. Choose Online model or Both there to use them."
+   ]
   },
   "online_chosen": {
    "client_refused": [],
@@ -1338,14 +1330,10 @@
    "client_refused": [],
    "employer_in_body": false,
    "hosts": [
-    "127.0.0.1",
-    "openrouter.ai"
+    "127.0.0.1"
    ],
-   "provider_requests": 2,
-   "requests": [
-    "GET openrouter.ai/api/v1/key",
-    "GET openrouter.ai/api/v1/models"
-   ],
+   "provider_requests": 0,
+   "requests": [],
    "shown": []
   },
   "online_chosen": {
@@ -1479,15 +1467,13 @@
    ]
   },
   "tick_stale": {
-   "client_refused": [
-    "backend 'frontier' for tier 'tier2' is external and online models are not in use now (Online models are off. To turn them on, under Settings > Online models (linked from Settings > This computer), read what is sent, tick I understand what each online step sends and press Turn on online models, or Connect if no provider is set up yet.); nothing was sent"
-   ],
+   "client_refused": [],
    "employer_in_body": false,
    "hosts": [],
    "provider_requests": 0,
    "requests": [],
    "shown": [
-    "request error: Kestrel could not reach the AI."
+    "hosted send refused: Hosted mode was turned off before sending"
    ]
   }
  },
@@ -1587,15 +1573,13 @@
    ]
   },
   "tick_stale": {
-   "client_refused": [
-    "backend 'frontier' for tier 'tier2' is external and online models are not in use now (Online models are off. To turn them on, under Settings > Online models (linked from Settings > This computer), read what is sent, tick I understand what each online step sends and press Turn on online models, or Connect if no provider is set up yet.); nothing was sent"
-   ],
+   "client_refused": [],
    "employer_in_body": false,
    "hosts": [],
    "provider_requests": 0,
    "requests": [],
    "shown": [
-    "request error: Kestrel could not reach the AI."
+    "hosted send refused: Hosted mode was turned off before sending"
    ]
   }
  },
@@ -1975,15 +1959,12 @@
   "on_no_card_with_key": {
    "client_refused": [],
    "employer_in_body": false,
-   "hosts": [
-    "openrouter.ai"
-   ],
-   "provider_requests": 2,
-   "requests": [
-    "GET openrouter.ai/api/v1/key",
-    "GET openrouter.ai/api/v1/models"
-   ],
-   "shown": []
+   "hosts": [],
+   "provider_requests": 0,
+   "requests": [],
+   "shown": [
+    "Nothing was sent. No choice is saved under Settings > This computer, so online models are not in use. Choose Online model or Both there to use them."
+   ]
   },
   "online_chosen": {
    "client_refused": [],

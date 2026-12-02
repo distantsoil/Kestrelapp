@@ -39,7 +39,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from kestrel.bench import harness
-from kestrel.config import ONLINE_APPROVE_FIRST, Settings
+from kestrel.config import ONLINE_APPROVE_FIRST, Settings, tick_current
 from kestrel.db.base import utcnow_iso
 from kestrel.db.models import Label, Setting, Task
 from kestrel.errors import failure_record, shown_failure
@@ -298,7 +298,7 @@ def online_refusal(
     found = connected_provider(settings)
     if found is None:
         return NO_PROVIDER_MESSAGE
-    if not settings.llm.hosted_mode.acknowledgement_current:
+    if not tick_current(settings):
         return NO_APPROVAL_MESSAGE
     for step, model, backend in cands:
         if step not in STEP_TIER or backend != found[0]:

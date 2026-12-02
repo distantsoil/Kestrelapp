@@ -553,6 +553,11 @@ async def _build_ctx(
     ]
     ctx["route"] = await _pick_route(session, settings, render.doc_master_id)
     ctx["dl_name"] = render.filename or "resume.pdf"
+    # Suggested lines from the person's stories (#242): pending drafts are listed in their own
+    # panel only, never in the preview, the cards or What Kestrel chose.
+    from kestrel.web.pages.tailored_resume import panel_ctx
+
+    ctx.update(await panel_ctx(session, render))
     return ctx
 
 

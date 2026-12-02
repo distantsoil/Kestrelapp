@@ -208,6 +208,20 @@
 .tl-pq--n { background: var(--soft); outline: 1px dashed var(--line); }
 .tl-pq[data-hl], .tl-pq[data-req]:hover { box-shadow: 0 0 0 2px var(--brand); }
 
+/* ----------------------------------------- suggested lines from stories (issue 242, D-DOC-966) */
+.tl-sug { margin-top: 14px; }
+/* Cards keep their heading on one line (components.css); this one is long, so it wraps narrow. */
+.tl-sug h3 { white-space: normal; overflow-wrap: anywhere; }
+.tl-sug__row { padding: 12px 0; border-top: 1px solid var(--line); min-width: 0; }
+.tl-sug__row:first-of-type { border-top: 0; }
+.tl-sug__from { margin: 0 0 4px; overflow-wrap: anywhere; }
+.tl-sug__cited { margin: 0 0 8px; padding-left: 18px; font-size: var(--fs-sm); color: var(--muted);
+  overflow-wrap: anywhere; }
+.tl-sug__text { margin: 0 0 6px; font-weight: 600; overflow-wrap: anywhere; }
+.tl-sug__btns { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.tl-sug__edit { display: grid; gap: 6px; }
+.tl-sug__ta { width: 100%; min-width: 0; box-sizing: border-box; resize: vertical; }
+
 /* ----------------------------------------------------------------------------- dialogs */
 .tl-asklist { margin: 0 0 8px; padding-left: 18px; }
 .tl-confirm { display: flex; gap: 8px; align-items: flex-start; font-weight: 700; cursor: pointer; }

@@ -31,6 +31,7 @@ from sqlalchemy.orm.exc import StaleDataError
 
 from kestrel.analytics import run_summary as rsum
 from kestrel.db.models import Evaluation, Run, ScrapeRun, Source
+from kestrel.errors import refused_send_words
 from kestrel.ingest import failure_code
 from kestrel.ingest.runner import DROPPED_SAMPLE_KEY
 from kestrel.pipeline.runlog import INTERRUPTED
@@ -696,7 +697,8 @@ async def sources_in(session, run: Run) -> list[dict[str, Any]]:
                 "why": rsum.problem_words(sr.error, sr.status, failure_code.stored_code(sr.counts))
                 if sr.status in ("failed", "partial")
                 else None,
-                "error": (sr.error or "")[:160] or None,
+                # A refused online send, in the person's words, never the internal refusal.
+                "error": (refused_send_words(sr.error) or sr.error or "")[:160] or None,
                 "model": run_model.label_of(sr.counts),
                 "code": failure_code.stored_code(sr.counts)
                 if sr.status in ("failed", "partial") else None,

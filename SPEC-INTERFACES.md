@@ -865,6 +865,13 @@ confirmation on change; SPEC.md 5.6). The **Pipeline side panel** shows the same
 2026-11-03): the same form, route, Undo and Edit date, answered with the panel when the request
 targets `#pl-panel`. Undo and Save dates disable each other while either request is open, and the
 Undo of a fresh application cancels its still-waiting interview-question task (D-UI-252).
+**Generate tailored resume** (issue #242, SPEC-MODULES 1.7): the actions offer it on any role; a
+Shortlist queues the same work by itself. The role shows "Drafting a tailored resume." while it
+runs, "Your tailored resume is ready." with Open when it is done, and, on an online model,
+"Your tailored resume is ready to draft. Confirm what is sent first." with the button to the
+ask-first dialog (list headings "Story sentences" and "From the posting"); nothing is sent until
+it is confirmed. Routes: `/opportunities/{id}/role/tailored-resume/start` (GET, the dialog),
+`.../generate` (POST) and `.../status` (GET), as the cover letter's are. The run summary's busy line reads "Drafting your tailored resume".
 The full page for one role. Breadcrumb, Previous and Next beside it ("3 of 11", the content
 slides), the title with no fit pill beside it, a facts row (company, location, pay, type, posted,
 live), and an "Open original posting" primary button that opens the posting in the system browser.
@@ -1102,8 +1109,10 @@ Pick again (which keeps the operator's swaps). Left: one card per slot (summary,
 skills groups) showing the picked wording with a badge (Picked, Your choice, Left out, Needs
 your pick) and the model's reason; "Other wordings" lists the operator's own alternatives as
 radio rows, an optional slot has "Leave this line out", and a swap is instant, flashes the line in
-the preview, writes a `selection_override` and offers Undo. There is no free editing here (edits
-happen in Profile > Documents), no "AI suggestion" summary, no keyword chip that adds text. Center:
+the preview, writes a `selection_override` and offers Undo. There is no free editing of the
+person's lines here (edits happen in Profile > Documents), no "AI suggestion" summary, no keyword
+chip that adds text. The one exception is a suggested line drafted from a story, below, which is
+not on the resume until the person uses it. Center:
 the live preview (one true-size page, scaled; zoom and Enlarge), a page-count guard ("Fits on 1
 page" or "2 pages, your limit is 1" with every optional shown slot to leave out, in catalog
 order), and a "What Kestrel chose" tab listing each choice as AI, You or Out with reasons. A
@@ -1122,6 +1131,15 @@ Kestrel used your first wording there. Download anyway?" (N lines when more), wi
 (the default) and **Download anyway**. The choice is recorded on the render, so a document with
 an unresolved pick never leaves silently; the wording used is still the operator's own text (hard
 rule 2). Consulting renders the capability statement with its own sections.
+**Suggested lines from your stories** (issue #242, SPEC-MODULES 1.7, D-DOC-961 to D-DOC-967): a
+panel under the preview lists each pending draft: 'Drafted from your story "<title>"', the sentences
+it came from, the suggested line (with the story check's suggestion mark on any sentence the
+person's own text does not support), "Not on your resume until you use it.", and **Use this
+line**, **Edit** (an inline text box, then save) and **Not this**. Use adds the line ("Added to
+your resume lines.") and the preview and PDF update; Not this removes the draft ("Kestrel won't
+suggest this line again."). A pending draft is never in the preview, the PDF, the What Kestrel
+chose tab or any export, and the proof strip stays true: every line on the resume is the person's
+own. With no draft left the panel says "No story adds a new line for this role."
 
 **`/pursuits` Applications (Leads in consulting mode)** (D-UI-100)
 The route keeps its name; the page and the nav label read Applications in employment mode and
@@ -1629,6 +1647,19 @@ line above debug, a PDF, a generated document, an export other than the backup t
 (part 2 records it there through the importer allowlist), `/api`, MCP or the backup's file name,
 and confidential mode leaves it as it is because it says nothing about the person or the employer
 (D-INST-3). It is not `ids.salt`, which is never shown, copied or reused.
+An "About this install" link under the ID opens `/about/install` (#204 part 2, D-INST-33): the
+title "About this install", "Made on {date} by Kestrel {version}.", the short ID with Copy and the
+two sentences on what it is and how to put it in a bug report, then History, newest first:
+"Install ID made on ...", "Restored on {date} from {short}, a backup made on {backup date} by
+Kestrel {version}." (or "from a backup of this install", "from a backup with no install ID";
+unknown parts read "an unknown date" and "an unknown version") with "Restored: your data, {n}
+settings files and {m} documents." under it, "Backup made on {date}: {file name}." and "New
+install ID made on {date}. The previous one was {short}.", dates in the person's date format, and
+"Details of a restored backup are shown as the backup gives them." when a restore is listed. Show
+details holds the full ID and, only here (Q1), "New install ID", which asks "Make a new install
+ID?" ("Reports you already sent will show the old ID.", Make a new ID, Cancel), then says "New
+install ID made." (D-INST-35). Another device sees "Shown on this computer only." and no history.
+The public bug report form has an optional "Install ID (optional)" field.
 
 **`/help`** (D-UI-124)
 In-app help, offline. A search field (`/` focuses it) that filters articles live, topic chips

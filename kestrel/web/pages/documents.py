@@ -700,6 +700,10 @@ def refusal_words(error: str | None) -> str | None:
     (D-TEST-19). Anything else passes through."""
     if not (error or "").startswith("hosted send refused"):
         return error
+    from kestrel.errors import REFUSED_OFF_AFTER_SEND, refused_send_words
+
+    if refused_send_words(error) == REFUSED_OFF_AFTER_SEND:
+        return REFUSED_OFF_AFTER_SEND  # the first request went out: never "not sent" (round 3)
     if is_held(error):
         return ("Not sent: confidential mode is on and no current employer is chosen, "
                 "so your employer's name would leave this machine. Choose it under "
@@ -1390,13 +1394,14 @@ async def _hosted_assess_models(settings) -> tuple[str, list, list, dict, str | 
     popup's hosted group. Empty unless Hosted mode is on and a key is saved."""
     from kestrel.llm import providers as prov
     from kestrel.services import hosted_models as hm
+    from kestrel.services.setup_state import switched_on, tick_current
 
     found = hm.catalog_backend(settings)
     if found is None:
         return "", [], [], {}, None
     name, backend = found
     label = next((p["label"] for p in prov.PRESETS.values() if p["backend"] == name), name)
-    if not settings.llm.hosted_mode.active:
+    if not (switched_on(settings) and tick_current(settings)):
         return label, [], [], {}, (
             f"{label} models are offered here once online models are on: {ONLINE_CONSENT_HOW}."
         )

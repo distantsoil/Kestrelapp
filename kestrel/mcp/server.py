@@ -26,6 +26,7 @@ from kestrel.db.models import (
     StatusEvent,
     Story,
 )
+from kestrel.errors import refusal_shown
 from kestrel.research.connections import not_imported_connection
 from kestrel.services.export_terms import (
     RESTRICTED_SENTENCE,
@@ -258,7 +259,10 @@ def build_mcp() -> FastMCP:
                 "id": org.id, "name": redact_name(org.name, mapping, enabled=conf),
                 "size_band": org.size_band, "sector": org.sector,
                 "ownership": org.ownership, "signals": org.signals or [],
-                "research": ({"summary_md": research.summary_md, "signals": research.signals,
+                "research": ({"summary_md": (
+                                  refusal_shown(research.summary_md) if research.summary_md
+                                  else research.summary_md),
+                              "signals": research.signals,
                               "unknowns": research.unknowns} if research else None),
                 "contacts": [
                     {"name": c.name, "title": c.title, "type": c.contact_type} for c in contacts

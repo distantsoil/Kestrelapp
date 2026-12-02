@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
+import pytest_asyncio
 import respx
 import structlog
 from httpx import Response
@@ -44,6 +45,20 @@ def _settings(*, free_only=False, active=True, key=SECRET, anthropic_key=None, o
 def _key_json(**data) -> Response:
     return Response(200, json={"data": {"label": "k", "usage": 1.3, "limit": None,
                                        "limit_remaining": None, "is_free_tier": False, **data}})
+
+
+async def _save_choice(sm):
+    """`sm`'s database with a saved run choice: online models are in use only once the person
+    saved one; a default card keeps the balance read off (#283, #230 step 3)."""
+    async with sm() as s:
+        s.add(Setting(key="setup.run_choice", value="hosted"))
+        await s.commit()
+    return sm
+
+
+@pytest_asyncio.fixture
+async def sm(sm):
+    return await _save_choice(sm)
 
 
 @pytest.fixture(autouse=True)
@@ -272,6 +287,9 @@ _HOSTED_ON = (
     ("llm.hosted_mode.enabled", True),
     ("llm.hosted_mode.acknowledged_at", _ACK),
     ("llm.hosted_mode.acknowledged_terms", HostedMode().disclosure_terms()),
+    # A saved run choice: with none, the card only shows a default and the provider reads
+    # stay off (#283, #230 step 3).
+    ("setup.run_choice", "hosted"),
 )
 
 

@@ -357,6 +357,15 @@
 .rl-lock .rl-tip { width: 230px; }
 .rl-unlocked { animation: rl-unlock .6s ease; }
 @keyframes rl-unlock { 40% { transform: scale(1.05); box-shadow: 0 0 0 3px var(--brand); } }
+/* The suggested tailored resume's line (#242): drafting, confirm first, or ready with Open. */
+.rl-trs { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px;
+  font-size: var(--fs-sm); color: var(--muted); min-width: 0; animation: rl-trs-in .22s ease-out; }
+.rl-trs .cl-pulse { margin-top: 0; }
+.rl-trs__t { flex: 1 1 160px; min-width: 0; overflow-wrap: anywhere; }
+.rl-trs--done .rl-trs__t { color: var(--ink); font-weight: 600; }
+.rl-trs-pre { white-space: pre-line; overflow-wrap: anywhere; }
+@keyframes rl-trs-in { from { opacity: 0; transform: translateY(-2px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .rl-trs { animation: none; } }
 .rl-locknote { font-size: var(--fs-sm); color: var(--muted); display: flex; gap: 6px; align-items: flex-start; margin-top: 8px; }
 .rl-locknote a { color: var(--link-ink); font-weight: 700; }
 .rl-hiddenbox .rl-row2 { margin-top: 8px; }

@@ -22,7 +22,7 @@ PATH_VALUES = {
     "story_id": "1", "mock_session_id": "1", "section_id": "1", "slot_id": "1", "cid": "1",
     "label_id": "1", "entry_id": "1", "suggestion_id": "1", "override_id": "1",
     "prep_pack_id": "1", "run_id": "1", "view_id": "1", "note_id": "1", "variant_id": "1",
-    "calibration_id": "1", "announcement_id": "1", "task_id": "1",
+    "calibration_id": "1", "announcement_id": "1", "task_id": "1", "draft_id": "1",
     "track": "employment", "key": "ui.theme", "action": "keep", "kind": "resume",
     "name": "invented", "token": "invented-token", "tier": "tier1", "group": "invented",
     "decision": "reject", "section": "data", "verb": "keep", "pane": "data", "do": "later",
@@ -80,6 +80,8 @@ UNSERVED: dict[tuple[str, str], tuple[int, str, str]] = {
         (404, STATE, "only while the desktop shell has registered its window (#212)"),
     ("POST", "/api/window/call/{name}"):
         (404, STATE, "only while the desktop shell has registered its window (#212)"),
+    ("POST", "/about/install/new-id"):
+        (400, BODY, "a New install ID post without the form's confirm value changes nothing"),
     ("POST", "/bench/check"): (409, STATE, "a check needs models this computer has not got"),
     ("POST", "/profile/corrections/{cid}/restore"): (409, STATE, "nothing removed to restore"),
     ("POST", "/runs/start"): (409, STATE, "a run cannot start in this state"),

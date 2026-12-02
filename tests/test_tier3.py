@@ -77,6 +77,82 @@ async def test_preview_is_read_only_and_transmits_nothing(sm):
         assert (await s.get(Opportunity, oid)).stage == "t2_done"  # stage unchanged
 
 
+async def test_a_failure_during_the_send_keeps_an_audit_field_the_page_does_not_show(
+    sm, monkeypatch
+):
+    """The reservation used to start 'send failed:' so an audit could tell a failure during
+    the send from one after the payload had left. That fact stays on the row as its own
+    field. The History tab shows the plain sentence only."""
+    from kestrel.web.errors import GENERIC
+    from kestrel.web.queries import shown_transmission_error
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    async with sm() as s:
+        oid = await _seed_opp(s)
+    settings = get_settings()
+    async with sm() as s:
+        preview = await tier3.build_escalation_preview(s, settings, oid)
+
+    async def boom(*_a, **_k):
+        raise RuntimeError("invented internal detail")
+
+    monkeypatch.setattr(tier3, "run_guarded", boom)
+    async with sm() as s:
+        with pytest.raises(RuntimeError):
+            await tier3.transmit_escalation(
+                s, _RecordingClient(settings), settings, oid,
+                confirmation_token=preview.confirmation_token,
+            )
+    async with sm() as s:
+        row = (await s.execute(select(FrontierTransmission))).scalars().one()
+    assert row.status == "failed"
+    assert row.error and row.error.endswith("\n[during send]")
+    shown = shown_transmission_error(row.error)
+    assert "[during send]" not in shown
+    assert "send failed:" not in shown
+    assert "invented internal detail" not in shown
+    assert "RuntimeError" not in shown
+    assert shown == GENERIC
+
+
+async def test_a_long_failure_during_the_send_keeps_the_audit_field(sm, monkeypatch):
+    """The stored reason is cut at 2000 characters. The cut has to shorten the detail, not drop
+    the during-send field that sits at the end of a long exception."""
+    from kestrel.errors import DURING_SEND_FIELD
+    from kestrel.web.errors import GENERIC
+    from kestrel.web.queries import shown_transmission_error
+
+    detail = "invented-diagnostic " * 120
+    assert len(detail) > 2100
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    async with sm() as s:
+        oid = await _seed_opp(s)
+    settings = get_settings()
+    async with sm() as s:
+        preview = await tier3.build_escalation_preview(s, settings, oid)
+
+    async def boom(*_a, **_k):
+        raise RuntimeError(detail)
+
+    monkeypatch.setattr(tier3, "run_guarded", boom)
+    async with sm() as s:
+        with pytest.raises(RuntimeError):
+            await tier3.transmit_escalation(
+                s, _RecordingClient(settings), settings, oid,
+                confirmation_token=preview.confirmation_token,
+            )
+    async with sm() as s:
+        row = (await s.execute(select(FrontierTransmission))).scalars().one()
+    assert row.status == "failed"
+    assert row.error is not None
+    assert len(row.error) <= 2000
+    assert row.error.endswith(DURING_SEND_FIELD)
+    shown = shown_transmission_error(row.error)
+    assert DURING_SEND_FIELD not in shown
+    assert "invented-diagnostic" not in shown
+    assert shown == GENERIC
+
+
 async def test_wrong_confirmation_token_refuses_and_never_calls_the_model(sm, monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")  # available, so ONLY the token gates it
     async with sm() as s:

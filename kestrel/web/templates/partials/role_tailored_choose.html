@@ -1,0 +1,11 @@
+{# Several active resumes for this track: the person picks the one to tailor (step 1). #}
+<form class="cl-failed" hx-get="/opportunities/{{ opp_id }}/role/tailored-resume/start" hx-target="#cl-main" hx-swap="innerHTML" data-testid="tailored-choose">
+  <b>Which resume should Kestrel tailor?</b>
+  <label class="rl-dsm" for="tr-master">Resume</label>
+  <select id="tr-master" name="master_id" class="k-input">{% for m in masters %}<option value="{{ m.id }}"{% if m.id == master_id %} selected{% endif %}>{{ m.name }}</option>{% endfor %}</select>
+  <input type="hidden" name="again" value="1">
+  <div class="rl-btns">
+    <button type="submit" class="k-btn k-btn--primary" data-testid="tailored-choose-go">Continue</button>
+    <button type="button" class="k-btn" data-k-close>Cancel</button>
+  </div>
+</form>

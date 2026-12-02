@@ -250,6 +250,9 @@ async def deferred_count(sm: async_sessionmaker[AsyncSession]) -> int:
 # consent, and letter_task's own drain releases and re-checks them, so the queue-level release
 # pass never touches them.
 _LETTER_TASK_TYPE = "letter_draft"
+# The suggested tailored resume (#242) holds for the person's consent the same way, and its own
+# drain (kestrel.docs.resume_suggest_task) releases and re-checks them.
+_CONSENT_OWNED_TYPES = (_LETTER_TASK_TYPE, "resume_suggest")
 
 
 def _release_settings(settings: Settings, task_type: str, payload: dict) -> Settings:
@@ -287,9 +290,9 @@ async def release_holds(sm: async_sessionmaker[AsyncSession], settings: Settings
     elapsed); a stop-defer ends the moment a live loop runs this pass.
     Safety sweep (hard rule 5): a deferred task at least SWEEP_SECONDS old is released for a
     trial lease no matter its reason, so a missed release event cannot strand work forever.
-    Letter drafts are out (see _LETTER_TASK_TYPE). `last_error` is cleared with the mark: the
-    hold text is a hold-state note, and a stale one would read like a failure. Returns the count
-    released."""
+    Letter drafts and suggested resumes are out (see _CONSENT_OWNED_TYPES). `last_error` is
+    cleared with the mark: the hold text is a hold-state note, and a stale one would read like a
+    failure. Returns the count released."""
     from kestrel.llm import credit
     from kestrel.llm.client import tier_credit_hold
     from kestrel.pipeline import lane
@@ -305,7 +308,7 @@ async def release_holds(sm: async_sessionmaker[AsyncSession], settings: Settings
                     select(Task).where(
                         Task.status == "pending",
                         is_deferred(),
-                        Task.type != _LETTER_TASK_TYPE,
+                        Task.type.not_in(_CONSENT_OWNED_TYPES),
                     )
                 )
             ).scalars().all()

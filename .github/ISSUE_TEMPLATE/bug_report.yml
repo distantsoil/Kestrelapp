@@ -47,6 +47,13 @@ body:
       placeholder: "0.5.0"
     validations:
       required: true
+  - type: input
+    id: install_id
+    attributes:
+      label: Install ID (optional)
+      description: Copy it from Kestrel's About page (it looks like K-7F3A-91C2). Leave it blank if you prefer. On its own it says nothing about you.
+    validations:
+      required: false
   - type: dropdown
     id: system
     attributes:

@@ -35,6 +35,15 @@ from kestrel.db.models import (
     Task,
     VerdictOverride,
 )
+from kestrel.errors import (
+    DETAIL_MARK,
+    DURING_SEND_FIELD,
+    MODEL_REFUSED,
+    PROVIDER_DECLINED_PREFIX,
+    refusal_shown,
+    refused_send_words,
+    shown_failure,
+)
 from kestrel.research.connections import not_imported_connection
 from kestrel.services import run_model
 from kestrel.services.hidden_orgs import not_hidden_org_clause, opp_visible_clause
@@ -1511,6 +1520,41 @@ async def get_detail(session: AsyncSession, opp_id: int) -> dict[str, Any] | Non
     }
 
 
+def shown_transmission_error(stored: str) -> str:
+    """What a person may read from a deeper-read failure stored on the transmission.
+
+    A formatted record shows its sentence (`shown_failure`). A refusal is decided only from
+    Kestrel's own refusal marker: the sentence of a formatted record, or a stored line that is
+    itself that marker. A provider decline is the provider's text after Kestrel's prefix, so it
+    shows the provider-refusal sentence and is never read as a refusal Kestrel made. A raw
+    exception line (`send failed: RuntimeError: ...`, `RuntimeError: ...`, or a class that is
+    not a builtin) is `plain_error`'s sentence. The during-send audit field is not shown."""
+    from kestrel.web.errors import plain_error
+
+    record = stored[:-len(DURING_SEND_FIELD)] if stored.endswith(DURING_SEND_FIELD) else stored
+    if DETAIL_MARK in record:
+        return shown_failure(record)
+    body = record[len("send failed: "):] if record.startswith("send failed: ") else record
+    head, sep, _rest = body.partition(": ")
+    if sep and head.isidentifier():
+        import builtins
+
+        cls = getattr(builtins, head, None)
+        if isinstance(cls, type) and issubclass(cls, BaseException):
+            try:
+                exc: BaseException = cls()
+            except TypeError:
+                exc = RuntimeError()
+            return plain_error(exc)
+        return plain_error(RuntimeError())
+    if record.startswith(PROVIDER_DECLINED_PREFIX):
+        return MODEL_REFUSED
+    words = refused_send_words(record)
+    if words is not None:
+        return words
+    return shown_failure(record)
+
+
 def _said(verdict: str | None, score: float | None) -> str:
     """A stored verdict as the operator's word (kestrel.web.fit) for the History tab."""
     if verdict == "keep":
@@ -1645,7 +1689,7 @@ async def opportunity_history(session: AsyncSession, opp_id: int) -> list[dict[s
                 detail += f", {t.completion_tokens} out"
         detail += "; employer redacted" if t.confidential else "; employer not redacted"
         if t.error:
-            detail += f". {t.error}"
+            detail += f". {shown_transmission_error(t.error)}"
         items.append(
             {"at": t.created_at or "", "kind": "transmission",
              "label": f"Deeper read sent to {provider_display(t.base_url, t.provider)}",
@@ -1722,7 +1766,8 @@ async def org_context(session: AsyncSession, org_id: int | None) -> dict[str, An
     research_json = None
     if research is not None:
         research_json = {
-            "summary_md": research.summary_md,
+            "summary_md": (refusal_shown(research.summary_md) if research.summary_md
+                           else research.summary_md),
             "signals": research.signals or [],
             "unknowns": research.unknowns or [],
             "angle": research.angle,

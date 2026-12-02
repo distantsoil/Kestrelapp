@@ -24,6 +24,7 @@ from kestrel.db.models import (
     OutreachDraft,
     Pursuit,
 )
+from kestrel.errors import refusal_shown
 from kestrel.phone import display_only, locale_region
 from kestrel.research import org_summary as osum
 from kestrel.research.connections import KEPT_SOURCE, SOURCE, connection_paths
@@ -504,7 +505,8 @@ def redact_research(research: Any, fn: Any) -> dict[str, Any]:
     return {
         "researched_at": research.researched_at,
         "insufficient_sources": research.insufficient_sources,
-        "summary_md": fn(research.summary_md or ""),
+        # A stored refusal in the person's words, never the internal string (#230 step 3).
+        "summary_md": fn(refusal_shown(research.summary_md or "")),
         "angle": fn(research.angle or ""),
         "unknowns": [
             fn(str(u.get("statement") if isinstance(u, dict) else u))

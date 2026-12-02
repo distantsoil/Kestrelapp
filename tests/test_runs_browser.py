@@ -1188,14 +1188,15 @@ def test_keep_running_after_a_failed_stop_puts_the_two_step_spans_back(running):
 
 
 @pytest.mark.parametrize("theme", ["light", "dark"])
-@pytest.mark.parametrize("width", [1170, 1280, 1400])
+@pytest.mark.parametrize("width", [1101, 1130, 1160, 1170, 1280, 1400])
 def test_the_running_title_row_clears_the_band_art_in_every_scene(running, monkeypatch, theme,
                                                                   width):
-    """D-UI-953: the scene of the day rotates at local midnight, and the winter scene in dark draws
-    from 70px into the art's box, so the running title row (Runs, the chip, How it works) ran
-    0.92px into it at 1280 on winter days only, and further at 1170 and 1400 in several scenes.
-    Each scene is pinned through the deps._today seam, so the check does not depend on the date
-    the suite runs. Above 1100px the chip gives way to the art and still shows "Running"."""
+    """D-UI-953, D-UI-954: the scene of the day rotates at local midnight, and the winter scene
+    in dark draws from 70px into the art's box, so the running title row (Runs, the chip, How it
+    works) ran into the art at several widths. From 1101 to 1160 the 120px chip floor (so
+    "Running" still shows) still left the row over the art. Each scene is pinned through the
+    deps._today seam, so the check does not depend on the date the suite runs. The chip stays at
+    least 120px wide."""
     from datetime import date
 
     from kestrel import ui_settings

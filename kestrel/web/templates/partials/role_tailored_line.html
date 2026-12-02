@@ -1,0 +1,11 @@
+{# The role page's line about its suggested tailored resume (#242, SPEC-INTERFACES role page):
+   drafting (asked again every few seconds), waiting for the person's confirmation (with the
+   button to the ask-first dialog), or ready with Open. Nothing is sent from here. #}
+{% if tailored and tailored.state %}
+<div class="rl-trs rl-trs--{{ tailored.state }}" id="rl-trs" role="status" aria-live="polite" data-testid="tailored-line"{% if tailored.state == 'drafting' %} hx-get="/opportunities/{{ opp_id }}/role/tailored-resume/line" hx-trigger="load delay:4s" hx-swap="outerHTML"{% endif %}>
+  {% if tailored.state == 'drafting' %}<span class="cl-pulse" aria-hidden="true"></span>{% endif %}
+  <span class="rl-trs__t">{{ tailored.text }}</span>
+  {% if tailored.state == 'confirm' %}<button type="button" class="k-btn k-btn--sm" hx-get="/opportunities/{{ opp_id }}/role/tailored-resume" hx-target="#rl-dialog" hx-swap="innerHTML" data-busy-text="Opening…" data-testid="tailored-line-confirm">{{ tailored.button }}</button>
+  {% elif tailored.state == 'done' %}<a class="k-btn k-btn--sm" href="/renders/{{ tailored.render_id }}?from=/opportunities/{{ opp_id }}" data-testid="tailored-line-open">Open</a>{% endif %}
+</div>
+{% else %}<div id="rl-trs" hidden></div>{% endif %}

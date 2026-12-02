@@ -22,6 +22,7 @@ from typing import Any
 import httpx
 
 from kestrel.config import BackendConfig, HostedModelCaps, JsonMode, Settings
+from kestrel.errors import PROVIDER_DECLINED_PREFIX
 from kestrel.llm import credit, engine_cycle
 from kestrel.llm.credit import OutOfCredit
 
@@ -1098,6 +1099,22 @@ class ExternalBackendError(RuntimeError):
     by the operator (settings.llm.hosted_mode, SPEC.md 6.4)."""
 
 
+class OnlineSendHeld(ExternalBackendError):
+    """The stored state refused a request immediately before it was made (the check before every
+    request, D-PRIV-798 round 2). `refusal` is the fixed sentence a guarded call reports when the
+    reason is that online is off for now (switched off, the tick missing or stale, #282), chosen
+    by the rule with the reason; None for any other reason, which keeps its classified failure.
+    Not named "...Refused": errors.model_failure reads a class name with "Refused" in it as a
+    failed connection, which would change those classified failures."""
+
+    def __init__(self, message: str, refusal: str | None = None,
+                 repair_refusal: str | None = None) -> None:
+        super().__init__(message)
+        self.refusal = refusal
+        # The words when this request was a repair, after the call's first request went out.
+        self.repair_refusal = repair_refusal
+
+
 # (backend, model, tier) triples already announced, so the hosted-mode notice is logged once per
 # process per routing, never once per call. Never carries the key.
 _HOSTED_ANNOUNCED: set[tuple[str, str, str]] = set()
@@ -1298,18 +1315,22 @@ class LLMClient:
                 "it serves llm.tiers.embed only and cannot complete a prompt"
             )
         if backend.external and not allow_external:
-            hm = self.settings.llm.hosted_mode
-            if hm.enabled and hm.acknowledged_at and not hm.acknowledgement_current:
+            from kestrel.services.setup_state import (
+                online_send_held,
+                switched_on,
+                tick_current,
+                tick_stale,
+            )
+
+            if switched_on(self.settings) and tick_stale(self.settings):
                 from kestrel.config import HOSTED_DISCLOSURE_CHANGED
 
                 raise ExternalBackendError(
                     f"backend '{tcfg.backend}' for tier '{tier}' is external and "
                     f"{HOSTED_DISCLOSURE_CHANGED}; nothing was sent"
                 )
-            from kestrel.services.setup_state import online_send_held
-
             why_not = online_send_held(self.settings)
-            if why_not is not None and hm.active:
+            if why_not is not None and switched_on(self.settings) and tick_current(self.settings):
                 # On this computer is chosen (D-PRIV-798): the switch is on and the tick is
                 # current, and still nothing goes, including work confirmed before the choice.
                 raise ExternalBackendError(
@@ -1428,13 +1449,17 @@ class LLMClient:
             # Asked again of the stored state, immediately before the request: the check at the
             # top read this client's settings, which a repair or a retry on the same client
             # still carries after the person chose On this computer (D-PRIV-798 round 2).
-            from kestrel.services.setup_state import online_send_held_now
+            from kestrel.services import setup_state as _consent
 
-            held = await online_send_held_now(self.settings)
-            if held is not None:
-                raise ExternalBackendError(
+            held = await _consent.inference_now(self.settings)
+            if not held.allowed:
+                raise OnlineSendHeld(
                     f"backend '{tcfg.backend}' for tier '{tier}' is external and online models "
-                    f"are not in use now ({held}); nothing was sent"
+                    f"are not in use now ({held.sentence}); nothing was sent",
+                    _consent.SWITCHED_OFF_REFUSAL if held.reason in _consent.OFF_REASONS
+                    else None,
+                    _consent.REPAIR_OFF_REFUSAL if held.reason in _consent.OFF_REASONS
+                    else None,
                 )
         try:
             r = await client.post(url, json=body, headers=headers, timeout=timeout)
@@ -1566,7 +1591,7 @@ class LLMClient:
                 # OpenAI structured outputs: a safety refusal comes back in `refusal` with a null
                 # `content`; without this it would quarantine as "invalid JSON" and lose the reason.
                 raise ModelDeclined(
-                    f"the provider declined this request: {str(message['refusal'])[:300]}",
+                    f"{PROVIDER_DECLINED_PREFIX}{str(message['refusal'])[:300]}",
                     json.dumps(data)[:4000],
                     **spent,
                 )

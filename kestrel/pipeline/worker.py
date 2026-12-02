@@ -23,9 +23,9 @@ from sqlalchemy import and_, func, not_, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from kestrel.config import RUN_CARD_KEYS, HostedMode, Settings
+from kestrel.config import HostedMode, Settings
 from kestrel.db.base import utcnow_iso
-from kestrel.db.models import Opportunity, ScrapeRun, Setting, Source, Task
+from kestrel.db.models import Opportunity, ScrapeRun, Source, Task
 from kestrel.errors import failure_record
 from kestrel.llm import credit
 from kestrel.llm.client import LLMClient, tier_credit_hold
@@ -1070,7 +1070,7 @@ class Worker:
               and not _tier_external(settings, tier)):
             settings = await self._online_now(tier) or settings
         if _tier_external(settings, tier):
-            from kestrel.services.setup_state import online_send_held
+            from kestrel.services.setup_state import online_send_held, switched_on, tick_current
 
             now = await self._settings_now(settings)
             live = now.llm.hosted_mode
@@ -1086,7 +1086,8 @@ class Worker:
                     log.warning(
                         "model_override_unavailable", type=task_type,
                         reason=(
-                            "Hosted mode was turned off since this run began" if not live.active
+                            "Hosted mode was turned off since this run began"
+                            if not (switched_on(now) and tick_current(now))
                             else "On this computer was chosen since this run began"
                         ),
                     )
@@ -1147,24 +1148,15 @@ class Worker:
         A row that no longer validates reads as
         off: when unsure, nothing is sent. Limitation: a row DELETED mid-cycle keeps the cycle's
         value until the next cycle (the switch writes False, it does not delete)."""
-        prefix = "llm.hosted_mode."
+        from kestrel.services.setup_state import hosted_mode_from_rows, state_now
+
         try:
             async with self._sm() as s:
-                rows = (
-                    await s.execute(
-                        select(Setting.key, Setting.value).where(
-                            or_(Setting.key.like(prefix + "%"), Setting.key.in_(RUN_CARD_KEYS))
-                        )
-                    )
-                ).all()
+                rows = await s.run_sync(state_now)
         except SQLAlchemyError as exc:
             log.warning("hosted_mode_read_failed", error=str(exc))
             return HostedMode(enabled=False)
-        from kestrel.services.setup_state import hosted_mode_from_rows
-
-        return hosted_mode_from_rows(
-            self._settings.llm.hosted_mode, {k: v for k, v in rows}
-        )
+        return hosted_mode_from_rows(self._settings.llm.hosted_mode, rows)
 
     def _emit_progress(self, task_type: str, done: int, total: int, window: deque[float]) -> None:
         eta = ""

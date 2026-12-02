@@ -979,23 +979,45 @@ ONLINE_APPROVE_FIRST = (
 )
 
 
+# The owner's predicates for the online switch and its tick (#230 step 3). The only reads of
+# those fields outside HostedMode: defined here, beside the fields, so this module's own rules ask
+# them; services/setup_state.py (the owner) imports them and every caller asks them there.
+def switched_on(settings: Settings) -> bool:
+    """The online switch as these settings hold it (Settings > Online models, Turn on)."""
+    return bool(settings.llm.hosted_mode.enabled)
+
+
+def ticked(settings: Settings) -> bool:
+    """The disclosure was ticked at some point (under any wording)."""
+    return bool(settings.llm.hosted_mode.acknowledged_at)
+
+
+def tick_current(settings: Settings) -> bool:
+    """The disclosure is ticked, and ticked as it reads now (not under an older one)."""
+    return settings.llm.hosted_mode.acknowledgement_current
+
+
+def tick_stale(settings: Settings) -> bool:
+    """The disclosure was ticked once, under an older wording: online sends are paused until it
+    is ticked again as it reads now (D-REL-41)."""
+    return ticked(settings) and not tick_current(settings)
+
+
 def disclosure_reaccept_needed(settings: Settings) -> bool:
     """Online models are switched on but were accepted under an older disclosure, so online sends
     are paused until the person ticks the text as it reads now (D-REL-41, D-PRIV-795). Read from
     the stored rows the caller loaded (load_settings_with_db), never from the request."""
-    hm = settings.llm.hosted_mode
-    return hm.enabled and bool(hm.acknowledged_at) and not hm.acknowledgement_current
+    return switched_on(settings) and tick_stale(settings)
 
 
 def hosted_mode_problem(settings: Settings) -> str | None:
     """Why mode "hosted" cannot be used right now, or None when it can. One rule for the Settings
     switch, the CLI flags, the run queue and load-time resolution, so they never disagree."""
-    hm = settings.llm.hosted_mode
-    if not hm.acknowledged_at:
+    if not ticked(settings):
         return f"the online models disclosure has not been accepted: {ONLINE_CONSENT_HOW}"
-    if not hm.acknowledgement_current:
+    if not tick_current(settings):
         return HOSTED_DISCLOSURE_CHANGED
-    if not hm.enabled:
+    if not switched_on(settings):
         return "online models are turned off under Settings > This computer"
     missing = [t for t in HOSTED_REQUIRED_TIERS if t not in settings.llm.hosted_tiers]
     if missing:
@@ -1028,7 +1050,7 @@ def apply_mode(settings: Settings, mode: str | None = None) -> Settings:
             if mode is not None:
                 raise HostedModeError(problem)
             settings.llm.mode = "local"
-            if settings.llm.hosted_mode.enabled:
+            if switched_on(settings):
                 settings.llm._fell_back = problem  # said, never a silent switch (D-PRIV-942)
             return settings
         for tier, hosted in settings.llm.hosted_tiers.items():

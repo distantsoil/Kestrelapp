@@ -1,0 +1,9 @@
+{# No tailored resume this time. The reason is one of Kestrel's own sentences. #}
+<div class="cl-failed" role="alert" data-testid="tailored-failed">
+  <b>No tailored resume this time</b>
+  <p class="rl-quiet" data-testid="tailored-reason">{{ reason }}</p>
+  <div class="rl-btns">
+    {% if masters %}<button type="button" class="k-btn k-btn--primary" hx-get="/opportunities/{{ opp_id }}/role/tailored-resume/start?again=1" hx-target="#cl-main" hx-swap="innerHTML" data-testid="tailored-retry">Try again</button>{% endif %}
+    <button type="button" class="k-btn" data-k-close>Close</button>
+  </div>
+</div>

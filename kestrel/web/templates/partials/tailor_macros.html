@@ -327,3 +327,37 @@
 {% macro src(ctx, live) %}
 <textarea id="tl-src" hidden aria-hidden="true" tabindex="-1" data-testid="tl-src">{% if live %}{{ ctx.preview_html }}{% endif %}</textarea>
 {% endmacro %}
+
+{# ------------------------------------------- suggested lines from stories (issue 242, D-DOC-966) #}
+{# Each pending draft: the story it came from, the sentences it cites, the suggested line with
+   the sentence check's mark on any sentence the person's own text does not support, and Use this
+   line, Edit and Not this. A pending draft is never in the preview, the PDF or the cards above:
+   nothing reaches the resume until the person uses it. #}
+{% macro story_lines(ctx, oob=false) %}
+{% import "partials/pp_story_text.html" as stx %}
+{% if ctx.story_lines is not none %}
+{% set t = ctx.texts %}
+<section class="k-card tl-sug" id="tl-sug" data-testid="tl-story-lines" {% if oob %}hx-swap-oob="outerHTML"{% endif %}>
+  <header class="k-sec-head"><span class="k-badge">{{ ui.icon('wand') }}</span><div class="k-grow"><h3>{{ t.S2 }}</h3></div></header>
+  {% for d in ctx.story_lines %}
+  <div class="tl-sug__row" data-testid="tl-story-line" data-draft="{{ d.id }}">
+    <p class="tl-mini tl-sug__from">{{ t.S3|replace('{title}', d.title) }}</p>
+    {% if d.cited %}<ul class="tl-sug__cited" aria-label="The sentences it came from">{% for c in d.cited %}<li>{{ c }}</li>{% endfor %}</ul>{% endif %}
+    <p class="tl-sug__text" data-testid="tl-story-line-text">{{ d.text }}</p>
+    {% for phrase in d.marked %}<p class="pp-mark" data-testid="tl-story-line-mark" data-kind="suggestion">{{ ui.icon('alert', 'k-ic--sm') }}<span>&ldquo;{{ phrase }}&rdquo; {{ stx.SUGGESTION }}</span></p>{% endfor %}
+    <p class="tl-mini">{{ t.S5 }}</p>
+    <form class="tl-sug__edit" hx-post="/renders/{{ ctx.render.id }}/story-lines/{{ d.id }}/use" hx-target="#tl-body" hx-swap="innerHTML" hidden data-tl-sug-form>
+      <textarea id="tl-sug-t{{ d.id }}" class="k-input tl-sug__ta" name="text" rows="3" maxlength="220" aria-label="{{ t.S4_edit }}">{{ d.text }}</textarea>
+      <div class="tl-sug__btns"><button type="submit" class="k-btn k-btn--sm k-btn--primary" data-testid="tl-story-line-save">{{ t.S4_use }}</button><button type="button" class="k-btn k-btn--sm" data-tl-sug-cancel>Cancel</button></div>
+    </form>
+    <div class="tl-sug__btns" data-tl-sug-acts>
+      <button type="button" class="k-btn k-btn--sm k-btn--primary" hx-post="/renders/{{ ctx.render.id }}/story-lines/{{ d.id }}/use" hx-target="#tl-body" hx-swap="innerHTML" hx-disabled-elt="this" data-testid="tl-story-line-use">{{ t.S4_use }}</button>
+      <button type="button" class="k-btn k-btn--sm" data-tl-sug-edit data-testid="tl-story-line-edit">{{ t.S4_edit }}</button>
+      <button type="button" class="k-btn k-btn--sm" hx-post="/renders/{{ ctx.render.id }}/story-lines/{{ d.id }}/refuse" hx-target="#tl-body" hx-swap="innerHTML" hx-disabled-elt="this" data-testid="tl-story-line-refuse">{{ t.S4_not }}</button>
+    </div>
+  </div>
+  {% endfor %}
+  {% if not ctx.story_lines %}<p class="k-muted" data-testid="tl-story-lines-none">{{ t.S9 }}</p>{% endif %}
+</section>
+{% endif %}
+{% endmacro %}

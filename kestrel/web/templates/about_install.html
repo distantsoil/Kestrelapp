@@ -1,0 +1,30 @@
+{# About this install (#204 part 2, D-INST-33): the install ID, its history on this computer, and
+   New install ID behind Show details (Q1). Reached from About. The body is its own partial, so
+   the New install ID post answers it for the page to swap in. Off this computer the body says
+   "Shown on this computer only." and carries neither the ID nor any history row. #}
+{% extends "base.html" %}
+{% import "ui/macros.html" as ui %}
+{% block title %}About this install · Kestrel{% endblock %}
+{% block legacy_css %}<link rel="stylesheet" href="{{ static_url('css/shell.css') }}">{% endblock %}
+{% block head_extra %}
+<link rel="stylesheet" href="{{ static_url('css/pages/about.css') }}">
+<link rel="stylesheet" href="{{ static_url('css/pages/install_id.css') }}">
+{% endblock %}
+{% block page_name %}about-install{% endblock %}
+{% block page_scripts %}<script src="{{ static_url('js/about.js') }}" defer></script>{% endblock %}
+{% block content %}
+<div class="ab-wrap"><div class="ab-page" data-testid="about-install">
+  {% call ui.scene_band('About this install', sub=made) %}{% endcall %}
+  <a class="k-link ai-back" href="/about" data-testid="ai-back">Back to About</a>
+  {% include "partials/about_install_body.html" %}
+  {% if install_id and install_id.full %}
+  {% call ui.modal('ai-new-dialog', 'Make a new install ID?', [
+    {'label': 'Cancel', 'close': True},
+    {'label': 'Make a new ID', 'kind': 'primary', 'close': True,
+     'attrs': {'hx-post': new_id_path, 'hx-include': '#ai-new-form', 'hx-target': '#ai-body', 'hx-swap': 'outerHTML', 'data-done': new_id_made, 'data-testid': 'ai-new-ok'}}
+  ], static=True) %}
+    <p>Reports you already sent will show the old ID.</p>
+  {% endcall %}
+  {% endif %}
+</div></div>
+{% endblock %}

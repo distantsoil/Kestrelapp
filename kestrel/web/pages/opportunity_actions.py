@@ -282,6 +282,12 @@ async def add_to_list(
     )
     token = await pursuit_undo.save_added(session, pursuit, labels)
     session.info.setdefault("added_undo", {})[opp.id] = token
+    # Every Shortlist queues a suggested tailored resume, whatever the score (#242, D-DOC-961):
+    # this is the one function every Shortlist path calls. On an online model it waits, held,
+    # for the person's confirmation; nothing is sent from here.
+    from kestrel.services.resume_suggest import queue_on_shortlist
+
+    await queue_on_shortlist(session, opp)
     await session.commit()
     return pursuit, f"Added to your {words(opp.track)['list']} ({_status_word(pursuit)})."
 
@@ -323,6 +329,10 @@ async def remove_from_list(
         opp.archive_reason = None
         if opp.stage_reason == IMPORTED_REASON:
             opp.stage_reason = None
+    # A suggested tailored resume that has not started is cancelled; approved lines stay.
+    from kestrel.services.resume_suggest import cancel_unstarted
+
+    await cancel_unstarted(session, opp.id)
     await session.delete(pursuit)
     if commit:
         await session.commit()

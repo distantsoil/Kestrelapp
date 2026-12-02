@@ -54,7 +54,7 @@ shells = ["cli", "desktop", "doctor", "setup"]
 "kestrel/learning/score_age.py" = 1
 
 [upward."domain>services"]
-# 59 sites in 18 files
+# 60 sites in 19 files
 "kestrel/analytics/progress.py" = 3
 "kestrel/analytics/today.py" = 9
 "kestrel/bench/check.py" = 6
@@ -63,6 +63,7 @@ shells = ["cli", "desktop", "doctor", "setup"]
 "kestrel/docs/catalog.py" = 3
 "kestrel/docs/imports.py" = 4
 "kestrel/docs/letter_task.py" = 2
+"kestrel/docs/resume_suggest_task.py" = 1
 "kestrel/interview/first_run.py" = 2
 "kestrel/interview/question_task.py" = 3
 "kestrel/interview/story_task.py" = 4
@@ -139,8 +140,8 @@ shells = ["cli", "desktop", "doctor", "setup"]
 "kestrel/pipeline/tier2.py" = 1
 
 [upward."pipeline>services"]
-# 40 sites in 13 files
-"kestrel/pipeline/_shared.py" = 3
+# 39 sites in 13 files
+"kestrel/pipeline/_shared.py" = 2
 "kestrel/pipeline/embed.py" = 1
 "kestrel/pipeline/lane.py" = 2
 "kestrel/pipeline/orphans.py" = 2
@@ -250,6 +251,7 @@ pairs = [
     "db<>interview",
     "desktop<>services",
     "desktop<>web",
+    "docs<>interview",
     "docs<>pipeline",
     "docs<>services",
     "docs<>web",
@@ -291,6 +293,7 @@ files = [
     "kestrel/web/errors.py",
     "kestrel/web/install_id_view.py",
     "kestrel/web/pages/about.py",
+    "kestrel/web/pages/about_install.py",
     "kestrel/web/pages/analytics.py",
     "kestrel/web/pages/announcements.py",
     "kestrel/web/pages/applied.py",

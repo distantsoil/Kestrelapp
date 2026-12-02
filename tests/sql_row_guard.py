@@ -52,6 +52,9 @@ CALLERS = {
     "kestrel/services/diagnostics.py::build_bundle": "the diagnostics file the person saves",
     "kestrel/services/diagnostics.py::build_bundle_to_temp": "the same, written to a temp file",
     "kestrel/services/backup.py::restore_backup": "a restore keeps this computer's record",
+    "kestrel/web/pages/about_install.py::_state": "About this install, the page's ID",
+    "kestrel/web/pages/about_install.py::page": "About this install",
+    "kestrel/web/pages/about_install.py::new_id": "About this install, New install ID",
 }
 _WRITES = (sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE)
 

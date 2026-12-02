@@ -1,0 +1,17 @@
+{# The drafting card. On this computer opening the sheet queues the work at once (no consent
+   step); once queued, or on an online model after the confirmation, this card only watches it. #}
+{% if watching %}
+<form id="cl-run" class="cl-run" hx-get="/opportunities/{{ opp_id }}/role/tailored-resume/status" hx-trigger="load delay:2s" hx-target="#cl-main" hx-swap="innerHTML" hx-sync="this:drop" data-testid="tailored-drafting" data-watching>
+{% else %}
+<form id="cl-run" class="cl-run" hx-post="/opportunities/{{ opp_id }}/role/tailored-resume/generate" hx-trigger="load" hx-target="#cl-main" hx-swap="innerHTML" hx-sync="this:drop" data-testid="tailored-drafting">
+  {% if master_id %}<input type="hidden" name="master_id" value="{{ master_id }}">{% endif %}
+{% endif %}
+  <div class="cl-wait" role="status" aria-live="polite">
+    <span class="cl-pulse" aria-hidden="true"></span>
+    <div>
+      <b>{{ texts.S6 }}</b>
+      <p class="rl-quiet">Kestrel picks your own resume lines for this role and drafts up to 5 new lines from your accepted stories. {{ texts.S5 }} You can close this and keep working.</p>
+    </div>
+  </div>
+  <div class="rl-btns"><button type="button" class="k-btn" data-cl-leave data-testid="tailored-leave">Close and keep working</button></div>
+</form>

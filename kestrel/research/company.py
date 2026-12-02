@@ -42,6 +42,14 @@ _VERSION = "research/v1"
 _FOR_EACH_SOURCE = '{for each source: "[{index}] {url}\\n{excerpt}"}'
 
 
+def failed_summary(error: str | None) -> str:
+    """The research record's summary when no research came back. A refused online send reads
+    in the person's words, never the plan's internal refusal (#230 step 3 review round 2)."""
+    from kestrel.errors import refused_send_words
+
+    return f"Research failed: {refused_send_words(error) or error or 'unknown error'}"
+
+
 def _render_user(
     template: str, *, org_name: str, excerpts: ExcerptSet, operator_paste: str | None
 ) -> str:
@@ -172,7 +180,7 @@ async def research_org(
     if not result.ok or result.value is None:
         record = OrgResearch(
             org_id=org.id,
-            summary_md=f"Research failed: {result.error or 'unknown error'}",
+            summary_md=failed_summary(result.error),
             signals=[],
             unknowns=[],
             angle=None,
