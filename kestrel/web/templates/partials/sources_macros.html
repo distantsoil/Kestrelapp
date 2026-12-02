@@ -59,7 +59,7 @@
 
 {# The settings editor shown under Show details in the drawer (the JSON the checks read, validated
    before anything is saved). Posts to the drawer. #}
-{% macro edit_form(src, vals, tracks, kinds, config_text) -%}
+{% macro edit_form(src, vals, tracks, kinds, config_text, miles) -%}
 <form hx-post="/sources/{{ src.id }}" hx-target="#src-drawer-slot" hx-swap="innerHTML" class="src-edit" data-testid="edit-form">
   <input type="hidden" name="drawer" value="1">
   <div class="k-field"><label for="ed-name">Name</label>
@@ -72,6 +72,11 @@
   </div>
   <div class="k-field"><label for="ed-cad">Check every (hours)</label>
     <input id="ed-cad" class="k-input" type="number" name="cadence_hours" min="1" value="{{ vals.cadence_hours if vals else src.cadence_hours }}"></div>
+  {% if miles and miles.show %}
+  <div class="k-field" data-testid="distance-field"><label for="ed-miles">Within (miles)</label>
+    <input id="ed-miles" class="k-input" type="number" inputmode="numeric" name="distance" min="1" max="{{ miles.max }}" step="1" placeholder="{{ miles.default }}" value="{{ vals.distance if vals else miles.value }}">
+    <small>How far from your place to look. Indeed, Glassdoor and ZipRecruiter use it. Leave it blank for {{ miles.default }}.</small></div>
+  {% endif %}
   <div class="k-field"><label for="ed-cfg">Settings (JSON)</label>
     <textarea id="ed-cfg" class="k-input src-mono-area" name="config" rows="5">{{ vals.config if vals else config_text.get(src.id, '{}') }}</textarea>
     <small>Editing makes this source your own: it no longer follows your profile.</small></div>

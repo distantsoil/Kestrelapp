@@ -186,7 +186,7 @@ owner = "kestrel/services/setup_state.py (the two rules), kestrel/services/onlin
 planned = "kestrel/llm/consent.py, step 4; call sites retargeted in step 9"
 
 [consent_checks.sites]
-# 227 sites in 68 files
+# 227 sites in 70 files
 "kestrel/analytics/progress.py" = 1
 "kestrel/analytics/summary.py" = 1
 "kestrel/bench/check.py" = 5
@@ -203,9 +203,11 @@ planned = "kestrel/llm/consent.py, step 4; call sites retargeted in step 9"
 "kestrel/interview/stories.py" = 1
 "kestrel/interview/story_task.py" = 3
 "kestrel/learning/correction_lines.py" = 1
-"kestrel/llm/client.py" = 2
+"kestrel/llm/client.py" = 1
+"kestrel/llm/consent.py" = 12
+"kestrel/llm/egress.py" = 1
 "kestrel/negotiation/scripts.py" = 1
-"kestrel/pipeline/_shared.py" = 9
+"kestrel/pipeline/_shared.py" = 7
 "kestrel/pipeline/tier1.py" = 2
 "kestrel/pipeline/tier2.py" = 4
 "kestrel/pipeline/tier3.py" = 1
@@ -221,11 +223,11 @@ planned = "kestrel/llm/consent.py, step 4; call sites retargeted in step 9"
 "kestrel/services/hosted_models.py" = 2
 "kestrel/services/model_tasks.py" = 1
 "kestrel/services/onboarding.py" = 1
-"kestrel/services/online_consent.py" = 17
+"kestrel/services/online_consent.py" = 10
 "kestrel/services/resume_suggest.py" = 3
 "kestrel/services/run_notice.py" = 1
 "kestrel/services/setting_overrides.py" = 1
-"kestrel/services/setup_state.py" = 8
+"kestrel/services/setup_state.py" = 5
 "kestrel/services/title_suggest.py" = 2
 "kestrel/web/app.py" = 6
 "kestrel/web/hosted_flow.py" = 3

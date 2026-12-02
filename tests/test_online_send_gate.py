@@ -696,7 +696,7 @@ def test_a_state_that_cannot_be_read_holds_the_send(wire, key, monkeypatch):
         async with sm() as s:
             await _put(s, **IN_USE)
         settings = await _load(sm)
-        monkeypatch.setattr(setup_state, "_stored_online_rows", broken)
+        monkeypatch.setattr("kestrel.llm.consent._stored_online_rows", broken)
         assert await setup_state.online_send_held_now(settings) == setup_state.STATE_UNREADABLE
         await LLMClient(settings).complete(tier="tier2", messages=ASK)
 

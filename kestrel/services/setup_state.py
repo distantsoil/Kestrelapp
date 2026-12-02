@@ -29,7 +29,7 @@ import asyncio
 import json
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -38,36 +38,56 @@ from typing import Any
 import httpx
 import structlog
 from sqlalchemy import select
-from sqlalchemy.engine import Connection
-from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Session
 
 from kestrel import paths
 from kestrel import setup as setup_cli
-from kestrel.config import (
-    ONLINE_CONSENT_HOW,
-    RUN_CARD_KEYS,
-    HostedMode,
-    Settings,
-    hosted_mode_problem,
-    switched_on,
-    tick_current,
-    tick_stale,
-    ticked,
-)
+from kestrel.config import Settings, hosted_mode_problem
 from kestrel.db.base import utcnow_iso
 from kestrel.db.models import Setting
 from kestrel.errors import UserFacingError
 from kestrel.llm import profiles
 from kestrel.llm import providers as prov
 from kestrel.llm.client import OllamaClient
+from kestrel.llm.consent import (  # noqa: F401  re-exported: the owner since #230 step 4
+    ALLOWED,
+    CHOICE_KEY,
+    CHOICES,
+    ESCALATION_NOT_CONFIRMED,
+    HOSTED_ROW_PREFIX,
+    LOCAL_CHOSEN,
+    MODE_KEY,
+    NO_CARD,
+    OFF_REASONS,
+    ONLINE_OFF,
+    PURPOSES,
+    REPAIR_OFF_REFUSAL,
+    STATE_UNREADABLE,
+    SWITCHED_OFF_REFUSAL,
+    UNREADABLE_STATE,
+    Decision,
+    OnlineState,
+    _stored_online_rows,
+    connect_refusal_now,
+    hosted_mode_from_rows,
+    inference_now,
+    may_send,
+    online_not_in_use,
+    online_not_in_use_now,
+    online_send_held,
+    online_send_held_now,
+    run_choice,
+    send_refusal,
+    state_now,
+    state_of,
+    switched_on,
+    tick_current,
+    tick_stale,
+    ticked,
+)
 
 log = structlog.get_logger()
 
-CHOICES: tuple[str, ...] = ("local", "hosted", "both")
-CHOICE_KEY = "setup.run_choice"
-MODE_KEY = "llm.mode"
 # Set when the person leaves the Online choice for On this computer or Both: the Health check of
 # the earlier local setup is out of date, so one new check is owed (finish_owed_recheck).
 RECHECK_OWED_KEY = "setup.recheck_owed"
@@ -303,314 +323,6 @@ def _verification(report: dict[str, Any] | None) -> tuple[str, str]:
     return "ok", f"verified {when}"
 
 
-# -------------------------------------------------------------------------- run mode choice
-def run_choice(settings: Settings, rows: dict[str, Any]) -> tuple[str, bool]:
-    """The Local / Hosted / Both card. Once online models were set up and then switched off, it
-    shows Local, whatever was chosen before; the stored choice is kept and shows again when they
-    are switched back on (D-REL-41, D-PRIV-791). A Hosted or Both choice made before online was
-    ever set up stays shown: that is the pending setup the page walks through (steps 6 and 7).
-    Otherwise a stored choice wins; else it is derived from the stored `llm.mode` (the effective
-    mode in Settings falls back to local when hosted cannot run, so the row is read, not the
-    resolved value) and whether hosted is configured."""
-    stored = rows.get(CHOICE_KEY)
-    if ticked(settings) and not switched_on(settings):
-        return "local", stored in CHOICES
-    if stored in CHOICES:
-        return str(stored), True
-    mode = rows.get(MODE_KEY) or settings.llm.mode
-    if mode == "hosted":
-        return "hosted", False
-    configured = ticked(settings) and any(
-        bool(b.api_key) or prov.secret_present(b.api_key_env)
-        for b in prov.external_backends(settings).values()
-    )
-    return ("both" if configured else "local"), False
-
-
-# One place names where the confirmation is made (config.ONLINE_CONSENT_HOW, #208).
-ONLINE_OFF = f"Online models are off. To turn them on, {ONLINE_CONSENT_HOW}."
-LOCAL_CHOSEN = (
-    "On this computer is chosen under Settings > This computer, so online models are not in "
-    "use. Choose Online model or Both there to use them."
-)
-# Said when the stored state cannot be read at the moment of a send: when unsure, nothing goes.
-STATE_UNREADABLE = (
-    "Kestrel could not read whether online models are in use right now, so nothing was sent."
-)
-
-
-# No run choice is saved, so the card only shows a default: the provider reads stay off for it
-# (#283, owner question 1 of the #230 memo); a send the person confirms is not refused for it.
-NO_CARD = (
-    "No choice is saved under Settings > This computer, so online models are not in use. "
-    "Choose Online model or Both there to use them."
-)
-ESCALATION_NOT_CONFIRMED = "Nothing was sent: a deeper read goes online only once you confirm it."
-
-
-# ------------------------------------------------------------ the one rule, with purposes (#230)
-# The predicates switched_on, ticked, tick_current and tick_stale are defined in kestrel.config
-# beside HostedMode, so config's own rules ask them too (config sits below every owner); this
-# module imports them, and callers ask them here.
-
-
-@dataclass(frozen=True)
-class OnlineState:
-    """The stored consent state one decision is made from (#230 step 3). `card_choice` and
-    `card_is_stored` are read only when the switch is on, the tick current and a card is known
-    (rows were given, or the settings were built from the setting rows); otherwise the card
-    plays no part in any purpose, and `card_choice` is None. `card_is_stored` is a choice the
-    person saved, never a default the card only shows. `readable` is False when the rows could
-    not be read at the moment of the decision."""
-
-    switch_on: bool
-    tick_current: bool
-    tick_stale: bool
-    card_choice: str | None
-    card_is_stored: bool
-    readable: bool = True
-
-
-UNREADABLE_STATE = OnlineState(False, False, False, None, False, readable=False)
-
-
-def state_of(settings: Settings, card: Mapping[str, Any] | None = None) -> OnlineState:
-    """The OnlineState of a Settings object already loaded. `card` is the run card's rows read for
-    this call; without it the card these settings were loaded with (HostedMode._run_card) is used,
-    and settings not built from the setting rows carry none."""
-    on, current = switched_on(settings), tick_current(settings)
-    if card is None:
-        card = getattr(settings.llm.hosted_mode, "_run_card", None)
-    choice: str | None = None
-    stored = False
-    if on and current and card is not None:
-        choice, stored = run_choice(settings, dict(card))
-    return OnlineState(on, current, tick_stale(settings), choice, stored)
-
-
-@dataclass(frozen=True)
-class Decision:
-    """One answer of `may_send`: whether the purpose may reach an online provider now, the
-    reason as a fixed word, and the sentence a person is shown, chosen together."""
-
-    allowed: bool
-    reason: str | None = None
-    sentence: str | None = None
-
-
-ALLOWED = Decision(True)
-PURPOSES: tuple[str, ...] = (
-    "inference", "provider_read", "connect", "escalation", "key_check", "local")
-
-
-def may_send(state: OnlineState, purpose: str, *, approval: object | None = None) -> Decision:
-    """THE rule for anything that may reach an online provider, with the purpose named by the
-    caller (#230 design memo, part 2):
-
-    - inference: switch on, tick current, and On this computer not chosen. A default card is not
-      the person's choice, so it does not refuse a send they confirm (owner, question 1).
-    - provider_read (the model list, the balance, a page view's reads): switch on, tick current,
-      and a card is saved and not on Local. A default card counts as not chosen: with no card
-      saved the reads stay off (#283, owner question 1).
-    - connect: the person's own Connect press under standing consent (hosted_connect), which
-      saves the key and picks models: switch on, tick current, and the card not on Local (a
-      default Local counts). A card with no saved choice does not refuse it; #283 changed the
-      provider reads only (#230 step 3 review round 1).
-    - escalation: a confirmed deeper read; allowed when its approval is passed.
-    - key_check: always; the request may carry only the key (D-PRIV-820).
-    - local: always; the address is this computer or the local network (D-LLM-15).
-
-    Unreadable rows refuse inference and provider reads (when unsure, nothing goes)."""
-    if purpose in ("key_check", "local"):
-        return ALLOWED
-    if purpose == "escalation":
-        if approval is None:
-            return Decision(False, "not_confirmed", ESCALATION_NOT_CONFIRMED)
-        return ALLOWED
-    if purpose not in ("inference", "provider_read", "connect"):
-        raise ValueError(f"unknown purpose {purpose!r}; expected one of {', '.join(PURPOSES)}")
-    if not state.readable:
-        return Decision(False, "unreadable", STATE_UNREADABLE)
-    if not state.switch_on:
-        return Decision(False, "switched_off", ONLINE_OFF)
-    if not state.tick_current:
-        return Decision(False, "tick_stale" if state.tick_stale else "not_ticked", ONLINE_OFF)
-    if purpose == "inference":
-        if state.card_choice == "local" and state.card_is_stored:
-            return Decision(False, "local_chosen", LOCAL_CHOSEN)
-        return ALLOWED
-    if state.card_choice == "local":
-        return Decision(False, "local_chosen", LOCAL_CHOSEN)
-    if purpose == "connect":
-        return ALLOWED
-    if not state.card_is_stored:
-        return Decision(False, "no_card", NO_CARD)
-    return ALLOWED
-
-
-def online_not_in_use(settings: Settings, rows: dict[str, Any]) -> str | None:
-    """Why online models are not in use now for the provider reads (the model list, the balance,
-    D-REL-41), or None when they are: `may_send`'s provider_read purpose on the card `rows`."""
-    return may_send(state_of(settings, rows), "provider_read").sentence
-
-
-def online_send_held(settings: Settings) -> str | None:
-    """THE gate for anything that would be sent to an online provider (D-PRIV-798): why nothing
-    may go now, or None when it may. Every inference path asks here and nowhere else: the
-    worker's hold check, a one-run model pick, the client itself, and each route that confirms
-    an online send. It applies `online_not_in_use`'s rule to the card rows these settings were
-    loaded with (config.HostedMode._run_card): switched off, a stale tick, or On this computer
-    chosen all hold the send, including work queued and confirmed earlier, and retries.
-
-    "Chosen" is the stored choice. With no choice stored the card only shows a default (Local
-    when no key is saved), and a default is not the person's decision: the provider reads stay
-    off for it (`online_not_in_use`), but a send the person confirms is not refused as if they
-    had chosen On this computer.
-
-    Settings that were not built from the setting rows (`_run_card` is None: a bare
-    `load_settings()`, a test's hand-built object) carry no card, so only the switch and the tick
-    are judged. Every loader the app sends through reads the rows (load_settings_with_db, the
-    doctor's sync copy, the worker's live re-read). `may_send`'s inference purpose."""
-    return may_send(state_of(settings), "inference").sentence
-
-
-HOSTED_ROW_PREFIX = "llm.hosted_mode."
-
-
-def hosted_mode_from_rows(hosted: HostedMode, rows: Mapping[str, Any]) -> HostedMode:
-    """`hosted` with every `llm.hosted_mode.<field>` row laid over it and the run card's rows as
-    `rows` hold them: Hosted mode as the setting table says it is now. A row that no longer
-    validates reads as off. With no card row and a `hosted` that never read the card (settings
-    not built from the setting rows) there is still no card to judge by. Shared by the worker's
-    per-task re-read and the client's check before each request (D-PRIV-798)."""
-    data = hosted.model_dump()
-    card: dict[str, Any] = {}
-    for key, value in rows.items():
-        if key in RUN_CARD_KEYS:
-            card[key] = value
-            continue
-        field_name = key[len(HOSTED_ROW_PREFIX):]
-        # resume_lines follows the prompt version (Settings), never a stored row.
-        if key.startswith(HOSTED_ROW_PREFIX) and "." not in field_name and (
-            field_name != "resume_lines"
-        ):
-            data[field_name] = value
-    try:
-        live = HostedMode.model_validate(data)
-    except ValueError as exc:
-        log.warning("hosted_mode_row_invalid", error=str(exc))
-        return HostedMode(enabled=False)
-    known = card or getattr(hosted, "_run_card", None) is not None
-    live._run_card = card if known else None
-    return live
-
-
-def state_now(
-    conn: Connection | Session, keys: tuple[str, ...] | None = None
-) -> dict[str, Any]:
-    """THE read of the stored consent state (#230 step 2): every `llm.hosted_mode.<field>` row
-    and the run card rows (RUN_CARD_KEYS), key to value, as stored at this moment. Every reader
-    of that state asks here: the client's check before each request (_stored_online_rows), the
-    worker's per-task re-read (Worker._hosted_now), the send plan's switch check
-    (_shared._hosted_switched_off) and the provider reads (online_not_in_use_now, which
-    hosted_models._online_not_in_use calls). Synchronous so the client can run it on its own
-    engine in a thread; an async caller passes it to `AsyncSession.run_sync`. It only reads: a
-    row that is not stored is absent, and a database error is raised, so each caller keeps its
-    own answer for both (a missing row is "not off" to the send plan; an error reads as off to
-    the worker and as "could not read" to the client).
-
-    `keys` narrows the read to those keys, selected in SQL: a reader that judges only some rows
-    names them, so a row it never reads (one that no longer decodes, say) cannot change its
-    answer. Without `keys` every consent row is read."""
-    from sqlalchemy import or_
-
-    if keys is None:
-        where = or_(Setting.key.like(HOSTED_ROW_PREFIX + "%"), Setting.key.in_(RUN_CARD_KEYS))
-    else:
-        where = Setting.key.in_(keys)
-    found = conn.execute(select(Setting.key, Setting.value).where(where)).all()
-    return {k: v for k, v in found}
-
-
-def _stored_online_rows() -> dict[str, Any] | None:
-    """The Hosted mode rows and the run card rows, read now with a plain sync engine (the
-    caller runs it in a thread; no shared engine, so no event loop is involved). None when there
-    is no database or no setting table yet: nothing is stored, the settings are the whole
-    truth."""
-    from sqlalchemy.exc import OperationalError
-
-    from kestrel.db.engine import make_sync_engine
-
-    db = paths.db_path()
-    if not db.exists():
-        return None
-    engine = make_sync_engine(db)
-    try:
-        with engine.connect() as conn:
-            return state_now(conn)
-    except OperationalError as exc:
-        if "no such table" in str(exc).lower():
-            return None
-        raise
-    finally:
-        engine.dispose()
-
-
-async def inference_now(settings: Settings) -> Decision:
-    """`may_send`'s inference purpose, judged on what the setting rows hold at this moment
-    instead of on what `settings` held when it was loaded. The client asks this immediately
-    before every request to an online provider, so a repair or a retry made after the person
-    chose On this computer (or switched online off) is not sent on the strength of an earlier
-    check (D-PRIV-798 round 2). A database that cannot be read holds the send."""
-    hosted = settings.llm.hosted_mode
-    if not isinstance(hosted, HostedMode):
-        return may_send(state_of(settings), "inference")
-    try:
-        rows = await asyncio.to_thread(_stored_online_rows)
-    except (SQLAlchemyError, OSError) as exc:
-        log.warning("online_state_unreadable", error=type(exc).__name__)
-        return may_send(UNREADABLE_STATE, "inference")
-    if rows is None:
-        return may_send(state_of(settings), "inference")
-    live = hosted_mode_from_rows(hosted, rows)
-    now = settings.model_copy(update={"llm": settings.llm.model_copy(update={"hosted_mode": live})})
-    return may_send(state_of(now), "inference")
-
-
-async def online_send_held_now(settings: Settings) -> str | None:
-    """`inference_now`'s sentence: why nothing may be sent now, or None."""
-    return (await inference_now(settings)).sentence
-
-
-# The reasons that mean online sending is off for now (switched off, or the tick missing or
-# stale), and the one refusal a send stopped for them shows: the send plan's and, on a repair,
-# the guard's (#282). Pages put it in plain words (web/retry_words.py).
-OFF_REASONS: frozenset[str] = frozenset({"switched_off", "tick_stale", "not_ticked"})
-SWITCHED_OFF_REFUSAL = "hosted send refused: Hosted mode was turned off before sending"
-# The same reason on a repair: the first request of the call had already gone out, so the
-# refusal must never read as "nothing was sent" (#230 step 3 round 3).
-REPAIR_OFF_REFUSAL = ("hosted send refused: online sending was turned off after the first "
-                      "request was sent, so the repair was not sent")
-
-
-def send_refusal(why: str, off_sentence: str) -> str:
-    """The sentence a route shows for `why` (a non-None online_send_held answer): its own
-    long-standing words when online is switched off or the tick is stale, and the reason itself
-    when On this computer is chosen, so the words always match the cause."""
-    return off_sentence if why == ONLINE_OFF else f"Nothing was sent. {why}"
-
-
-async def connect_refusal_now(session: AsyncSession, settings: Settings) -> str | None:
-    """Why a Connect under standing consent may not run now, or None: `may_send`'s connect
-    purpose on the card rows read for this call (the two card keys, as online_not_in_use_now)."""
-    card = await session.run_sync(state_now, (MODE_KEY, CHOICE_KEY))
-    return may_send(state_of(settings, card), "connect").sentence
-
-
-async def online_not_in_use_now(session: AsyncSession, settings: Settings) -> str | None:
-    """`online_not_in_use` with the card rows read from the database for this call (state_now,
-    narrowed to the two card keys, as before)."""
-    return online_not_in_use(settings, await session.run_sync(state_now, (MODE_KEY, CHOICE_KEY)))
 
 
 def is_first_run(settings: Settings, rows: dict[str, Any] | None = None) -> bool:

@@ -12,7 +12,6 @@ goes to an online model). One place for the facts every surface needs:
 
 from __future__ import annotations
 
-import json
 from collections.abc import Iterable, Mapping
 from typing import Any
 
@@ -21,10 +20,24 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from kestrel import netloc
 from kestrel.config import Settings
 from kestrel.errors import REFUSED_HELD, REFUSED_OFF
+from kestrel.llm.consent import (  # noqa: F401  re-exported: the owner since #230 step 4
+    APPROVAL_KEY,
+    CONSENT_DEST_KEY,
+    CONSENT_KEY,
+    _names_external,
+    _unstamped_override_online,
+    approval_covers,
+    approval_for,
+    backend_is_off_machine,
+    configured_model,
+    confirmation_matches,
+    destination_id,
+    held_for_approval,
+    held_for_consent,
+    read_approval,
+    tier_goes_online,
+)
 
-CONSENT_KEY = "consented_model"
-CONSENT_DEST_KEY = "consented_destination"
-APPROVAL_KEY = "online_approval"
 # The research and summary tasks name theirs differently; same meaning.
 CONFIRMED_ONLINE_KEY = "confirmed_online"
 CONFIRMED_MODEL_KEY = "confirmed_model"
@@ -73,58 +86,14 @@ REFUSAL_CODES: dict[str, str] = {
 }
 
 
-def tier_goes_online(settings: Settings, tier: str) -> bool:
-    """True when a call on `tier` could reach an external backend: Hosted mode active for it, or
-    the tier simply pointed at an external backend. Deliberately the wider reading, so an
-    automatic task holds rather than risks a send."""
-    from kestrel.pipeline._shared import tier_is_hosted
-
-    if tier_is_hosted(settings, tier):
-        return True
-    llm = settings.llm
-    if llm.mode == "hosted" and tier in llm.hosted_tiers:
-        return True
-    tcfg = llm.tiers.get(tier)
-    backend = llm.backends.get(tcfg.backend) if tcfg is not None else None
-    return backend_is_off_machine(backend)
 
 
-def backend_is_off_machine(backend: Any) -> bool:
-    """True when a call to BACKEND could leave the person's own network (D-SEC-10, D-LLM-15): the
-    `external` flag is set, or its base URL ADDRESS is on the internet. This computer and a
-    server on the person's local network (home or office) are not off-machine: no consent dialog
-    and no Hosted mode, for any server type. No name is looked up (no DNS, D-LLM-15 amendment):
-    only a literal loopback or private address is local, and every host name counts as the
-    internet. The in-process engine never leaves."""
-    if backend is None:
-        return False
-    return bool(backend.external)
 
 
-def configured_model(settings: Settings, tier: str) -> str:
-    tcfg = settings.llm.tiers.get(tier)
-    return tcfg.model if tcfg is not None else ""
 
 
-def destination_id(settings: Settings, tier: str) -> str:
-    """Where a `tier` call goes: backend id, base URL and model, as one stable string. This is
-    what a confirmation is bound to (a dialog that named provider A must not approve provider B
-    that happens to use the same model name)."""
-    tcfg = settings.llm.tiers.get(tier)
-    if tcfg is None:
-        return ""
-    backend = settings.llm.backends.get(tcfg.backend)
-    url = str(getattr(backend, "base_url", "") or "")
-    return f"{tcfg.backend}|{url}|{tcfg.model}"
 
 
-def approval_for(settings: Settings, tiers: Iterable[str]) -> dict[str, list[str]]:
-    """Destinations for the resolved online tiers used by one action or candidate."""
-    return {
-        tier: [destination_id(settings, tier)]
-        for tier in tiers
-        if tier_goes_online(settings, tier) and tier in settings.llm.tiers
-    }
 
 
 def merge_approvals(*approvals: Mapping[str, list[str]]) -> dict[str, list[str]]:
@@ -136,30 +105,8 @@ def merge_approvals(*approvals: Mapping[str, list[str]]) -> dict[str, list[str]]
     return merged
 
 
-def read_approval(value: object) -> dict[str, list[str]]:
-    """Read a posted JSON approval or the same value persisted on a task."""
-    if isinstance(value, str):
-        try:
-            value = json.loads(value)
-        except (ValueError, TypeError):
-            return {}
-    if not isinstance(value, dict):
-        return {}
-    if any(
-        not isinstance(tier, str)
-        or not isinstance(destinations, list)
-        or any(not isinstance(destination, str) for destination in destinations)
-        for tier, destinations in value.items()
-    ):
-        return {}
-    return {tier: sorted(set(destinations)) for tier, destinations in value.items()}
 
 
-def approval_covers(expected: Mapping[str, list[str]], value: object) -> bool:
-    """Every destination actually used must have appeared in the posted approval."""
-    approved = read_approval(value)
-    return all(set(destinations) <= set(approved.get(tier, []))
-               for tier, destinations in expected.items())
 
 
 async def approval_problem(
@@ -184,74 +131,12 @@ async def approval_problem(
     return None
 
 
-def held_for_approval(
-    settings: Settings, tiers: Iterable[str], payload: Mapping[str, Any] | None,
-) -> bool:
-    """Hold queued work an operator confirmed for named destinations when its actual client's
-    destinations are no longer among them, or online models are not in use (switched off, a
-    stale tick, or On this computer chosen: setup_state.online_send_held, D-PRIV-798). Held
-    work stays queued with its payload untouched and is released when the hold ends
-    (queue.release_holds): it then runs online if online is in use again, or on this computer if
-    its step now resolves to a local model. Unstamped work is the scheduled pipeline: the
-    accepted Hosted mode disclosure is its standing consent (SPEC 6.4) and the client enforces
-    it per call, so it is not held here, with two exceptions. A task that names its own model
-    (`model_override`) on an online destination is never the scheduled pipeline, so without a
-    stamp it is held, whoever queued it (D-SEC-22). And while On this computer is chosen, a task
-    whose step still names an online destination (a cycle that began online) is held rather
-    than sent to the client to be refused and spend a try (D-PRIV-799)."""
-    from kestrel.services.setup_state import LOCAL_CHOSEN, online_send_held
-
-    why_not = online_send_held(settings)
-    not_in_use = why_not is not None
-    stamped = (payload or {}).get(APPROVAL_KEY)
-    if stamped is None:
-        return _unstamped_override_online(settings, tiers, payload) or (
-            why_not == LOCAL_CHOSEN and any(_names_external(settings, tier) for tier in tiers)
-        )
-    expected = approval_for(settings, tiers)
-    return bool(expected) and (not_in_use or not approval_covers(expected, stamped))
 
 
-def _names_external(settings: Settings, tier: str) -> bool:
-    """Whether `tier` is configured on an external backend, whatever Hosted mode says."""
-    tcfg = settings.llm.tiers.get(tier)
-    backend = settings.llm.backends.get(tcfg.backend) if tcfg is not None else None
-    return bool(backend is not None and backend.external)
 
 
-def _unstamped_override_online(
-    settings: Settings, tiers: Iterable[str], payload: Mapping[str, Any] | None,
-) -> bool:
-    """True when the payload's `model_override` would send a `tiers` call online. An override
-    that cannot run falls back to the configured model (the worker's rule), which the standing
-    disclosure covers, so it is not counted."""
-    override = (payload or {}).get("model_override")
-    if not isinstance(override, dict) or not override.get("model"):
-        return False
-    from kestrel.pipeline._shared import ModelOverrideError, settings_with_override
-
-    for tier in tiers:
-        if tier not in settings.llm.tiers:
-            continue
-        try:
-            effective = settings_with_override(settings, tier, override)
-        except ModelOverrideError:
-            continue
-        if tier_goes_online(effective, tier):
-            return True
-    return False
 
 
-def confirmation_matches(
-    route: Mapping[str, Any], form: Mapping[str, Any], *, model_field: str = "model"
-) -> bool:
-    """True when the posted model AND destination equal the ones configured now (`route` carries
-    "model" and "dest"). A missing destination never matches."""
-    return (
-        str(form.get(model_field) or "") == route["model"]
-        and bool(route.get("dest"))
-        and str(form.get("dest") or "") == route["dest"]
-    )
 
 
 async def employer_state(session: AsyncSession, settings: Settings) -> str:
@@ -368,15 +253,6 @@ def consent_payload(route: Mapping[str, Any]) -> dict[str, Any]:
     return {CONSENT_KEY: route["model"], CONSENT_DEST_KEY: route.get("dest", "")}
 
 
-def held_for_consent(settings: Settings, tier: str, payload: Mapping[str, Any] | None) -> bool:
-    """Run-time check for a drain: True when `tier` is online now and the task does not carry a
-    confirmation for the model configured now. Such a task must not send."""
-    if not tier_goes_online(settings, tier):
-        return False
-    got = payload or {}
-    return got.get(CONSENT_KEY) != configured_model(settings, tier) or (
-        got.get(CONSENT_DEST_KEY) != destination_id(settings, tier)
-    )
 
 
 async def held_at_run_time(

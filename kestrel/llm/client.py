@@ -23,7 +23,7 @@ import httpx
 
 from kestrel.config import BackendConfig, HostedModelCaps, JsonMode, Settings
 from kestrel.errors import PROVIDER_DECLINED_PREFIX
-from kestrel.llm import credit, engine_cycle
+from kestrel.llm import credit, egress, engine_cycle
 from kestrel.llm.credit import OutOfCredit
 
 _THINK_RE = re.compile(r"<think(?:ing)?>.*?</think(?:ing)?>", re.DOTALL | re.IGNORECASE)
@@ -1315,7 +1315,7 @@ class LLMClient:
                 "it serves llm.tiers.embed only and cannot complete a prompt"
             )
         if backend.external and not allow_external:
-            from kestrel.services.setup_state import (
+            from kestrel.llm.consent import (
                 online_send_held,
                 switched_on,
                 tick_current,
@@ -1445,24 +1445,15 @@ class LLMClient:
                     )
                 raise OutOfCredit(backend.provider) from exc
 
-        if backend.external and not allow_external:
-            # Asked again of the stored state, immediately before the request: the check at the
-            # top read this client's settings, which a repair or a retry on the same client
-            # still carries after the person chose On this computer (D-PRIV-798 round 2).
-            from kestrel.services import setup_state as _consent
-
-            held = await _consent.inference_now(self.settings)
-            if not held.allowed:
-                raise OnlineSendHeld(
-                    f"backend '{tcfg.backend}' for tier '{tier}' is external and online models "
-                    f"are not in use now ({held.sentence}); nothing was sent",
-                    _consent.SWITCHED_OFF_REFUSAL if held.reason in _consent.OFF_REASONS
-                    else None,
-                    _consent.REPAIR_OFF_REFUSAL if held.reason in _consent.OFF_REASONS
-                    else None,
-                )
+        # The stored state is asked again by egress.send, immediately before the request: the
+        # check at the top read this client's settings, which a repair or a retry on the same
+        # client still carries after the person chose On this computer (D-PRIV-798 round 2).
+        # Inside the try, so a held send releases its flight and closes its client (D-ARCH-13).
+        online = backend.external and not allow_external
+        what = f"backend '{tcfg.backend}' for tier '{tier}'"
         try:
-            r = await client.post(url, json=body, headers=headers, timeout=timeout)
+            r = await egress.send(client, url, json=body, headers=headers, request_timeout=timeout,
+                                  settings=self.settings, online=online, what=what)
             if not backend.external and is_load_crash(r.status_code, r.text or ""):
                 # Ollama's model server died loading this model, usually with another model
                 # still loaded (#112). Free the memory and try once more. Logged: model and
@@ -1474,7 +1465,9 @@ class LLMClient:
                 unloaded = await unload_loaded_models(
                     client, self.settings.llm.ollama_native_url, timeout, keep=tcfg.model
                 )
-                r = await client.post(url, json=body, headers=headers, timeout=timeout)
+                r = await egress.send(client, url, json=body, headers=headers,
+                                      request_timeout=timeout, settings=self.settings,
+                                      online=online, what=what)
                 if is_load_crash(r.status_code, r.text or ""):
                     slog.warning(
                         "ollama_load_crash_retry_failed", model=tcfg.model, status=r.status_code,
@@ -1635,7 +1628,10 @@ class LLMClient:
         shared = self._shared(backend)
         client = shared or self._new_client(backend)
         try:
-            r = await client.post(url, json=body, headers=headers, timeout=timeout)
+            # Never online: an external embed backend was refused above.
+            r = await egress.send(client, url, json=body, headers=headers, request_timeout=timeout,
+                                  settings=self.settings, online=False,
+                                  what=f"backend '{tcfg.backend}' for tier '{tier}'")
             r.raise_for_status()
             data = r.json()
         except (httpx.TransportError, ConnectionRefusedError) as exc:

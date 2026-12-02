@@ -313,6 +313,8 @@ FETCH_SITES: dict[str, str] = {
     "paths of each protocol; the one place a prompt leaves, and it sends no tool (guard 1)",
     "kestrel/llm/providers.py": "an online service's key check and model list at its saved "
     "address",
+    "kestrel/llm/egress.py": "the model transport's doorway: the saved backend address and the "
+    "fixed protocol paths chosen by LLMClient; it sends no tool (guard 1)",
 }
 
 

@@ -230,3 +230,99 @@ def test_the_small_delta_guard_flags_and_clears_the_right_shapes():
     assert not flag("x = other - timedelta(minutes=5)")
     assert not flag("x = ago_within(timedelta(minutes=5), s, horizon=h)")
     assert not flag("x = ago_within(datetime.now(UTC) - timedelta(minutes=5), s)")
+
+
+# D-TEST-1006: a test file that starts a browser itself must run under the browser timeout.
+BROWSER_LAUNCH_NAMES = {"launch_sync", "launch_async", "sync_playwright", "async_playwright"}
+
+
+def _launches_browser(tree: ast.Module) -> bool:
+    """True when the file names a browser launcher as code (an import, a call or an attribute).
+    A name inside a string, such as a monkeypatch target, is not a launch."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id in BROWSER_LAUNCH_NAMES:
+            return True
+        if isinstance(node, ast.Attribute) and node.attr in BROWSER_LAUNCH_NAMES:
+            return True
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            if any(a.name.split(".")[-1] in BROWSER_LAUNCH_NAMES for a in node.names):
+                return True
+    return False
+
+
+def _explicit_module_timeout(tree: ast.Module, floor: int) -> float | None:
+    """The N of a module-level `pytestmark = pytest.mark.timeout(N)` (the name
+    BROWSER_TEST_TIMEOUT_SECONDS counts as floor), or None. An explicit marker wins over the
+    conftest rule, so a short one keeps the file under the default."""
+    for node in tree.body:
+        if not (isinstance(node, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == "pytestmark" for t in node.targets)):
+            continue
+        marks = node.value.elts if isinstance(node.value, (ast.List, ast.Tuple)) else [node.value]
+        for mark in marks:
+            if (isinstance(mark, ast.Call) and isinstance(mark.func, ast.Attribute)
+                    and mark.func.attr == "timeout" and mark.args):
+                arg = mark.args[0]
+                if isinstance(arg, ast.Name) and arg.id == "BROWSER_TEST_TIMEOUT_SECONDS":
+                    return floor
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, (int, float)):
+                    return arg.value
+    return None
+
+
+def browser_files_under_default_timeout(directory: Path) -> list[str]:
+    """Names of the test files in directory that launch a browser and would run under the 60 s
+    default: the conftest rule gives no timeout and the module sets none of at least the browser
+    timeout."""
+    from tests import conftest
+
+    floor = conftest.BROWSER_TEST_TIMEOUT_SECONDS
+
+    class Item:
+        def __init__(self, name: str):
+            self.path = Path(name)
+            self.markers: list[object] = []
+
+        def get_closest_marker(self, _name):
+            return None
+
+        def add_marker(self, marker):
+            self.markers.append(marker)
+
+    bad = []
+    for path in sorted(directory.glob("test_*.py")):
+        name = path.name
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=name)
+        if not _launches_browser(tree):
+            continue
+        explicit = _explicit_module_timeout(tree, floor)
+        if explicit is not None:
+            if explicit < floor:
+                bad.append(name)
+            continue
+        item = Item(str(path))
+        conftest._timeout_for_browser_files([item])
+        if not any(m.args and m.args[0] >= floor for m in item.markers):
+            bad.append(name)
+    return bad
+
+
+def test_every_test_file_that_launches_a_browser_runs_under_the_browser_timeout():
+    bad = browser_files_under_default_timeout(TESTS)
+    assert not bad, (
+        "these files start a browser but run under the 60 s default, shorter than Playwright's "
+        "own 180 s launch default (D-TEST-1006). Name them *_browser.py or give them "
+        f"pytestmark = pytest.mark.timeout(BROWSER_TEST_TIMEOUT_SECONDS): {bad}"
+    )
+
+
+def test_the_browser_timeout_guard_flags_and_clears_the_right_shapes(tmp_path):
+    launch = "from tests.browser import launch_sync\ndef test_x():\n    launch_sync(None)\n"
+    marked = "import pytest\npytestmark = pytest.mark.timeout(240)\n" + launch
+    short = "import pytest\npytestmark = pytest.mark.timeout(60)\n" + launch
+    string_only = "def test_x(monkeypatch):\n    monkeypatch.setattr(m, 'async_playwright', 1)\n"
+    files = {"test_a.py": launch, "test_b_browser.py": launch, "test_c.py": marked,
+             "test_d.py": short, "test_e.py": string_only, "test_f.py": "x = 1\n"}
+    for name, source in files.items():
+        (tmp_path / name).write_text(source, encoding="utf-8")
+    assert browser_files_under_default_timeout(tmp_path) == ["test_d.py"]

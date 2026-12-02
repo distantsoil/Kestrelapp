@@ -17,6 +17,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from kestrel.config import Settings
 from kestrel.db.models import Quarantine, Setting
+from kestrel.llm.consent import (  # noqa: F401  re-exported: the owner since #230 step 4
+    LOCAL_DERIVED_PREFIX,
+    ModelOverrideError,
+    derived_num_ctx,
+    settings_with_override,
+    tier_is_hosted,
+)
 from kestrel.llm.failure_kind import kind_of, tag
 from kestrel.llm.guard import GuardResult, QuarantineHook, run_prompt
 from kestrel.llm.prompts import PromptSpec, load_prompt
@@ -127,14 +134,6 @@ class HostedPlan:
     refuse: str | None = None
 
 
-def tier_is_hosted(settings: Settings, tier: str) -> bool:
-    """True when a call on this tier would go to an external backend now: the tier names one
-    and online models are in use (setup_state.online_send_held, D-PRIV-798)."""
-    tcfg = settings.llm.tiers.get(tier)
-    backend = settings.llm.backends.get(tcfg.backend) if tcfg else None
-    if not (backend and backend.external):
-        return False
-    return setup_state.online_send_held(settings) is None
 
 
 def _sender_settings(sender: object) -> Settings | None:
@@ -431,91 +430,12 @@ def record_refusal(
     )
 
 
-# --------------------------------------------------------------- per-task model override
-# Score again with a different model, this time only (D-UI-50). The task payload carries
-# `model_override` = {backend, model, json_mode[, context_length]}; the worker builds that task's
-# settings from a deep copy with the tier's model replaced, the same one-off mechanism the
-# Documents Assess popup uses (kestrel/web/pages/documents.py `_assess_settings`). The worker's
-# own settings, and every setting row, are never touched.
-LOCAL_DERIVED_PREFIX = "kestrel-"
 
 
-class ModelOverrideError(ValueError):
-    """The override cannot run as given (unknown backend, Hosted mode off, a raw Ollama tag, a
-    local model whose context window is below the tier's budget)."""
 
 
-def derived_num_ctx(tag: str) -> int | None:
-    """The context window baked into a Kestrel derived local model (`kestrel-<tier>`, SPEC.md
-    8.2), from the active hardware profile in models.yml (the catalog floor when none is
-    saved). None for a name that is not one of the derived tiers: its window is unknown."""
-    from kestrel.llm import profiles as prof
-
-    base = str(tag or "").split(":", 1)[0]
-    tier = next((t for t in prof.TIERS if prof.derived_name(t) == base), None)
-    if tier is None:
-        return None
-    try:
-        catalog = prof.load_catalog()
-        active = prof.load_active_profile()
-        if active is not None and active.profile in catalog.profiles:
-            return catalog.profile(active.profile).num_ctx.for_tier(tier)
-        return catalog.num_ctx.for_tier(tier)
-    except (KeyError, ValueError, OSError, AttributeError):
-        return None
 
 
-def settings_with_override(settings: Settings, tier: str, override: dict | None) -> Settings:
-    """`settings` with `tier` pointed at the override's backend and model, as a copy. Returns
-    `settings` itself when there is no override. A hosted override runs only while online models
-    are in use (setup_state.online_send_held: switched on, the disclosure ticked as it reads now,
-    and the run card not on Local); a local one only on a Kestrel derived model,
-    which carries its own num_ctx (a raw tag would truncate silently)."""
-    if not override:
-        return settings
-    from kestrel.config import HOSTED_MAX_TOKENS, HostedModelCaps
-
-    backend_name = str(override.get("backend") or "")
-    model = str(override.get("model") or "")
-    backend = settings.llm.backends.get(backend_name)
-    tcfg = settings.llm.tiers.get(tier)
-    if backend is None or not model or tcfg is None:
-        raise ModelOverrideError(f"no backend {backend_name!r} or tier {tier!r} for {model!r}")
-    if backend.external:
-        why_not = setup_state.online_send_held(settings)
-        if why_not == setup_state.ONLINE_OFF:
-            raise ModelOverrideError(f"{model} is an online model and online models are off")
-        if why_not is not None:
-            raise ModelOverrideError(
-                f"{model} is an online model and online models are not in use: "
-                "On this computer is chosen"
-            )
-    if not backend.external and not model.startswith(LOCAL_DERIVED_PREFIX):
-        raise ModelOverrideError(f"{model} is not one of Kestrel's local models")
-    if not backend.external:
-        # The pick's own window must hold this tier's prompt (CLAUDE.md traps: a short num_ctx
-        # truncates silently). Unknown (not a derived tier name) is refused the same way.
-        from kestrel.services.hosted_models import context_budget
-
-        ctx, budget = derived_num_ctx(model), context_budget(tier)
-        if ctx is None or ctx < budget:
-            raise ModelOverrideError(
-                f"{model}'s context window ({ctx or 'unknown'}) is below {tier}'s {budget}"
-            )
-    run = settings.model_copy(deep=True)
-    update: dict[str, Any] = {"backend": backend_name, "model": model}
-    if backend.external:
-        update["max_tokens"] = max(tcfg.max_tokens or 0, HOSTED_MAX_TOKENS.get(tier, 0)) or None
-        caps = run.llm.hosted_model_caps.get(model) or HostedModelCaps()
-        json_mode = override.get("json_mode")
-        if json_mode in ("schema", "json_object", "prompt", "unknown"):
-            caps = caps.model_copy(update={"json_mode": json_mode})
-        ctx = override.get("context_length")
-        if isinstance(ctx, int) and ctx > 0:
-            caps = caps.model_copy(update={"context_length": ctx})
-        run.llm.hosted_model_caps[model] = caps
-    run.llm.tiers[tier] = tcfg.model_copy(update=update)
-    return run
 
 
 def client_for(client: Any, settings: Settings) -> Any:

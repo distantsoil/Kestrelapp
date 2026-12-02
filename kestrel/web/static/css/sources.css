@@ -255,7 +255,7 @@ html[data-reduce-motion="1"] .src-sugc.is-settling > .src-sugbtns { animation: n
 .src-again { display: inline-flex; flex: 1 1 auto; }
 .src-again form { display: flex; flex: 1; margin: 0; }
 .src-again .score-again-btn { flex: 1; }
-.src-edit { display: flex; flex-direction: column; gap: 10px; }
+.src-edit { display: flex; flex-direction: column; gap: 10px; white-space: normal; }
 .src-edit__pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .src-mono-area { font-family: var(--mono); font-size: 12.5px; }
 

@@ -36,6 +36,11 @@ from kestrel.db.base import utcnow_iso
 from kestrel.db.models import Setting
 from kestrel.errors import UserFacingError
 from kestrel.llm import providers as prov
+from kestrel.llm.consent import (  # noqa: F401  re-exported: the owner since #230 step 4
+    _CTX_FALLBACK,
+    _CTX_TIER,
+    context_budget,
+)
 from kestrel.llm.service_name import service_name
 from kestrel.services import viewer
 from kestrel.services.setting_overrides import (
@@ -54,11 +59,6 @@ OVERRIDES_KEY = HOSTED_MODEL_OVERRIDES_KEY
 CACHE_TTL_S = 86400.0  # about a day (D-REL-41)
 # Every tier Hosted mode can route (providers.HOSTED_TIERS), in the Settings table's order.
 ASSIGNABLE_TIERS: tuple[str, ...] = prov.HOSTED_TIERS
-# Tiers with no num_ctx row of their own borrow the budget of the prompt they send: the trigger
-# classifier is a Tier 1 sized prompt, the frontier escalation sends the Tier 2 prompt.
-_CTX_TIER = {"trigger": "tier1", prov.FRONTIER_TIER: "tier2"}
-# SPEC.md 8.2 floors, used only when the packaged models.yml cannot be read.
-_CTX_FALLBACK = {"tier1": 4096, "tier2": 16384, "tier3": 20480, "docsel": 8192}
 
 _cache: dict[tuple[str, str, str], tuple[float, list[prov.ModelInfo]]] = {}
 
@@ -142,16 +142,6 @@ def picker_models(models: list[prov.ModelInfo]) -> list[PickerModel]:
     return out
 
 
-def context_budget(tier: str) -> int:
-    """The tier's context budget (SPEC.md 8.2, resources/config/models.yml num_ctx floor)."""
-    key = _CTX_TIER.get(tier, tier)
-    try:
-        from kestrel.llm.profiles import load_catalog
-
-        return load_catalog().num_ctx.for_tier(key)
-    except (KeyError, ValueError, OSError, AttributeError) as exc:
-        log.warning("context_budget_fallback", tier=tier, error=type(exc).__name__)
-        return _CTX_FALLBACK.get(key, _CTX_FALLBACK["tier2"])
 
 
 def block_reason(

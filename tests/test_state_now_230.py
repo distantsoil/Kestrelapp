@@ -72,6 +72,7 @@ def calls(monkeypatch) -> list[str]:
         return real(conn, keys)
 
     monkeypatch.setattr(setup_state, "state_now", spy)
+    monkeypatch.setattr("kestrel.llm.consent.state_now", spy)
     return seen
 
 
@@ -80,6 +81,7 @@ def _unreadable(monkeypatch) -> None:
         raise OperationalError("select", {}, Exception("database is locked"))
 
     monkeypatch.setattr(setup_state, "state_now", broken)
+    monkeypatch.setattr("kestrel.llm.consent.state_now", broken)
 
 
 # ------------------------------------------------------------------------- the reader itself

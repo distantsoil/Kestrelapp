@@ -961,6 +961,28 @@ async def _add_simple(
     return _panel(request, ctx)
 
 
+def _apply_distance(config: dict, raw: object, saved: object) -> str | None:
+    """The drawer's Within (miles) field into the config; the refusal sentence, or None. Only a
+    search with a board that uses it takes the field, and only when the field changed from what
+    is saved, so a distance typed in the settings text stands when the field is left alone."""
+    from kestrel.ingest.adapters.jobspy import DISTANCE_REFUSED, honors_distance, parse_distance
+
+    if raw is None or not honors_distance(config):
+        return None
+    text = str(raw).strip()
+    was = (saved or {}).get("distance") if isinstance(saved, dict) else None
+    if text == ("" if was is None else str(was)):
+        return None
+    if not text:
+        config.pop("distance", None)
+        return None
+    miles = parse_distance(text)
+    if miles is None:
+        return DISTANCE_REFUSED
+    config["distance"] = miles
+    return None
+
+
 # ------------------------------------------------------------------------------- per-row routes
 @router.post("/sources/{source_id}", response_class=HTMLResponse)
 async def update_source(request: Request, source_id: int):
@@ -987,6 +1009,8 @@ async def update_source(request: Request, source_id: int):
             return HTMLResponse("source not found", status_code=404)
         if error is None:
             _refuse_remote_secret_name(request, config, src.config)
+        if error is None and kind == "jobspy":
+            error = _apply_distance(config, form.get("distance"), src.config)
 
         if error is None:
             src.name = name
@@ -1003,6 +1027,7 @@ async def update_source(request: Request, source_id: int):
             values = {
                 "name": name, "track": track, "kind": kind,
                 "cadence_hours": cadence_raw, "config": config_raw, "enabled": enabled,
+                "distance": str(form.get("distance") or "").strip(),
             }
             ctx = await _panel_ctx(
                 request, s, edit_error={"id": source_id, "message": error, "values": values}

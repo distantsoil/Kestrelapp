@@ -189,6 +189,7 @@ def _mark(client, section_id: int, org: str, shown: str | None, **extra):
 def _hosted(monkeypatch):
     """Every tier counts as an online model under Hosted mode (the plan, not the transport)."""
     monkeypatch.setattr("kestrel.pipeline._shared.tier_is_hosted", lambda settings, tier: True)
+    monkeypatch.setattr("kestrel.llm.consent.tier_is_hosted", lambda settings, tier: True)
     monkeypatch.setattr("kestrel.web.pages.models._provider_label", lambda name: "OpenRouter")
     from kestrel import config
 
