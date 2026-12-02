@@ -1,0 +1,642 @@
+"""The one owner of consent for anything that may reach an online provider (#230, design memo
+2.1; step 4 moved it here from services/setup_state.py, services/online_consent.py,
+pipeline/_shared.py and services/hosted_models.py, which re-export every name).
+
+It sits in the llm layer so the model client can ask it, and it needs only config, db, paths
+and the llm layer's own modules. Three parts:
+
+- the rule: `may_send(state, purpose)` over an `OnlineState`, with `online_send_held` and
+  `online_not_in_use` as its two long-standing faces;
+- the reader: `state_now`, the one read of the stored consent rows, and the readers that judge
+  what the rows hold at this moment (`inference_now`, `online_not_in_use_now`,
+  `connect_refusal_now`);
+- the pure functions of settings and a payload: `tier_is_hosted`, `tier_goes_online`,
+  `held_for_approval`, `held_for_consent`, `approval_covers`, `confirmation_matches` and
+  `settings_with_override`, with the helpers they need.
+
+The writers of the consent state are not here yet (#230 step 8).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from typing import Any
+
+import structlog
+from sqlalchemy import select
+from sqlalchemy.engine import Connection
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
+
+from kestrel import paths
+from kestrel.config import (
+    ONLINE_CONSENT_HOW,
+    RUN_CARD_KEYS,
+    HostedMode,
+    Settings,
+    switched_on,
+    tick_current,
+    tick_stale,
+    ticked,
+)
+from kestrel.db.models import Setting
+from kestrel.llm import providers as prov
+
+log = structlog.get_logger()
+
+CHOICES: tuple[str, ...] = ("local", "hosted", "both")
+CHOICE_KEY = "setup.run_choice"
+MODE_KEY = "llm.mode"
+
+CONSENT_KEY = "consented_model"
+CONSENT_DEST_KEY = "consented_destination"
+APPROVAL_KEY = "online_approval"
+
+# -------------------------------------------------------------------------- run mode choice
+def run_choice(settings: Settings, rows: dict[str, Any]) -> tuple[str, bool]:
+    """The Local / Hosted / Both card. Once online models were set up and then switched off, it
+    shows Local, whatever was chosen before; the stored choice is kept and shows again when they
+    are switched back on (D-REL-41, D-PRIV-791). A Hosted or Both choice made before online was
+    ever set up stays shown: that is the pending setup the page walks through (steps 6 and 7).
+    Otherwise a stored choice wins; else it is derived from the stored `llm.mode` (the effective
+    mode in Settings falls back to local when hosted cannot run, so the row is read, not the
+    resolved value) and whether hosted is configured."""
+    stored = rows.get(CHOICE_KEY)
+    if ticked(settings) and not switched_on(settings):
+        return "local", stored in CHOICES
+    if stored in CHOICES:
+        return str(stored), True
+    mode = rows.get(MODE_KEY) or settings.llm.mode
+    if mode == "hosted":
+        return "hosted", False
+    configured = ticked(settings) and any(
+        bool(b.api_key) or prov.secret_present(b.api_key_env)
+        for b in prov.external_backends(settings).values()
+    )
+    return ("both" if configured else "local"), False
+
+
+# One place names where the confirmation is made (config.ONLINE_CONSENT_HOW, #208).
+ONLINE_OFF = f"Online models are off. To turn them on, {ONLINE_CONSENT_HOW}."
+LOCAL_CHOSEN = (
+    "On this computer is chosen under Settings > This computer, so online models are not in "
+    "use. Choose Online model or Both there to use them."
+)
+# Said when the stored state cannot be read at the moment of a send: when unsure, nothing goes.
+STATE_UNREADABLE = (
+    "Kestrel could not read whether online models are in use right now, so nothing was sent."
+)
+
+
+# No run choice is saved, so the card only shows a default: the provider reads stay off for it
+# (#283, owner question 1 of the #230 memo); a send the person confirms is not refused for it.
+NO_CARD = (
+    "No choice is saved under Settings > This computer, so online models are not in use. "
+    "Choose Online model or Both there to use them."
+)
+ESCALATION_NOT_CONFIRMED = "Nothing was sent: a deeper read goes online only once you confirm it."
+
+
+# ------------------------------------------------------------ the one rule, with purposes (#230)
+# The predicates switched_on, ticked, tick_current and tick_stale are defined in kestrel.config
+# beside HostedMode, so config's own rules ask them too (config sits below every owner); this
+# module imports them, and callers ask them here.
+
+
+@dataclass(frozen=True)
+class OnlineState:
+    """The stored consent state one decision is made from (#230 step 3). `card_choice` and
+    `card_is_stored` are read only when the switch is on, the tick current and a card is known
+    (rows were given, or the settings were built from the setting rows); otherwise the card
+    plays no part in any purpose, and `card_choice` is None. `card_is_stored` is a choice the
+    person saved, never a default the card only shows. `readable` is False when the rows could
+    not be read at the moment of the decision."""
+
+    switch_on: bool
+    tick_current: bool
+    tick_stale: bool
+    card_choice: str | None
+    card_is_stored: bool
+    readable: bool = True
+
+
+UNREADABLE_STATE = OnlineState(False, False, False, None, False, readable=False)
+
+
+def state_of(settings: Settings, card: Mapping[str, Any] | None = None) -> OnlineState:
+    """The OnlineState of a Settings object already loaded. `card` is the run card's rows read for
+    this call; without it the card these settings were loaded with (HostedMode._run_card) is used,
+    and settings not built from the setting rows carry none."""
+    on, current = switched_on(settings), tick_current(settings)
+    if card is None:
+        card = getattr(settings.llm.hosted_mode, "_run_card", None)
+    choice: str | None = None
+    stored = False
+    if on and current and card is not None:
+        choice, stored = run_choice(settings, dict(card))
+    return OnlineState(on, current, tick_stale(settings), choice, stored)
+
+
+@dataclass(frozen=True)
+class Decision:
+    """One answer of `may_send`: whether the purpose may reach an online provider now, the
+    reason as a fixed word, and the sentence a person is shown, chosen together."""
+
+    allowed: bool
+    reason: str | None = None
+    sentence: str | None = None
+
+
+ALLOWED = Decision(True)
+PURPOSES: tuple[str, ...] = (
+    "inference", "provider_read", "connect", "escalation", "key_check", "local")
+
+
+def may_send(state: OnlineState, purpose: str, *, approval: object | None = None) -> Decision:
+    """THE rule for anything that may reach an online provider, with the purpose named by the
+    caller (#230 design memo, part 2):
+
+    - inference: switch on, tick current, and On this computer not chosen. A default card is not
+      the person's choice, so it does not refuse a send they confirm (owner, question 1).
+    - provider_read (the model list, the balance, a page view's reads): switch on, tick current,
+      and a card is saved and not on Local. A default card counts as not chosen: with no card
+      saved the reads stay off (#283, owner question 1).
+    - connect: the person's own Connect press under standing consent (hosted_connect), which
+      saves the key and picks models: switch on, tick current, and the card not on Local (a
+      default Local counts). A card with no saved choice does not refuse it; #283 changed the
+      provider reads only (#230 step 3 review round 1).
+    - escalation: a confirmed deeper read; allowed when its approval is passed.
+    - key_check: always; the request may carry only the key (D-PRIV-820).
+    - local: always; the address is this computer or the local network (D-LLM-15).
+
+    Unreadable rows refuse inference and provider reads (when unsure, nothing goes)."""
+    if purpose in ("key_check", "local"):
+        return ALLOWED
+    if purpose == "escalation":
+        if approval is None:
+            return Decision(False, "not_confirmed", ESCALATION_NOT_CONFIRMED)
+        return ALLOWED
+    if purpose not in ("inference", "provider_read", "connect"):
+        raise ValueError(f"unknown purpose {purpose!r}; expected one of {', '.join(PURPOSES)}")
+    if not state.readable:
+        return Decision(False, "unreadable", STATE_UNREADABLE)
+    if not state.switch_on:
+        return Decision(False, "switched_off", ONLINE_OFF)
+    if not state.tick_current:
+        return Decision(False, "tick_stale" if state.tick_stale else "not_ticked", ONLINE_OFF)
+    if purpose == "inference":
+        if state.card_choice == "local" and state.card_is_stored:
+            return Decision(False, "local_chosen", LOCAL_CHOSEN)
+        return ALLOWED
+    if state.card_choice == "local":
+        return Decision(False, "local_chosen", LOCAL_CHOSEN)
+    if purpose == "connect":
+        return ALLOWED
+    if not state.card_is_stored:
+        return Decision(False, "no_card", NO_CARD)
+    return ALLOWED
+
+
+def online_not_in_use(settings: Settings, rows: dict[str, Any]) -> str | None:
+    """Why online models are not in use now for the provider reads (the model list, the balance,
+    D-REL-41), or None when they are: `may_send`'s provider_read purpose on the card `rows`."""
+    return may_send(state_of(settings, rows), "provider_read").sentence
+
+
+def online_send_held(settings: Settings) -> str | None:
+    """THE gate for anything that would be sent to an online provider (D-PRIV-798): why nothing
+    may go now, or None when it may. Every inference path asks here and nowhere else: the
+    worker's hold check, a one-run model pick, the client itself, and each route that confirms
+    an online send. It applies `online_not_in_use`'s rule to the card rows these settings were
+    loaded with (config.HostedMode._run_card): switched off, a stale tick, or On this computer
+    chosen all hold the send, including work queued and confirmed earlier, and retries.
+
+    "Chosen" is the stored choice. With no choice stored the card only shows a default (Local
+    when no key is saved), and a default is not the person's decision: the provider reads stay
+    off for it (`online_not_in_use`), but a send the person confirms is not refused as if they
+    had chosen On this computer.
+
+    Settings that were not built from the setting rows (`_run_card` is None: a bare
+    `load_settings()`, a test's hand-built object) carry no card, so only the switch and the tick
+    are judged. Every loader the app sends through reads the rows (load_settings_with_db, the
+    doctor's sync copy, the worker's live re-read). `may_send`'s inference purpose."""
+    return may_send(state_of(settings), "inference").sentence
+
+
+HOSTED_ROW_PREFIX = "llm.hosted_mode."
+
+
+def hosted_mode_from_rows(hosted: HostedMode, rows: Mapping[str, Any]) -> HostedMode:
+    """`hosted` with every `llm.hosted_mode.<field>` row laid over it and the run card's rows as
+    `rows` hold them: Hosted mode as the setting table says it is now. A row that no longer
+    validates reads as off. With no card row and a `hosted` that never read the card (settings
+    not built from the setting rows) there is still no card to judge by. Shared by the worker's
+    per-task re-read and the client's check before each request (D-PRIV-798)."""
+    data = hosted.model_dump()
+    card: dict[str, Any] = {}
+    for key, value in rows.items():
+        if key in RUN_CARD_KEYS:
+            card[key] = value
+            continue
+        field_name = key[len(HOSTED_ROW_PREFIX):]
+        # resume_lines follows the prompt version (Settings), never a stored row.
+        if key.startswith(HOSTED_ROW_PREFIX) and "." not in field_name and (
+            field_name != "resume_lines"
+        ):
+            data[field_name] = value
+    try:
+        live = HostedMode.model_validate(data)
+    except ValueError as exc:
+        log.warning("hosted_mode_row_invalid", error=str(exc))
+        return HostedMode(enabled=False)
+    known = card or getattr(hosted, "_run_card", None) is not None
+    live._run_card = card if known else None
+    return live
+
+
+def state_now(
+    conn: Connection | Session, keys: tuple[str, ...] | None = None
+) -> dict[str, Any]:
+    """THE read of the stored consent state (#230 step 2): every `llm.hosted_mode.<field>` row
+    and the run card rows (RUN_CARD_KEYS), key to value, as stored at this moment. Every reader
+    of that state asks here: the client's check before each request (_stored_online_rows), the
+    worker's per-task re-read (Worker._hosted_now), the send plan's switch check
+    (_shared._hosted_switched_off) and the provider reads (online_not_in_use_now, which
+    hosted_models._online_not_in_use calls). Synchronous so the client can run it on its own
+    engine in a thread; an async caller passes it to `AsyncSession.run_sync`. It only reads: a
+    row that is not stored is absent, and a database error is raised, so each caller keeps its
+    own answer for both (a missing row is "not off" to the send plan; an error reads as off to
+    the worker and as "could not read" to the client).
+
+    `keys` narrows the read to those keys, selected in SQL: a reader that judges only some rows
+    names them, so a row it never reads (one that no longer decodes, say) cannot change its
+    answer. Without `keys` every consent row is read."""
+    from sqlalchemy import or_
+
+    if keys is None:
+        where = or_(Setting.key.like(HOSTED_ROW_PREFIX + "%"), Setting.key.in_(RUN_CARD_KEYS))
+    else:
+        where = Setting.key.in_(keys)
+    found = conn.execute(select(Setting.key, Setting.value).where(where)).all()
+    return {k: v for k, v in found}
+
+
+def _stored_online_rows() -> dict[str, Any] | None:
+    """The Hosted mode rows and the run card rows, read now with a plain sync engine (the
+    caller runs it in a thread; no shared engine, so no event loop is involved). None when there
+    is no database or no setting table yet: nothing is stored, the settings are the whole
+    truth."""
+    from sqlalchemy.exc import OperationalError
+
+    from kestrel.db.engine import make_sync_engine
+
+    db = paths.db_path()
+    if not db.exists():
+        return None
+    engine = make_sync_engine(db)
+    try:
+        with engine.connect() as conn:
+            return state_now(conn)
+    except OperationalError as exc:
+        if "no such table" in str(exc).lower():
+            return None
+        raise
+    finally:
+        engine.dispose()
+
+
+async def inference_now(settings: Settings) -> Decision:
+    """`may_send`'s inference purpose, judged on what the setting rows hold at this moment
+    instead of on what `settings` held when it was loaded. The client asks this immediately
+    before every request to an online provider, so a repair or a retry made after the person
+    chose On this computer (or switched online off) is not sent on the strength of an earlier
+    check (D-PRIV-798 round 2). A database that cannot be read holds the send."""
+    hosted = settings.llm.hosted_mode
+    if not isinstance(hosted, HostedMode):
+        return may_send(state_of(settings), "inference")
+    try:
+        rows = await asyncio.to_thread(_stored_online_rows)
+    except (SQLAlchemyError, OSError) as exc:
+        log.warning("online_state_unreadable", error=type(exc).__name__)
+        return may_send(UNREADABLE_STATE, "inference")
+    if rows is None:
+        return may_send(state_of(settings), "inference")
+    live = hosted_mode_from_rows(hosted, rows)
+    now = settings.model_copy(update={"llm": settings.llm.model_copy(update={"hosted_mode": live})})
+    return may_send(state_of(now), "inference")
+
+
+async def online_send_held_now(settings: Settings) -> str | None:
+    """`inference_now`'s sentence: why nothing may be sent now, or None."""
+    return (await inference_now(settings)).sentence
+
+
+# The reasons that mean online sending is off for now (switched off, or the tick missing or
+# stale), and the one refusal a send stopped for them shows: the send plan's and, on a repair,
+# the guard's (#282). Pages put it in plain words (web/retry_words.py).
+OFF_REASONS: frozenset[str] = frozenset({"switched_off", "tick_stale", "not_ticked"})
+SWITCHED_OFF_REFUSAL = "hosted send refused: Hosted mode was turned off before sending"
+# The same reason on a repair: the first request of the call had already gone out, so the
+# refusal must never read as "nothing was sent" (#230 step 3 round 3).
+REPAIR_OFF_REFUSAL = ("hosted send refused: online sending was turned off after the first "
+                      "request was sent, so the repair was not sent")
+
+
+def send_refusal(why: str, off_sentence: str) -> str:
+    """The sentence a route shows for `why` (a non-None online_send_held answer): its own
+    long-standing words when online is switched off or the tick is stale, and the reason itself
+    when On this computer is chosen, so the words always match the cause."""
+    return off_sentence if why == ONLINE_OFF else f"Nothing was sent. {why}"
+
+
+async def connect_refusal_now(session: AsyncSession, settings: Settings) -> str | None:
+    """Why a Connect under standing consent may not run now, or None: `may_send`'s connect
+    purpose on the card rows read for this call (the two card keys, as online_not_in_use_now)."""
+    card = await session.run_sync(state_now, (MODE_KEY, CHOICE_KEY))
+    return may_send(state_of(settings, card), "connect").sentence
+
+
+async def online_not_in_use_now(session: AsyncSession, settings: Settings) -> str | None:
+    """`online_not_in_use` with the card rows read from the database for this call (state_now,
+    narrowed to the two card keys, as before)."""
+    return online_not_in_use(settings, await session.run_sync(state_now, (MODE_KEY, CHOICE_KEY)))
+
+
+
+# ---------------------------------------------- pure functions of settings and a payload
+
+def tier_goes_online(settings: Settings, tier: str) -> bool:
+    """True when a call on `tier` could reach an external backend: Hosted mode active for it, or
+    the tier simply pointed at an external backend. Deliberately the wider reading, so an
+    automatic task holds rather than risks a send."""
+    if tier_is_hosted(settings, tier):
+        return True
+    llm = settings.llm
+    if llm.mode == "hosted" and tier in llm.hosted_tiers:
+        return True
+    tcfg = llm.tiers.get(tier)
+    backend = llm.backends.get(tcfg.backend) if tcfg is not None else None
+    return backend_is_off_machine(backend)
+
+
+def backend_is_off_machine(backend: Any) -> bool:
+    """True when a call to BACKEND could leave the person's own network (D-SEC-10, D-LLM-15): the
+    `external` flag is set, or its base URL ADDRESS is on the internet. This computer and a
+    server on the person's local network (home or office) are not off-machine: no consent dialog
+    and no Hosted mode, for any server type. No name is looked up (no DNS, D-LLM-15 amendment):
+    only a literal loopback or private address is local, and every host name counts as the
+    internet. The in-process engine never leaves."""
+    if backend is None:
+        return False
+    return bool(backend.external)
+
+
+def configured_model(settings: Settings, tier: str) -> str:
+    tcfg = settings.llm.tiers.get(tier)
+    return tcfg.model if tcfg is not None else ""
+
+
+def destination_id(settings: Settings, tier: str) -> str:
+    """Where a `tier` call goes: backend id, base URL and model, as one stable string. This is
+    what a confirmation is bound to (a dialog that named provider A must not approve provider B
+    that happens to use the same model name)."""
+    tcfg = settings.llm.tiers.get(tier)
+    if tcfg is None:
+        return ""
+    backend = settings.llm.backends.get(tcfg.backend)
+    url = str(getattr(backend, "base_url", "") or "")
+    return f"{tcfg.backend}|{url}|{tcfg.model}"
+
+
+def approval_for(settings: Settings, tiers: Iterable[str]) -> dict[str, list[str]]:
+    """Destinations for the resolved online tiers used by one action or candidate."""
+    return {
+        tier: [destination_id(settings, tier)]
+        for tier in tiers
+        if tier_goes_online(settings, tier) and tier in settings.llm.tiers
+    }
+
+
+def read_approval(value: object) -> dict[str, list[str]]:
+    """Read a posted JSON approval or the same value persisted on a task."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (ValueError, TypeError):
+            return {}
+    if not isinstance(value, dict):
+        return {}
+    if any(
+        not isinstance(tier, str)
+        or not isinstance(destinations, list)
+        or any(not isinstance(destination, str) for destination in destinations)
+        for tier, destinations in value.items()
+    ):
+        return {}
+    return {tier: sorted(set(destinations)) for tier, destinations in value.items()}
+
+
+def approval_covers(expected: Mapping[str, list[str]], value: object) -> bool:
+    """Every destination actually used must have appeared in the posted approval."""
+    approved = read_approval(value)
+    return all(set(destinations) <= set(approved.get(tier, []))
+               for tier, destinations in expected.items())
+
+
+def held_for_approval(
+    settings: Settings, tiers: Iterable[str], payload: Mapping[str, Any] | None,
+) -> bool:
+    """Hold queued work an operator confirmed for named destinations when its actual client's
+    destinations are no longer among them, or online models are not in use (switched off, a
+    stale tick, or On this computer chosen: online_send_held, D-PRIV-798). Held
+    work stays queued with its payload untouched and is released when the hold ends
+    (queue.release_holds): it then runs online if online is in use again, or on this computer if
+    its step now resolves to a local model. Unstamped work is the scheduled pipeline: the
+    accepted Hosted mode disclosure is its standing consent (SPEC 6.4) and the client enforces
+    it per call, so it is not held here, with two exceptions. A task that names its own model
+    (`model_override`) on an online destination is never the scheduled pipeline, so without a
+    stamp it is held, whoever queued it (D-SEC-22). And while On this computer is chosen, a task
+    whose step still names an online destination (a cycle that began online) is held rather
+    than sent to the client to be refused and spend a try (D-PRIV-799)."""
+    why_not = online_send_held(settings)
+    not_in_use = why_not is not None
+    stamped = (payload or {}).get(APPROVAL_KEY)
+    if stamped is None:
+        return _unstamped_override_online(settings, tiers, payload) or (
+            why_not == LOCAL_CHOSEN and any(_names_external(settings, tier) for tier in tiers)
+        )
+    expected = approval_for(settings, tiers)
+    return bool(expected) and (not_in_use or not approval_covers(expected, stamped))
+
+
+def _names_external(settings: Settings, tier: str) -> bool:
+    """Whether `tier` is configured on an external backend, whatever Hosted mode says."""
+    tcfg = settings.llm.tiers.get(tier)
+    backend = settings.llm.backends.get(tcfg.backend) if tcfg is not None else None
+    return bool(backend is not None and backend.external)
+
+
+def _unstamped_override_online(
+    settings: Settings, tiers: Iterable[str], payload: Mapping[str, Any] | None,
+) -> bool:
+    """True when the payload's `model_override` would send a `tiers` call online. An override
+    that cannot run falls back to the configured model (the worker's rule), which the standing
+    disclosure covers, so it is not counted."""
+    override = (payload or {}).get("model_override")
+    if not isinstance(override, dict) or not override.get("model"):
+        return False
+    for tier in tiers:
+        if tier not in settings.llm.tiers:
+            continue
+        try:
+            effective = settings_with_override(settings, tier, override)
+        except ModelOverrideError:
+            continue
+        if tier_goes_online(effective, tier):
+            return True
+    return False
+
+
+def confirmation_matches(
+    route: Mapping[str, Any], form: Mapping[str, Any], *, model_field: str = "model"
+) -> bool:
+    """True when the posted model AND destination equal the ones configured now (`route` carries
+    "model" and "dest"). A missing destination never matches."""
+    return (
+        str(form.get(model_field) or "") == route["model"]
+        and bool(route.get("dest"))
+        and str(form.get("dest") or "") == route["dest"]
+    )
+
+
+def held_for_consent(settings: Settings, tier: str, payload: Mapping[str, Any] | None) -> bool:
+    """Run-time check for a drain: True when `tier` is online now and the task does not carry a
+    confirmation for the model configured now. Such a task must not send."""
+    if not tier_goes_online(settings, tier):
+        return False
+    got = payload or {}
+    return got.get(CONSENT_KEY) != configured_model(settings, tier) or (
+        got.get(CONSENT_DEST_KEY) != destination_id(settings, tier)
+    )
+
+
+
+def tier_is_hosted(settings: Settings, tier: str) -> bool:
+    """True when a call on this tier would go to an external backend now: the tier names one
+    and online models are in use (online_send_held, D-PRIV-798)."""
+    tcfg = settings.llm.tiers.get(tier)
+    backend = settings.llm.backends.get(tcfg.backend) if tcfg else None
+    if not (backend and backend.external):
+        return False
+    return online_send_held(settings) is None
+
+
+# --------------------------------------------------------------- per-task model override
+# Score again with a different model, this time only (D-UI-50). The task payload carries
+# `model_override` = {backend, model, json_mode[, context_length]}; the worker builds that task's
+# settings from a deep copy with the tier's model replaced, the same one-off mechanism the
+# Documents Assess popup uses (kestrel/web/pages/documents.py `_assess_settings`). The worker's
+# own settings, and every setting row, are never touched.
+LOCAL_DERIVED_PREFIX = "kestrel-"
+
+
+class ModelOverrideError(ValueError):
+    """The override cannot run as given (unknown backend, Hosted mode off, a raw Ollama tag, a
+    local model whose context window is below the tier's budget)."""
+
+
+def derived_num_ctx(tag: str) -> int | None:
+    """The context window baked into a Kestrel derived local model (`kestrel-<tier>`, SPEC.md
+    8.2), from the active hardware profile in models.yml (the catalog floor when none is
+    saved). None for a name that is not one of the derived tiers: its window is unknown."""
+    from kestrel.llm import profiles as prof
+
+    base = str(tag or "").split(":", 1)[0]
+    tier = next((t for t in prof.TIERS if prof.derived_name(t) == base), None)
+    if tier is None:
+        return None
+    try:
+        catalog = prof.load_catalog()
+        active = prof.load_active_profile()
+        if active is not None and active.profile in catalog.profiles:
+            return catalog.profile(active.profile).num_ctx.for_tier(tier)
+        return catalog.num_ctx.for_tier(tier)
+    except (KeyError, ValueError, OSError, AttributeError):
+        return None
+
+
+def settings_with_override(settings: Settings, tier: str, override: dict | None) -> Settings:
+    """`settings` with `tier` pointed at the override's backend and model, as a copy. Returns
+    `settings` itself when there is no override. A hosted override runs only while online models
+    are in use (online_send_held: switched on, the disclosure ticked as it reads now,
+    and the run card not on Local); a local one only on a Kestrel derived model,
+    which carries its own num_ctx (a raw tag would truncate silently)."""
+    if not override:
+        return settings
+    from kestrel.config import HOSTED_MAX_TOKENS, HostedModelCaps
+
+    backend_name = str(override.get("backend") or "")
+    model = str(override.get("model") or "")
+    backend = settings.llm.backends.get(backend_name)
+    tcfg = settings.llm.tiers.get(tier)
+    if backend is None or not model or tcfg is None:
+        raise ModelOverrideError(f"no backend {backend_name!r} or tier {tier!r} for {model!r}")
+    if backend.external:
+        why_not = online_send_held(settings)
+        if why_not == ONLINE_OFF:
+            raise ModelOverrideError(f"{model} is an online model and online models are off")
+        if why_not is not None:
+            raise ModelOverrideError(
+                f"{model} is an online model and online models are not in use: "
+                "On this computer is chosen"
+            )
+    if not backend.external and not model.startswith(LOCAL_DERIVED_PREFIX):
+        raise ModelOverrideError(f"{model} is not one of Kestrel's local models")
+    if not backend.external:
+        # The pick's own window must hold this tier's prompt (CLAUDE.md traps: a short num_ctx
+        # truncates silently). Unknown (not a derived tier name) is refused the same way.
+        ctx, budget = derived_num_ctx(model), context_budget(tier)
+        if ctx is None or ctx < budget:
+            raise ModelOverrideError(
+                f"{model}'s context window ({ctx or 'unknown'}) is below {tier}'s {budget}"
+            )
+    run = settings.model_copy(deep=True)
+    update: dict[str, Any] = {"backend": backend_name, "model": model}
+    if backend.external:
+        update["max_tokens"] = max(tcfg.max_tokens or 0, HOSTED_MAX_TOKENS.get(tier, 0)) or None
+        caps = run.llm.hosted_model_caps.get(model) or HostedModelCaps()
+        json_mode = override.get("json_mode")
+        if json_mode in ("schema", "json_object", "prompt", "unknown"):
+            caps = caps.model_copy(update={"json_mode": json_mode})
+        ctx = override.get("context_length")
+        if isinstance(ctx, int) and ctx > 0:
+            caps = caps.model_copy(update={"context_length": ctx})
+        run.llm.hosted_model_caps[model] = caps
+    run.llm.tiers[tier] = tcfg.model_copy(update=update)
+    return run
+
+
+
+# Tiers with no num_ctx row of their own borrow the budget of the prompt they send: the trigger
+# classifier is a Tier 1 sized prompt, the frontier escalation sends the Tier 2 prompt.
+_CTX_TIER = {"trigger": "tier1", prov.FRONTIER_TIER: "tier2"}
+
+
+# SPEC.md 8.2 floors, used only when the packaged models.yml cannot be read.
+_CTX_FALLBACK = {"tier1": 4096, "tier2": 16384, "tier3": 20480, "docsel": 8192}
+
+
+def context_budget(tier: str) -> int:
+    """The tier's context budget (SPEC.md 8.2, resources/config/models.yml num_ctx floor)."""
+    key = _CTX_TIER.get(tier, tier)
+    try:
+        from kestrel.llm.profiles import load_catalog
+
+        return load_catalog().num_ctx.for_tier(key)
+    except (KeyError, ValueError, OSError, AttributeError) as exc:
+        log.warning("context_budget_fallback", tier=tier, error=type(exc).__name__)
+        return _CTX_FALLBACK.get(key, _CTX_FALLBACK["tier2"])

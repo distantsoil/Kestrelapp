@@ -664,12 +664,23 @@ async def _drawer_ctx(request: Request, session, source_id: int, **extra) -> dic
         options.append((cad, f"Every {cad} hours"))
     ctx.update(
         view=view, rows=_facts(src, view), cadences=sorted(options), cadence=cad,
-        details=_details(src, view), robots=_robots(src),
+        details=_details(src, view), robots=_robots(src), miles=_miles(src),
         profile_href="/profile?tab=" + ("consulting" if src.track == "consulting"
                                         else "employment"),
         **extra,
     )
     return ctx
+
+
+def _miles(src: Source) -> dict:
+    """The drawer's Within (miles) field: shown only for a search with a board that uses it."""
+    from kestrel.ingest.adapters import jobspy as js
+
+    cfg = src.config or {}
+    saved = cfg.get("distance")
+    return {"show": src.kind == "jobspy" and js.honors_distance(cfg),
+            "value": "" if saved is None else str(saved),
+            "default": js.DEFAULT_DISTANCE_MILES, "max": js.MAX_DISTANCE_MILES}
 
 
 def _facts(src: Source, view: sv.SourceView) -> list[tuple[str, str]]:

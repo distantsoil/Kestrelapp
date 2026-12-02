@@ -83,6 +83,30 @@ NO_BOARDS_REFUSED = (
 )
 
 
+# "Within N miles" (issue 286). JobSpy's `distance` is in miles and defaults to 50. Checked in
+# python-jobspy 1.3.0: Indeed (radius, MILES), Glassdoor (radius) and ZipRecruiter (radius) send it;
+# Google Jobs ignores it. A search shows the setting only when one of these boards is in it.
+DISTANCE_BOARDS: frozenset[str] = frozenset({"indeed", "glassdoor", "zip_recruiter"})
+DEFAULT_DISTANCE_MILES = 50
+MAX_DISTANCE_MILES = 100
+DISTANCE_REFUSED = "Within must be a whole number of miles from 1 to 100."
+
+
+def honors_distance(config: dict) -> bool:
+    """True when at least one board this search asks uses the miles setting."""
+    return any(site in DISTANCE_BOARDS for site in _sites(config))
+
+
+def parse_distance(raw: object) -> int | None:
+    """A whole number of miles from 1 to MAX_DISTANCE_MILES, else None. Digits only: no sign, no
+    decimal point, no exponent, no unit."""
+    text = str(raw).strip()
+    if not (text.isascii() and text.isdigit()):
+        return None
+    miles = int(text)
+    return miles if 1 <= miles <= MAX_DISTANCE_MILES else None
+
+
 def _raw_sites(config: dict) -> list[str]:
     sites = config.get("site_name") or []
     if isinstance(sites, str):

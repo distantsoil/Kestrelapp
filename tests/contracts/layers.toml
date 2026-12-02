@@ -118,8 +118,7 @@ shells = ["cli", "desktop", "doctor", "setup"]
 "kestrel/llm/plain_repair.py" = 1
 
 [upward."llm>services"]
-# 4 sites in 2 files
-"kestrel/llm/client.py" = 2
+# 2 sites in 1 files
 "kestrel/llm/providers.py" = 2
 
 [upward."pipeline>domain"]
@@ -140,8 +139,8 @@ shells = ["cli", "desktop", "doctor", "setup"]
 "kestrel/pipeline/tier2.py" = 1
 
 [upward."pipeline>services"]
-# 39 sites in 13 files
-"kestrel/pipeline/_shared.py" = 2
+# 38 sites in 13 files
+"kestrel/pipeline/_shared.py" = 1
 "kestrel/pipeline/embed.py" = 1
 "kestrel/pipeline/lane.py" = 2
 "kestrel/pipeline/orphans.py" = 2

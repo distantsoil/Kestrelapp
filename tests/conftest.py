@@ -939,8 +939,41 @@ def pytest_collection_modifyitems(config, items):
 BROWSER_TEST_TIMEOUT_SECONDS = 180  # live browser tests; every other test gets pyproject's 60 s
 
 
+_BROWSER_LAUNCH_NAMES = {"launch_sync", "launch_async", "sync_playwright", "async_playwright"}
+
+
+def _launches_browser(path) -> bool:
+    """D-TEST-1006: the file names a browser launcher as code (an import, a call or an attribute).
+    A name only inside a string, such as a monkeypatch target, is not a launch."""
+    import ast
+
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, UnicodeDecodeError):
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id in _BROWSER_LAUNCH_NAMES:
+            return True
+        if isinstance(node, ast.Attribute) and node.attr in _BROWSER_LAUNCH_NAMES:
+            return True
+        if isinstance(node, (ast.Import, ast.ImportFrom)) and any(
+                a.name.split(".")[-1] in _BROWSER_LAUNCH_NAMES for a in node.names):
+            return True
+    return False
+
+
 def _timeout_for_browser_files(items) -> None:
-    """D-TEST-8: browser test files get a longer per-test timeout than the 60 s default."""
+    """D-TEST-8: browser test files get a longer per-test timeout than the 60 s default.
+    D-TEST-1006: so does any file that starts a browser itself, whatever its name; a cold CI
+    runner's first Chromium launch can take longer than 60 s (Playwright's own limit is 180 s)."""
+    launches: dict[object, bool] = {}
     for item in items:
-        if item.path.name.endswith("_browser.py") and item.get_closest_marker("timeout") is None:
+        if item.get_closest_marker("timeout") is not None:
+            continue
+        is_browser = item.path.name.endswith("_browser.py")
+        if not is_browser:
+            if item.path not in launches:
+                launches[item.path] = _launches_browser(item.path)
+            is_browser = launches[item.path]
+        if is_browser:
             item.add_marker(pytest.mark.timeout(BROWSER_TEST_TIMEOUT_SECONDS))

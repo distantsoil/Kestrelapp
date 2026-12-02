@@ -227,7 +227,7 @@ def test_marking_applied_queues_the_questions_once_and_never_asks_nothing_online
     with _client() as c:
         _applied(c, ids["second"], applied_on=_day(0))
         assert _question_tasks() == 1
-        monkeypatch.setattr("kestrel.services.online_consent.tier_goes_online",
+        monkeypatch.setattr("kestrel.llm.consent.tier_goes_online",
                             lambda settings, tier: True)
         _applied(c, ids["strong"], applied_on=_day(0))
         assert _pursuit(ids["strong"])["status"] == "applied"

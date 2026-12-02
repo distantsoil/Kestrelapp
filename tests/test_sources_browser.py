@@ -960,3 +960,37 @@ def test_blocked_body_share_and_warning_fit_in_the_drawer(live, theme, width, tm
         assert not errors, errors
     finally:
         ctx.close()
+
+
+@pytest.mark.parametrize("theme,width", [("light", 1280), ("dark", 1280), ("light", 390)])
+def test_within_miles_field_fits_in_the_edit_form(live, theme, width, tmp_path):
+    """Issue 286: the Within (miles) field and its help text sit inside the drawer's edit form,
+    clipped or overlapping nothing, in light, dark and a 390 wide window."""
+    ctx, page, errors = _page(live, theme, width)
+    try:
+        row = page.locator('[data-testid="source-row"]', has_text="Operations Analyst")
+        row.locator('[data-testid="source-details"]').click()
+        page.get_by_test_id("drawer-details").locator("summary").click()
+        field = page.get_by_test_id("distance-field")
+        field.wait_for(state="visible")
+        wait_for_layout(page)
+        assert "Within (miles)" in field.inner_text()
+        assert "Indeed, Glassdoor and ZipRecruiter use it" in field.inner_text()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        box = field.bounding_box()
+        assert box["x"] >= 0 and box["x"] + box["width"] <= width + 1
+        for el in (field.locator("label"), field.locator("input"), field.locator("small")):
+            b = el.bounding_box()
+            assert b["x"] >= 0 and b["x"] + b["width"] <= width + 1
+        for el in (field.locator("label"), field.locator("input"), field.locator("small")):
+            assert el.evaluate("e => e.scrollWidth <= e.clientWidth + 1")  # nothing clipped
+        label, inp, small = (field.locator(t).bounding_box() for t in ("label", "input", "small"))
+        assert label["y"] + label["height"] <= inp["y"] + 1  # label above input, no overlap
+        assert inp["y"] + inp["height"] <= small["y"] + 1  # help text under the input
+        out = os.environ.get("KESTREL_SHOT_DIR") or str(tmp_path)
+        os.makedirs(out, exist_ok=True)
+        field.scroll_into_view_if_needed()
+        page.screenshot(path=f"{out}/286-miles-{theme}-{width}.png")
+        assert not errors, errors
+    finally:
+        ctx.close()

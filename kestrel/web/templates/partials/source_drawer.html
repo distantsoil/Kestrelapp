@@ -44,7 +44,7 @@
       {% if edit_error %}<div class="src-msg is-bad" role="alert" data-testid="edit-error">{{ ui.icon('alert') }}<div>{{ edit_error.message }}</div></div>{% endif %}
       {% if editable or v.origin == 'profile' %}
       <div class="src-k">Edit settings</div>
-      {{ sm.edit_form(s, edit_error.values if edit_error else none, tracks, kinds, config_text) }}
+      {{ sm.edit_form(s, edit_error.values if edit_error else none, tracks, kinds, config_text, miles) }}
       {% endif %}
     </details>
     {% if v.origin == 'profile' %}

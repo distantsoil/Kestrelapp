@@ -575,7 +575,6 @@ def _hosted_on(monkeypatch, *, offered=("vendor/model",)):
     """Hosted mode on, the offered list fixed, and the model client stood in for: nothing here
     touches the network. Returns the list of (tier, override) the answer route built."""
     from kestrel.config import HostedMode
-    from kestrel.services import setup_state
     from kestrel.web.pages import mock as m
     from kestrel.web.pages import needs_try, rescore
 
@@ -583,7 +582,7 @@ def _hosted_on(monkeypatch, *, offered=("vendor/model",)):
     monkeypatch.setattr(HostedMode, "active", property(lambda self: True))
     # The one rule reads the switch and the tick through the owner's predicates (#230 step 3).
     monkeypatch.setattr(HostedMode, "acknowledgement_current", property(lambda self: True))
-    monkeypatch.setattr(setup_state, "switched_on", lambda settings: True)
+    monkeypatch.setattr("kestrel.llm.consent.switched_on", lambda settings: True)
 
     async def offered_models(settings, description):
         return [{"id": i, "name": i, "cost": "about 2 cents"} for i in offered], {}

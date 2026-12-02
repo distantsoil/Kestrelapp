@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import sys
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -31,6 +32,7 @@ from kestrel.db.models import (
     Source,
     VerdictOverride,
 )
+from kestrel.web import queries
 from kestrel.web.queries import (
     OppFilters,
     first_sentence,
@@ -38,6 +40,7 @@ from kestrel.web.queries import (
     local_day_start_iso,
     t0_rules,
 )
+from tests import clock_seed
 from tests.page_source import as_written
 
 pytestmark = pytest.mark.usefixtures("_isolate_data_home")
@@ -47,6 +50,23 @@ _PLACEHOLDER = "[Confidential]"
 # Read the clock when a test runs, never at import (a suite crossing midnight).
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+# Local instants the chip test is pinned to: mid-day, and either side of local midnight. The
+# seed and every request read the same pinned clock, so no run, however slow or however fast the
+# stress clock, can cross midnight between "seen today" and "new today" (D-TEST-1007).
+_PINNED = {"midday": (12, 0, 0), "23:59:59": (23, 59, 59), "00:00:01": (0, 0, 1)}
+
+
+@pytest.fixture(params=list(_PINNED))
+def pinned_clock(request, monkeypatch):
+    """Freeze the clock for the seed and the requests at one local instant (same on both)."""
+    h, m, sec = _PINNED[request.param]
+    at = datetime(2026, 6, 15, h, m, sec).astimezone().astimezone(UTC)
+    frozen = clock_seed.frozen_datetime(at)
+    monkeypatch.setattr(queries, "datetime", frozen)
+    monkeypatch.setattr(sys.modules[__name__], "datetime", frozen)
+    return at
 
 
 def _seen_today() -> datetime:
@@ -434,7 +454,7 @@ async def _b_seen_earlier(ids: dict[str, int]) -> None:
     await _with_session(go)
 
 
-def test_each_chip_maps_to_its_query_parameter():
+def test_each_chip_maps_to_its_query_parameter(pinned_clock):
     ids = asyncio.run(_seed())
     asyncio.run(_b_seen_earlier(ids))
     with _client() as c:

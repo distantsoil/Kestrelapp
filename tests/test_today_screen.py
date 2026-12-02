@@ -38,6 +38,14 @@ from tests import clock_seed, today_seed
 pytestmark = pytest.mark.usefixtures("_isolate_data_home")
 
 
+@pytest.fixture(autouse=True)
+def _seed_day_stays_today(monkeypatch):
+    """Roles seeded as found today stay today's whatever the clock does next: a test that crosses
+    local midnight between the seed and a request would otherwise see them as yesterday's and
+    Today would show no matches (D-TEST-880, D-TEST-1007)."""
+    today_seed.pin_today(monkeypatch)
+
+
 def _client() -> TestClient:
     from kestrel.web.app import build_app
 
