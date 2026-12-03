@@ -30,7 +30,7 @@ from kestrel.db.models import (
     Source,
     Task,
 )
-from kestrel.llm import credit
+from kestrel.llm import credit, egress
 from kestrel.llm.profiles import ollama_needed
 from kestrel.services import online_consent as _oc
 from kestrel.services.online_consent import online_run_refusal
@@ -497,7 +497,8 @@ async def _probe_ollama(native_url: str) -> dict[str, Any]:
     try:
         timeout = httpx.Timeout(_PS_TIMEOUT_S, connect=_PS_CONNECT_TIMEOUT_S)
         async with httpx.AsyncClient(timeout=timeout) as client:
-            r = await client.get(f"{native_url.rstrip('/')}/api/ps")
+            r = await egress.send(client, f"{native_url.rstrip('/')}/api/ps", purpose="local",
+                                  method="GET")
             r.raise_for_status()
             body = r.json()
         loaded = [

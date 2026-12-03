@@ -490,7 +490,7 @@ async def _panel_ctx(
     queue_checks: bool = False,
     **extra,
 ) -> dict:
-    from kestrel.services import source_suggestions
+    from kestrel.services import seen_companies, source_suggestions
 
     enabled_tracks = await tracks_svc.load_enabled(session)
     track = _page_track(request, enabled_tracks)
@@ -532,6 +532,10 @@ async def _panel_ctx(
         "suggestions": await source_suggestions.suggestions_with_boards(
             session, track, [s.name for s in in_use], queue_checks=queue_checks
         ),
+        # Read from local rows only; showing it never queues a check or sends a request.
+        "seen": await seen_companies.seen_companies(session, track, [s.name for s in in_use]),
+        "seen_title": seen_companies.TITLE,
+        "seen_note": seen_companies.NOTE,
         "found_boards": sum(1 for s in sources if s.origin == board_discovery.DISCOVERED),
         "found_cap": board_discovery.MAX_DISCOVERED,
         "generated": any(s.track == track for s in generated),

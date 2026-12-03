@@ -64,6 +64,10 @@ LOCAL_ONLY_EXACT = frozenset({
     # (evaluate/v4 adds resume lines, D-SCORE-30): this computer's choice, never a key
     # holder's or a backup's (D-SCORE-31).
     "scoring.evaluate_version",
+    # Details for support (#214, D-PRIV-953, D-PRIV-954): which rows this computer shows for
+    # support is this computer's choice; a key holder may not turn it on or off, and a backup
+    # never carries it (kestrel.services.backup.THIS_COMPUTER_ONLY).
+    "ui.support_details",
 })
 LOCAL_ONLY_PREFIX = ("llm.", "mcp.", "server.", "hosted", "models.", "profile.")
 

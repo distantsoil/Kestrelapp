@@ -174,7 +174,7 @@
          The URL carries a code only; the sentence is looked up (kestrel/web/flash.py), so an
          unknown code shows nothing (WP-08, #21). #}
       {% set flash = flash_text(request.query_params.get('msg')) if request is defined else None %}
-      {% if flash %}{% set flash_err = flash_code(request.query_params.get('msg')) %}<div class="warnbox u-mb-08" role="status" data-testid="flash">{{ flash }}{% if flash_err %}<span class="k-err-code" data-testid="error-code">Code {{ flash_err }}</span>{% endif %}</div>{% endif %}
+      {% if flash %}{% set flash_err = flash_code(request.query_params.get('msg')) %}<div class="warnbox u-mb-08" role="status" data-testid="flash">{{ flash }}{% if flash_err %}{{ code_tag(flash_err, "k-err-code", "error-code", "span") }}{% endif %}</div>{% endif %}
       {% block content %}{% endblock %}
     </main>
   </div>

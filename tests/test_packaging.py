@@ -1408,10 +1408,27 @@ def test_release_dry_run_can_build_one_platform_but_a_tag_builds_all():
 def test_the_ci_test_job_has_a_time_limit_well_under_the_default():
     """D-CI-13: a hung test once kept a runner busy for hours, because a job with no limit runs
     for GitHub's 6-hour default. D-REL-65 (2026-11-21): the suite grew to 15,800 tests, the Windows
-    job measured about 92 minutes and Ubuntu about 49, so the limits are 120 and 90, still far
-    under 6 hours."""
+    job measured about 92 minutes and Ubuntu about 49, so the limits were 120 and 90; D-CI-1005
+    (2026-12-02) raised Windows to 150 as a stopgap, still far under 6 hours."""
     limit = _workflow("ci.yml")["jobs"]["test"].get("timeout-minutes")
-    assert limit == "${{ matrix.os == 'windows-latest' && 120 || 90 }}"
+    # D-CI-1005 (2026-12-02): Windows is 150 for a stopgap until 2026-12-16; Ubuntu stays 90.
+    assert limit == "${{ matrix.os == 'windows-latest' && 150 || 90 }}"
+
+
+def test_the_ci_pytest_step_writes_timing_without_changing_its_result():
+    """D-CI-1005: pytest prints the 50 slowest tests and writes a junit report; a separate step
+    turns the report into a job summary and can never fail the job or hide the pytest result."""
+    steps = _workflow("ci.yml")["jobs"]["test"]["steps"]
+    pytest_step = next(s for s in steps if s.get("name") == "pytest")
+    assert pytest_step["run"].startswith("uv run pytest -q ")
+    assert "--durations=50" in pytest_step["run"]
+    assert "--junitxml=pytest-junit.xml" in pytest_step["run"]
+    assert "continue-on-error" not in pytest_step and "if" not in pytest_step
+    summary = steps[steps.index(pytest_step) + 1]
+    assert summary["if"] == "always()" and summary["continue-on-error"] is True
+    assert summary["timeout-minutes"] == 5  # it can never hold the job
+    assert "scripts/junit_timing.py pytest-junit.xml" in summary["run"]
+    assert '>> "$GITHUB_STEP_SUMMARY"' in summary["run"]
 
 
 def test_ci_skips_only_files_no_test_or_build_reads():

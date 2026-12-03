@@ -84,6 +84,10 @@
 .rl-details { margin-top: 10px; font-size: var(--fs-sm); color: var(--muted); }
 .rl-details > summary { cursor: pointer; color: var(--link-ink); font-weight: 600; }
 .rl-details p { margin: 6px 0 0; line-height: 1.5; }
+/* Details for support (#214, D-PRIV-953): the lines wrap at any width, never scroll sideways. */
+.rl-sup { font-family: var(--mono); color: var(--ink); overflow-wrap: anywhere; max-width: 100%;
+  max-height: none; overflow: visible; }
+.rl-sup-copy { margin-top: 8px; }
 .rl-kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 8px 0 0; }
 .rl-kv dt { color: var(--muted); } .rl-kv dd { margin: 0; color: var(--ink); }
 

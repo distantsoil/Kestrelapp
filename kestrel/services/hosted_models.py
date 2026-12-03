@@ -240,7 +240,8 @@ async def fetch_models(
         if hit is not None:
             return hit
     try:
-        models = prov.models_fit_for_tier3(await prov.list_models(backend), backend)
+        models = prov.models_fit_for_tier3(
+            await prov.list_models(backend, purpose="provider_read"), backend)
     except (httpx.HTTPError, RuntimeError, ValueError, KeyError, TypeError,
             AttributeError) as exc:
         log.info("hosted_model_list_failed", backend=name, error=type(exc).__name__)

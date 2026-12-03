@@ -260,6 +260,6 @@ def test_a_guard_result_and_the_key_check_never_carry_the_url_or_provider_text()
     transport = httpx.MockTransport(lambda r: httpx.Response(500, text=f"boom {SECRET}"))
     status = asyncio.run(prov.verify_key(
         backend.model_copy(update={"api_key": "sk-or-plainlookingkey"}),
-        http=httpx.AsyncClient(transport=transport)))
+        http=httpx.AsyncClient(transport=transport), purpose="key_check"))
     assert not status.ok
     _clean(status.detail)

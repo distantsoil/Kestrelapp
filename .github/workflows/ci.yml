@@ -36,7 +36,15 @@ jobs:
     runs-on: ${{ matrix.os }}
     # A hung test must not burn the 6-hour default (a 0.7.5 run hung for hours). Measured
     # 2026-11-21: Windows about 92 minutes (15,800 tests) and Ubuntu about 49 (D-CI-13).
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 120 || 90 }}
+    # Re-measured 2026-12-02 from GitHub run data, Windows job minutes: wave 5 PR 113, wave 5
+    # main 102, wave 6 PR 86, wave 6 main 99, wave 7 at least 120 (cancelled at the old limit with
+    # pytest at 100 percent, run 46903341652). Ubuntu 43 to 55, so its 90 stays.
+    # STOPGAP (D-CI-1005): Windows is 150 until the review on 2026-12-16, then it comes back
+    # down. Standing budget: the Windows pytest stage under 75 minutes at the 95th percentile.
+    # The pytest step below prints the slowest tests and a per-file table to the job summary.
+    # A job cancelled at its limit leaves no timing report; the 150 minute limit exists so runs
+    # finish and report; a streaming timing log is a follow-up.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 150 || 90 }}
     strategy:
       fail-fast: false
       matrix:
@@ -78,4 +86,15 @@ jobs:
       - name: pytest
         # Playwright-dependent tests skip themselves when the runner has
         # no browser; nothing here calls a live job board, ATS, or SEC endpoint (CLAUDE.md).
-        run: uv run pytest -q
+        # --durations and --junitxml only add output; -q and the exit code are unchanged, so the
+        # step fails exactly when pytest does (D-CI-1005).
+        run: uv run pytest -q --durations=50 --junitxml=pytest-junit.xml
+
+      - name: Per-file test time (job summary)
+        # Reads the junit report and appends the 25 heaviest files and the total to the job
+        # summary. A failure here never fails the job and never hides the pytest result above.
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 5
+        shell: bash
+        run: uv run python scripts/junit_timing.py pytest-junit.xml --top 25 >> "$GITHUB_STEP_SUMMARY"

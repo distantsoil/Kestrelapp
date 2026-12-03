@@ -10,6 +10,7 @@ import asyncio
 import os
 
 import pytest
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from tests import today_seed
 from tests.browser import launch_sync, wait_for_layout
@@ -344,14 +345,28 @@ def test_a_download_keeps_the_page_and_leaves_no_rejection(live):
         ctx.close()
 
 
-_REVEAL_JS = ("window.__vt = 'unrevealed'; addEventListener('pagereveal', e => {"
-              " window.__vt = !!e.viewTransition; });")
+# pagereveal fires in the arriving page's first rendering update, which can come long after the
+# page's own script has mounted it (a loaded machine). __painted is set by the second animation
+# frame after that update, which is after pagereveal by the HTML rendering order, so "painted
+# and still unrevealed" means this browser did not reveal the page. __vtDone is the
+# transition's own finished promise settling.
+_REVEAL_JS = ("window.__vt = 'unrevealed'; window.__painted = false; window.__vtDone = false;"
+              " addEventListener('pagereveal', e => { window.__vt = !!e.viewTransition;"
+              " if (e.viewTransition) e.viewTransition.finished.then("
+              "() => { window.__vtDone = true; }, () => { window.__vtDone = true; }); });"
+              " requestAnimationFrame(() => requestAnimationFrame(() => {"
+              " window.__painted = true; }));")
+_WAIT_MS = 20000
 
 
 def _full_load_to_profile(page):
     """A full load of a Kestrel page that does not go through KUI.go (a data-k-reload link, as
-    the Consulting track switch is). Returns what the arriving page's pagereveal saw: True for a
-    cross-fade, False for none, 'unrevealed' when the browser never revealed it."""
+    the Consulting track switch is). Returns what happened, waiting on conditions only:
+    {"vt": True for a cross-fade, False for a transition the browser skipped, 'unrevealed' when
+    the page painted without a reveal; "how": 'revealed', 'painted' or 'timeout' (neither
+    happened within the bound: the browser stalled, which is a failure of the wait, never
+    evidence that transitions are unsupported); "finished": whether a cross-fade ran to its
+    end, 'timeout' when it did not within the bound, None when there was none}."""
     # A DOM click, not page.click: in a browser that never reveals the page it leaves for, the
     # next page may never paint, and Playwright's click waits for a painted, stable target.
     page.evaluate("""() => { const a = document.querySelector(
@@ -360,7 +375,24 @@ def _full_load_to_profile(page):
     page.wait_for_function(
         "() => !window.__doc && window.KUI && window.KUI.page.current() === 'profile'",
         polling=100)
-    return page.evaluate("() => window.__vt")
+    rec = {"vt": "unrevealed", "how": "revealed", "finished": None}
+    try:
+        page.wait_for_function("() => window.__vt !== 'unrevealed' || window.__painted",
+                               polling=50, timeout=_WAIT_MS)
+    except PlaywrightTimeoutError:
+        rec["how"] = "timeout"
+    rec["vt"] = page.evaluate("() => window.__vt")
+    if rec["how"] == "revealed" and rec["vt"] == "unrevealed":
+        rec["how"] = "painted"
+    if rec["vt"] is True:
+        # A transition still running when the next navigation starts is aborted, and the page
+        # reports that abort: let it finish first (its own promise, not a delay).
+        rec["finished"] = True
+        try:
+            page.wait_for_function("() => window.__vtDone", polling=50, timeout=_WAIT_MS)
+        except PlaywrightTimeoutError:
+            rec["finished"] = "timeout"
+    return rec
 
 
 def test_after_a_download_the_next_full_load_of_a_kestrel_page_still_fades(live):
@@ -377,17 +409,37 @@ def test_after_a_download_the_next_full_load_of_a_kestrel_page_still_fades(live)
     page = ctx.new_page()
     errors: list[str] = []
     page.on("pageerror", lambda e: errors.append(str(e)))
-    try:
+
+    def on_analytics():
         page.goto(f"{base}/analytics")
         page.wait_for_function("() => window.KUI && window.KUI.page.current()", polling=100)
         page.evaluate("window.__doc = 'first'")
-        control = _full_load_to_profile(page)
-        assert control in (True, "unrevealed"), f"a plain full load revealed {control!r}"
+
+    def measured(rec, what):
+        # A stalled wait is a failure of the test, never "this browser has no transitions".
+        assert rec["how"] != "timeout", f"{what}: nothing was revealed or painted in 20 s: {rec}"
+        assert rec["finished"] != "timeout", f"{what}: the cross-fade never finished: {rec}"
+        return rec["vt"]
+
+    try:
+        # The control is a capability probe: does this browser run a cross-document transition
+        # for such a load? It may take a few tries (a loaded machine can make the browser skip
+        # one), and the first True decides "yes". If none is True, every try must have read
+        # 'unrevealed' (painted, no reveal): a False (a transition skipped on a page that
+        # should fade) is an invalid control and fails, never replaced by a later pair.
+        seen = []
+        for _try in range(3):
+            on_analytics()
+            seen.append(measured(_full_load_to_profile(page), "the control load"))
+            if seen[-1] is True:
+                break
+        control = seen[-1]
+        assert control is True or all(v == "unrevealed" for v in seen), (
+            f"the control full loads revealed {seen!r}: a skipped transition is not a control")
         fades = control is True
 
-        page.goto(f"{base}/analytics")
-        page.wait_for_function("() => window.KUI && window.KUI.page.current()", polling=100)
-        page.evaluate("window.__doc = 'first'")
+        # The load after a download is measured once, and must fade wherever the control did.
+        on_analytics()
         with page.expect_download():
             page.evaluate("window.KUI.go('/analytics/export/numbers.csv')")
         page.wait_for_function("() => !document.documentElement.classList.contains('k-going')",
@@ -395,12 +447,12 @@ def test_after_a_download_the_next_full_load_of_a_kestrel_page_still_fades(live)
         assert page.evaluate("() => window.__doc") == "first"
         assert page.evaluate("() => KUI.skipsFade('/analytics/export/numbers.csv')") is True
         assert page.evaluate("() => KUI.skipsFade('/profile')") is False
-        after = _full_load_to_profile(page)
+        after = measured(_full_load_to_profile(page), "the load after the download")
         # Where transitions run, the full load keeps its cross-fade (True); where they do not,
         # it is as unrevealed as the control.
         want = True if fades else "unrevealed"
         assert after == want and type(after) is type(want), (
-            f"the full load lost its cross-fade: revealed {after!r}, the control {control!r}")
+            f"the full load lost its cross-fade: revealed {after!r}, the control {seen!r}")
         assert not errors, errors
     finally:
         ctx.close()

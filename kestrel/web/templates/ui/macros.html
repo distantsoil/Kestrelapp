@@ -104,7 +104,7 @@
    from the same exception (kestrel.errors.error_code); kestrel/web/errors.py code_html is the same
    markup for server-built answers. #}
 {% macro err_code(code) -%}
-{%- if code %}<span class="k-err-code" data-testid="error-code">Code {{ code }}</span>{% endif -%}
+{%- if code %}{{ code_tag(code, "k-err-code", "error-code", "span") }}{% endif -%}
 {%- endmacro %}
 
 {# A button. kind: '' | primary | quiet | danger. Pass href for a link that looks like one. #}

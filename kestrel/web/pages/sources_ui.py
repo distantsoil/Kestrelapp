@@ -12,6 +12,8 @@ often, Remove with Undo, Suggested companies, and the Add a source sheet with it
   POST /sources/suggestions/dismiss     dismiss one; /undismiss takes it back
   POST /sources/suggestions/recheck     Check again / Try again: queue one background check
   GET  /sources/suggestions/row         one suggestion row, polled while its check runs
+  POST /sources/seen/follow             Follow a company you keep seeing: look up its board
+  POST /sources/seen/confirm            Yes, follow: add the board Follow found (no request)
   GET  /sources/{id}/drawer             the details drawer
   POST /sources/{id}/check              Check now, on the usual models
   POST /sources/{id}/cadence            How often
@@ -1028,6 +1030,82 @@ async def suggestion_row(request: Request):
     return templates().TemplateResponse(
         request, "partials/sources_suggestion_row.html",
         {"sg": row, "track": ctx["track"], "settle": row["state"] != "checking"})
+
+
+# ------------------------------------------------------------- companies you keep seeing
+@router.post("/sources/seen/follow", response_class=HTMLResponse)
+async def seen_follow(request: Request):
+    """Follow (D-SRC-653): the one press that may send a request. Only a company the server's own
+    list offers now is looked up, with the existing board lookup; nothing is added here."""
+    from kestrel.services import seen_companies
+
+    name = _text(await request.form(), "name")
+    async with sessionmaker()() as s:
+        track = await _track(request, s)
+        names = [x.name for x in await pg._all_sources(s)]
+        row = seen_companies.pick(await seen_companies.seen_companies(s, track, names), name)
+    if row is not None:
+        await source_suggestions.check_company(row["name"], track)
+    async with sessionmaker()() as s:
+        ctx = await pg._panel_ctx(request, s)
+    if row is None:
+        return pg.list_response(request, ctx, pg.toast_header(
+            "Kestrel no longer suggests this company."))
+    return pg.list_response(request, ctx)
+
+
+@router.post("/sources/seen/confirm", response_class=HTMLResponse)
+async def seen_confirm(request: Request):
+    """Yes, follow: add the board a Follow press found. Reads the remembered answer only, so no
+    request is made; a company with no found board is not added. The check and the insert are
+    one transaction under SQLite's write lock (BEGIN IMMEDIATE, as settings_io.switch_rule), so
+    a second press that arrives together waits for the first and then reads its row: a double
+    click or two tabs end as "already one of your sources", never a second source."""
+    from sqlalchemy import text as sql_text
+
+    from kestrel.services import seen_companies
+
+    name = _text(await request.form(), "name")
+    async with sessionmaker()() as s:
+        await s.execute(sql_text("BEGIN IMMEDIATE"))  # first statement: no transaction yet
+        track = await _track(request, s)
+        names = [x.name for x in await pg._all_sources(s)]
+        row = seen_companies.pick(await seen_companies.seen_companies(s, track, names), name)
+        board = (row or {}).get("board") or {}
+        if row is None or row["state"] != "found" or not board.get("kind"):
+            # A press that lost the race finds the company covered and off the list: say it is
+            # already a source (a read of the remembered board, never an insert).
+            known = (await source_suggestions.board_cache(s)).get(normalized_name(name)) or {}
+            dupe = None
+            if row is None and known.get("found") and known.get("kind"):
+                dupe = await _existing(s, {"kind": known["kind"],
+                                           "config": known.get("config") or {}, "name": name})
+            said = (f"{dupe.name} is already one of your sources." if dupe is not None
+                    else "Nothing was added. Press Follow first.")
+            await s.rollback()  # release the write lock; nothing changed
+            ctx = await pg._panel_ctx(request, s)
+            return pg.list_response(request, ctx, pg.toast_header(said))
+        company = str(board.get("company") or row["name"])
+        spec = {"kind": board["kind"], "config": board.get("config") or {}, "name": company}
+        dupe = await _existing(s, spec)
+        if dupe is not None:
+            dupe_name = dupe.name
+            await s.rollback()  # release the write lock; nothing changed
+            ctx = await pg._panel_ctx(request, s)
+            return pg.list_response(request, ctx, pg.toast_header(
+                f"{dupe_name} is already one of your sources."))
+        src = Source(track=track, kind=spec["kind"], name=company, config=spec["config"],
+                     enabled=True, cadence_hours=pg._DEFAULT_CADENCE, origin="suggested")
+        s.add(src)
+        await s.commit()
+        sid = src.id
+        token = await pursuit_undo.save(
+            s, {"kind": "source_added", "source": pursuit_undo.row_dict(src)})
+        await s.commit()
+        ctx = await pg._panel_ctx(request, s)
+    return pg.list_response(request, ctx, pg.toast_header(
+        f"Following {company}. Kestrel checks it on the next run.",
+        f"/sources/{sid}/remove?token={token}", **{"src-arrived": {"id": sid}}))
 
 
 @router.post("/sources/suggestions/dismiss", response_class=HTMLResponse)

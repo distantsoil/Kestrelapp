@@ -108,7 +108,7 @@ def test_the_drawer_of_a_failed_run_shows_the_code_and_repeats_it_in_details(idl
     c, _ = idle
     rid = _run_ids("failed")[0]
     html = c.get(f"/runs/{rid}/drawer").text
-    assert 'data-testid="rn-code">Code RUN-001<' in html
+    assert 'data-testid="rn-code" href="/help#run-001">Code RUN-001<' in html
     details = html.split('data-testid="rn-run-details"')[1]
     assert "Code RUN-001" in details.split("<pre>")[1].splitlines()[0]
 
@@ -123,7 +123,7 @@ def test_a_search_in_the_drawer_shows_its_stored_code(idle):
     c, _ = idle
     _store_code("SRC-002")
     html = c.get(f"/runs/{_run_of_partial()}/drawer").text
-    assert 'data-testid="rn-src-code">Code SRC-002<' in html
+    assert 'data-testid="rn-src-code" href="/help#src-002">Code SRC-002<' in html
     assert ", Code SRC-002" in html.split("<pre>")[1]
 
 
@@ -138,7 +138,7 @@ def test_the_run_page_shows_the_search_code_beside_its_status(idle):
     c, _ = idle
     _store_code("SRC-003")
     html = c.get(f"/runs/{_run_of_partial()}").text
-    assert 'data-testid="rn-code">Code SRC-003<' in html
+    assert 'data-testid="rn-code" href="/help#src-003">Code SRC-003<' in html
 
 
 def test_an_unregistered_stored_code_is_never_shown(idle):
@@ -181,7 +181,7 @@ def test_the_live_feed_shows_the_code_of_a_search_that_stopped_early(active):
     _mark_active_search("SRC-002")
     feed = _feed(c.get("/runs").text)
     assert "was rate-limited; it is retried next run" in feed
-    assert 'data-testid="rn-event-code">Code SRC-002<' in feed
+    assert 'data-testid="rn-event-code" href="/help#src-002">Code SRC-002<' in feed
 
 
 def test_the_live_feed_shows_no_code_for_a_search_with_none_stored(active):

@@ -1,0 +1,28 @@
+{# One company you keep seeing (D-SRC-653). Nothing here polls or sends: the row shows only what
+   Kestrel already remembers. Follow looks up the board (the one request); Yes, follow adds it. #}
+{% import "partials/sources_macros.html" as sm %}
+<div class="src-sugc" data-testid="seen" data-state="{{ sg.state }}" data-name="{{ sg.name }}">
+  {{ sm.mono(sg.name) }}
+  <div class="src-rn">
+    <div class="src-nm">{{ sg.name }}</div>
+    <div class="src-ty" data-testid="seen-note">
+      {%- if sg.state == 'found' %}
+        Found on {{ sg.board.platform or 'a board' }}{% if sg.board.jobs %}, {{ sg.board.jobs }} open{% endif %}. Follow it?
+      {%- elif sg.state == 'none' %}
+        No board Kestrel can read; add it by hand
+      {%- elif sg.state == 'error' %}
+        Could not check. Try again
+      {%- else %}
+        {{ sg.note }}
+      {%- endif %}
+    </div>
+  </div>
+  {%- if sg.state == 'found' %}
+  <button type="button" class="k-btn k-btn--primary k-btn--sm" hx-post="/sources/seen/confirm" hx-vals='{{ {"name": sg.name} | tojson }}' hx-target="#src-list" hx-swap="outerHTML" hx-disabled-elt="this" data-testid="seen-confirm">Yes, follow</button>
+  {%- elif sg.state == 'none' %}
+  <button type="button" class="k-btn k-btn--sm" hx-get="/sources/add/ats?company={{ sg.name | urlencode }}" hx-target="#src-sheet-slot" hx-swap="innerHTML" data-testid="seen-add-by-hand">Add by hand</button>
+  {%- else %}
+  <button type="button" class="k-btn k-btn--primary k-btn--sm" hx-post="/sources/seen/follow" hx-vals='{{ {"name": sg.name} | tojson }}' hx-target="#src-list" hx-swap="outerHTML" data-busy-text="Looking…" data-testid="seen-follow">{{ 'Try again' if sg.state == 'error' else 'Follow' }}</button>
+  {%- endif %}
+  <button type="button" class="k-btn k-btn--sm" hx-post="/sources/suggestions/dismiss" hx-vals='{{ {"name": sg.name} | tojson }}' hx-target="#src-list" hx-swap="outerHTML" data-testid="seen-dismiss">Dismiss</button>
+</div>

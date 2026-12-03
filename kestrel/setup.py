@@ -36,7 +36,7 @@ import typer
 
 from kestrel import paths
 from kestrel.config import HOSTED_TIER_SENDS, HostedMode
-from kestrel.llm import profiles
+from kestrel.llm import egress, profiles
 from kestrel.llm import providers as prov
 from kestrel.llm.profiles import no_console_window
 
@@ -224,7 +224,8 @@ class SetupState:
 # ------------------------------------------------------------------------------- ollama probes
 def ollama_version(native_url: str, timeout: float = 3.0) -> str | None:
     try:
-        r = httpx.get(f"{native_url.rstrip('/')}/api/version", timeout=timeout)
+        r = egress.send_sync("GET", f"{native_url.rstrip('/')}/api/version", purpose="local",
+                             timeout=timeout)
         r.raise_for_status()
         return str(r.json().get("version", "") or "unknown")
     except (httpx.HTTPError, ValueError):
@@ -233,7 +234,8 @@ def ollama_version(native_url: str, timeout: float = 3.0) -> str | None:
 
 def ollama_tags(native_url: str, timeout: float = 10.0) -> list[str] | None:
     try:
-        r = httpx.get(f"{native_url.rstrip('/')}/api/tags", timeout=timeout)
+        r = egress.send_sync("GET", f"{native_url.rstrip('/')}/api/tags", purpose="local",
+                             timeout=timeout)
         r.raise_for_status()
         return [str(m.get("name", "")) for m in r.json().get("models", [])]
     except (httpx.HTTPError, ValueError, AttributeError):
@@ -840,7 +842,7 @@ def step_hosted(st: SetupState) -> bool:
         return True
     if not _obtain_key(st, label, env):
         return False
-    status = asyncio.run(prov.verify_key(backend))
+    status = asyncio.run(prov.verify_key(backend, purpose="key_check"))
     if not status.ok:
         st.fail("Online models", f"{label} rejected the key: {status.detail}")
         return False
@@ -853,7 +855,7 @@ def step_hosted(st: SetupState) -> bool:
         bits.append("free tier (daily caps apply)")
     st.echo(OK, "; ".join(bits))
     try:
-        models = asyncio.run(prov.list_models(backend))
+        models = asyncio.run(prov.list_models(backend, purpose="key_check"))
     except (httpx.HTTPError, RuntimeError, ValueError, KeyError) as exc:
         st.fail("Online models", f"could not list models: {type(exc).__name__}: {exc}")
         return False

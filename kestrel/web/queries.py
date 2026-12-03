@@ -5,6 +5,7 @@ override write that is this phase's primary label-capture surface."""
 from __future__ import annotations
 
 import re
+import sqlite3
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -1957,3 +1958,122 @@ async def lookup_by_urls(session: AsyncSession, urls: list[str]) -> dict[str, di
             "applied_at": applied_at,
         }
     return out
+
+
+# ----------------------------------------------------- Details for support (#214, D-PRIV-953)
+# Plain sqlite3 on the private connection kestrel.web.support_view opens in a thread (as the
+# diagnostics zip reads), never the app's engine.
+SUPPORT_NARROWED = (("opportunity", "id"), ("evaluation", "opportunity_id"),
+                    ("task", "opportunity_id"), ("quarantine", "opportunity_id"))
+
+
+def support_role_exists(conn: sqlite3.Connection, opp_id: int) -> bool:
+    return conn.execute("SELECT 1 FROM opportunity WHERE id = ?", (opp_id,)).fetchone() is not None
+
+
+# What a narrowing view lets through for a stored value of the wrong type or size: a text the
+# support view's own field checks never accept, so the field prints "hidden". The builders read
+# it as ordinary text, so they never stop on it.
+SUPPORT_BAD = "'(hidden)'"
+_FLAG_NAMES = ("rescore", "requested", "score_stub", "tier0_override", "changed", "lane",
+               "deferred")
+
+
+def _whole(column: str) -> str:
+    return (f"CASE WHEN {column} IS NULL THEN NULL WHEN typeof({column}) = 'integer' "
+            f"THEN {column} ELSE {SUPPORT_BAD} END AS {column}")
+
+
+def _number(column: str) -> str:
+    return (f"CASE WHEN {column} IS NULL THEN NULL WHEN typeof({column}) IN ('integer', 'real') "
+            f"THEN {column} ELSE {SUPPORT_BAD} END AS {column}")
+
+
+def _text(column: str, limit: int) -> str:
+    return (f"CASE WHEN {column} IS NULL THEN NULL WHEN typeof({column}) <> 'text' "
+            f"THEN {SUPPORT_BAD} WHEN length({column}) > {limit} THEN {SUPPORT_BAD} "
+            f"ELSE {column} END AS {column}")
+
+
+def _left_out(column: str) -> str:
+    return f"NULL AS {column}"
+
+
+def _flag(name: str) -> str:
+    path = f"'$.{name}'"
+    return (f"'{name}', CASE WHEN json_type(payload, {path}) = 'true' THEN 1 "
+            f"WHEN json_type(payload, {path}) IN ('integer', 'real') "
+            f"AND json_extract(payload, {path}) <> 0 THEN 1 ELSE NULL END")
+
+
+# Each narrowing view lists the columns the zip's builders read, by name. A column the support
+# view shows passes only with its own type and size (else SUPPORT_BAD); a column it never shows
+# (titles, addresses, raw replies, prose) is NULL, so no builder ever parses it. A column a
+# later builder reads that is not listed here makes that builder's query fail, and the view
+# then shows nothing (support_view.builder_rows): it fails closed.
+_PAYLOAD = (
+    "CASE WHEN typeof(payload) <> 'text' THEN json_object('opportunity_id', opportunity_id) "
+    "WHEN NOT json_valid(payload) THEN json_object('opportunity_id', opportunity_id) "
+    "ELSE json_object('opportunity_id', opportunity_id, "
+    + ", ".join(_flag(n) for n in _FLAG_NAMES) + ") END AS payload"
+)
+SUPPORT_COLUMNS: dict[str, tuple[str, ...]] = {
+    "opportunity": (
+        "id", _left_out("title"), _left_out("org_name"), _left_out("location_raw"),
+        _left_out("country"), _left_out("state"), _left_out("city"), _left_out("remote_type"),
+        _text("stage", 40), _text("stage_reason", 2000), _left_out("url"),
+        _left_out("first_seen_at"), _left_out("date_posted"),
+        "CASE WHEN typeof(source_id) = 'integer' THEN source_id ELSE NULL END AS source_id",
+    ),
+    "evaluation": (
+        "id", "opportunity_id", _whole("tier"), _text("model", 200),
+        _text("prompt_version", 100), _text("verdict", 40), _number("score"),
+        _number("weighted_score"),
+        # needs_review is read by the builder as bool(value): only a stored 0 or 1 reaches it,
+        # and support_review_ok tells the view which ones were something else.
+        "CASE WHEN typeof(needs_review) <> 'integer' THEN NULL "
+        "WHEN needs_review IN (0, 1) THEN needs_review ELSE NULL END AS needs_review",
+        "CASE WHEN typeof(needs_review) <> 'integer' THEN 0 "
+        "WHEN needs_review IN (0, 1) THEN 1 ELSE 0 END AS support_review_ok",
+        _left_out("dimensions"), _left_out("legitimacy"), _text("created_at", 40),
+        _text("blockers", 200_000),  # parsed only; the view shows fixed words from it
+    ),
+    "task": (
+        "id", "opportunity_id", _text("type", 40), _text("status", 20), _whole("priority"),
+        _whole("attempts"), _text("last_error", 20000), _text("created_at", 40),
+        _text("updated_at", 40), _PAYLOAD,
+    ),
+    "quarantine": (
+        "id", "opportunity_id", _whole("tier"), _text("model", 200), _text("error", 20000),
+        _whole("attempts"), _text("created_at", 40), _left_out("raw_response"),
+    ),
+}
+
+
+def support_narrow(conn: sqlite3.Connection, opp_id: int) -> None:
+    """TEMP views that hide every other role's rows on this connection, and pass each column
+    the builders read only with its own type and size (SUPPORT_COLUMNS). SQLite resolves an
+    unqualified table name in the temp schema first, and the views end with the connection."""
+    oid = int(opp_id)
+    for table, column in SUPPORT_NARROWED:
+        shown = ", ".join(SUPPORT_COLUMNS[table])
+        conn.execute(
+            f"CREATE TEMP VIEW {table} AS SELECT {shown} FROM main.{table} WHERE {column} = {oid}"  # noqa: S608  identifiers and expressions are code constants, the id is an int
+        )
+
+
+def support_review_ok(conn: sqlite3.Connection) -> list[bool]:
+    """For each evaluation, oldest first, whether its stored needs_review was a 0 or a 1. Call
+    after support_narrow."""
+    return [bool(ok) for (ok,) in conn.execute(
+        "SELECT support_review_ok FROM evaluation ORDER BY id").fetchall()]
+
+
+def support_blockers(conn: sqlite3.Connection, opp_id: int) -> list[Any]:
+    """Each evaluation's stored blockers for one role, oldest first (the order role_rows lists
+    the passes in). Raw values: the caller keeps only allowlisted words. Call after
+    support_narrow."""
+    # Through the narrowing view (support_narrow), so the read guard admits it.
+    return [raw for (raw,) in conn.execute(
+        "SELECT blockers FROM evaluation WHERE opportunity_id = ? ORDER BY id", (opp_id,)
+    ).fetchall()]

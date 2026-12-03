@@ -41,7 +41,8 @@ def test_an_unregistered_code_shows_nothing(monkeypatch):
 
 def test_the_code_line_and_header_say_the_code_or_nothing():
     assert code_html("DAT-002") == (
-        '<span class="k-err-code" data-testid="error-code">Code DAT-002</span>'
+        '<a class="k-err-code k-code-link" data-testid="error-code" href="/help#dat-002">'
+        "Code DAT-002</a>"
     )
     assert code_html(None) == ""
     assert code_headers("DAT-002") == {CODE_HEADER: "DAT-002"}

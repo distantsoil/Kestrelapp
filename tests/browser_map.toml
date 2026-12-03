@@ -203,12 +203,13 @@ patterns = [
   "kestrel/web/pages/role_corrections.py",
   "kestrel/web/rescoring.py",
   "kestrel/web/score_again_ask.py",
+  "kestrel/web/support_view.py",
 ]
 files = [
   "test_role_browser.py", "test_cover_letter_browser.py", "test_rescoring_browser.py",
   "test_not_scored_browser.py", "test_research_jobs_browser.py",
   "test_extension_origin_browser.py", "test_score_ring_fit_browser.py",
-  "test_role_tabs_scroll_browser.py",
+  "test_role_tabs_scroll_browser.py", "test_support_view_browser.py",
 ]
 
 [[rule]]
@@ -436,7 +437,7 @@ files = [
   "test_applied_import_browser.py", "test_region_dates_browser.py",
   "test_other_service_browser.py",
   "test_ollama_env_browser.py", "test_settings_extension_browser.py",
-  "test_hosted_browser.py",
+  "test_hosted_browser.py", "test_support_view_browser.py",
 ]
 
 # ---- Models and bench --------------------------------------------------------------------------

@@ -34,7 +34,7 @@
       <div class="st-slink">Online model keys are on <a class="k-link" href="/models">Models</a></div>
     </nav>
     <div class="st-pane">
-      {% if query.msg %}{% set note = flash_text(query.msg) %}{% if note %}{% set note_err = flash_code(query.msg) %}<p class="st-note st-note--good" role="status" data-testid="flash">{{ note }}{% if note_err %}<span class="k-err-code" data-testid="error-code">Code {{ note_err }}</span>{% endif %}</p>{% endif %}{% endif %}
+      {% if query.msg %}{% set note = flash_text(query.msg) %}{% if note %}{% set note_err = flash_code(query.msg) %}<p class="st-note st-note--good" role="status" data-testid="flash">{{ note }}{% if note_err %}{{ code_tag(note_err, "k-err-code", "error-code", "span") }}{% endif %}</p>{% endif %}{% endif %}
       <section class="st-sec" id="st-sec-computer" data-st-sec="computer" hidden>{% set pane = 'computer' %}{% include "partials/st_pane.html" %}</section>
       <section class="st-sec" id="st-sec-roles" data-st-sec="roles" hidden data-st-lazy="/settings/section/roles"></section>
       <section class="st-sec" id="st-sec-scoring" data-st-sec="scoring" hidden data-st-lazy="/settings/section/scoring"></section>

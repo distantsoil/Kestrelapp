@@ -340,7 +340,7 @@ def test_the_error_page_shows_app_001_under_the_sentence_and_first_in_details():
     with capture_logs() as logged:
         r = client.get("/boom-code", headers={"accept": "text/html"})
     assert r.status_code == 500
-    assert 'data-testid="error-code">Code APP-001<' in r.text
+    assert 'data-testid="error-code" href="/help#app-001">Code APP-001<' in r.text
     # first line of the details block, ahead of Page: and the time
     opening = '<pre class="sf-code" id="sf-code" data-testid="error-details">'
     assert opening + "Code APP-001\nPage:" in r.text

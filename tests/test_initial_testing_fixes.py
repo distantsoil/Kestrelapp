@@ -81,7 +81,7 @@ def test_openrouter_list_drops_batch_variants_and_non_text_models():
         )
     )
     backend = _openrouter()
-    listed = asyncio.run(prov.list_models(backend))
+    listed = asyncio.run(prov.list_models(backend, purpose="provider_read"))
     ids = [m.id for m in listed]
     assert "openai/gpt-5-pro:batch" not in ids
     assert "google/some-music-model" not in ids

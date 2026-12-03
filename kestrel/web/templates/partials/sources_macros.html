@@ -28,8 +28,12 @@
 <div class="src-row is-{{ v.health }}{{ ' is-off' if not v.enabled }}" id="src-row-{{ v.id }}" data-id="{{ v.id }}" data-group="{{ v.group }}" data-health="{{ v.health if (v.enabled or v.health == 'b') else '' }}" data-origin="{{ v.origin }}" data-search="{{ v.search_text }}" data-testid="source-row">
   {{ badge(v) }}
   <div class="src-rn">
-    <div class="src-nm">{{ v.name }}<span class="src-tag src-tag--{{ v.origin }}" data-testid="origin-tag">{{ v.origin_label }}</span></div>
-    <div class="src-ty{% if issue %} is-issue is-{{ v.health }}{% endif %}"{% if issue %} title="{{ v.reason }}"{% endif %} data-testid="{{ 'source-reason' if issue else 'source-type' }}">{% if issue and v.code %}<span class="src-ty__t">{{ v.reason }}</span><span class="src-code" data-testid="source-code">Code {{ v.code }}</span>{% else %}{{ v.reason if issue else v.type_line }}{% endif %}</div>
+    <div class="src-nm"><span class="src-nm__t">{{ v.name }}</span><span class="src-tag src-tag--{{ v.origin }}" data-testid="origin-tag">{{ v.origin_label }}</span>{% if v.quiet %}<span class="src-tag src-tag--quiet" data-testid="quiet-tag">{{ v.quiet_label }}</span>{% endif %}</div>
+    {%- if v.quiet and not issue %}
+    <div class="src-ty is-quiet" title="{{ v.type_line }}" data-testid="source-quiet">{{ v.quiet }}</div>
+    {%- else %}
+    <div class="src-ty{% if issue %} is-issue is-{{ v.health }}{% endif %}"{% if issue %} title="{{ v.reason }}"{% endif %} data-testid="{{ 'source-reason' if issue else 'source-type' }}">{% if issue and v.code %}<span class="src-ty__t">{{ v.reason }}</span>{{ code_tag(v.code, "src-code", "source-code", "span") }}{% else %}{{ v.reason if issue else v.type_line }}{% endif %}</div>
+    {%- endif %}
   </div>
   <label class="k-switch src-sw"><input type="checkbox" role="switch" aria-label="{{ 'Turn off' if v.enabled else 'Turn on' }} {{ v.name }}" data-src-toggle="{{ v.id }}" data-testid="source-switch"{{ ' checked' if v.enabled }}><span class="k-switch__track" aria-hidden="true"></span></label>
   {{ health_pill(v) }}

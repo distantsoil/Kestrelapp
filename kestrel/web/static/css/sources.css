@@ -124,10 +124,15 @@
 .src-rn { min-width: 0; }
 .src-nm { font-weight: 700; font-size: 14px; white-space: nowrap; overflow: hidden;
   text-overflow: ellipsis; }
+/* A row's name gives way first, so its origin and Quiet tags are never clipped (D-SRC-652). */
+.src-row .src-nm { display: flex; align-items: baseline; min-width: 0; }
+.src-nm__t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.src-row .src-tag { flex: none; }
 .src-ty { font-size: var(--fs-sm); color: var(--muted); white-space: nowrap; overflow: hidden;
   text-overflow: ellipsis; }
 .src-ty.is-issue.is-w { color: var(--warn-ink); }
 .src-ty.is-issue.is-b { color: var(--bad-ink); }
+.src-ty.is-quiet { color: var(--muted); font-style: italic; }
 /* A problem line with its code: the sentence gives way first, the code never clips. */
 .src-ty.is-issue:has(.src-code) { display: flex; gap: 8px; align-items: baseline; }
 .src-ty__t { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -148,6 +153,8 @@
   color: var(--muted); }
 .src-tag--profile, .src-tag--sug { background: var(--good-bg); color: var(--good-ink); }
 .src-tag--found { background: var(--chip-i-bg); color: var(--chip-i-ink); }
+/* Quiet (D-SRC-652): a gentle note, not a problem, so it keeps the muted ink of the type line. */
+.src-tag--quiet { background: var(--soft); color: var(--muted); border: 1px solid var(--line); }
 .src-sw { justify-self: center; }
 .src-sw .k-switch__track { flex: none; }
 .src-spark { display: flex; gap: 3px; align-items: flex-end; height: 22px; justify-self: start; }
@@ -375,7 +382,10 @@ html[data-reduce-motion="1"] .src-sugc.is-settling > .src-sugbtns { animation: n
     grid-template-columns: 32px minmax(0, 1fr) 40px 86px; }
   .src-row > :first-child { grid-row: 1 / 3; align-self: start; }
   .src-row > .k-pill { grid-column: 2 / 5; grid-row: 2; }
-  .src-row .src-nm { white-space: normal; overflow: visible; overflow-wrap: anywhere; }
+  .src-row .src-nm { display: block; white-space: normal; overflow: visible;
+    overflow-wrap: anywhere; }
+  .src-row .src-nm__t { white-space: normal; overflow: visible; }
+  .src-ty.is-quiet { white-space: normal; }  /* the Quiet sentence reads whole on a phone */
 }
 
 /* ---------------------------------------------------- the Add sheet, as sources-mockup-locked.html */

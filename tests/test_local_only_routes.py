@@ -68,6 +68,7 @@ GUARDED = [re.compile(p) for p in (
     r"^[A-Z]+ /announcements/model-upgrade",
     r"^[A-Z]+ /quarantine/\{[^}]+\}/model$",
     r"^POST /mock/\{[^}]+\}/route$",
+    r"^[A-Z]+ /opportunities/\{[^}]+\}/role/support$",  # Details for support (D-PRIV-953)
     r"^POST /settings/(desktop|updates)",
     # Guarded by what they would write or pick, inside the handler (CONDITIONAL below).
     r"^POST /settings/undo$",

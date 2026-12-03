@@ -24,6 +24,7 @@ from sqlalchemy import delete
 from kestrel import netloc
 from kestrel.config import Settings
 from kestrel.db.models import Setting
+from kestrel.llm import egress
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -251,7 +252,7 @@ async def test_connection(base_url: str, api_key: str) -> dict[str, Any]:
     url = base_url.rstrip("/") + "/models"
     try:
         async with httpx.AsyncClient(timeout=TEST_TIMEOUT_S, trust_env=False) as client:
-            r = await client.get(url, headers=headers)
+            r = await egress.send(client, url, purpose="local", method="GET", headers=headers)
     except (httpx.HTTPError, OSError):
         return {"ok": False, "models": [], "text": (
             "Kestrel could not reach that server. Check the address and that the server is "

@@ -278,7 +278,7 @@ def test_the_run_now_refusal_shows_its_code_under_the_sentence():
 
     html = templates().get_template("partials/scan_button.html").render(
         scan_state={}, scan_msg="Not started: nothing was sent.", scan_code="ONL-003")
-    assert 'data-testid="scan-code">Code ONL-003</span>' in html
+    assert 'data-testid="scan-code" href="/help#onl-003">Code ONL-003</a>' in html
     html = templates().get_template("partials/scan_button.html").render(
         scan_state={}, scan_msg="No searches are on.", scan_code=None)
     assert "scan-code" not in html

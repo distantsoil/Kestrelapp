@@ -1081,8 +1081,12 @@ def environment_names(settings: Settings) -> dict[str, Any]:
 def redacted_settings_yaml(
     settings: Settings, *, scrub: Scrubber | None = None, key_scrub: Scrubber | None = None,
 ) -> str:
+    dumped = settings.model_dump(mode="json")
+    # Details for support is this computer's own switch (D-PRIV-954): left out, not "off".
+    if isinstance(dumped.get("ui"), dict):
+        dumped["ui"].pop("support_details", None)
     doc = {
-        "settings": redact_tree(settings.model_dump(mode="json")),
+        "settings": redact_tree(dumped),
         "environment": environment_names(settings),
     }
     scrub = scrub or make_scrubber(None, addresses=_backend_addresses(settings))

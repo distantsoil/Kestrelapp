@@ -288,7 +288,7 @@ def test_model_requests_are_the_kind_the_doorway_will_own():
     kinds = OWNERS["outbound"]["sites"]
     assert kinds["kestrel/llm/providers.py::verify_key"] == "model"
     assert kinds["kestrel/services/hosted_balance.py::_fetch"] == "model"
-    assert kinds["kestrel/llm/client.py::OllamaClient.chat"] == "local"
+    assert kinds["kestrel/llm/egress.py::send_sync"] == "local"  # OllamaClient.chat (5b)
     assert kinds["kestrel/services/lan_servers.py::test_connection"] == "local"
     assert kinds["kestrel/ingest/http.py::HttpClient.__init__"] == "source"
     assert kinds["kestrel/web/serve.py::wait_for_health"] == "local-self"

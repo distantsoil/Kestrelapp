@@ -23,7 +23,7 @@
     <span class="mono">{{ i.target }}</span>
     <span class="setup-progress-step">{{ i.step }}{% if i.percent is not none and i.status == 'leased' %} <b data-testid="setup-percent">{{ i.percent }}%</b>{% endif %}</span>
     {% if i.status in ('leased', 'done') %}<progress max="100"{% if i.percent is not none %} value="{{ i.percent }}"{% endif %}>{{ i.percent or 0 }}%</progress>{% endif %}
-    {% if i.error %}<div class="setup-progress-error">{{ i.error }}</div>{% if i.code %}<div class="setup-progress-code" data-testid="setup-progress-code">Code {{ i.code }}</div>{% endif %}{% endif %}
+    {% if i.error %}<div class="setup-progress-error">{{ i.error }}</div>{% if i.code %}{{ code_tag(i.code, "setup-progress-code", "setup-progress-code", "div") }}{% endif %}{% endif %}
   </li>
   {% endfor %}
 </ul>

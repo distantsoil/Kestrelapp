@@ -625,7 +625,7 @@ async def _drive_model_catalog(monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-invented")
     await providers.list_models(BackendConfig(
         base_url="https://catalog.example/api/v1", api_key_env="OPENROUTER_API_KEY",
-        external=True, provider="openrouter"))
+        external=True, provider="openrouter"), purpose="provider_read")
 
 
 async def _drive_alerts():

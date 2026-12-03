@@ -37,6 +37,7 @@ import structlog
 from kestrel import paths
 from kestrel.config import BackendConfig, HostedModelCaps, Settings
 from kestrel.errors import UserFacingError
+from kestrel.llm import egress
 from kestrel.llm.client import ANTHROPIC_VERSION, raise_for_provider_status
 
 log = structlog.get_logger()
@@ -466,11 +467,18 @@ def _key_failure(provider: str, exc: BaseException) -> KeyStatus:
 
 
 async def verify_key(
-    backend: BackendConfig, *, http: httpx.AsyncClient | None = None, timeout: float = 20.0
+    backend: BackendConfig, *, http: httpx.AsyncClient | None = None,
+    timeout: float = 20.0,  # noqa: ASYNC109 - httpx's own request timeout, as before
+    purpose: str | None = None,
 ) -> KeyStatus:
     """Confirm the configured key is accepted by the provider. OpenRouter has a dedicated endpoint
     that also returns usage and limits; OpenModel, Anthropic, OpenAI (and generic) are verified by
-    listing models, which is the cheapest authenticated call and costs nothing."""
+    listing models, which is the cheapest authenticated call and costs nothing.
+
+    `purpose` is why the check is made (egress.PURPOSES: key_check for a Test or Connect,
+    provider_read for the Online models Test); without one it raises egress.NoPurpose before
+    anything else, so a caller that forgets fails closed (#230 step 5b, D-ARCH-14)."""
+    egress.check_purpose(purpose)
     provider = backend.provider
     if not (backend.api_key or secret_present(backend.api_key_env)):
         return KeyStatus(False, provider, f"{backend.api_key_env or 'api key'} is not set")
@@ -481,7 +489,8 @@ async def verify_key(
     base = backend.base_url.rstrip("/")
     try:
         if provider == "openrouter":
-            r = await client.get(f"{base}/key", headers=_auth_headers(backend), timeout=timeout)
+            r = await egress.send(client, f"{base}/key", purpose=purpose, method="GET",
+                                  headers=_auth_headers(backend), request_timeout=timeout)
             raise_for_provider_status(r)
             d = (r.json() or {}).get("data") or {}
             return KeyStatus(
@@ -494,7 +503,8 @@ async def verify_key(
                 limit_remaining_usd=_f(d.get("limit_remaining")),
                 is_free_tier=d.get("is_free_tier"),
             )
-        r = await client.get(_models_url(backend), headers=_auth_headers(backend), timeout=timeout)
+        r = await egress.send(client, _models_url(backend), purpose=purpose, method="GET",
+                              headers=_auth_headers(backend), request_timeout=timeout)
         raise_for_provider_status(r)
         n = len((r.json() or {}).get("data") or [])
         return KeyStatus(True, provider, f"key accepted; {n} models listed")
@@ -515,13 +525,18 @@ async def verify_key(
 
 
 async def list_models(
-    backend: BackendConfig, *, http: httpx.AsyncClient | None = None, timeout: float = 30.0
+    backend: BackendConfig, *, http: httpx.AsyncClient | None = None,
+    timeout: float = 30.0,  # noqa: ASYNC109 - httpx's own request timeout, as before
+    purpose: str | None = None,
 ) -> list[ModelInfo]:
     """The provider's model catalog, normalized. Raises on transport/HTTP errors so the caller
-    can show the provider's own message."""
+    can show the provider's own message. `purpose` as verify_key's: without one it raises
+    egress.NoPurpose before any client is built (#230 step 5b, D-ARCH-14)."""
+    egress.check_purpose(purpose)
     client = http or httpx.AsyncClient()
     try:
-        r = await client.get(_models_url(backend), headers=_auth_headers(backend), timeout=timeout)
+        r = await egress.send(client, _models_url(backend), purpose=purpose, method="GET",
+                              headers=_auth_headers(backend), request_timeout=timeout)
         raise_for_provider_status(r)
         data = (r.json() or {}).get("data") or []
     finally:

@@ -338,6 +338,102 @@ def _lan_setting_key() -> str:
     return SETTING_KEY
 
 
+def _drop_path(doc: object, parts: list[str]) -> bool:
+    """Remove the value at `parts` inside a nested mapping; True when something was removed."""
+    *parents, leaf = parts
+    node: object = doc
+    for part in parents:
+        node = node.get(part) if isinstance(node, dict) else None
+    if isinstance(node, dict) and leaf in node:
+        del node[leaf]
+        return True
+    return False
+
+
+_JSON_ESCAPE = re.compile(r"\\u([0-9A-Fa-f]{4})")
+
+
+def _names(raw: object, name: str) -> bool:
+    """Whether a stored value's own text names `name`, also where JSON escapes spell it
+    (support\u005fdetails). Read as text only: nothing is parsed, so no nesting can stop it."""
+    if isinstance(raw, bytes):
+        text = raw.decode("latin-1")
+    elif isinstance(raw, str):
+        text = raw
+    else:
+        return False
+    if name in text:
+        return True
+    return name in _JSON_ESCAPE.sub(lambda m: chr(int(m.group(1), 16)), text)
+
+
+def _strip_this_computer_only(con: sqlite3.Connection) -> None:
+    """Remove THIS_COMPUTER_ONLY from a staged copy's setting rows in every shape a row can hold
+    it (D-PRIV-955): the dotted row itself and anything below it, and the same value nested in a
+    row for any section above it (`ui` holding {"support_details": ...}, or the root row "").
+    A section row left empty is deleted; its other values stay."""
+    for dotted in THIS_COMPUTER_ONLY:
+        parts = dotted.split(".")
+        con.execute("DELETE FROM setting WHERE key = ? OR substr(key, 1, ?) = ?",
+                    (dotted, len(dotted) + 1, dotted + "."))
+        for depth in range(len(parts)):
+            key = ".".join(parts[:depth])
+            row = con.execute("SELECT value FROM setting WHERE key = ?", (key,)).fetchone()
+            if row is None:
+                continue
+            try:
+                if not isinstance(row[0], str):
+                    raise ValueError("not text")
+                value = json.loads(row[0])
+            except (ValueError, RecursionError, MemoryError):
+                # A row that cannot be read (not text, not JSON, nested past the parser's limit)
+                # goes as it was, as before: a restore drops what it cannot check (D-INST-12).
+                # One whose text names the switch is left out instead, so it never rides along
+                # (D-PRIV-956).
+                if _names(row[0], parts[-1]):
+                    con.execute("DELETE FROM setting WHERE key = ?", (key,))
+                continue
+            if not _drop_path(value, parts[depth:]):
+                continue
+            if value == {}:
+                con.execute("DELETE FROM setting WHERE key = ?", (key,))
+                continue
+            try:
+                stripped = json.dumps(value)
+            except (ValueError, RecursionError, MemoryError):
+                # Nothing half-stripped is written: a row that held the switch and cannot be
+                # written back without it is left out whole.
+                con.execute("DELETE FROM setting WHERE key = ?", (key,))
+                continue
+            con.execute("UPDATE setting SET value = ? WHERE key = ?", (stripped, key))
+
+
+def _settings_yml_for_export(data: bytes) -> bytes | None:
+    """settings.yml as a backup carries it: THIS_COMPUTER_ONLY left out (D-PRIV-954). The file is
+    rewritten only when it names one of them; one that cannot be read goes as it is, and a restore
+    keeps this computer's value of each of them whatever the file says (ALWAYS_KEPT_KEYS). None
+    when it names one and cannot be read or written back without it (nested past the parser's
+    limit, D-PRIV-956): the backup then leaves the file out and says so."""
+    import yaml
+
+    leaves = [dotted.rsplit(".", 1)[-1] for dotted in THIS_COMPUTER_ONLY]
+    try:
+        doc = yaml.safe_load(data.decode("utf-8"))
+    except (UnicodeDecodeError, yaml.YAMLError, RecursionError, MemoryError):
+        return None if any(_names(data, leaf) for leaf in leaves) else data
+    if not isinstance(doc, dict):
+        return data
+    changed = False
+    for dotted in THIS_COMPUTER_ONLY:
+        changed = _drop_path(doc, dotted.split(".")) or changed
+    if not changed:
+        return data
+    try:
+        return yaml.safe_dump(doc, sort_keys=False, allow_unicode=True).encode("utf-8")
+    except (yaml.YAMLError, RecursionError, MemoryError):
+        return None  # never written half-stripped
+
+
 def _has_setting_table(con: sqlite3.Connection) -> bool:
     row = con.execute(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'setting'"
@@ -359,6 +455,8 @@ def _strip_secrets(snapshot: Path) -> None:
         con.execute("PRAGMA secure_delete=ON")
         if _has_setting_table(con):
             con.execute("DELETE FROM setting WHERE key = ?", (_lan_setting_key(),))
+            # This computer's own switches stay here too (D-PRIV-954), in any shape (D-PRIV-955).
+            _strip_this_computer_only(con)
             con.commit()
         con.execute("VACUUM")
     finally:
@@ -440,6 +538,12 @@ def create_backup(out_dir: str | Path | None = None, *, left_out: list[str] | No
             paths.config_dir(), lambda rel: rel.endswith((".yml", ".yaml")), recursive=True,
             unreadable=noted(CONFIG_PREFIX),
         ):  # never .env
+            if rel.lower() == SETTINGS_FILE:
+                exported = _settings_yml_for_export(data)
+                if exported is None:
+                    skipped.append(f"{_named(CONFIG_PREFIX, rel)}: {SETTINGS_LEFT_OUT}.")
+                    continue
+                data = exported
             z.writestr(f"{CONFIG_PREFIX}{rel}", data)
         for sub in DOC_SUBDIRS:
             for rel, data in paths.shareable_files(
@@ -1287,8 +1391,17 @@ ALWAYS_KEPT_KEYS = frozenset({
     # Whether an online send hides the current employer is a privacy choice made here, like the
     # consent itself: a backup never lowers it, ticked or not (D-SEC-17).
     "llm.hosted_mode.redact_confidential",
+    # Details for support (D-PRIV-954): never leaves in a backup and never comes in from one.
+    "ui.support_details",
 })
 ALWAYS_KEPT_PREFIX = ("server.",)
+# Settings that are this computer's alone: left out of the backup's database copy and of its
+# settings.yml when it is made, and kept from this computer on any restore (ALWAYS_KEPT_KEYS).
+THIS_COMPUTER_ONLY: tuple[str, ...] = ("ui.support_details",)
+# Why a settings.yml is left out of a backup (D-PRIV-956), as LEFT-OUT.txt says it.
+SETTINGS_LEFT_OUT = (
+    "it holds a setting that stays on this computer, nested too deep for Kestrel to remove it"
+)
 # Backend fields are matched by walking the path's segments (D-SEC-19), and a backup backend whose
 # name could not be one segment (`a.b`) is dropped before any of this runs.
 # Which key a backend reads is never a backup's to say (D-SEC-11): a restored `api_key_env` could

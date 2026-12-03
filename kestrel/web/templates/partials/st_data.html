@@ -51,6 +51,9 @@
     <span class="st-dsm">For troubleshooting. You choose whether to share it.</span></div>
   <div id="st-diag-res" class="st-diag-res" role="status"></div>
   <p class="st-dsm">Made only when you ask. Kestrel never sends it: if you want help, attach it to a message to support.</p>
+  <div class="st-row" data-testid="st-support"><div class="st-row__t"><b>Show details for support</b><span class="st-dsm">Adds IDs and states to each role's Evaluation tab, on this computer only.</span></div>
+    {{ st.sw('ui.support_details', 'Show details for support', support_details, {'data-st-ui': '', 'data-testid': 'st-support-switch', 'disabled': none if is_local(request) else '', 'aria-disabled': none if is_local(request) else 'true'}) }}</div>
+  {{ lo.note(request) }}
   <div class="st-p2">
     {{ st.lbox('in', 'Included', ['App version', 'Recent logs', 'Settings', 'Health check results']) }}
     {{ st.lbox('out', 'Never included', ['Your profile and resumes', 'Online model keys', 'Roles and applications']) }}

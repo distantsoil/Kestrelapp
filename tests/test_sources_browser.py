@@ -140,6 +140,8 @@ def live(monkeypatch, request):
         _seed_found_boards()  # the rows already say Found on a board, so Add is on offer
     if "blocked_body" in request.node.name:
         _seed_blocked_body()
+    if "seen_and_quiet" in request.node.name:
+        _seed_seen_and_quiet()
     if "legacy_backlog" in request.node.name:
         from tests.test_sources_lane import _seed as seed_backlog
 
@@ -993,4 +995,174 @@ def test_within_miles_field_fits_in_the_edit_form(live, theme, width, tmp_path):
         page.screenshot(path=f"{out}/286-miles-{theme}-{width}.png")
         assert not errors, errors
     finally:
+        ctx.close()
+
+
+# ------------------------------------------------- #219: Quiet and Companies you keep seeing
+def _seed_seen_and_quiet() -> None:
+    """Four companies seen in several roles, one in each state (new, found, none, error), and a
+    company board that found nothing in its last six clean checks (D-SRC-652, D-SRC-653)."""
+    from kestrel.db.models import Opportunity, Org
+    from kestrel.ingest.orgs import normalized_name
+    from kestrel.services import source_suggestions as ss
+
+    names = ["Brightfield Labs", "Copperline Works International Holdings",
+             "Duskwater Supply", "Emberly Studio"]
+
+    async def go() -> None:
+        await reset_engine()
+        engine = make_async_engine(paths.db_path())
+        sm = async_sessionmaker(engine, expire_on_commit=False)
+        now = datetime.now(UTC)
+        async with sm() as s:
+            for n in names:
+                o = Org(name=n, normalized_name=normalized_name(n))
+                s.add(o)
+                await s.flush()
+                for i in range(4):
+                    s.add(Opportunity(track="employment", opp_type="job",
+                                      external_id=f"{n}-{i}", title="Role", org_name=n,
+                                      org_id=o.id))
+            await ss.record_board_lookup(s, names[1], found=True, platform="Greenhouse",
+                                         jobs=12, kind="greenhouse", config={"token": "t"})
+            await ss.record_board_lookup(s, names[2], found=False)
+            await ss.record_check_error(s, names[3])
+            src = Source(track="employment", kind="lever",
+                         name="Quietwood Instruments and Measurement Systems",
+                         config={"company": "quietwood"}, origin="custom", enabled=True,
+                         cadence_hours=24, last_run_at=(now - timedelta(hours=1)).isoformat())
+            s.add(src)
+            await s.flush()
+            for i in range(6):
+                s.add(ScrapeRun(source_id=src.id, status="ok", error=None,
+                                counts={"fetched": 0, "new": 0, "errors": 0},
+                                started_at=(now - timedelta(hours=6 - i)).isoformat()))
+            # A failed check with a code: its line shows the code as a Help link (#174G).
+            bad = Source(track="employment", kind="ashby",
+                         name="Rivermark Engineering and Field Services Cooperative",
+                         config={"token": "rivermark"}, origin="custom", enabled=True,
+                         cadence_hours=24, consecutive_failures=1,
+                         last_run_at=(now - timedelta(hours=1)).isoformat())
+            s.add(bad)
+            await s.flush()
+            s.add(ScrapeRun(source_id=bad.id, status="failed",
+                            error="AdapterError: HTTP 404 Not Found",
+                            counts={"error_code": "SRC-008"},
+                            started_at=(now - timedelta(hours=1)).isoformat()))
+            await s.commit()
+        await engine.dispose()
+        forget_engine()
+
+    asyncio.run(go())
+
+
+_SEEN_BOXES = _ACTION_BOXES.replace("suggestion-dismiss", "seen-dismiss")
+_QUIET_BOXES = """row => { const box = e => { const b = e.getBoundingClientRect();
+    return {l: b.left, r: b.right, tp: b.top, bt: b.bottom}; };
+  const nm = row.querySelector('.src-nm');
+  return {row: box(row), nm: box(nm), tag: box(row.querySelector('[data-testid="quiet-tag"]')),
+    line: box(row.querySelector('[data-testid="source-quiet"]')),
+    pill: box(row.querySelector('.k-pill')),
+    lineClipped: (() => { const e = row.querySelector('[data-testid="source-quiet"]');
+      return e.scrollWidth > e.clientWidth + 1; })()}; }"""
+
+
+_CODE_BOXES = """row => { const box = e => { const b = e.getBoundingClientRect();
+    return {l: b.left, r: b.right, tp: b.top, bt: b.bottom}; };
+  const code = row.querySelector('[data-testid="source-code"]');
+  return {code: box(code), ty: box(row.querySelector('[data-testid="source-reason"]')),
+    pill: box(row.querySelector('.k-pill')),
+    codeClipped: code.scrollWidth > code.clientWidth + 1}; }"""
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("width", [1280, 390])
+def test_seen_and_quiet_rows_fit_in_every_state(live, theme, width):
+    """Companies you keep seeing in each state (Follow, Yes follow, Add by hand, Try again): the
+    actions sit on the right, clear of the badge and the text. The Quiet row keeps its Healthy
+    pill, and its tag and sentence are not clipped or overlapping, wide and narrow."""
+    ctx, page, errors = _page(live, theme, width)
+    try:
+        rows = page.locator('[data-testid="seen"]')
+        rows.first.wait_for()
+        states = set()
+        for i in range(rows.count()):
+            b = page.evaluate(_SEEN_BOXES, rows.nth(i).element_handle())
+            states.add(b["state"])
+            _assert_actions_sit_right(b, (b["state"], theme, width))
+        assert states == {"new", "found", "none", "error"}, states
+        quiet = page.locator('[data-testid="source-row"]', has=page.locator(
+            '[data-testid="quiet-tag"]'))
+        assert quiet.count() == 1
+        q = page.evaluate(_QUIET_BOXES, quiet.element_handle())
+        assert q["tag"]["r"] <= q["nm"]["r"] + 1, ("the Quiet tag is clipped", q)
+        assert not _overlaps(q["line"], q["pill"]) and not _overlaps(q["tag"], q["pill"]), q
+        assert "Healthy" in quiet.locator(".k-pill").inner_text()
+        assert not q["lineClipped"], q
+        cnt = page.locator('[data-testid="group-seen"] .src-cnt').inner_text()
+        assert cnt == str(rows.count()) == "4", cnt
+        # The coded problem row (#174G): the code is a Help link, whole, clear of the pill.
+        coded = page.locator('[data-testid="source-row"]').filter(has_text="Rivermark")
+        link = coded.locator('a[data-testid="source-code"][href="/help#src-008"]')
+        assert link.count() == 1 and link.inner_text() == "Code SRC-008"
+        c = page.evaluate(_CODE_BOXES, coded.element_handle())
+        assert c["code"]["r"] <= c["ty"]["r"] + 1 and c["code"]["l"] >= c["ty"]["l"] - 1, c
+        assert not c["codeClipped"], c
+        assert not _overlaps(c["code"], c["pill"]) and not _overlaps(c["ty"], c["pill"]), c
+        assert page.evaluate("document.documentElement.scrollWidth") <= width
+        shot = os.environ.get("KESTREL_SHOTS")
+        if shot:
+            os.makedirs(shot, exist_ok=True)
+            page.locator('[data-testid="group-seen"]').screenshot(
+                path=f"{shot}/219-seen-{theme}-{width}.png")
+            quiet.screenshot(path=f"{shot}/219-quiet-{theme}-{width}.png")
+            page.screenshot(path=f"{shot}/219-page-{theme}-{width}.png", full_page=True)
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+def test_seen_and_quiet_follow_looks_up_one_company_and_asks_before_adding(live, monkeypatch):
+    """Pressing Follow looks up that company only and turns its row into Yes, follow; nothing is
+    added until Yes, follow is pressed (D-SRC-653)."""
+    looked = _stub_board_lookup(monkeypatch, {"Brightfield Labs": "found"})
+    ctx, page, errors = _page(live, "light", 1280)
+    try:
+        row = page.locator('[data-testid="seen"][data-name="Brightfield Labs"]')
+        row.wait_for()
+        assert looked == []
+        row.locator('[data-testid="seen-follow"]').click()
+        row.locator('[data-testid="seen-confirm"]').wait_for(timeout=60000)
+        assert looked == ["Brightfield Labs"]
+        assert "Found on Greenhouse" in row.inner_text()
+        assert page.locator('[data-testid="source-row"]').filter(
+            has_text="Brightfield Labs").count() == 0
+        row.locator('[data-testid="seen-confirm"]').click()
+        page.locator('[data-testid="source-row"]').filter(
+            has_text="Brightfield Labs").first.wait_for(timeout=60000)
+        assert looked == ["Brightfield Labs"]
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+def test_seen_and_quiet_yes_follow_is_disabled_while_its_request_is_in_flight(live):
+    """A double click cannot send a second Yes, follow: the button is disabled until the answer
+    comes back (hx-disabled-elt), and a held second click sends nothing."""
+    ctx, page, errors = _page(live, "light", 1280)
+    held: list = []
+    try:
+        page.route("**/sources/seen/confirm", lambda route: held.append(route))
+        btn = page.locator('[data-testid="seen"][data-state="found"] [data-testid="seen-confirm"]')
+        btn.wait_for()
+        btn.click()
+        page.wait_for_function("() => document.querySelector("
+                               "'[data-testid=\"seen-confirm\"]').disabled === true")
+        btn.click(force=True)
+        page.wait_for_timeout(300)
+        assert len(held) == 1, len(held)
+        assert not errors, errors
+    finally:
+        for route in held:
+            route.abort()
         ctx.close()

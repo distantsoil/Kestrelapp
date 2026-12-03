@@ -843,7 +843,13 @@ html.k-scroll-held { overflow: hidden; }
 }
 .k-toast[data-tone="warn"] { background: var(--warn-bg); color: var(--warn-ink); }
 .k-toast a { color: inherit; text-decoration: underline; }
+.k-toast a.k-toast__code { text-decoration: none; }
+.k-toast a.k-toast__code:hover { text-decoration: underline; }
 /* The code under an error's sentence (#174): its own line, quieter than the sentence. */
+.k-code-link { text-decoration: none; }
+.k-code-link--block { display: block; }
+.k-code-link:hover, .k-code-link:focus-visible { text-decoration: underline; }
+a.src-code, a.td-scancode, a.k-toast__code { color: inherit; }
 .k-err-code { display: block; margin-top: 4px; font-size: 12.5px; font-weight: 700; color: var(--muted); }
 .k-toast__code { display: block; margin-top: 2px; font-size: 12.5px; opacity: .85; }
 .k-toast.is-leaving { animation: k-toast-out .38s var(--ease) both; }

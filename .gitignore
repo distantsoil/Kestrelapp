@@ -33,3 +33,4 @@ kestrel/resources/embed_model/
 
 # Gate records and output written by scripts/gate.py (D-PROC-16)
 .gate/
+pytest-junit.xml

@@ -1,5 +1,5 @@
 {# Help (D-UI-124, SPEC-INTERFACES 2.1 /help). Built on the shared design system. All articles
-   (21 written, 3 reference) are rendered here, hidden, so Help works offline; static/js/help.js
+   (21 written, 4 reference) are rendered here, hidden, so Help works offline; static/js/help.js
    filters the topic cards and copies one article into the reader flyout. Article bodies are fixed text from
    kestrel/web/help_articles.py, never user input. #}
 {% extends "base.html" %}
@@ -113,7 +113,8 @@
     <ul><li>Check my models first. Most odd results come from a model that cuts postings short.</li><li>Open the role and choose Score again.</li><li>If it still looks wrong, save diagnostics on About and attach the zip to a GitHub issue.</li></ul>
     <h6>What the check does not do</h6>
     <p>It never changes your ratings or your documents. It only tests the models.</p>
-    <p><button type="button" class="k-btn k-btn--sm k-btn--primary" data-help-article="fix:problem">Open the full article</button></p>
+    <p>If a message shows a code, look it up in the table of error codes.</p>
+    <p><button type="button" class="k-btn k-btn--sm k-btn--primary" data-help-article="fix:problem">Open the full article</button> <button type="button" class="k-btn k-btn--sm" data-help-article="fix:codes">Look up an error code</button></p>
   {% endcall %}
   {% call ui.flyout('hp-fly-promises', 'What Kestrel promises', eyebrow='Help') %}
     <h6>Where you can see it</h6>

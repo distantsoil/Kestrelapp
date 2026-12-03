@@ -549,7 +549,7 @@ def provider_test(
         raise typer.Exit(2)
 
     async def _go() -> int:
-        key = await prov.verify_key(b)
+        key = await prov.verify_key(b, purpose="key_check")
         typer.echo(f"{name} ({b.provider}): {'OK' if key.ok else 'FAILED'} - {key.detail}")
         if key.label:
             typer.echo(f"  label: {key.label}")
@@ -563,7 +563,7 @@ def provider_test(
         if not key.ok:
             return 1
         if models:
-            fit = prov.models_fit_for_tier3(await prov.list_models(b), b)
+            fit = prov.models_fit_for_tier3(await prov.list_models(b, purpose="key_check"), b)
             typer.echo(f"  {len(fit)} models can honor a JSON schema; first {models}:")
             for m in sorted(fit, key=lambda m: m.id)[:models]:
                 price = (

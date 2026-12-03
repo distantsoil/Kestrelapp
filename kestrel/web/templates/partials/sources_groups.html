@@ -26,6 +26,22 @@
   </section>
   {% endif %}
 
+  {% if seen %}
+  <section class="src-grp is-open src-sug" data-g="seen" data-testid="group-seen">
+    <div class="src-grph">
+      <button type="button" class="src-gtog" data-src-collapse="seen" aria-expanded="true" aria-label="Show or hide {{ seen_title }}">{{ ui.icon('chev') }}</button>
+      <span class="k-badge">{{ ui.icon('folder') }}</span>
+      <div class="src-gtx"><h3>{{ seen_title }} <span class="src-cnt">{{ seen | length }}</span></h3>
+        <div class="src-sub" data-testid="seen-sub">{{ seen_note }}</div></div>
+    </div>
+    <div class="src-gbody"><div class="src-gin"><div class="src-sugs">
+      {%- for sg in seen %}
+      {% include "partials/sources_seen_row.html" %}
+      {%- endfor %}
+    </div></div></div>
+  </section>
+  {% endif %}
+
   {% for g in groups %}
   {% call sm.group(g.key, g.title, g.note, g.icon, g.views, g.add) %}
     {% if g.key == 'boards' %}
