@@ -382,7 +382,8 @@ async def test_free_models_need_an_explicit_training_opt_in(sm, monkeypatch):
     from kestrel.llm import providers as prov
     from kestrel.services.hosted_connect import connect_provider
 
-    async def ok_key(_b):
+    async def ok_key(_b, *, purpose):
+        assert purpose == "key_check"  # Connect's key check (#230 step 5b)
         return type("K", (), {"ok": True, "detail": ""})()
 
     monkeypatch.setattr(prov, "verify_key", ok_key)

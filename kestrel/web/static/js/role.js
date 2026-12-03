@@ -6,8 +6,8 @@
    D-UI-210): this file only defines it, and mount starts every listener, timer and observer
    through its context, so leaving stops all of them and coming back starts one set. The history
    a tab, Previous or Next writes is htmx's own (hx-push-url on the links); nothing here writes
-   history. User-facing strings here are the copied-link toast and the focus line under the match
-   map. */
+   history. User-facing strings here are the copied-link toast, the Details for support copy toasts
+   and the focus line under the match map. */
 (function (root) {
   'use strict';
   var doc = root.document;
@@ -555,6 +555,20 @@
       if (root.navigator.clipboard && root.navigator.clipboard.writeText) {
         root.navigator.clipboard.writeText(url).then(done, show);
       } else { toast(url); }
+    }
+    // Details for support (D-PRIV-953): Copy takes the very lines the fold shows, nothing else.
+    var sup = t.closest && t.closest('[data-rl-sup-copy]');
+    if (sup) {
+      var lines = sup.parentNode && $('.rl-sup', sup.parentNode);
+      if (!lines) return;
+      var held = cx;
+      var copied = function () { if (held && !held.signal.aborted) toast('Copied.'); };
+      var refused = function () {
+        if (held && !held.signal.aborted) toast('Could not copy. Select the lines and copy them.');
+      };
+      if (root.navigator.clipboard && root.navigator.clipboard.writeText) {
+        root.navigator.clipboard.writeText(lines.textContent).then(copied, refused);
+      } else { refused(); }
     }
   }
   function onEscape(e) {

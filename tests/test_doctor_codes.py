@@ -276,8 +276,8 @@ def test_the_card_renders_the_code_under_the_sentence_and_again_in_details(clien
     resp = client.get("/models/health")
     assert resp.status_code == 200
     html = resp.text
-    assert re.search(r'data-testid="mo-hc-code-engine">Code CHK-005<', html)
-    assert re.search(r'data-testid="mo-la-code-backend">Code CHK-014<', html)
+    assert re.search(r'data-testid="mo-hc-code-engine" href="/help#chk-005">Code CHK-005<', html)
+    assert re.search(r'data-testid="mo-la-code-backend" href="/help#chk-014">Code CHK-014<', html)
     details = html.split("<summary>Show details</summary>")[1]
     assert "Code CHK-005: Ollama reachable" in details
     assert "Code CHK-014: Local AI: backend address" in details

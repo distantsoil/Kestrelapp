@@ -734,6 +734,11 @@ class UI(BaseModel):
     classic_nav: Annotated[
         bool, BeforeValidator(ui_settings.lenient(ui_settings.flag, False))
     ] = False
+    # Details for support on a role's Evaluation tab (#214, D-PRIV-953): IDs and states only,
+    # shown on this computer only. Off by default.
+    support_details: Annotated[
+        bool, BeforeValidator(ui_settings.lenient(ui_settings.flag, False))
+    ] = False
 
 
 class Region(BaseModel):

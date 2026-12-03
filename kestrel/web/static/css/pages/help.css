@@ -92,6 +92,20 @@
 .hp-scroll { overflow-x: auto; margin: 10px 0; }
 .hp-src th, .hp-src td { min-width: 120px; }
 .hp-eg { font-size: var(--fs-sm); margin-top: 4px; }
+.hp-codes th, .hp-codes td { min-width: 120px; vertical-align: top; overflow-wrap: anywhere; }
+.hp-codes .hp-code { white-space: nowrap; min-width: 0; }
+.hp-codes tr { transition: background-color .3s ease; }
+.hp-codes tr.is-target { background: var(--accent-tint); }
+@media (prefers-reduced-motion: reduce) { .hp-codes tr { transition: none; } }
+/* Narrow: each code is a small stacked block, so no column is ever cut off or scrolled. */
+@media (max-width: 640px) {
+  .hp-codes thead { display: none; }
+  .hp-codes, .hp-codes tbody, .hp-codes tr, .hp-codes td { display: block; width: 100%; }
+  .hp-codes td { min-width: 0; border-top: 0; padding: 2px 8px; }
+  .hp-codes tr { border-top: 1px solid var(--line); padding: 8px 0; }
+  .hp-codes td[data-label]:not(.hp-code)::before { content: attr(data-label) ": ";
+    font-weight: 600; color: var(--muted); }
+}
 @container (max-width: 700px) {
   .hp-steps { grid-template-columns: minmax(0, 1fr); }
   .hp-page .k-card h3 { white-space: normal; }

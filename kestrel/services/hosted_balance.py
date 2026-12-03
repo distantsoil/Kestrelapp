@@ -30,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from kestrel.config import BackendConfig, Settings
 from kestrel.db.models import FrontierTransmission, Setting
+from kestrel.llm import egress
 from kestrel.llm import providers as prov
 from kestrel.services import viewer
 
@@ -137,7 +138,8 @@ async def _fetch(backend: BackendConfig) -> Reading:
     url = f"{backend.base_url.rstrip('/')}/key"
     try:
         async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT_S) as http:
-            r = await http.get(url, headers={"Authorization": f"Bearer {_key_value(backend)}"})
+            r = await egress.send(http, url, purpose="provider_read", method="GET",
+                                  headers={"Authorization": f"Bearer {_key_value(backend)}"})
         if r.status_code != 200:
             log.info("balance_http_status", provider="openrouter", status=r.status_code)
             return Reading(False)

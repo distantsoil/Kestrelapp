@@ -514,6 +514,9 @@ def templates() -> Jinja2Templates:
         t.env.globals["empty_posting_why"] = EMPTY_POSTING_WHY
         t.env.globals["flash_text"] = flash_text
         t.env.globals["flash_code"] = flash_code
+        from kestrel.web.errors import code_tag
+
+        t.env.globals["code_tag"] = code_tag
         t.env.globals["closed_reason_text"] = closed_reason_text
         from kestrel.ingest.generated import US_NOTE
 

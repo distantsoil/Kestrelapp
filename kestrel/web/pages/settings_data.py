@@ -814,4 +814,8 @@ async def data_pane_ctx(request: Request) -> dict:
     from kestrel.web import install_id_view
 
     ctx["install_id"] = await install_id_view.for_request(request)
+    # The Details for support switch (#214, D-PRIV-953), read from the effective settings.
+    from kestrel.web import support_view
+
+    ctx["support_details"] = await support_view.is_on()
     return ctx

@@ -4,7 +4,7 @@
 <div class="rn-dr" data-testid="rn-drawer-run" data-run-id="{{ run.id }}">
   <div class="rn-dr__head"><span class="k-badge k-badge--lg {{ 'k-badge--good' if row.status.key == 'finished' else 'k-badge--warn' if row.status.key in ('partial','failed') else 'k-badge--muted' }}">{{ ui.icon('check' if row.status.key == 'finished' else 'alert') }}</span>
     <div><h3>{{ row.day }}, {{ row.at }}</h3><span class="k-muted">{{ row.status.label }}{% if row.duration %} · took {{ row.duration }}{% endif %}{% if row.mode.label %} · {{ row.mode.label }}{% endif %}</span></div></div>
-  <div class="rn-note is-{{ 'good' if row.status.key == 'finished' else 'warn' if row.status.key in ('partial','failed') else 'info' }}">{{ row.status.why }}{% if row.status.code %}<div class="rn-code" data-testid="rn-code">Code {{ row.status.code }}</div>{% endif %}</div>
+  <div class="rn-note is-{{ 'good' if row.status.key == 'finished' else 'warn' if row.status.key in ('partial','failed') else 'info' }}">{{ row.status.why }}{% if row.status.code %}{{ code_tag(row.status.code, "rn-code", "rn-code", "div") }}{% endif %}</div>
   <div class="rn-nums rn-nums--wide"><span><b>{{ row.counts.found }}</b>found</span><span><b>{{ row.counts.new }}</b>new</span><span><b>{{ row.counts.rated }}</b>rated</span><span class="{{ 'is-bad' if row.counts.failed }}"><b>{{ row.counts.failed }}</b>need another try</span></div>
   {% if row.cost %}<p class="k-muted rn-small" data-testid="rn-dr-cost"><b>Online cost: {{ row.cost.label }}.</b> {% if row.cost.tokens %}Estimated from {{ row.cost.tokens }} tokens across {{ row.cost.roles }} ratings and the model's listed price. {% endif %}Your provider's bill is the exact figure; Kestrel does not store a bill for each rating.</p>{% endif %}
   {% set skipped_total = skipped.dropped_outside_area + skipped.dropped_unrelated_title %}
@@ -23,7 +23,7 @@
   <div><div class="rn-eyebrow">Sources</div>
     {% if sources %}
     <ul class="rn-srcs">
-      {% for s in sources %}<li><span>{{ s.name }}</span><span class="k-muted">{{ s.new }} new</span>{% if s.model %}<span class="k-muted" data-testid="run-model-used">on {{ s.model }}</span>{% endif %}{% if s.code %}<span class="rn-code" data-testid="rn-src-code">Code {{ s.code }}</span>{% endif %}<span class="k-pill k-pill--{{ s.tone }}">{{ s.word }}</span></li>{% endfor %}
+      {% for s in sources %}<li><span>{{ s.name }}</span><span class="k-muted">{{ s.new }} new</span>{% if s.model %}<span class="k-muted" data-testid="run-model-used">on {{ s.model }}</span>{% endif %}{% if s.code %}{{ code_tag(s.code, "rn-code", "rn-src-code", "span") }}{% endif %}<span class="k-pill k-pill--{{ s.tone }}">{{ s.word }}</span></li>{% endfor %}
     </ul>
     {% else %}<p class="k-muted rn-small">No searches are matched to this run.</p>{% endif %}</div>
   <details class="rn-details" data-testid="rn-run-details"><summary>Show details</summary>

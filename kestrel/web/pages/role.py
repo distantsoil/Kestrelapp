@@ -66,7 +66,7 @@ from kestrel.web import calibrate_view as cv
 from kestrel.web import correction_view as cvw
 from kestrel.web import pipeline_view as pv
 from kestrel.web import role_view as rv
-from kestrel.web.auth import release_credit_hold
+from kestrel.web.auth import LOCAL_ONLY, release_credit_hold
 from kestrel.web.csp import frame_safe
 from kestrel.web.deps import sessionmaker, templates
 from kestrel.web.errors import authored_error, plain_error
@@ -601,6 +601,11 @@ async def page_context(request: Request, opp_id: int, tab: str) -> dict[str, Any
     )
     detail["first_status"] = _first_status(opp.track)
     detail["fresh"] = _is_fresh(opp, pursuit)
+    # Details for support (#214, D-PRIV-953): None while the switch is off, so no fold and no
+    # read of the role's rows; a note with no rows off this computer.
+    from kestrel.web import support_view
+
+    detail["support"] = await support_view.fold_state(request)
     detail["doc_rows"] = _doc_rows(detail, cover, ltask, cover_info)
     detail["mini_rows"] = [d for d in detail["doc_rows"] if d["render_id"]]
     detail["has_docs"] = bool(detail["mini_rows"])
@@ -756,6 +761,25 @@ async def render_page(request: Request, opp_id: int, tab: str) -> Response:
     if htmx and not restore:
         return templates().TemplateResponse(request, "partials/role_body.html", ctx)
     return templates().TemplateResponse(request, "opportunity_detail.html", ctx)
+
+
+@router.get("/opportunities/{opp_id}/role/support", response_class=HTMLResponse,
+            dependencies=[LOCAL_ONLY])
+async def support_details(request: Request, opp_id: int):
+    """Details for support (#214 slice 1, D-PRIV-953): the role's IDs and states as plain lines,
+    for this computer only (another device gets the guard's refusal before anything is read).
+    With the switch off, or no such role, the answer is the plain not-found any unknown address
+    gets, so nothing says the view exists."""
+    from fastapi import HTTPException
+
+    from kestrel.web import support_view
+
+    text = await support_view.text_for(opp_id)
+    if text is None:
+        raise HTTPException(status_code=404)
+    return templates().TemplateResponse(
+        request, "partials/role_support.html", {"support_text": text}
+    )
 
 
 @router.get("/opportunities/{opp_id}/role/rescoring")

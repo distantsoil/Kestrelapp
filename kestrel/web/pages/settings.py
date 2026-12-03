@@ -1056,7 +1056,7 @@ async def _keybox_op(op: str, backend, label: str, value: str) -> dict:
         return {"ok": True, "text": f"{label} key saved{ending}. Press Test "
                 "to check it, or connect below to pick models."}
     candidate = backend.model_copy(update={"api_key": value}) if value else backend
-    status = await prov.verify_key(candidate)
+    status = await prov.verify_key(candidate, purpose="key_check")
     which = "This key" if value else "Your saved key"
     if status.ok:
         tail = " Press Save to keep it." if value else ""
@@ -1111,12 +1111,13 @@ async def hosted_test(request: Request):
                 message=(TEST_PAUSED if paused else f"Nothing was sent. {why_not}"),
             )
             return _hosted_partial(request, ctx)
-        key = await prov.verify_key(backend)
+        key = await prov.verify_key(backend, purpose="provider_read")
         models: list = []
         model_error = None
         if key.ok:
             try:
-                models = prov.models_fit_for_tier3(await prov.list_models(backend), backend)
+                models = prov.models_fit_for_tier3(
+                    await prov.list_models(backend, purpose="provider_read"), backend)
             except (RuntimeError, ValueError, KeyError) as exc:
                 log.info("hosted_models_list_failed", backend=backend_name,
                          error_type=type(exc).__name__)

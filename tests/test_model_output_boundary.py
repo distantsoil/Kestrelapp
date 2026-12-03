@@ -217,6 +217,9 @@ async def test_the_request_that_leaves_the_client_has_no_tool(protocol):
 _STRONG = {"get_text", "get_json", "post_json", "fetch_posting", "stream", "request"}
 _WEAK = {"get", "post", "put", "patch", "delete", "head"}
 _RECEIVERS = {"http", "client", "http_local", "llm_http", "httpx", "_http"}
+# The doorway's own calls (#230 step 5b): a request made through egress.send or send_sync is a
+# web request from the file that makes it (egress.stream is already "stream").
+_DOORWAY = {"send", "send_sync"}
 _CALLED_BY_NAME = {"fetch_posting", "find_company_board", "resolve_short_link"}
 _PROCESS_MODULES = {
     "subprocess", "webbrowser", "smtplib", "ftplib", "requests", "aiohttp", "urllib3",
@@ -241,7 +244,8 @@ def _net_sinks(tree: ast.AST) -> list[tuple[str, int]]:
         if isinstance(f, ast.Attribute):
             if f.attr == "get_text" and not node.args:
                 continue
-            if f.attr in _STRONG or (f.attr in _WEAK and _receiver(f.value) in _RECEIVERS):
+            if f.attr in _STRONG or (f.attr in _WEAK and _receiver(f.value) in _RECEIVERS) or (
+                    f.attr in _DOORWAY and _receiver(f.value) == "egress"):
                 found.append((f.attr, node.lineno))
         elif isinstance(f, ast.Name) and f.id in _CALLED_BY_NAME:
             found.append((f.id, node.lineno))

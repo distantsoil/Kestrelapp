@@ -140,7 +140,7 @@ async def key_action(
         from kestrel.private_logging import private_values
 
         with private_values(candidate.base_url, candidate.api_key):
-            status = await prov.verify_key(candidate.backend())
+            status = await prov.verify_key(candidate.backend(), purpose="key_check")
         return {
             "ok": status.ok,
             "text": "The connection works. Press Save to keep it."

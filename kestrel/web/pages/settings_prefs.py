@@ -59,6 +59,7 @@ REFUSED_VALUE: dict[str, str] = {
     "ui.text_size": "Text size must be one of: small, default, large.",
     "ui.reduce_motion": _ON_OFF,
     "ui.classic_nav": _ON_OFF,
+    "ui.support_details": _ON_OFF,
     "notify.sound": _ON_OFF,
     "notify.sound_name": "Choose one of the sounds shown.",
     "notify.sound_volume": "Volume must be a number from 0 to 1.",
@@ -112,6 +113,9 @@ def message_for(key: str, value: Any) -> str:
         return "Motion reduced." if value else "Motion back on."
     if key == "ui.classic_nav":
         return "Pages now load the classic way." if value else "Pages now change in place."
+    if key == "ui.support_details":
+        return ("Details for support are on." if value
+                else "Details for support are off.")
     if key == "notify.sound":
         return "Sounds are on." if value else "Sounds are off."
     if key == "notify.sound_name":

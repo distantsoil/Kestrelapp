@@ -1,0 +1,15 @@
+{# Details for support (#214 slice 1, D-PRIV-953): IDs and states only, on this computer only.
+   Included by the Evaluation tab as a closed fold when Settings > Your data > Show details for
+   support is on; its lines load from GET /opportunities/{id}/role/support (local only), which
+   renders this file with `support_text`. The lines shown are the lines Copy puts on the
+   clipboard (support_view.copy_text). Nothing here is sent anywhere. #}
+{% if support_text is defined %}
+<pre class="rl-pre rl-sup" data-testid="support-text">{{ support_text }}</pre>
+<button type="button" class="k-btn k-btn--sm rl-sup-copy" data-rl-sup-copy data-testid="support-copy">Copy</button>
+{% else %}
+<details class="rl-details" data-testid="support-details"><summary>Details for support</summary>
+  {% if support.away %}<p class="rl-quiet" data-testid="support-away">{{ support.away }}</p>
+  {% else %}<p data-testid="support-help">IDs and states only, for a support request. Nothing here is sent anywhere.</p>
+  <div hx-get="/opportunities/{{ opp.id }}/role/support" hx-trigger="load" hx-swap="innerHTML" data-testid="support-body"></div>{% endif %}
+</details>
+{% endif %}

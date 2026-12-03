@@ -85,6 +85,14 @@ AUTO_PAUSED_REASON = ("Kestrel switched this search off after three failed check
 # D-UI-902, owner sign-off pending: the Needs you tile's caption now that it counts the rows
 # the runner paused too.
 NEEDS_YOU_SUB = "Failed checks or a moved address"
+# D-SRC-652 (#219), owner sign-off pending: a source that is on and whose last QUIET_RUNS or
+# more finished checks all ended cleanly with nothing found. A note beside the row, never a health
+# state: the pill, the tiles, the menu count and the three-failure switch-off do not read it.
+QUIET_RUNS = 5
+QUIET_LABEL = "Quiet"
+# JobSpy sites that always find nothing (the Add a search sheet says so beside each), so a search
+# of only these is expected to be empty and is never called Quiet.
+ALWAYS_EMPTY_SITES = frozenset({"zip_recruiter", "google"})
 _RATE = re.compile(r"\b429\b|too many requests|rate.?limit|slow down", re.I)
 _MOVED = re.compile(r"\b(404|410)\b|not found|moved", re.I)
 
@@ -185,6 +193,42 @@ def run_char(run: ScrapeRun) -> str:
     return check_tone(run.status)
 
 
+def clean_empty(run: ScrapeRun) -> bool:
+    """A finished check that ended cleanly and found nothing: status ok, no error text, no
+    stored problem code, no posting errors, and a stored found count of exactly 0. A check with
+    no found count (an old row) is unknown, never empty. A failed or partial check is not clean."""
+    if run.status != "ok" or str(run.error or "").strip():
+        return False
+    counts = run.counts if isinstance(run.counts, dict) else {}
+    if failure_code.stored_code(counts) or counts.get("errors"):
+        return False
+    fetched = counts.get("fetched")
+    return type(fetched) is int and fetched == 0
+
+
+def quiet_note(src: Source, runs: list[ScrapeRun]) -> str:
+    """The Quiet sentence for a row, or "" (D-SRC-652). Counts the clean empty checks in a row,
+    newest first; any other finished check ends the count, so a failed or partial check starts it
+    again. Only a source that is on, and not a search of boards that always find nothing."""
+    if not src.enabled:
+        return ""
+    if src.kind == "jobspy":
+        from kestrel.ingest.adapters.jobspy import _sites
+
+        if set(_sites(src.config or {})) <= ALWAYS_EMPTY_SITES:
+            return ""
+    streak = 0
+    for run in runs:
+        if run.status == "running":
+            continue
+        if not clean_empty(run):
+            break
+        streak += 1
+    if streak < QUIET_RUNS:
+        return ""
+    return f"Found nothing in the last {streak} checks."
+
+
 @dataclass
 class SourceView:
     src: Source
@@ -210,6 +254,11 @@ class SourceView:
     model_used: str = ""
     unreadable: int = 0
     code: str = ""  # the SRC code of the last problem, "" when none (#174, D-ERR-20)
+    quiet: str = ""  # the Quiet sentence (D-SRC-652), "" when the source is not quiet
+
+    @property
+    def quiet_label(self) -> str:
+        return QUIET_LABEL if self.quiet else ""
 
     @property
     def search_text(self) -> str:
@@ -346,6 +395,7 @@ def build_view(
         bodies=body_lines(src, counts),
         model_used=_run_model.label_of(counts) or "",
         unreadable=int(counts.get("unreadable") or 0), code=code,
+        quiet=quiet_note(src, runs),
     )
 
 

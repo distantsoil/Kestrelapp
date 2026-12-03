@@ -113,9 +113,11 @@
     // An error's code (#174), on its own line under the sentence. Only a code's shape is shown,
     // so nothing else a caller passes can ride along.
     if (CODE_RE.test(String(opts.code || ''))) {
-      var codeEl = doc.createElement('span');
-      codeEl.className = 'k-toast__code';
+      // A link to the code's Help entry, unless the toast is itself a link (no link in a link).
+      var codeEl = doc.createElement(opts.href ? 'span' : 'a');
+      codeEl.className = 'k-toast__code' + (opts.href ? '' : ' k-code-link');
       codeEl.setAttribute('data-testid', 'toast-code');
+      if (!opts.href) codeEl.setAttribute('href', '/help#' + String(opts.code).toLowerCase());
       codeEl.textContent = 'Code ' + opts.code;
       text.appendChild(codeEl);
     }

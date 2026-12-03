@@ -139,7 +139,7 @@ def test_verify_key_unexpected_response_has_no_class_name():
     b = BackendConfig(
         base_url="https://api.openai.com/v1", provider="openai", api_key="sk-test-123")
     with capture_logs() as logs:
-        key = asyncio.run(prov.verify_key(b))
+        key = asyncio.run(prov.verify_key(b, purpose="key_check"))
     assert key.ok is False
     assert "unexpected provider response" in key.detail
     assert "AttributeError" not in key.detail

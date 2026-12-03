@@ -362,7 +362,8 @@ def test_the_unreachable_update_answer_shows_upd_001_and_no_other_answer_does(na
     }
     down = tpl.render(outcome="unreachable", **ctx)
     assert "reach kestrelapp.co. Kestrel will try again later." in down
-    assert '<span class="k-err-code" data-testid="error-code">Code UPD-001</span>' in down
+    assert ('<a class="k-err-code k-code-link" data-testid="error-code" href="/help#upd-001">'
+            "Code UPD-001</a>") in down
     for outcome in ("available", "current"):
         assert "UPD-001" not in tpl.render(outcome=outcome, **ctx)
 

@@ -17,7 +17,7 @@
     <div class="src-dstatus">{{ sm.health_pill(v) }}<span class="src-sub">{{ v.last if v.enabled else 'Paused. Turn it on to include it in runs.' }}</span></div>
     {% if note %}<div class="src-msg is-{{ note.tone }}" role="status" data-testid="drawer-note">{{ ui.icon('check' if note.tone == 'good' else 'alert') }}<div>{{ note.text }}</div></div>{% endif %}
     {% if v.reason and v.health != 'g' %}
-    <div class="src-msg is-{{ v.health }}" data-testid="drawer-reason">{{ ui.icon('alert') }}<div>{{ v.reason }}{% if v.code %}<div class="src-code" data-testid="drawer-code">Code {{ v.code }}</div>{% endif %}{% if v.health == 'b' and editable %}<div><button type="button" class="k-link" data-src-edit>Update the address</button></div>{% endif %}</div></div>
+    <div class="src-msg is-{{ v.health }}" data-testid="drawer-reason">{{ ui.icon('alert') }}<div>{{ v.reason }}{% if v.code %}{{ code_tag(v.code, "src-code", "drawer-code", "div") }}{% endif %}{% if v.health == 'b' and editable %}<div><button type="button" class="k-link" data-src-edit>Update the address</button></div>{% endif %}</div></div>
     {% endif %}
     <div>
       <div class="src-k">Last 10 checks</div>

@@ -25,12 +25,14 @@ def live(monkeypatch):
     from kestrel.llm import providers as prov
     from kestrel.web.serve import running_server
 
-    async def verify(backend):
+    async def verify(backend, *, purpose):
+        assert purpose == "key_check"  # the Test and Connect key check (#230 step 5b)
         assert backend.base_url == URL and backend.provider == "generic"
         assert (backend.api_key or prov.secret_value(backend.api_key_env)) == KEY
         return prov.KeyStatus(True, "generic", "key accepted")
 
-    async def models(backend):
+    async def models(backend, *, purpose):
+        assert purpose == "key_check"
         return [prov.ModelInfo(id=m["id"]) for m in MODELS["data"]]
 
     monkeypatch.setattr(prov, "verify_key", verify)

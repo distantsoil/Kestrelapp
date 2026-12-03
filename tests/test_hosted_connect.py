@@ -351,7 +351,8 @@ def test_verify_key_refuses_a_key_that_cannot_go_in_a_header_without_echoing_it(
 
     for bad in ("a sentence with spaces in it", "café café café", "k—ey1234567"):
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        st = asyncio.run(prov.verify_key(backend.model_copy(update={"api_key": bad}), http=client))
+        st = asyncio.run(prov.verify_key(backend.model_copy(update={"api_key": bad}), http=client,
+                                         purpose="key_check"))
         assert not st.ok and "does not look like an API key" in st.detail
         assert bad not in st.detail and "Error" not in st.detail
     assert not seen
@@ -372,5 +373,6 @@ def test_verify_key_does_not_echo_the_library_message_when_the_header_is_rejecte
 
     client = httpx.AsyncClient(transport=Boom())
     st = asyncio.run(prov.verify_key(
-        backend.model_copy(update={"api_key": "sk-or-plainlookingkey"}), http=client))
+        backend.model_copy(update={"api_key": "sk-or-plainlookingkey"}), http=client,
+        purpose="key_check"))
     assert not st.ok and "SECRET-KEY-VALUE" not in st.detail

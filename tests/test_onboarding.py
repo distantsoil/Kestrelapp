@@ -1251,4 +1251,4 @@ def test_a_refusal_before_anything_was_saved_keeps_its_code(monkeypatch):
     r = c.post("/onboarding/save/wants",
                data={"target_titles": "Operations Analyst", "remote_ok": "on"}, headers=HX)
     assert _step(r.text) == "wants"
-    assert 'data-testid="error-code">Code DAT-006</span>' in r.text
+    assert 'data-testid="error-code" href="/help#dat-006">Code DAT-006</a>' in r.text

@@ -46,19 +46,22 @@ class OllamaClient:
         self.api_key = api_key
 
     def version(self, timeout: float | httpx.Timeout = 5.0) -> str:
-        r = httpx.get(f"{self.native_url}/api/version", timeout=timeout)
+        r = egress.send_sync("GET", f"{self.native_url}/api/version", purpose="local",
+                             timeout=timeout)
         r.raise_for_status()
         return r.json().get("version", "")
 
     def list_models(self, timeout: float = 10.0) -> list[str]:
-        r = httpx.get(f"{self.native_url}/api/tags", timeout=timeout)
+        r = egress.send_sync("GET", f"{self.native_url}/api/tags", purpose="local",
+                             timeout=timeout)
         r.raise_for_status()
         return [m["name"] for m in r.json().get("models", [])]
 
     def list_models_with_digests(self, timeout: float = 10.0) -> list[dict[str, str]]:
         """Return each installed model as {"name": ..., "digest": ...}.
         Issue #166 M2: digest verification."""
-        r = httpx.get(f"{self.native_url}/api/tags", timeout=timeout)
+        r = egress.send_sync("GET", f"{self.native_url}/api/tags", purpose="local",
+                             timeout=timeout)
         r.raise_for_status()
         return [
             {"name": m["name"], "digest": m.get("digest", "")}
@@ -69,7 +72,8 @@ class OllamaClient:
         """Unload every loaded model except `keep` (the doctor's probes; #112). Same logic as the
         async client's recovery: /api/ps, then keep_alive 0 per model. Never raises."""
         try:
-            r = httpx.get(f"{self.native_url}/api/ps", timeout=timeout)
+            r = egress.send_sync("GET", f"{self.native_url}/api/ps", purpose="local",
+                                 timeout=timeout)
             r.raise_for_status()
             names = loaded_model_names(r.json())
         except (httpx.HTTPError, ValueError):
@@ -79,15 +83,16 @@ class OllamaClient:
             if same_model(name, keep):
                 continue
             try:
-                httpx.post(f"{self.native_url}/api/generate", json=unload_body(name),
-                           timeout=timeout)
+                egress.send_sync("POST", f"{self.native_url}/api/generate", purpose="local",
+                                 json=unload_body(name), timeout=timeout)
                 sent += 1
             except httpx.HTTPError:
                 continue
         return sent
 
     def show(self, model: str, timeout: float = 15.0) -> dict:
-        r = httpx.post(f"{self.native_url}/api/show", json={"name": model}, timeout=timeout)
+        r = egress.send_sync("POST", f"{self.native_url}/api/show", purpose="local",
+                             json={"name": model}, timeout=timeout)
         r.raise_for_status()
         return r.json()
 
@@ -130,8 +135,10 @@ class OllamaClient:
             body["reasoning_effort"] = reasoning_effort
         if response_format is not None:
             body["response_format"] = response_format
-        r = httpx.post(
+        r = egress.send_sync(
+            "POST",
             f"{self.base_url}/chat/completions",
+            purpose="local",
             json=body,
             headers={"Authorization": f"Bearer {self.api_key}"},
             timeout=timeout,
@@ -158,8 +165,10 @@ class OllamaClient:
             body["max_tokens"] = max_tokens
         if reasoning_effort is not None:
             body["reasoning_effort"] = reasoning_effort
-        r = httpx.post(
+        r = egress.send_sync(
+            "POST",
             f"{self.base_url}/chat/completions",
+            purpose="local",
             json=body,
             headers={"Authorization": f"Bearer {self.api_key}"},
             timeout=timeout,
@@ -1008,8 +1017,9 @@ async def unload_model(
         structlog.get_logger().info("ollama_unload_skipped_in_use", model=name)
         return False
     try:
-        await client.post(
-            f"{native_url.rstrip('/')}/api/generate", json=unload_body(name), timeout=timeout
+        await egress.send(
+            client, f"{native_url.rstrip('/')}/api/generate", purpose="local",
+            json=unload_body(name), request_timeout=timeout,
         )
         return True
     except httpx.HTTPError as exc:
@@ -1027,7 +1037,8 @@ async def unload_loaded_models(
     import structlog
 
     try:
-        r = await client.get(f"{native_url.rstrip('/')}/api/ps", timeout=timeout)
+        r = await egress.send(client, f"{native_url.rstrip('/')}/api/ps", purpose="local",
+                              method="GET", request_timeout=timeout)
         r.raise_for_status()
         names = loaded_model_names(r.json())
     except (httpx.HTTPError, ValueError) as exc:
@@ -1452,8 +1463,9 @@ class LLMClient:
         online = backend.external and not allow_external
         what = f"backend '{tcfg.backend}' for tier '{tier}'"
         try:
-            r = await egress.send(client, url, json=body, headers=headers, request_timeout=timeout,
-                                  settings=self.settings, online=online, what=what)
+            r = await egress.send(client, url, purpose="inference", json=body, headers=headers,
+                                  request_timeout=timeout, settings=self.settings,
+                                  online=online, what=what)
             if not backend.external and is_load_crash(r.status_code, r.text or ""):
                 # Ollama's model server died loading this model, usually with another model
                 # still loaded (#112). Free the memory and try once more. Logged: model and
@@ -1465,9 +1477,9 @@ class LLMClient:
                 unloaded = await unload_loaded_models(
                     client, self.settings.llm.ollama_native_url, timeout, keep=tcfg.model
                 )
-                r = await egress.send(client, url, json=body, headers=headers,
-                                      request_timeout=timeout, settings=self.settings,
-                                      online=online, what=what)
+                r = await egress.send(client, url, purpose="inference", json=body,
+                                      headers=headers, request_timeout=timeout,
+                                      settings=self.settings, online=online, what=what)
                 if is_load_crash(r.status_code, r.text or ""):
                     slog.warning(
                         "ollama_load_crash_retry_failed", model=tcfg.model, status=r.status_code,
@@ -1629,8 +1641,8 @@ class LLMClient:
         client = shared or self._new_client(backend)
         try:
             # Never online: an external embed backend was refused above.
-            r = await egress.send(client, url, json=body, headers=headers, request_timeout=timeout,
-                                  settings=self.settings, online=False,
+            r = await egress.send(client, url, purpose="inference", json=body, headers=headers,
+                                  request_timeout=timeout, settings=self.settings, online=False,
                                   what=f"backend '{tcfg.backend}' for tier '{tier}'")
             r.raise_for_status()
             data = r.json()

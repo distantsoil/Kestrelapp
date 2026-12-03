@@ -31,6 +31,7 @@ OWNED_KEYS: dict[str, Callable[[Any], Any]] = {
     "ui.text_size": u.text_size,
     "ui.reduce_motion": u.flag,
     "ui.classic_nav": u.flag,
+    "ui.support_details": u.flag,  # D-PRIV-953
     "notify.sound": u.flag,
     "notify.sound_name": u.sound_name,
     "notify.sound_volume": u.sound_volume,

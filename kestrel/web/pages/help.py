@@ -18,6 +18,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse
 
+from kestrel import error_codes
 from kestrel.ingest.catalog import REGION_NOTE, REQUEST_NEW_PROVIDER, source_catalog
 from kestrel.web.deps import (
     templates,
@@ -151,12 +152,30 @@ HELPERS = (
 )
 
 
+# Where the full table of codes will live on the web. NOT linked or mentioned anywhere yet: the
+# site has no such page, and Help must not say it does. When the owner publishes one (and picks its
+# address, an open question on #174 G), pass this to the template and link it.
+CODES_SITE_URL = "https://kestrelapp.co"
+
+
+def code_groups() -> list[tuple[str, str, list[error_codes.ErrorCode]]]:
+    """Every live code as (area, area name, entries), in `AREAS` order and code order, skipping an
+    area with none. Read from the registry on every request, so the article never differs."""
+    return [
+        (area, name, entries)
+        for area, name in error_codes.AREAS.items()
+        if (entries := sorted((e for e in error_codes.CODES.values() if e.area == area),
+                              key=lambda e: e.code))
+    ]
+
+
 # Reference articles shown beside the written ones. Their body is empty: the template renders the
 # matching partials/help_ref_<key>.html (the source catalog is generated, never typed here).
 _REFERENCE = {
     "start": Article("sources", "Where opportunities come from", ""),
     "privacy": Article("lan", "Kestrel from another device", ""),
     "models": Article("names", "What the model names mean", ""),
+    "fix": Article("codes", "What an error code means", ""),
 }
 
 
@@ -179,5 +198,8 @@ async def help_page(request: Request):
         "catalog": source_catalog(),
         "region_note": REGION_NOTE,
         "request_new_provider": REQUEST_NEW_PROVIDER,
+        # The error codes article is built from the registry on every request (#174 G).
+        "code_groups": code_groups(),
+        "retired_codes": sorted(error_codes.RETIRED.values(), key=lambda r: r.entry.code),
     }
     return templates().TemplateResponse(request, "help.html", ctx)

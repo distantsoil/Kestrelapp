@@ -36,7 +36,7 @@ from kestrel import netloc
 from kestrel.config import Concurrency, Settings
 from kestrel.date_display import format_display
 from kestrel.db.models import Run, Setting
-from kestrel.llm import profiles
+from kestrel.llm import egress, profiles
 from kestrel.llm import providers as prov
 from kestrel.services import hosted_models as hm
 from kestrel.services import lan_servers
@@ -787,7 +787,7 @@ async def _create_derived(
     url = settings.llm.ollama_native_url.rstrip("/") + "/api/create"
     try:
         async with httpx.AsyncClient(timeout=180.0) as client:
-            (await client.post(url, json=body)).raise_for_status()
+            (await egress.send(client, url, purpose="local", json=body)).raise_for_status()
     except httpx.HTTPError as exc:
         log.warning("model_tune_failed", tier=tier, base=base, error_type=type(exc).__name__)
         return f"Kestrel could not tune {base} for this step: {fixed_reason(exc)}"

@@ -394,7 +394,7 @@ def auth_response(key: str | None, expected: str | None, next_path: str = "/") -
         note_refusal(code, "/auth")
         return HTMLResponse(
             "<h1>Kestrel</h1><p>That key is not valid for this instance.</p>"
-            f"<p>{code_html(code)}</p>",
+            f"<p>{code_html(code, link=False)}</p>",
             status_code=401,
         )
     # Only ever redirect to a path on this app. An open redirect here would let a crafted link

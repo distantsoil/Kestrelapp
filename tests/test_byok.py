@@ -316,9 +316,9 @@ def test_verify_key_and_list_models_openrouter(monkeypatch):
         )
     )
     b = _openrouter()
-    key = asyncio.run(prov.verify_key(b))
+    key = asyncio.run(prov.verify_key(b, purpose="key_check"))
     assert key.ok and key.label == "kestrel" and key.limit_remaining_usd == 8.75
-    models = prov.models_fit_for_tier3(asyncio.run(prov.list_models(b)), b)
+    models = prov.models_fit_for_tier3(asyncio.run(prov.list_models(b, purpose="key_check")), b)
     ids = [m.id for m in models]
     assert "a/one" in ids and "c/three" in ids  # unknown capability is kept, labeled unknown
     # D-UI-48: a model that takes neither response_format nor structured_outputs is admitted,
@@ -346,8 +346,8 @@ def test_verify_key_openmodel_uses_models_and_filters_by_protocol(monkeypatch):
         )
     )
     b = _openmodel()
-    assert asyncio.run(prov.verify_key(b)).ok
-    fit = prov.models_fit_for_tier3(asyncio.run(prov.list_models(b)), b)
+    assert asyncio.run(prov.verify_key(b, purpose="key_check")).ok
+    fit = prov.models_fit_for_tier3(asyncio.run(prov.list_models(b, purpose="key_check")), b)
     assert [m.id for m in fit] == ["openai/gpt-x", "anthropic/claude-x"]  # responses + messages
 
 
@@ -355,7 +355,7 @@ def test_verify_key_without_a_key_never_calls_out(monkeypatch):
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     with respx.mock(assert_all_called=False) as router:
         router.get("https://openrouter.ai/api/v1/key").mock(return_value=Response(200, json={}))
-        st = asyncio.run(prov.verify_key(_openrouter()))
+        st = asyncio.run(prov.verify_key(_openrouter(), purpose="key_check"))
         assert not st.ok and "not set" in st.detail
         assert not router.calls
 
@@ -545,7 +545,7 @@ def test_verify_key_survives_a_non_json_200(monkeypatch):
     respx.get("https://openrouter.ai/api/v1/key").mock(
         return_value=Response(200, text="<html>challenge</html>")
     )
-    st = asyncio.run(prov.verify_key(_openrouter()))
+    st = asyncio.run(prov.verify_key(_openrouter(), purpose="key_check"))
     assert not st.ok and "unexpected provider response" in st.detail
 
 
@@ -848,7 +848,8 @@ def test_anthropic_models_list_reads_context_and_structured_output_capability(mo
 
     async def go():
         async with httpx.AsyncClient() as http:
-            return await prov.verify_key(b, http=http), await prov.list_models(b, http=http)
+            return (await prov.verify_key(b, http=http, purpose="key_check"),
+                    await prov.list_models(b, http=http, purpose="key_check"))
 
     key, models = asyncio.run(go())
     assert key.ok and "3 models" in key.detail
@@ -933,7 +934,8 @@ def test_openai_models_list_drops_non_chat_families(monkeypatch):
 
     async def go():
         async with httpx.AsyncClient() as http:
-            return await prov.verify_key(b, http=http), await prov.list_models(b, http=http)
+            return (await prov.verify_key(b, http=http, purpose="key_check"),
+                    await prov.list_models(b, http=http, purpose="key_check"))
 
     key, models = asyncio.run(go())
     assert key.ok and route.calls[0].request.headers["authorization"] == "Bearer sk-proj-test"

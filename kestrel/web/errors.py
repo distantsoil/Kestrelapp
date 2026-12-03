@@ -6,7 +6,6 @@ caller logs the real exception (structlog, with context) and shows this instead.
 from __future__ import annotations
 
 import errno
-import html
 import sqlite3
 import time
 import zipfile
@@ -16,6 +15,7 @@ import structlog
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
+from kestrel import error_codes
 from kestrel.error_codes import get as get_code
 from kestrel.errors import (
     ROBOTS_SENTENCE,
@@ -136,13 +136,43 @@ def code_headers(code: str | None) -> dict[str, str]:
     return {CODE_HEADER: code} if code else {}
 
 
-def code_html(code: str | None) -> str:
+_BLOCK_TAGS = frozenset({"div", "p", "li", "dd"})
+
+
+def code_href(code: str | None) -> str | None:
+    """The Help entry a shown code links to (`/help#sta-006`), or None when the code has no entry
+    there: the article lists the live codes, so a retired or unknown code stays plain text."""
+    if not code or code not in error_codes.CODES:
+        return None
+    return f"/help#{error_codes.anchor(code)}"
+
+
+def code_tag(code: str | None, css: str, testid: str, tag: str = "span", link: bool = True):
+    """The one markup for a code shown under an error's sentence: "Code MDL-003", a link to its
+    Help entry when it has one (same tab, the page's own link style), else a plain `tag`. Class and
+    test id stay what the surface already uses. `link=False` is for a code inside another link or
+    button, or on a page the reader may not be allowed to open (the access refusal)."""
+    from markupsafe import Markup
+
+    if not code:
+        return Markup("")
+    href = code_href(code) if link else None
+    text = f"Code {code}"
+    # Markup(literal).format escapes every argument, so no value can add markup.
+    if href is None:
+        return Markup('<{} class="{}" data-testid="{}">{}</{}>').format(
+            tag, css, testid, text, tag)
+    # A surface that asked for a block tag keeps owning its line as a link (a plain anchor is
+    # inline and would join the last line of the sentence above it).
+    kind = "k-code-link k-code-link--block" if tag in _BLOCK_TAGS else "k-code-link"
+    return Markup('<a class="{} {}" data-testid="{}" href="{}">{}</a>').format(
+        css, kind, testid, href, text)
+
+
+def code_html(code: str | None, link: bool = True) -> str:
     """The code line shown under an error's sentence in server-built markup, or "" when there is
     none. The same markup as the `ui.err_code` macro (templates/ui/macros.html)."""
-    if not code:
-        return ""
-    return f'<span class="k-err-code" data-testid="error-code">Code {html.escape(code)}</span>'
-
+    return str(code_tag(code, "k-err-code", "error-code", "span", link))
 
 
 # ------------------------------------------------------------- coded refusals (#174 batch F)

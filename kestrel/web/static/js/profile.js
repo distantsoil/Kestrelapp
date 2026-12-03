@@ -145,9 +145,11 @@
     problem.textContent = 'Not saved: ' + e.detail.message;
     // The code the server chose with the sentence (#174), on its own line under it.
     if (/^[A-Z]{3}-\d{3}$/.test(String(e.detail.code || ''))) {
-      var code = doc.createElement('span');
-      code.className = 'k-err-code';
+      // A link to the code's entry in Help, the same markup the server builds (errors.code_tag).
+      var code = doc.createElement('a');
+      code.className = 'k-err-code k-code-link';
       code.setAttribute('data-testid', 'error-code');
+      code.setAttribute('href', '/help#' + String(e.detail.code).toLowerCase());
       code.textContent = 'Code ' + e.detail.code;
       problem.appendChild(code);
     }

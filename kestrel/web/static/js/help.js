@@ -150,6 +150,16 @@
     var hash = root.location && root.location.hash.slice(1);
     if (!hash) return;
     if (/^[a-z]+:[a-z]+$/.test(hash)) { openArticle(hash, null); return; }
+    // A code such as /help#sta-006 opens the error codes article and scrolls to that code.
+    if (/^[a-z]{3}-\d{3}$/.test(hash)) {
+      var table = openArticle('fix:codes', null);
+      var row = table && $('#hp-reader-body [data-hp-anchor="' + hash + '"]');
+      if (row) {
+        row.classList.add('is-target');
+        if (row.scrollIntoView) row.scrollIntoView();
+      }
+      return;
+    }
     if (ANCHORS[hash]) {
       var reader = openArticle(ANCHORS[hash], null);
       var spot = reader && $('#hp-reader-body [data-hp-anchor="' + hash + '"]');

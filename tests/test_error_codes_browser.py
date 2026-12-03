@@ -257,3 +257,243 @@ def test_a_failed_check_is_red_and_a_partial_one_amber(browser_and_base, surface
             assert c["ratio"] >= 4.5, (surface, theme, width, c)
     finally:
         ctx.close()
+
+
+# ------------------------------------------------------------------ the Help table (#174 task G)
+@pytest.fixture
+def help_browser():
+    from playwright.sync_api import sync_playwright
+
+    from kestrel.db import migrate
+    from kestrel.web.serve import running_server
+
+    migrate.run_migrations()
+    with running_server(worker=False) as base, sync_playwright() as p:
+        browser = launch_sync(p)
+        yield base, browser
+        browser.close()
+
+
+_TABLE_FIT = """() => {
+  const body = document.querySelector('#hp-reader-body');
+  const cells = Array.from(body.querySelectorAll('.hp-codes td, .hp-codes th'))
+    .filter(e => e.offsetParent);
+  const box = body.getBoundingClientRect();
+  return {cells: cells.length,
+    clippedCells: cells.filter(e => e.scrollWidth > e.clientWidth + 1)
+      .map(e => e.textContent.trim()),
+    pageScrollsSideways: document.documentElement.scrollWidth
+      > document.documentElement.clientWidth + 1,
+    codeWraps: Array.from(body.querySelectorAll('.hp-code')).filter(e => e.offsetParent)
+      .filter(e => e.getClientRects().length > 1 || e.scrollWidth > e.clientWidth + 1)
+      .length,
+    scrollers: Array.from(body.querySelectorAll('.hp-scroll'))
+      .filter(s => s.scrollWidth > s.clientWidth + 1).length,
+    tablesInsideReader: Array.from(body.querySelectorAll('.hp-scroll')).every(
+      s => s.getBoundingClientRect().right <= box.right + 1)};
+}"""
+
+
+@pytest.mark.parametrize("width", WIDTHS)
+@pytest.mark.parametrize("theme", THEMES)
+def test_the_help_table_of_codes_opens_from_a_code_link_and_fits(help_browser, theme, width):
+    """/help#sta-006 opens the Error codes article and lands on that code. The table never
+    overlaps or clips its text and the page never scrolls sideways, at wide and narrow widths in
+    light and dark. Screenshots go to KESTREL_CODE_SHOTS when it is set."""
+    base, browser = help_browser
+    ctx = browser.new_context(viewport={"width": width, "height": 900}, color_scheme=theme,
+                              device_scale_factor=2 if SHOTS else 1)
+    page = ctx.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    try:
+        page.goto(base + "/help#sta-006")
+        page.wait_for_selector('#hp-reader.is-open [data-hp-anchor="sta-006"]', state="visible")
+        wait_for_layout(page)
+        fit = page.evaluate(_TABLE_FIT)
+        assert fit["cells"] > 10, fit
+        assert fit["clippedCells"] == [], fit
+        assert fit["codeWraps"] == 0, fit
+        assert fit["scrollers"] == 0, fit  # no column cut off inside a sideways scroller
+        assert fit["tablesInsideReader"], fit
+        assert not fit["pageScrollsSideways"], fit
+        target = page.locator('#hp-reader-body [data-hp-anchor="sta-006"]')
+        assert "is-target" in target.get_attribute("class")
+        assert target.locator(".hp-code").inner_text().strip() == "STA-006"
+        assert not errors, errors
+        if SHOTS:
+            out = Path(SHOTS)
+            out.mkdir(parents=True, exist_ok=True)
+            page.screenshot(path=str(out / f"help-codes-{theme}-{width}.png"))
+    finally:
+        ctx.close()
+
+
+# ------------------------------------------- a shown code links to its Help entry (#174 task G)
+# The code sits inside the run's button: plain text there, and the drawer links it.
+_PLAIN = {"runs-timeline"}
+
+
+@pytest.mark.parametrize("width", WIDTHS)
+@pytest.mark.parametrize("theme", THEMES)
+@pytest.mark.parametrize("surface", [k for k in SURFACES if k not in _PLAIN])
+def test_clicking_a_shown_code_lands_on_its_help_entry(browser_and_base, surface, theme, width):
+    """The shown code is a link in the page's own link style; one click, same tab, opens the Help
+    reader at that code's row, and the row is on screen (also at 390 px)."""
+    base, browser, seed = browser_and_base
+    path, selector, text = SURFACES[surface]
+    code = text.removeprefix("Code ")
+    ctx = browser.new_context(viewport={"width": width, "height": 900}, color_scheme=theme,
+                              device_scale_factor=2 if SHOTS else 1)
+    page = ctx.new_page()
+    try:
+        page.goto(base + path.format(**seed))
+        if surface == "sources-drawer":
+            page.wait_for_selector('[data-testid="source-row"]')
+            page.locator('[data-testid="source-row"]', has_text="Pinecrest Labs").locator(
+                '[data-testid="source-details"]').click()
+            page.wait_for_selector(".src-drawer.is-open, .src-drawer[aria-hidden='false']")
+        el = page.locator(selector, has_text=text).first
+        el.wait_for(state="visible")
+        wait_for_layout(page)
+        assert el.evaluate("e => e.tagName") == "A"
+        assert el.get_attribute("href") == "/help#" + code.lower()
+        assert el.inner_text().strip() == text
+        assert el.get_attribute("target") is None
+        # quiet: no underline at rest, and the text is as readable as before
+        assert el.evaluate("e => getComputedStyle(e).textDecorationLine") == "none"
+        if SHOTS:
+            Path(SHOTS).mkdir(parents=True, exist_ok=True)
+            el.scroll_into_view_if_needed()
+            wait_for_layout(page)
+            page.screenshot(path=str(Path(SHOTS) / f"link-{surface}-{theme}-{width}.png"))
+        el.scroll_into_view_if_needed()
+        el.click()
+        page.wait_for_url("**/help#" + code.lower())
+        row = f'#hp-reader.is-open #hp-reader-body [data-hp-anchor="{code.lower()}"]'
+        page.wait_for_selector(row, state="visible")
+        wait_for_layout(page)
+        box = page.locator(row).bounding_box()
+        assert box and 0 <= box["y"] and box["y"] + 20 <= page.viewport_size["height"], box
+        assert 0 <= box["x"] and box["x"] + box["width"] <= width + 1, box
+        if SHOTS:
+            page.screenshot(path=str(Path(SHOTS) / f"landed-{surface}-{theme}-{width}.png"))
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize("width", WIDTHS)
+@pytest.mark.parametrize("theme", THEMES)
+@pytest.mark.parametrize("surface", sorted(_PLAIN))
+def test_a_code_inside_a_button_stays_plain_text(browser_and_base, surface, theme, width):
+    """A link in a button is invalid and the click would open the drawer instead, so the code on
+    the Runs history row is plain text; the drawer it opens shows the linked code."""
+    base, browser, seed = browser_and_base
+    path, selector, text = SURFACES[surface]
+    ctx = browser.new_context(viewport={"width": width, "height": 900}, color_scheme=theme)
+    page = ctx.new_page()
+    try:
+        page.goto(base + path.format(**seed))
+        el = page.locator(selector, has_text=text).first
+        el.wait_for(state="visible")
+        assert el.evaluate("e => e.tagName") == "SPAN"
+        assert el.evaluate("e => !!e.closest('button')")
+    finally:
+        ctx.close()
+
+
+# ---------------------------- a linked code keeps the layout of the element it replaced
+# The tag each surface's code had before it became a link (templates pass it to code_tag). A block
+# tag there means the code owns its line; the anchor must still own it.
+_OLD_TAG = {"sources-row": "span", "sources-drawer": "div", "runs-timeline": "span",
+            "runs-run": "div", "runs-searches": "span", "models-health": "span"}
+
+_SAME_AS_OLD = """([sel, text, tag]) => {
+  const el = Array.from(document.querySelectorAll(sel))
+    .find(e => e.offsetParent && e.textContent.trim() === text);
+  const read = e => { const cs = getComputedStyle(e), b = e.getBoundingClientRect();
+    return {display: cs.display, mt: cs.marginTop, mb: cs.marginBottom, l: b.left, t: b.top,
+            w: b.width, h: b.height}; };
+  const now = read(el);
+  const old = document.createElement(tag);
+  old.className = el.className.replace('k-code-link', '').trim();
+  old.textContent = el.textContent;
+  el.style.display = 'none';
+  el.after(old);
+  const then = read(old);
+  old.remove();
+  el.style.display = '';
+  return {tag: el.tagName, now, then};
+}"""
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+@pytest.mark.parametrize("theme", THEMES)
+@pytest.mark.parametrize("surface", [k for k in SURFACES if k not in _PLAIN])
+def test_a_linked_code_has_the_layout_of_the_element_it_replaced(
+        browser_and_base, surface, theme, width):
+    """For each surface: the anchor's display, margins and box equal those of the span or div the
+    code was before. A block that became inline would join the last line of its sentence."""
+    base, browser, seed = browser_and_base
+    path, selector, text = SURFACES[surface]
+    ctx = browser.new_context(viewport={"width": width, "height": 900}, color_scheme=theme)
+    page = ctx.new_page()
+    try:
+        page.goto(base + path.format(**seed))
+        if surface == "sources-drawer":
+            page.wait_for_selector('[data-testid="source-row"]')
+            page.locator('[data-testid="source-row"]', has_text="Pinecrest Labs").locator(
+                '[data-testid="source-details"]').click()
+            page.wait_for_selector(".src-drawer.is-open, .src-drawer[aria-hidden='false']")
+        page.wait_for_selector(selector, state="visible")
+        wait_for_layout(page)
+        got = page.evaluate(_SAME_AS_OLD, [selector, text, _OLD_TAG[surface]])
+        now, then = got["now"], got["then"]
+        if SHOTS:
+            Path(SHOTS).mkdir(parents=True, exist_ok=True)
+            with (Path(SHOTS) / "layout-sweep.txt").open("a", encoding="utf-8") as fh:
+                fh.write(f"{surface} {theme} {width} old={_OLD_TAG[surface]}:{then['display']} "
+                         f"new=a:{now['display']} top {then['t']:.0f}->{now['t']:.0f}\n")
+        assert got["tag"] == "A"
+        assert now["display"] == then["display"], (surface, now, then)
+        assert (now["mt"], now["mb"]) == (then["mt"], then["mb"]), (surface, now, then)
+        for key in ("l", "t", "w", "h"):
+            assert abs(now[key] - then[key]) <= 1, (surface, key, now, then)
+        # Every code here owns its line today (block), so a link that went inline is a regression.
+        assert now["display"] != "inline", (surface, now)
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+@pytest.mark.parametrize("theme", THEMES)
+@pytest.mark.parametrize("surface", ["sources-drawer"])
+def test_the_drawer_code_is_on_its_own_line_under_the_sentence(
+        browser_and_base, surface, theme, width):
+    """At 390 px the sentence wraps to several lines; the code starts below its last line."""
+    base, browser, seed = browser_and_base
+    ctx = browser.new_context(viewport={"width": width, "height": 900}, color_scheme=theme,
+                              device_scale_factor=2 if SHOTS else 1)
+    page = ctx.new_page()
+    try:
+        page.goto(base + "/sources")
+        page.wait_for_selector('[data-testid="source-row"]')
+        page.locator('[data-testid="source-row"]', has_text="Pinecrest Labs").locator(
+            '[data-testid="source-details"]').click()
+        page.wait_for_selector(".src-drawer.is-open, .src-drawer[aria-hidden='false']")
+        page.wait_for_selector('[data-testid="drawer-code"]', state="visible")
+        wait_for_layout(page)
+        spot = page.evaluate("""() => {
+          const code = document.querySelector('[data-testid="drawer-code"]');
+          const range = document.createRange();
+          range.selectNodeContents(code.parentElement.firstChild);  // the sentence's text
+          const s = range.getBoundingClientRect(), c = code.getBoundingClientRect();
+          return {sentenceBottom: s.bottom, sentenceLeft: s.left, codeTop: c.top, codeLeft: c.left};
+        }""")
+        assert spot["codeTop"] >= spot["sentenceBottom"] - 1, spot
+        assert abs(spot["codeLeft"] - spot["sentenceLeft"]) <= 1, spot
+        if SHOTS:
+            Path(SHOTS).mkdir(parents=True, exist_ok=True)
+            page.screenshot(path=str(Path(SHOTS) / f"drawer-{theme}-{width}.png"))
+    finally:
+        ctx.close()

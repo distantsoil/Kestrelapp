@@ -51,7 +51,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from kestrel.db.base import utcnow_iso
 from kestrel.db.models import Setting, Task
 from kestrel.errors import shown_code, shown_failure
-from kestrel.llm import profiles
+from kestrel.llm import egress, profiles
 
 log = structlog.get_logger()
 
@@ -569,7 +569,8 @@ async def _stream(
 async def _stream_lines(
     http: httpx.AsyncClient, url: str, body: dict[str, Any], prog: Progress, task_id: int
 ) -> None:
-    async with http.stream("POST", url, json=body, timeout=STREAM_TIMEOUT) as r:
+    async with egress.stream(http, "POST", url, purpose="local", json=body,
+                             timeout=STREAM_TIMEOUT) as r:
         if r.status_code >= 400:
             text = (await r.aread()).decode("utf-8", "replace")
             try:

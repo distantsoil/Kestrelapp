@@ -205,14 +205,15 @@ async def _connect_provider(
         # any request, so the HTTP library's own text (which can carry the key) is never shown.
         return _refused(provider, "key_malformed", f"{shape}. Nothing was saved.", label=label)
     candidate = backend.model_copy(update={"api_key": value}) if value else backend
-    key = await prov.verify_key(candidate)
+    key = await prov.verify_key(candidate, purpose="key_check")
     if not key.ok:
         kept = " Your saved key was not changed." if value else ""
         detail = key.detail.rstrip(".")
         return _refused(provider, "key_rejected", f"{label} rejected the key: {detail}.{kept}",
                         label=label, key=key)
     try:
-        fit = prov.models_fit_for_tier3(await prov.list_models(candidate), candidate)
+        fit = prov.models_fit_for_tier3(
+            await prov.list_models(candidate, purpose="key_check"), candidate)
     except (httpx.HTTPError, RuntimeError, ValueError, KeyError, TypeError,
             AttributeError) as exc:
         # A failed call reads as a fixed sentence by kind (never the URL or the provider's text);

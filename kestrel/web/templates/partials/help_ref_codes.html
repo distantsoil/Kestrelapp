@@ -1,0 +1,34 @@
+{# Reference article: every error code, generated from kestrel/error_codes.py on each request
+   (#174 G). Nothing here is typed by hand. /help#sta-006 style anchors open the reader and scroll
+   to the code (static/js/help.js); the anchors are data attributes so the hidden copy and the
+   reader's copy never share an id. #}
+<div id="error-codes" data-testid="hp-codes">
+<p>Some messages show a short code, such as the one under a sentence on a problem card. Select a code to come to its entry here, or find it below to see what happened and what you can do. A code never changes meaning and is never reused.</p>
+{% for area, name, entries in code_groups %}
+<h3 data-hp-area="{{ area }}">{{ name }}</h3>
+<div class="hp-scroll">
+<table class="hp-names hp-codes">
+  <thead><tr><th>Code</th><th>What happened</th><th>What to do</th></tr></thead>
+  <tbody>
+    {% for e in entries %}
+    <tr data-hp-anchor="{{ e.code|lower }}"><td class="hp-code mono" data-label="Code">{{ e.code }}</td><td data-label="What happened"><strong>{{ e.title }}.</strong> {{ e.meaning }}</td><td data-label="What to do">{{ e.fix }}</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endfor %}
+{% if retired_codes %}
+<h3 data-hp-area="retired">Retired codes</h3>
+<p>Kestrel no longer shows these codes, but an older message may still carry one.</p>
+<div class="hp-scroll">
+<table class="hp-names hp-codes">
+  <thead><tr><th>Code</th><th>What happened</th><th>Retired</th></tr></thead>
+  <tbody>
+    {% for r in retired_codes %}
+    <tr data-hp-anchor="{{ r.entry.code|lower }}"><td class="hp-code mono" data-label="Code">{{ r.entry.code }}</td><td data-label="What happened"><strong>{{ r.entry.title }}.</strong> {{ r.entry.meaning }}</td><td data-label="Retired">{{ r.retired }}</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endif %}
+</div>

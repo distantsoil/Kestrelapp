@@ -50,6 +50,7 @@
       </p>
       <p class="rl-quiet" data-testid="role-id">Role ID {{ opp.id }}, for diagnostics: quote it when you report a problem with this role.</p>
     </details>
+    {% if support %}{% include "partials/role_support.html" %}{% endif %}
   </section>
  {% else %}
   <section class="k-card rl-card" data-testid="not-scored">
@@ -62,6 +63,7 @@
     {% if empty_posting and blocked_note %}<p class="rl-quiet" data-testid="eval-blocked-note">{{ blocked_note }}</p>{% endif %}
     {% if empty_posting and not rescoring %}{{ paste_block(opp, posting_url, 'role') }}{% endif %}
     <p class="rl-quiet" data-testid="role-id">Role ID {{ opp.id }}, for diagnostics: quote it when you report a problem with this role.</p>
+    {% if support %}{% include "partials/role_support.html" %}{% endif %}
   </section>
  {% endif %}
 

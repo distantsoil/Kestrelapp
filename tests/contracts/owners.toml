@@ -21,11 +21,12 @@ owner = "none: each site builds its own (LLMClient._new_client in kestrel/llm/cl
 planned = "kestrel/llm/egress.py, step 5 (5a under LLMClient.complete and embed, 5b the other request sites)"
 
 [clients.sites]
-# 56 sites in 27 files
+# 48 sites in 27 files
 "kestrel/cli.py" = 8
 "kestrel/desktop/shell.py" = 5
 "kestrel/ingest/http.py" = 2
-"kestrel/llm/client.py" = 9
+"kestrel/llm/client.py" = 1
+"kestrel/llm/egress.py" = 2
 "kestrel/llm/providers.py" = 2
 "kestrel/mcp/server.py" = 1
 "kestrel/pipeline/worker.py" = 1
@@ -37,7 +38,6 @@ planned = "kestrel/llm/egress.py, step 5 (5a under LLMClient.complete and embed,
 "kestrel/services/org_research.py" = 1
 "kestrel/services/resume_suggest.py" = 1
 "kestrel/services/updater.py" = 1
-"kestrel/setup.py" = 2
 "kestrel/web/app.py" = 4
 "kestrel/web/pages/analytics.py" = 1
 "kestrel/web/pages/documents.py" = 3
@@ -77,13 +77,7 @@ planned = "kestrel/llm/egress.py owns kind model, step 5b (then a hard test, mem
 "kestrel/ingest/http.py::HttpClient.__init__" = "source"
 "kestrel/ingest/http.py::HttpClient._public_request" = "source"
 "kestrel/llm/client.py::LLMClient._new_client" = "model"
-"kestrel/llm/client.py::OllamaClient.chat" = "local"
-"kestrel/llm/client.py::OllamaClient.chat_with_usage" = "local"
-"kestrel/llm/client.py::OllamaClient.list_models" = "local"
-"kestrel/llm/client.py::OllamaClient.list_models_with_digests" = "local"
-"kestrel/llm/client.py::OllamaClient.show" = "local"
-"kestrel/llm/client.py::OllamaClient.unload_others" = "local"
-"kestrel/llm/client.py::OllamaClient.version" = "local"
+"kestrel/llm/egress.py::send_sync" = "local"
 "kestrel/llm/providers.py::list_models" = "model"
 "kestrel/llm/providers.py::verify_key" = "model"
 "kestrel/mcp/server.py::_client" = "model"
@@ -97,8 +91,6 @@ planned = "kestrel/llm/egress.py owns kind model, step 5b (then a hard test, mem
 "kestrel/services/org_research.py::run_org_research" = "model"
 "kestrel/services/resume_suggest.py::drain" = "model"
 "kestrel/services/updater.py::fetch_feed" = "other"
-"kestrel/setup.py::ollama_tags" = "local"
-"kestrel/setup.py::ollama_version" = "local"
 "kestrel/web/app.py::_online_lane" = "model"
 "kestrel/web/app.py::_worker_loop" = "model"
 "kestrel/web/pages/analytics.py::_context" = "model"
@@ -116,7 +108,7 @@ planned = "kestrel/llm/egress.py owns kind model, step 5b (then a hard test, mem
 "kestrel/web/serve.py::wait_for_health" = "local-self"
 
 [outbound.counts]
-"local" = 16
+"local" = 8
 "local-self" = 7
 "model" = 29
 "other" = 2

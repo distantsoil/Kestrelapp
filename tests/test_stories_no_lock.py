@@ -10,7 +10,7 @@ import json
 import sqlite3
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 
 from kestrel.config import get_settings
 from kestrel.db.models import Quarantine, Story, StoryUsage
@@ -21,6 +21,63 @@ from tests.test_interview_stories import _add_eval, _FakeClient, _seed_opp, _ske
 
 def _db_file(sm) -> str:
     return sm.kw["bind"].url.database
+
+
+class _HostedHooks:
+    """Watches the two hosted hooks a story model call goes through when its tier is online:
+    the `tier_is_hosted` reading, and `plan_hosted_send`, which reads the stored settings (SELECTs
+    on the build's own session, so anything pending is autoflushed into a write transaction on
+    the old code) before the send. Both are patched in as pass-throughs that record what they saw.
+    A test that only holds the probe in the model call stays green when either is bypassed,
+    because a bypassed hook issues no SELECT and so can never autoflush anything (#289)."""
+
+    def __init__(self, sm, monkeypatch, db_file: str) -> None:
+        self.db_file = db_file
+        self.tier_checks = 0  # tier_is_hosted asked, and answered True
+        self.plans = 0  # plan_hosted_send ran
+        self.selects: list[int] = []  # SELECTs issued while each plan ran
+        self.pending_at_entry: list[int] = []  # unflushed rows on the session when each plan began
+        self.locked_in_hook: list[str] = []  # write lock seen at the end of a plan
+        self._selects_now = 0
+        self._in_plan = False
+        import kestrel.pipeline._shared as shared
+
+        real_plan = shared.plan_hosted_send
+
+        def hosted(*_a, **_k) -> bool:
+            self.tier_checks += 1
+            return True
+
+        async def plan(session, *a, **kw):
+            self.plans += 1
+            self.pending_at_entry.append(len(session.new) + len(session.dirty))
+            self._selects_now, self._in_plan = 0, True
+            try:
+                return await real_plan(session, *a, **kw)
+            finally:
+                self._in_plan = False
+                self.selects.append(self._selects_now)
+                conn = sqlite3.connect(self.db_file, timeout=0, isolation_level=None)
+                try:
+                    conn.execute("BEGIN IMMEDIATE")
+                    conn.execute("ROLLBACK")
+                except sqlite3.OperationalError as exc:
+                    self.locked_in_hook.append(str(exc))
+                finally:
+                    conn.close()
+
+        def count(_conn, _cur, statement, *_rest) -> None:
+            if self._in_plan and statement.lstrip().upper().startswith("SELECT"):
+                self._selects_now += 1
+
+        engine = sm.kw["bind"].sync_engine
+        event.listen(engine, "before_cursor_execute", count)
+        monkeypatch.setattr(shared, "tier_is_hosted", hosted)
+        monkeypatch.setattr(shared, "plan_hosted_send", plan)
+        self._undo = lambda: event.remove(engine, "before_cursor_execute", count)
+
+    def close(self) -> None:
+        self._undo()
 
 
 class _Killed(BaseException):
@@ -36,6 +93,7 @@ class _ProbingClient(_FakeClient):
         self.fail_on = fail_on
         self.explode_on = explode_on
         self.probes = 0
+        self.completes = 0
         self.locked: list[str] = []
 
     def _probe(self) -> None:
@@ -55,6 +113,7 @@ class _ProbingClient(_FakeClient):
 
     async def complete(self, *, tier, messages, schema=None, schema_name="response", **kw):
         self._probe()
+        self.completes += 1
         user = next((m["content"] for m in messages if m["role"] == "user"), "")
         if self.explode_on and self.explode_on in user.lower():
             raise _Killed()
@@ -90,7 +149,7 @@ async def test_no_write_lock_is_held_across_any_model_call(sm):
 async def test_no_write_lock_with_a_failed_merge_and_an_attach(sm, monkeypatch):
     # A hosted tier reads settings (a SELECT) before every call; that is what autoflushes any
     # pending attach or quarantine row into a write transaction on the old code.
-    monkeypatch.setattr("kestrel.pipeline._shared.tier_is_hosted", lambda *_a, **_k: True)
+    hooks = _HostedHooks(sm, monkeypatch, _db_file(sm))
     await _three_events(sm)  # attach delta, quarantine omega, THEN the sigma call is probed
     async with sm() as s:  # a canonical story that the "delta" cluster will attach to
         s.add(
@@ -111,7 +170,15 @@ async def test_no_write_lock_with_a_failed_merge_and_an_attach(sm, monkeypatch):
     client = _ProbingClient(_db_file(sm), fail_on="omega")
     async with sm() as s:
         result = await consolidate_stories(s, client, get_settings())
+    hooks.close()
     assert client.locked == []
+    # The hosted hooks really ran, once per guarded send (omega's repair attempt is the same
+    # send; delta attached with no call), and each one read the stored settings on the build's
+    # session and left the database writable. Bypass either and these go red (#289).
+    assert client.completes == 3 and hooks.plans == 2
+    assert hooks.tier_checks >= hooks.plans
+    assert all(n >= 1 for n in hooks.selects), hooks.selects
+    assert hooks.locked_in_hook == []
     assert len(result.attached) == 1  # delta attached to the operator's story
     assert len(result.created_story_ids) == 1  # sigma; omega quarantined
     async with sm() as s:
@@ -234,7 +301,6 @@ async def test_no_write_lock_is_held_across_the_plain_writing_reask(sm, monkeypa
     # reads settings before it, which would autoflush any pending row into a write transaction.
     from tests.test_story_plain_writing import _reply
 
-    monkeypatch.setattr("kestrel.pipeline._shared.tier_is_hosted", lambda *_a, **_k: True)
     replies = [_reply(action="I led it — fast."), _reply()]  # an em dash, then the fixed text
 
     class _Reasking(_ProbingClient):
@@ -251,13 +317,20 @@ async def test_no_write_lock_is_held_across_the_plain_writing_reask(sm, monkeypa
                 model=self.settings.llm.tiers[tier].model,
             )
 
+    hooks = _HostedHooks(sm, monkeypatch, _db_file(sm))
     opp = await _seed_opp(sm)
     await _add_eval(sm, opp, [_sketch("Tell me about a turnaround.", "delta")])
     client = _Reasking(_db_file(sm))
     async with sm() as s:
         result = await consolidate_stories(s, client, get_settings())
+    hooks.close()
     assert client.calls == 2  # the merge and its one re-ask
     assert client.locked == []
+    # The hosted plan ran before BOTH calls, the re-ask included, reading the stored settings and
+    # leaving the database writable each time. Bypass it and these go red (#289).
+    assert hooks.plans == client.calls and hooks.tier_checks >= hooks.plans
+    assert all(n >= 1 for n in hooks.selects), hooks.selects
+    assert hooks.locked_in_hook == []
     assert len(result.created_story_ids) == 1
     async with sm() as s:
         story = (await s.execute(select(Story))).scalar_one()

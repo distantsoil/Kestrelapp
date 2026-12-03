@@ -126,7 +126,7 @@ def test_the_row_shows_the_code_beside_the_sentence():
     sid = _add("partial", RATE_TEXT, {"fetched": 3, "error_code": "SRC-002"})
     with _client() as c:
         row = _row_html(c.get("/sources").text, sid)
-    assert 'data-testid="source-code">Code SRC-002<' in row
+    assert 'data-testid="source-code" href="/help#src-002">Code SRC-002<' in row
     assert "Site asked us to slow down. Retrying later." in row  # the sentence stays whole
 
 
@@ -141,7 +141,7 @@ def test_the_drawer_shows_the_code_under_the_sentence_and_first_in_details():
     sid = _add("failed", "HTTP 404 Not Found", {"error_code": "SRC-008"}, consecutive_failures=2)
     with _client() as c:
         html = c.get(f"/sources/{sid}/drawer").text
-    assert re.search(r'data-testid="drawer-code">Code SRC-008<', html)
+    assert re.search(r'data-testid="drawer-code" href="/help#src-008">Code SRC-008<', html)
     pre = html.split('<pre class="src-pre">')[1].split("</pre>")[0]
     assert pre.splitlines()[0] == "Code SRC-008"
     assert "could not find this page or board at its saved address" in html

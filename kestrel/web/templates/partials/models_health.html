@@ -24,7 +24,7 @@
     {% for r in hc_rows %}
     <li class="is-{{ r.state }}" data-testid="mo-hc-{{ r.key }}">
       <span class="mo-state">{{ ui.icon('check' if r.state == 'ok' else ('alert' if r.state in ('fail', 'warn') else 'clock')) }}</span>
-      <div class="k-grow"><b>{{ r.title }}</b><span class="k-muted">{{ r.detail }}</span>{% if r.code %}<span class="mo-code" data-testid="mo-hc-code-{{ r.key }}">Code {{ r.code }}</span>{% endif %}</div>
+      <div class="k-grow"><b>{{ r.title }}</b><span class="k-muted">{{ r.detail }}</span>{% if r.code %}{{ code_tag(r.code, "mo-code", "mo-hc-code-" ~ r.key, "span") }}{% endif %}</div>
       {% if r.fixable and not hc_running %}<button{{ lo.dis(request) }} type="button" class="k-btn k-btn--sm k-btn--primary" hx-post="/models/health/fix" hx-target="#mo-health" hx-swap="outerHTML" data-testid="mo-hc-fix-{{ r.key }}">Fix it</button>{% endif %}
     </li>
     {% endfor %}
@@ -35,7 +35,7 @@
     {% for r in la_rows %}
     <li class="is-{{ r.state }}" data-testid="mo-la-{{ r.key }}">
       <span class="mo-state">{{ ui.icon('check' if r.state == 'ok' else ('alert' if r.state in ('fail', 'warn') else 'clock')) }}</span>
-      <div class="k-grow"><b>{{ r.title }}</b>{% if r.state == 'unverified' %} <span class="k-pill k-pill--info">Unverified</span>{% endif %}<span class="k-muted">{{ r.detail }}</span>{% if r.code %}<span class="mo-code" data-testid="mo-la-code-{{ r.key }}">Code {{ r.code }}</span>{% endif %}</div>
+      <div class="k-grow"><b>{{ r.title }}</b>{% if r.state == 'unverified' %} <span class="k-pill k-pill--info">Unverified</span>{% endif %}<span class="k-muted">{{ r.detail }}</span>{% if r.code %}{{ code_tag(r.code, "mo-code", "mo-la-code-" ~ r.key, "span") }}{% endif %}</div>
     </li>
     {% endfor %}
   </ul>

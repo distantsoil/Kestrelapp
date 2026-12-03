@@ -43,7 +43,7 @@
   <div class="rn-feedrow">
     <div class="rn-feedwrap"><div class="rn-eyebrow">Latest</div>
       <ul class="rn-feed" data-feed data-testid="run-events">
-        {% for e in events[:6] %}<li class="is-{{ e.tone }}" data-k="{{ e.key }}"><span class="rn-feed__at">{{ e.hhmm or '' }}</span><span>{{ e.text }}{% if e.code %} <span class="rn-code" data-testid="rn-event-code">Code {{ e.code }}</span>{% endif %}</span></li>{% else %}<li class="is-idle" data-k="none"><span class="rn-feed__at"></span><span>Nothing has happened yet.</span></li>{% endfor %}
+        {% for e in events[:6] %}<li class="is-{{ e.tone }}" data-k="{{ e.key }}"><span class="rn-feed__at">{{ e.hhmm or '' }}</span><span>{{ e.text }}{% if e.code %} {{ code_tag(e.code, "rn-code", "rn-event-code", "span") }}{% endif %}</span></li>{% else %}<li class="is-idle" data-k="none"><span class="rn-feed__at"></span><span>Nothing has happened yet.</span></li>{% endfor %}
       </ul></div>
     <div class="rn-alive{{ ' is-stale' if v.stalled }}" data-live="alive" data-testid="{{ 'run-stall' if v.stalled else 'run-activity' }}">
       {% if state == 'paused' %}Paused by you

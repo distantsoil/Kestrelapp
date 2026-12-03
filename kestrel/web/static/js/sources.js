@@ -61,16 +61,19 @@
     var seen = 0;
     $$('.src-grp', list).forEach(function (g) {
       var key = g.getAttribute('data-g');
+      // Both suggestion groups (Suggested companies, Companies you keep seeing) hold no source
+      // rows: their count is the server's, and they step aside while filtering.
+      var sug = key === 'sug' || key === 'seen';
       var rows = $$('.src-row', g);
       var shown = 0;
       rows.forEach(function (r) { var ok = matches(r); r.hidden = !ok; if (ok) shown += 1; });
       var cnt = $('.src-cnt', g);
-      if (cnt && key !== 'sug') cnt.textContent = String(shown);
+      if (cnt && !sug) cnt.textContent = String(shown);
       // Suggestions step aside while filtering; an empty group hides (Paused included: a paused
       // row can carry a health, a search the runner paused after three failed checks does).
-      var hide = (key === 'sug' && on) || (on && key !== 'sug' && shown === 0);
+      var hide = (sug && on) || (on && !sug && shown === 0);
       g.hidden = hide;
-      if (!hide && key !== 'sug') seen += shown;
+      if (!hide && !sug) seen += shown;
       var open = !collapsed.has(key) || (on && shown > 0);
       g.classList.toggle('is-open', open);
       var tog = $('[data-src-collapse]', g); if (tog) tog.setAttribute('aria-expanded', open ? 'true' : 'false');
