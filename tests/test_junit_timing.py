@@ -59,3 +59,16 @@ def test_main_prints_the_table_for_a_good_report(tmp_path, capsys):
     assert junit_timing.main([str(_report(tmp_path)), "--top", "1"]) == 0
     out = capsys.readouterr().out
     assert out.startswith("### Test time per file") and "tests/test_beta.py" in out
+
+
+def test_render_says_the_sum_is_not_wall_time_for_a_parallel_run(tmp_path):
+    seconds, count = junit_timing.per_file_seconds(_report(tmp_path))
+    assert "parallel workers" not in junit_timing.render(seconds, count)
+    out = junit_timing.render(seconds, count, workers=4)
+    assert "Run on 4 parallel workers" in out and "larger than the wall time" in out
+    assert "| # | File | Seconds | Share |" in out
+
+
+def test_main_passes_the_worker_count_through(tmp_path, capsys):
+    assert junit_timing.main([str(_report(tmp_path)), "--workers", "4"]) == 0
+    assert "Run on 4 parallel workers" in capsys.readouterr().out

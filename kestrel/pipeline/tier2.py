@@ -33,7 +33,6 @@ from kestrel.llm.guard import run_prompt
 from kestrel.pipeline import scoring
 from kestrel.pipeline._shared import (
     HandlerOutcome,
-    encode_send,
     jd_budget,
     make_quarantine_hook,
     plan_hosted_send,
@@ -455,11 +454,10 @@ async def handle_t2(
                 opp.stage_reason = f"t2 {PROMPT_OVER_BUDGET}"[:500]
             await session.commit()
             return HandlerOutcome("quarantined", 2, quarantined=True, error=PROMPT_OVER_BUDGET)
-        messages, book = encode_send(messages, plan.mapping)
+        messages, seal = plan.seal(messages)
 
         hook = make_quarantine_hook(session, tier=2, opportunity_id=opp.id, error_prefix=mark)
-        result = await run_prompt(client, spec, messages, on_quarantine=hook,
-                                  reply_filter=book)
+        result = await run_prompt(client, spec, messages, on_quarantine=hook, seal=seal)
 
         if not result.ok and not result.quarantined:
             return HandlerOutcome(

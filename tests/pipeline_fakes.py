@@ -179,7 +179,7 @@ class FakeLLM:
     async def complete(
         self, *, tier: str, messages: list[dict], schema=None, temperature=None,
         max_tokens=None, schema_name: str = "response", timeout: float = 180.0,
-        allow_external: bool = False,
+        allow_external: bool = False, approval=None,
     ) -> ChatResult:
         text = "\n".join(m.get("content", "") for m in messages)
         consulting = "independent consultant or contractor" in text.lower()

@@ -1180,8 +1180,11 @@ jobs:
   release:
     name: GitHub Release
     # The two signing jobs are skipped when signing is not configured; a failed one still blocks.
+    # Each need is allowed only the results listed (#292, D-REL-641): the builds must succeed, a
+    # signing job may also be skipped by design. A failed or cancelled job (a timeout cancels a
+    # job while the run goes on, which !cancelled() and !failure() do not see) blocks the release.
     needs: [preflight, linux, macos, macos-sign, macos-sign-test, macos-sign-check, windows, windows-tools, windows-sign, windows-sign-test, windows-verify]
-    if: github.event_name == 'push' && needs.preflight.outputs.is_version_tag == 'true' && !cancelled() && !failure()
+    if: github.event_name == 'push' && needs.preflight.outputs.is_version_tag == 'true' && needs.preflight.result == 'success' && needs.linux.result == 'success' && needs.macos.result == 'success' && needs.windows.result == 'success' && (needs.macos-sign.result == 'success' || needs.macos-sign.result == 'skipped') && (needs.macos-sign-test.result == 'success' || needs.macos-sign-test.result == 'skipped') && (needs.macos-sign-check.result == 'success' || needs.macos-sign-check.result == 'skipped') && (needs.windows-tools.result == 'success' || needs.windows-tools.result == 'skipped') && (needs.windows-sign.result == 'success' || needs.windows-sign.result == 'skipped') && (needs.windows-sign-test.result == 'success' || needs.windows-sign-test.result == 'skipped') && (needs.windows-verify.result == 'success' || needs.windows-verify.result == 'skipped') && !cancelled() && !failure()
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -1251,8 +1254,10 @@ jobs:
     name: Publish latest.json
     needs: [preflight, release]
     # A real version-tag push only (never a dry run), and never a prerelease: the feed is what
-    # installed apps offer as an update.
-    if: github.event_name == 'push' && needs.preflight.outputs.is_version_tag == 'true' && !contains(github.ref_name, '-')
+    # installed apps offer as an update. !cancelled() replaces the implicit success(), which a
+    # signing job skipped by design anywhere before the release makes false (#292, D-REL-641):
+    # a skipped job never blocks the feed; a failed or cancelled one does, through the release.
+    if: github.event_name == 'push' && needs.preflight.outputs.is_version_tag == 'true' && !contains(github.ref_name, '-') && !cancelled() && needs.release.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1314,8 +1319,9 @@ jobs:
     needs: [preflight, release, website]
     # A pushed stable version tag only, after the release and latest.json are published (#201,
     # D-REL-616). Never a dry run, a prerelease or a pull request. The tap token lives in the
-    # release environment and is only ever the token input of the tap checkout.
-    if: github.event_name == 'push' && needs.preflight.outputs.is_version_tag == 'true' && !contains(github.ref_name, '-') && (startsWith(github.ref, 'refs/tags/v0') || startsWith(github.ref, 'refs/tags/v1') || startsWith(github.ref, 'refs/tags/v2') || startsWith(github.ref, 'refs/tags/v3') || startsWith(github.ref, 'refs/tags/v4') || startsWith(github.ref, 'refs/tags/v5') || startsWith(github.ref, 'refs/tags/v6') || startsWith(github.ref, 'refs/tags/v7') || startsWith(github.ref, 'refs/tags/v8') || startsWith(github.ref, 'refs/tags/v9'))
+    # release environment and is only ever the token input of the tap checkout. It runs only
+    # after latest.json was published, whatever was skipped by design before it (#292, D-REL-641).
+    if: github.event_name == 'push' && needs.preflight.outputs.is_version_tag == 'true' && !contains(github.ref_name, '-') && (startsWith(github.ref, 'refs/tags/v0') || startsWith(github.ref, 'refs/tags/v1') || startsWith(github.ref, 'refs/tags/v2') || startsWith(github.ref, 'refs/tags/v3') || startsWith(github.ref, 'refs/tags/v4') || startsWith(github.ref, 'refs/tags/v5') || startsWith(github.ref, 'refs/tags/v6') || startsWith(github.ref, 'refs/tags/v7') || startsWith(github.ref, 'refs/tags/v8') || startsWith(github.ref, 'refs/tags/v9')) && !cancelled() && needs.website.result == 'success'
     runs-on: ubuntu-latest
     environment: release
     permissions:

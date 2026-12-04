@@ -98,3 +98,70 @@ jobs:
         timeout-minutes: 5
         shell: bash
         run: uv run python scripts/junit_timing.py pytest-junit.xml --top 25 >> "$GITHUB_STEP_SUMMARY"
+
+  test-windows-xdist:
+    # NON-BLOCKING PARALLEL TRIAL (D-CI-1006). The serial Windows job above stays the gate; this
+    # one runs the same suite with pytest-xdist to measure what parallelism buys, on push to main
+    # only so it spends no pull request minutes. continue-on-error makes the job report success
+    # whatever happens, and nothing lists it in a needs: (release.yml waits on its own jobs).
+    # pyproject sets timeout = 60 with no timeout_method: on Windows pytest-timeout then uses the
+    # thread method, which stops the worker running the hung test. xdist reports that test as a
+    # crashed worker and starts a replacement, so the run goes on and the timeout still bites.
+    # Nothing here turns the timeout off. Compare its pytest-stage line with the serial job's.
+    name: windows-xdist-trial (non-blocking)
+    if: github.repository == 'distantsoil/Kestrelapp' && github.event_name == 'push'
+    runs-on: windows-latest
+    continue-on-error: true
+    timeout-minutes: 100
+    env:
+      KESTREL_HEADLESS: "1"
+    steps:
+      - name: Clock (job start)
+        shell: bash
+        run: echo "KESTREL_CI_T0=$(date +%s)" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          enable-cache: true
+
+      - name: Install Python 3.12 and the project
+        run: |
+          uv python install 3.12
+          uv sync --extra dev
+
+      - name: pytest (4 workers, worksteal)
+        # Same suite as the serial job; only the scheduling differs. The step records its own
+        # start and end so the budget step can state the pytest stage, not just the job.
+        shell: bash
+        run: |
+          echo "KESTREL_CI_P0=$(date +%s)" >> "$GITHUB_ENV"
+          set +e
+          uv run pytest -q -n 4 --dist worksteal --durations=50 --junitxml=pytest-junit.xml
+          rc=$?
+          echo "KESTREL_CI_P1=$(date +%s)" >> "$GITHUB_ENV"
+          echo "KESTREL_CI_RC=$rc" >> "$GITHUB_ENV"
+          exit $rc
+
+      - name: Per-file test time (job summary)
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 5
+        shell: bash
+        run: uv run python scripts/junit_timing.py pytest-junit.xml --top 25 --workers 4 >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Time against the 75 minute budget (job summary)
+        # Pytest stage and whole job against the standing budget (D-CI-1005). A pytest that
+        # exited non-zero, or never finished, prints "Trial FAILED" and no verdict. One run has no
+        # p95; scripts/ci_budget.py runs gives p50 and p95 from `gh run list` on a workstation.
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          {
+            echo "## Windows xdist trial (4 workers, non-blocking)"
+            uv run python scripts/ci_budget.py one --start "${KESTREL_CI_P0:-}" --end "${KESTREL_CI_P1:-}" --exit-code "${KESTREL_CI_RC:-unknown}" --label "Pytest stage (4 workers)"
+            uv run python scripts/ci_budget.py one --start "${KESTREL_CI_T0:-}" --end "$(date +%s)" --exit-code "${KESTREL_CI_RC:-unknown}" --label "Whole job (4 workers)"
+          } >> "$GITHUB_STEP_SUMMARY"

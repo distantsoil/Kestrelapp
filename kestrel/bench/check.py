@@ -126,7 +126,7 @@ async def _quick_screen(
 ) -> StepResult:
     from kestrel.llm.guard import run_prompt
     from kestrel.llm.prompts import load_prompt
-    from kestrel.pipeline._shared import encode_send, plan_client_send
+    from kestrel.pipeline._shared import plan_client_send
     from kestrel.pipeline.context import build_tier1_values, render_user
     from kestrel.pipeline.profile import load_profile
 
@@ -152,12 +152,15 @@ async def _quick_screen(
                 opp=opp, org=None, profile=profile, source_name="model-check"
             )
             user = render_user(spec.user, values, trigger_event=False, posted=True)
-            # Replies are only scored (verdict and score), never shown: nothing to restore.
-            sent, _book = encode_send(
-                [{"role": "system", "content": spec.system}, {"role": "user", "content": user}],
-                plan.mapping,
+            # The plan's seal carries the code book, so the reply is restored and checked as
+            # for every online send (D-PRIV-1, D-ARCH-17): a reply that carries a piece of a
+            # stand-in code is a failed attempt (one repair, then quarantine), and the repair
+            # quotes the reply back coded. The request itself stays as it was before the seal:
+            # its schema goes as written (schema_as_written).
+            sent, seal = plan.seal(
+                [{"role": "system", "content": spec.system}, {"role": "user", "content": user}]
             )
-            result = await run_prompt(client, spec, sent)
+            result = await run_prompt(client, spec, sent, seal=seal.schema_as_written())
             if not result.ok and not result.quarantined:
                 # A request error says nothing about the model; the item is left out, not scored.
                 log.info("model_check_item_unanswered", model=model, error=result.error)

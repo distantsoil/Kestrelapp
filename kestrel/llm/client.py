@@ -17,7 +17,7 @@ import re
 import socket
 import time
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 
@@ -25,6 +25,9 @@ from kestrel.config import BackendConfig, HostedModelCaps, JsonMode, Settings
 from kestrel.errors import PROVIDER_DECLINED_PREFIX
 from kestrel.llm import credit, egress, engine_cycle
 from kestrel.llm.credit import OutOfCredit
+
+if TYPE_CHECKING:
+    from kestrel.llm.consent import EscalationApproval
 
 _THINK_RE = re.compile(r"<think(?:ing)?>.*?</think(?:ing)?>", re.DOTALL | re.IGNORECASE)
 # Qwen3's template opens <think> in the PROMPT, so a reply can be reasoning, a lone </think>, then
@@ -1106,7 +1109,7 @@ class ChatResult:
 
 class ExternalBackendError(RuntimeError):
     """Raised when code tries to reach an `external: true` backend without explicit opt-in: either
-    a confirmed Tier 3 escalation (allow_external=True) or Hosted mode turned on AND acknowledged
+    a confirmed Tier 3 escalation (an EscalationApproval) or Hosted mode turned on AND acknowledged
     by the operator (settings.llm.hosted_mode, SPEC.md 6.4)."""
 
 
@@ -1308,14 +1311,16 @@ class LLMClient:
         reasoning_hint: str | None = None,
         repair: bool = False,
         max_tokens_cap: int | None = None,
+        approval: EscalationApproval | None = None,
     ) -> ChatResult:
         """One structured completion. temperature/max_tokens passed here (from the prompt) WIN;
         the tier config is the fallback. `repair` marks the guard's repair attempt (it may carry
         a loop penalty, D-LLM-5); `max_tokens_cap` lowers the budget below the hosted floor for
         that repair, applied only when reasoning is off for the request (or the backend is
         local), so a cap sized for the answer is never eaten by thinking. A backend marked
-        `external: true` is refused unless the caller explicitly passes allow_external=True (a
-        confirmed Tier 3 escalation) OR the operator has turned on and acknowledged Hosted mode
+        `external: true` is refused unless the caller passes `approval`, the EscalationApproval
+        of a confirmed Tier 3 escalation (allow_external=True is its old untyped name, kept
+        until #230 step 9) OR the operator has turned on and acknowledged Hosted mode
         (SPEC.md 6.4), so the worker, MCP, or any other path can never transmit operator data
         off the machine by accident (hard rule 1).
         """
@@ -1325,7 +1330,10 @@ class LLMClient:
                 f"backend '{tcfg.backend}' for tier '{tier}' is the in-process embedding engine; "
                 "it serves llm.tiers.embed only and cannot complete a prompt"
             )
-        if backend.external and not allow_external:
+        from kestrel.llm.consent import escalation_confirmed
+
+        confirmed = escalation_confirmed(approval, allow_external)
+        if backend.external and not confirmed:
             from kestrel.llm.consent import (
                 online_send_held,
                 switched_on,
@@ -1460,12 +1468,17 @@ class LLMClient:
         # check at the top read this client's settings, which a repair or a retry on the same
         # client still carries after the person chose On this computer (D-PRIV-798 round 2).
         # Inside the try, so a held send releases its flight and closes its client (D-ARCH-13).
-        online = backend.external and not allow_external
+        online = backend.external and not confirmed
         what = f"backend '{tcfg.backend}' for tier '{tier}'"
+        # The seal (#230 step 7): a request to an external backend hands the door the messages
+        # its body was built from; the seal they carry must cover them. The load-crash retry
+        # below is local only, so it has nothing to hand over.
+        covered = messages if backend.external else None
         try:
             r = await egress.send(client, url, purpose="inference", json=body, headers=headers,
                                   request_timeout=timeout, settings=self.settings,
-                                  online=online, what=what)
+                                  online=online, what=what, covered=covered,
+                                  approval=approval)
             if not backend.external and is_load_crash(r.status_code, r.text or ""):
                 # Ollama's model server died loading this model, usually with another model
                 # still loaded (#112). Free the memory and try once more. Logged: model and

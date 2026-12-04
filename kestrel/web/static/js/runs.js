@@ -6,7 +6,8 @@
    the live card glows when a run finishes. Everything else is delegated on the document, so it
    survives a swap. The page runs on the lifecycle (KUI.page, D-UI-210): this file only defines
    it, and mount starts every listener and timer through its context, so leaving stops all of
-   them and coming back starts one set. User-facing strings here: none. */
+   them and coming back starts one set. User-facing strings here: the Details for support copy
+   toasts ("Copied." and the could-not-copy line), the same words as the role page's. */
 (function (root) {
   'use strict';
   var doc = root.document;
@@ -151,6 +152,19 @@
     var b = $('[data-testid="rn-run-menu"]');
     if (b) b.setAttribute('aria-expanded', 'false');
   }
+  function toast(msg) { if (root.KUI && root.KUI.toast) root.KUI.toast(msg, {}); }
+  function copyLines(button) {
+    var lines = button.parentNode && $('.rn-sup', button.parentNode);
+    if (!lines) return;
+    var held = cx;  // an answer that comes after the page was left says nothing
+    var copied = function () { if (held && !held.signal.aborted) toast('Copied.'); };
+    var refused = function () {
+      if (held && !held.signal.aborted) toast('Could not copy. Select the lines and copy them.');
+    };
+    if (root.navigator.clipboard && root.navigator.clipboard.writeText) {
+      root.navigator.clipboard.writeText(lines.textContent).then(copied, refused);
+    } else { refused(); }
+  }
   function onClick(e) {
     var t = e.target;
     var caret = t.closest && t.closest('[data-testid="rn-run-menu"]');
@@ -173,6 +187,9 @@
     }
     if (t.closest && t.closest('#rn-menu')) { closeMenu(); return; }
     closeMenu();
+    // Details for support (D-PRIV-957): Copy takes the very lines the fold shows, nothing else.
+    var sup = t.closest && t.closest('[data-rn-sup-copy]');
+    if (sup) { copyLines(sup); return; }
     // Stop confirms inline: the buttons swap for the question, and back on Keep running.
     var stop = t.closest && t.closest('[data-rn-stop]');
     var keep = t.closest && t.closest('[data-rn-keep]');

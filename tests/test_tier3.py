@@ -29,6 +29,7 @@ from kestrel.db.models import (
     Setting,
 )
 from kestrel.llm.client import ExternalBackendError, LLMClient
+from kestrel.llm.consent import EscalationApproval
 from kestrel.pipeline import tier3
 from tests.pipeline_fakes import FakeLLM
 
@@ -202,9 +203,10 @@ async def test_confirm_transmits_payload_byte_for_byte_and_audits(sm, monkeypatc
             s, client, settings, oid, confirmation_token=preview.confirmation_token
         )
         assert res.sent is True and res.evaluation_id is not None
-        # what was transmitted is byte-for-byte what was previewed, and marked external-allowed
+        # what was transmitted is byte-for-byte what was previewed, and carries the typed
+        # approval of this confirmation (#230 step 6: it was allow_external=True)
         assert client.calls[0]["messages"] == preview.messages
-        assert client.calls[0]["allow_external"] is True
+        assert isinstance(client.calls[0]["approval"], EscalationApproval)
         assert client.calls[0]["tier"] == "frontier"
         # the audit row
         trans = (await s.execute(select(FrontierTransmission))).scalars().all()

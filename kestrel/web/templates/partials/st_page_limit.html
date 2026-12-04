@@ -1,0 +1,12 @@
+{# Resume page limit (D-DOC-972): one number, 1 to 5, saved as the docs.max_pages setting. Swaps
+   itself, so a refusal shows under the box and the box keeps the value Kestrel is using. #}
+{% import "partials/st_macros.html" as st with context %}
+{% import "ui/macros.html" as ui %}
+<section class="k-card st-card" id="st-page-limit" data-testid="st-page-limit">
+  {{ st.head('Documents', 'file') }}
+  <div class="st-row st-row--first"><div class="st-row__t"><b>Resume page limit</b><span class="st-dsm">How many pages a resume or capability statement can run before Kestrel lists lines you could leave out. Kestrel never cuts text for you. Leave it blank for 2.</span>
+    {% if pl.error %}<span class="st-err" role="alert" data-testid="st-page-limit-error">{{ st.sic('warn', 'k-ic--sm') }}<span>{{ pl.error }}{{ ui.err_code(pl.error_code) }}</span></span>{% endif %}</div>
+    <form class="st-numform" hx-post="/settings/prefs/page-limit" hx-target="#st-page-limit" hx-swap="outerHTML" hx-trigger="change">
+      <input class="k-input st-num" name="value" inputmode="numeric" value="{{ pl.value }}" aria-label="Resume page limit" autocomplete="off" data-testid="st-page-limit-input"{% if pl.error %} aria-invalid="true"{% endif %}>
+    </form></div>
+</section>

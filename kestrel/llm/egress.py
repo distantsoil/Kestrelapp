@@ -77,16 +77,31 @@ async def send(
     settings: Settings | None = None,
     online: bool = False,
     what: str = "",
+    covered: list[dict] | None = None,
+    approval: Any = None,
 ) -> httpx.Response:
     """Make one request (POST or GET) on `client`. `online` is true only for an inference
     request to an external backend that the operator did not confirm as a Tier 3 escalation:
     the stored state is read first, and a held request raises `client.OnlineSendHeld` with
     nothing sent. `what` names the backend and tier in the refusal ("backend 'x' for tier 'y'").
     `json`, `headers` and `request_timeout` (the request's httpx timeout) are passed through
-    unchanged, and one that is not given is not passed."""
+    unchanged, and one that is not given is not passed.
+
+    `covered` is given for an inference request to an external backend (online, or a confirmed
+    deeper read with its `approval`): the messages the body was built from. When they carry a
+    seal (kestrel/llm/seal.py, #230 step 7) it must cover them for a send that leaves the
+    machine, or `seal.SealRefused` is raised with nothing sent. Asked before the stored state,
+    which stays the last question before the request."""
     check_purpose(purpose, online=online)
     if method not in ("POST", "GET"):
         raise NoPurpose(f"the doorway makes POST and GET requests, not {method!r}")
+    if covered is not None:
+        if purpose != "inference":
+            raise NoPurpose(f"only an inference request carries sealed messages, not {purpose!r}; "
+                            "nothing was sent")
+        from kestrel.llm import seal as _seal
+
+        await _seal.check_at_the_door(covered, approval=approval)
     if online:
         # Looked up on the module at call time, so a patch of consent.<name> reaches it.
         from kestrel.llm import consent as _consent

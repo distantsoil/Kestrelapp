@@ -374,7 +374,6 @@
   .pl-panel, .pl-panel__in > *, .pl-bulk, .pl-foot, .pl-foot__a, .pl-fr, .pl-fl, .pl-mf, .pl-row, .pl-ring, .pl-dim u,
   .pl-list .pl-rows, .pl-drop, .pl-more__menu, .pl-chip, .pl-notice, .pl-delta, .pl-tag--ok, .pl-notice__x,
   .pl-bulk button, .pl-bulk__note { animation: none !important; transition: none !important; }
-  .pl-delta { transform: none; }
 }
 
 /* "On my shortlist" footer button: the mockup's .btn.done is a full-strength green, not a dimmed

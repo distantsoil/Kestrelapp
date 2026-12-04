@@ -481,15 +481,15 @@ def _default_client_factory(settings: Settings) -> LLMClient:
 # ============================================================================= per-item run
 async def _run_item(
     client: Any, spec: PromptSpec, entry: GoldEntry, profile: Any, *, index: int,
-    digest: str = "", redaction: Any = None,
+    digest: str = "", redaction: Any = None, plan: Any,
 ) -> ItemResult:
     messages = _build_messages(spec, entry, profile, client.settings, digest)
     # Confidential mode, as Tier 2 applies it: the employer's names become codes for the send
-    # and come back in the reply (D-PRIV-1, D-SCORE-30).
-    from kestrel.pipeline._shared import encode_send
-
-    messages, book = encode_send(messages, redaction)
-    result = await run_prompt(client, spec, messages, reply_filter=book)  # never raises
+    # and come back in the reply (D-PRIV-1, D-SCORE-30). `plan` is this client's send plan
+    # (_run_variant); it codes and seals the send, with the caller's own map (`redaction`) only
+    # where the plan has none.
+    messages, seal = plan.seal(messages, also=redaction)
+    result = await run_prompt(client, spec, messages, seal=seal)  # never raises
 
     verdict = score = None
     verdict_match = abs_err = None
@@ -610,7 +610,7 @@ async def _run_variant(
     async def _bounded(i: int, entry: GoldEntry) -> ItemResult:
         async with semaphore:
             return await _run_item(client, spec, entry, profile, index=i, digest=digest,
-                                   redaction=redaction)
+                                   redaction=redaction, plan=plan)
 
     t0 = time.perf_counter()
     items = list(await asyncio.gather(*(_bounded(i, e) for i, e in enumerate(entries))))

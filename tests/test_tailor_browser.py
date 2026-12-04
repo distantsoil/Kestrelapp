@@ -21,6 +21,7 @@ from tests.browser import (
     wait_for_layout,
 )
 from tests.browser_plugin import browser_artifacts  # noqa: F401
+from tests.preview_reach import REACH_JS
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("KESTREL_LIVE_BROWSER") != "1",
@@ -84,6 +85,164 @@ def test_no_wrapping_no_sideways_scroll_and_the_page_scales_to_its_column(live, 
             return {w: w.width, s: s.width}; }""")
         assert wrap["s"] <= wrap["w"] + 1  # the scaled true page fits its frame
         assert not errors, errors
+    finally:
+        ctx.close()
+
+
+# ------------------------------------------- a resume longer than one page (issue 293)
+@pytest.fixture
+def live_long():
+    """The sample resume grown past one Letter page (tailor_seed.seed_long)."""
+    from playwright.sync_api import sync_playwright
+
+    from kestrel.web.serve import running_server
+
+    ids = tailor_seed.seed_long()
+    with running_server(worker=False) as base, sync_playwright() as p:
+        browser = launch_sync(p)
+        yield base, browser, ids
+        browser.close()
+
+
+# The preview box: whether it is shorter than the document it holds, and what a person can do
+# about it.
+_PWRAP = """() => {
+  const w = document.querySelector('#tl-pwrap'), s = getComputedStyle(w);
+  const r = w.getBoundingClientRect();
+  const page = document.querySelector('[data-tl-scale]').getBoundingClientRect();
+  return {scrollHeight: w.scrollHeight, clientHeight: w.clientHeight, clientWidth: w.clientWidth,
+          overflowY: s.overflowY, scrollTop: w.scrollTop, tabIndex: w.tabIndex,
+          role: w.getAttribute('role'), name: w.getAttribute('aria-label'),
+          pageWidth: page.width, pageBottom: page.bottom - r.top - w.clientTop + w.scrollTop,
+          cutWithNoScroll: w.scrollHeight > w.clientHeight + 1
+            && !['auto', 'scroll'].includes(s.overflowY)}; }"""
+# Where the last line of the resume sits against the preview box and the window.
+_LAST_LINE = """() => {
+  const f = document.querySelector('#tl-frame'), d = f.contentDocument;
+  const walker = d.createTreeWalker(d.body, NodeFilter.SHOW_TEXT);
+  let last = null;
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) if (n.textContent.trim()) last = n;
+  const range = d.createRange();
+  range.selectNodeContents(last);
+  const li = range.getBoundingClientRect();
+  const fr = f.getBoundingClientRect(), k = fr.height / f.offsetHeight;
+  const w = document.querySelector('#tl-pwrap').getBoundingClientRect();
+  const top = fr.top + li.top * k, bottom = fr.top + li.bottom * k;
+  return {top, bottom, inBox: top >= w.top - 1 && bottom <= w.bottom + 1,
+          inWindow: top >= 0 && bottom <= innerHeight}; }"""
+
+
+@pytest.mark.parametrize("width", [1700, 2000])
+def test_a_long_resume_scrolls_inside_the_capped_preview_in_a_wide_window(live_long, width):
+    ctx, page, errors = _open(live_long, "light", width)
+    try:
+        assert tailor_seed.LAST_LINE in page.evaluate(
+            "document.querySelector('#tl-frame').contentDocument.body.innerText")
+        box = page.evaluate(_PWRAP)
+        # The window caps the box, so the document is taller than it: the box must scroll.
+        assert box["scrollHeight"] > box["clientHeight"] + 1, box
+        assert box["cutWithNoScroll"] is False, box
+        assert box["overflowY"] in ("auto", "scroll"), box
+        assert box["pageWidth"] <= box["clientWidth"] + 1, box  # the page clears the scrollbar
+        assert page.evaluate(_LAST_LINE)["inBox"] is False  # the last line starts out of sight
+        # By keyboard: the box is a named tab stop, and End scrolls it to the last line.
+        assert (box["tabIndex"], box["role"], box["name"]) == (0, "region", "Preview"), box
+        page.focus("#tl-pwrap")
+        page.keyboard.press("End")
+        page.wait_for_function("document.querySelector('#tl-pwrap').scrollTop > 0")
+        page.wait_for_function(
+            "(() => { const w = document.querySelector('#tl-pwrap');"
+            " return w.scrollTop + w.clientHeight >= w.scrollHeight - 1; })()")
+        assert page.evaluate(_LAST_LINE)["inBox"] is True
+        # The scroll ends where the page ends, not in empty space below it.
+        end = page.evaluate(_PWRAP)
+        assert abs(end["scrollHeight"] - end["pageBottom"]) <= 2, end
+        # The same answer from the check every preview screen shares, which scrolls the window
+        # too (the box starts below the fold in a 900px window).
+        rows = page.evaluate(REACH_JS)
+        assert [r["reachable"] for r in rows] == [True], rows
+        assert page.evaluate("document.querySelector('#tl-frame').contentDocument.body"
+                             ".innerText").strip().endswith(rows[0]["text"])
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_a_long_resume_is_read_by_scrolling_the_page_where_the_preview_is_not_capped(
+        live_long, width):
+    ctx, page, errors = _open(live_long, "light", width)
+    try:
+        box = page.evaluate(_PWRAP)
+        # No cap below 1551: the box is as tall as the document, cuts nothing and is no tab stop.
+        assert box["scrollHeight"] <= box["clientHeight"] + 1, box
+        assert box["cutWithNoScroll"] is False, box
+        assert (box["tabIndex"], box["role"], box["name"]) == (-1, None, None), box
+        rows = page.evaluate(REACH_JS)
+        assert [r["reachable"] for r in rows] == [True], rows
+        # The check scrolled the window to the end of the document.
+        line = page.evaluate(_LAST_LINE)
+        assert line["inBox"] is True and line["inWindow"] is True, line
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+_PAGE_EDGE = """() => {
+  const w = document.querySelector('#tl-pwrap');
+  const r = w.getBoundingClientRect();
+  const s = document.querySelector('[data-tl-scale]').getBoundingClientRect();
+  return {drawnBottom: s.bottom - r.top - w.clientTop + w.scrollTop,
+          contentHeight: w.clientHeight, scrollTop: w.scrollTop,
+          border: w.clientTop, maxHeight: getComputedStyle(w).maxHeight}; }"""
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_the_drawn_page_ends_inside_the_boxs_content_where_the_preview_is_not_capped(
+        live_long, width):
+    """Platform independent (D-UI-962): the box's border is counted in its height, so the scaled
+    page's bottom edge is not below the content edge by the border width (Windows rounds
+    scrollHeight up and shows a 2px scroll the page does not need)."""
+    ctx, page, errors = _open(live_long, "light", width)
+    try:
+        edge = page.evaluate(_PAGE_EDGE)
+        assert edge["maxHeight"] == "none", edge
+        assert edge["drawnBottom"] <= edge["contentHeight"] + 0.01, edge
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+def test_the_drawn_page_ends_inside_the_boxs_content_where_the_cap_is_not_reached(live):
+    base, browser, ids = live
+    ctx = browser.new_context(viewport={"width": 1700, "height": 1500})
+    page = ctx.new_page()
+    try:
+        page.goto(f"{base}/renders/{ids['render']}")
+        page.wait_for_selector("#tl-frame")
+        page.wait_for_function("document.querySelector('#tl-frame').contentDocument.body")
+        wait_for_layout(page)
+        edge = page.evaluate(_PAGE_EDGE)
+        assert edge["maxHeight"] != "none", edge  # capped, and the page fits inside the cap
+        assert edge["drawnBottom"] <= edge["contentHeight"] + 0.01, edge
+    finally:
+        ctx.close()
+
+
+def test_a_one_page_resume_in_a_tall_wide_window_is_not_a_tab_stop(live):
+    base, browser, ids = live
+    ctx = browser.new_context(viewport={"width": 1700, "height": 1500})
+    page = ctx.new_page()
+    try:
+        page.goto(f"{base}/renders/{ids['render']}")
+        page.wait_for_selector("#tl-frame")
+        page.wait_for_function("document.querySelector('#tl-frame').contentDocument.body")
+        wait_for_layout(page)
+        box = page.evaluate(_PWRAP)
+        assert box["overflowY"] == "auto", box  # capped, and the page fits inside the cap
+        assert box["scrollHeight"] <= box["clientHeight"] + 1, box
+        assert (box["tabIndex"], box["role"], box["name"]) == (-1, None, None), box
+        assert box["pageWidth"] <= box["clientWidth"] + 1, box
     finally:
         ctx.close()
 

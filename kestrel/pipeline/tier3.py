@@ -30,6 +30,7 @@ from kestrel.db.models import Evaluation, FrontierTransmission, Opportunity, Org
 from kestrel.errors import DURING_SEND_FIELD, failure_record
 from kestrel.ingest.tokens import count_tokens
 from kestrel.llm.client import LLMClient
+from kestrel.llm.consent import EscalationApproval
 from kestrel.llm.guard import run_guarded
 from kestrel.pipeline import scoring
 from kestrel.pipeline._shared import (
@@ -80,6 +81,9 @@ class EscalationPreview:
     mapping: Any = None
     # The corrections the payload states, stored on the read (D-SCORE-4).
     correction_ids: list[int] = field(default_factory=list)
+    # The send plan's seal for `messages` (kestrel/llm/seal.py, #230 step 7): made here by the
+    # plan that read Confidential mode, bound to the reserved row by transmit_escalation.
+    seal: Any = None
 
 
 @dataclass
@@ -226,6 +230,8 @@ async def build_escalation_preview(
         messages = book.encode_messages(messages)
         await _keep_codebook(session, opportunity_id, book)
 
+    # The plan seals exactly the payload the person is shown, coded with the kept codes.
+    messages, seal = plan.seal(messages, book=book)
     token = _token_of(model, base_url, messages,
                       json.dumps(book.to_json(), ensure_ascii=False) if book else "")
     est = sum(count_tokens(m["content"]) for m in messages)
@@ -266,6 +272,7 @@ async def build_escalation_preview(
         unavailable=unavailable,
         mapping=book,
         correction_ids=stated_correction_ids(corrections),
+        seal=seal,
     )
 
 
@@ -302,11 +309,7 @@ async def transmit_escalation(
         return EscalationResult(sent=False, error=preview.unavailable, preview=preview)
     if not confirmation_token or confirmation_token != preview.confirmation_token:
         # The payload changed since the preview (or the token is wrong): refuse, transmit nothing.
-        return EscalationResult(
-            sent=False,
-            error="confirmation token does not match the current payload; re-preview and confirm",
-            preview=preview,
-        )
+        return EscalationResult(sent=False, error=NOT_THE_CONFIRMED_PAYLOAD, preview=preview)
 
     opp = await session.get(Opportunity, opportunity_id)
     if opp is None:  # deleted between preview and confirm
@@ -378,10 +381,7 @@ async def transmit_escalation(
                     "online model in Settings, makes a new request that can be sent."
                 )
             else:
-                blocked = (
-                    "this exact payload has already been sent (record "
-                    f"#{already.id}, {already.status}) and is never sent twice."
-                )
+                blocked = _already_sent(already.id, already.status)
             return EscalationResult(
                 sent=False, transmission_id=already.id, error=blocked, preview=preview
             )
@@ -467,8 +467,15 @@ async def transmit_escalation(
             max_tokens=None,
             schema_name=spec.version.replace("/", "_"),
             on_quarantine=hook,
-            allow_external=True,  # the ONE place this is permitted
-            reply_filter=preview.mapping if preview.confidential else None,
+            # The ONE place an approval is made: the confirmation reserved as this row.
+            approval=EscalationApproval(transmission_id=trans.id),
+            # The seal binds that approval to the row: the door reads the row again before
+            # the first attempt, a retry and the repair (_still_reserved). Its code book is the
+            # preview's, which restores the reply.
+            seal=preview.seal.reserved(
+                trans.id,
+                _still_reserved(session, trans.id, preview.confirmation_token, preview.messages),
+            ),
         )
     except asyncio.CancelledError:
         await _fail_reservation(session, trans, "cancelled during the send")
@@ -516,6 +523,58 @@ async def transmit_escalation(
     except Exception as exc:  # noqa: BLE001 - the audit row must reflect what actually happened
         await _fail_reservation(session, trans, failure_record(exc))
         raise
+
+
+NOT_THE_CONFIRMED_PAYLOAD = (
+    "confirmation token does not match the current payload; re-preview and confirm"
+)
+
+
+# What the guard's one repair adds after the confirmed payload: the reply, then the instruction.
+_REPAIR_ROLES = ["assistant", "user"]
+
+
+def _already_sent(record_id: int, status: str) -> str:
+    return (
+        "this exact payload has already been sent (record "
+        f"#{record_id}, {status}) and is never sent twice."
+    )
+
+
+def _still_reserved(
+    session: AsyncSession, transmission_id: int, token: str, confirmed: list[dict],
+):
+    """The fresh read behind a deeper read's seal (#230 step 7, D-ARCH-16): asked at the door
+    immediately before each request of one confirmed send, with the messages about to go. None
+    while the stored row still reserves exactly this payload: it exists, it is `pending` (so an
+    approval is spent once its send is recorded), it holds the confirmed token, its stored
+    payload is the whole payload the person confirmed (`confirmed`, the preview this send was
+    re-derived as; a stored payload that is only a start of it does not count), and the
+    messages are that payload, alone or followed by exactly the repair's two messages (the
+    reply and the instruction). Otherwise the refusal, and that request is not sent. A read on
+    the handler's own session; it writes nothing."""
+    confirmed = [dict(m) for m in confirmed]
+
+    async def check(messages: list[dict]) -> str | None:
+        row = (await session.execute(
+            select(
+                FrontierTransmission.status,
+                FrontierTransmission.payload_sha256,
+                FrontierTransmission.payload,
+            ).where(FrontierTransmission.id == transmission_id)
+        )).first()
+        if row is None or row.payload_sha256 != token:
+            return NOT_THE_CONFIRMED_PAYLOAD
+        if row.status != "pending":
+            return _already_sent(transmission_id, row.status)
+        if not confirmed or list(row.payload or []) != confirmed:
+            return NOT_THE_CONFIRMED_PAYLOAD
+        added = [m.get("role") for m in messages[len(confirmed):]]
+        if list(messages[:len(confirmed)]) != confirmed or added not in ([], _REPAIR_ROLES):
+            return NOT_THE_CONFIRMED_PAYLOAD
+        return None
+
+    return check
 
 
 def _bounded_reason(reason: str) -> str:

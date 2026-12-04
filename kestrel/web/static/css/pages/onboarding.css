@@ -116,6 +116,14 @@
 .ob-title p { margin: 2px 0 0; color: var(--muted); font-size: 15px; }
 .ob-main { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 .ob-help { position: sticky; top: 12px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+/* Narrow window (issue 294): the help column stops being a column. The step and its help stack, the help
+   is no longer sticky (a sticky aside in the flow lies over the cards under it). This block sits after
+   the base .ob-pane and .ob-help rules, so it wins by source order; tests/test_onboarding_hit_browser.py
+   reads the computed style of both. */
+@container (max-width: 760px) {
+  .ob-pane { grid-template-columns: minmax(0, 1fr); padding: 16px 16px 24px; }
+  .ob-help { position: static; }
+}
 .ob-stack { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 
 /* ----------------------------------------------------------------------------- the footer */
@@ -200,6 +208,9 @@ html[data-reduce-motion="1"] [data-ob-filename] { transition: none; }
 .ob-kv .k-ic { color: var(--link-ink); }
 .ob-ch { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
 .ob-ch--two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+/* Narrow window (issue 294): the cards stack when three of them no longer fit beside the help column,
+   so each has room for its own text and its own click. */
+@container (max-width: 1100px) { .ob-ch, .ob-ch--two { grid-template-columns: minmax(0, 1fr); } }
 .ob-ch > form, .ob-ch > .ob-cw { display: flex; margin: 0; min-width: 0; }
 .ob-c {
   position: relative; text-align: left; width: 100%; background: var(--paper); border: 1.5px solid var(--line);
@@ -221,7 +232,7 @@ html[data-reduce-motion="1"] [data-ob-filename] { transition: none; }
 .ob-c h4 { margin: 0; font-size: 16px; white-space: nowrap; }
 .ob-c p { margin: 0; font-size: 13.5px; color: var(--muted); }
 .ob-bl { list-style: none; margin: 0; padding: 0; font-size: 13px; color: var(--muted); display: flex; flex-direction: column; gap: 3px; }
-.ob-bl li { white-space: nowrap; }
+.ob-bl li { overflow-wrap: anywhere; }
 .ob-cw { cursor: pointer; }
 .ob-flow { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .ob-fc { align-items: flex-start; border: 1px solid var(--line); background: var(--bg); border-radius: var(--r-md); padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
@@ -376,3 +387,22 @@ p.ob-keylinks { padding-left: 0; margin-top: 12px; }
 /* The chip field's Add button sits beside its input, as the mockup draws (.ob-add). */
 .ob-wiz .pf-chipadd { display: flex; align-items: center; gap: 8px; width: 100%; }
 .ob-wiz .pf-chipadd input { flex: 1; min-width: 0; width: auto; }
+
+/* ------------------------------------------------------------ narrow window: nothing is cut off */
+/* Issue 294 and the owner's item 99: every onboarding screen is clean from 320 px up. Each rule
+   only lets text wrap or a row break; no text changes. This block comes last so it wins over the
+   base rules above by source order; tests/test_onboarding_hit_browser.py reads the computed style
+   of each rule on both sides of the breakpoint. */
+@container (max-width: 640px) {
+  .ob-top, .ob-prog, .ob-foot { padding-inline: 16px; }
+  .ob-brand { flex-wrap: wrap; row-gap: 2px; }
+  .ob-title h1 { white-space: normal; }
+  .ob-road, .ob-flow { grid-template-columns: minmax(0, 1fr); }
+  .ob-foot { flex-wrap: wrap; row-gap: 8px; justify-content: space-between; }
+  .ob-hintwrap { order: -1; flex: 1 1 100%; text-align: left; }
+  .ob-hint { white-space: normal; }
+  .ob-acts { flex: 0 1 auto; flex-wrap: wrap; min-width: 0; max-width: 100%; }
+}
+@container (max-width: 400px) {
+  .ob-pl { font-size: 10.5px; }
+}

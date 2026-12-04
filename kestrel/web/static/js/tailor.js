@@ -64,13 +64,39 @@
     frame.style.height = h + 'px';
     var off = Math.max(0, (width - PAGE_W * k) / 2);
     scale.style.transform = 'translateX(' + off + 'px) scale(' + k + ')';
-    page.style.height = Math.ceil(h * k) + 'px';
+    // The box's height has room for its own border, capped or not: the whole page fits when it
+    // can, with nothing left to scroll (a page drawn at 1114.58 px in a box that counted its
+    // border inside its height overflowed its content by the border and scrolled 2 px).
+    var edge = 2 * page.clientTop;
+    var box = Math.ceil(h * k) + edge;
+    page.style.height = box + 'px';
+    // A transform does not change the room an element takes, so the box would count the page at
+    // full size and, where it scrolls, run on into empty space past the last line. The margin
+    // makes the page take the height it is drawn at.
+    scale.style.marginBottom = box - edge - h + 'px';
     page.style.overflowX = k * PAGE_W > width + 1 ? 'auto' : 'hidden';
     if (!inModal) {
       var zl = $('#tl-zl');
       if (zl) zl.textContent = zoom ? Math.round(k * 100) + '%' : 'Fit';
     }
     page.setAttribute('data-tl-k', k.toFixed(4));
+    markScroll(page);
+  }
+  /* The preview box is a keyboard scroll region only while it scrolls (a wide window caps it):
+     a tab stop with a name when part of the document waits below the box, no dead stop when it
+     all shows. The name is the frame's own word. */
+  function markScroll(page) {
+    var oy = root.getComputedStyle(page).overflowY;
+    var on = (oy === 'auto' || oy === 'scroll') && page.scrollHeight > page.clientHeight + 1;
+    if (on) {
+      page.tabIndex = 0;
+      page.setAttribute('role', 'region');
+      page.setAttribute('aria-label', 'Preview');
+    } else {
+      page.removeAttribute('tabindex');
+      page.removeAttribute('role');
+      page.removeAttribute('aria-label');
+    }
   }
   function fitAll() { $$('[data-tl-page]').forEach(fit); }
 

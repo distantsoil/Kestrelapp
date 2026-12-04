@@ -160,6 +160,7 @@ async def _prefs_ctx(settings: Settings) -> dict:
         "date_formats": sv.date_format_options(), "date_format": region.date_format,
         "time_formats": sv.time_options(), "time_format": region.time_format,
         "region_preview": sv.region_preview(region.date_format, region.time_format),
+        "page_limit": {"value": settings.docs.max_pages, "error": None, "error_code": None},
         "notify_kinds": list(sv.NOTIFY_KINDS.items()),
         "notify_on": {g: sv.notify_on(settings, g) for g in sv.NOTIFY_KINDS},
         "toast": notify.toast, "sound": notify.sound, "sounds": sv.SOUND_LABELS,

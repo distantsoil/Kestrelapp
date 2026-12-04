@@ -298,9 +298,14 @@ def test_confidential_mode_hides_the_current_employer(monkeypatch):
 
     ids = asyncio.run(_seed(model=f"{EMPLOYER}-tuned"))
     base = get_settings()
+    # A model name shows only when this computer names it (D-PRIV-959): the planted model is
+    # this computer's online tier 2 model, which the settings line does not print.
+    hosted = {**base.llm.hosted_tiers,
+              "tier2": base.llm.tiers["tier2"].model_copy(update={"model": f"{EMPLOYER}-tuned"})}
     settings = base.model_copy(update={
         "confidential_mode": True,
         "ui": base.ui.model_copy(update={"support_details": True}),
+        "llm": base.llm.model_copy(update={"hosted_tiers": hosted}),
     })
 
     async def effective():

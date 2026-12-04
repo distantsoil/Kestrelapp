@@ -178,17 +178,17 @@ owner = "kestrel/services/setup_state.py (the two rules), kestrel/services/onlin
 planned = "kestrel/llm/consent.py, step 4; call sites retargeted in step 9"
 
 [consent_checks.sites]
-# 227 sites in 70 files
+# 221 sites in 70 files
 "kestrel/analytics/progress.py" = 1
 "kestrel/analytics/summary.py" = 1
-"kestrel/bench/check.py" = 5
-"kestrel/bench/harness.py" = 2
+"kestrel/bench/check.py" = 4
+"kestrel/bench/harness.py" = 1
 "kestrel/cli.py" = 1
 "kestrel/config.py" = 3
-"kestrel/docs/assess.py" = 2
+"kestrel/docs/assess.py" = 1
 "kestrel/docs/imports.py" = 2
 "kestrel/docs/letters.py" = 1
-"kestrel/docs/select.py" = 2
+"kestrel/docs/select.py" = 1
 "kestrel/ingest/triggers.py" = 1
 "kestrel/interview/mock.py" = 1
 "kestrel/interview/question_task.py" = 3
@@ -200,8 +200,8 @@ planned = "kestrel/llm/consent.py, step 4; call sites retargeted in step 9"
 "kestrel/llm/egress.py" = 1
 "kestrel/negotiation/scripts.py" = 1
 "kestrel/pipeline/_shared.py" = 7
-"kestrel/pipeline/tier1.py" = 2
-"kestrel/pipeline/tier2.py" = 4
+"kestrel/pipeline/tier1.py" = 1
+"kestrel/pipeline/tier2.py" = 3
 "kestrel/pipeline/tier3.py" = 1
 "kestrel/pipeline/worker.py" = 18
 "kestrel/queue/queue.py" = 5

@@ -235,10 +235,10 @@ def _receiver(node: ast.AST) -> str | None:
     return None
 
 
-def _net_sinks(tree: ast.AST) -> list[tuple[str, int]]:
+def _net_sinks(tree: ast.AST, skip: frozenset[int] = frozenset()) -> list[tuple[str, int]]:
     found: list[tuple[str, int]] = []
     for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
+        if not isinstance(node, ast.Call) or id(node) in skip:
             continue
         f = node.func
         if isinstance(f, ast.Attribute):
@@ -322,6 +322,90 @@ FETCH_SITES: dict[str, str] = {
 }
 
 
+# A call that looks like a web request but is not one, excused by exact file and function, and
+# then only for the one call `async for chunk in <request>.stream():` where <request> is the
+# function's own Request parameter (D-TEST-1012). Anything else, in that function or file, is
+# still flagged.
+INBOUND_READS: dict[str, tuple[str, str]] = {
+    "kestrel/web/pages/settings_prefs.py": (
+        "_bounded_body",
+        "incoming request body, no outbound request: the cap is checked while it is read",
+    ),
+}
+_NESTED_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
+
+
+def _request_param(fn: ast.AsyncFunctionDef | ast.FunctionDef) -> str | None:
+    """The first positional parameter annotated Request, only when it has no default."""
+    positional = [*fn.args.posonlyargs, *fn.args.args]
+    first_default = len(positional) - len(fn.args.defaults)
+    for i, arg in enumerate(positional):
+        ann = arg.annotation
+        if (isinstance(ann, ast.Name) and ann.id == "Request") or (
+                isinstance(ann, ast.Attribute) and ann.attr == "Request"):
+            return arg.arg if i < first_default else None
+    return None
+
+
+def _binds(node: ast.AST, name: str) -> bool:
+    """True when this node binds, rebinds, deletes or redeclares `name` (D-TEST-1012)."""
+    if isinstance(node, ast.Name):
+        return node.id == name and not isinstance(node.ctx, ast.Load)
+    if isinstance(node, ast.alias):
+        return (node.asname or node.name.split(".")[0]) == name
+    if isinstance(node, ast.ExceptHandler):
+        return node.name == name
+    if isinstance(node, ast.Global | ast.Nonlocal):
+        return name in node.names
+    if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+        return node.name == name
+    if isinstance(node, ast.MatchAs | ast.MatchStar):
+        return node.name == name
+    if isinstance(node, ast.MatchMapping):
+        return node.rest == name
+    return False
+
+
+def _own_statements(fn: ast.AsyncFunctionDef | ast.FunctionDef):
+    """Every node in the function's own body, not in a nested function, lambda or class, and not
+    in its decorators or defaults."""
+    todo = list(fn.body)
+    while todo:
+        node = todo.pop(0)
+        yield node
+        if isinstance(node, _NESTED_SCOPES):
+            continue  # the nested scope's name is yielded (it binds); its body is not searched
+        todo.extend(ast.iter_child_nodes(node))
+
+
+def _inbound_read_calls(rel: str, tree: ast.Module) -> frozenset[int]:
+    """The id of the one excused call, or none."""
+    if rel not in INBOUND_READS:
+        return frozenset()
+    func = INBOUND_READS[rel][0]
+    fns = [n for n in tree.body if isinstance(n, ast.AsyncFunctionDef | ast.FunctionDef)
+           and n.name == func]
+    if not fns:
+        return frozenset()
+    req = _request_param(fns[0])
+    if req is None:
+        return frozenset()
+    own = list(_own_statements(fns[0]))
+    if any(_binds(n, req) for n in own):
+        return frozenset()
+    for node in own:
+        it = node.iter if isinstance(node, ast.AsyncFor) else None
+        if (isinstance(it, ast.Call) and not it.args and not it.keywords
+                and isinstance(it.func, ast.Attribute) and it.func.attr == "stream"
+                and isinstance(it.func.value, ast.Name) and it.func.value.id == req):
+            return frozenset({id(it)})
+    return frozenset()
+
+
+def _unexcused_sinks(rel: str, tree: ast.Module) -> list[tuple[str, int]]:
+    return _net_sinks(tree, _inbound_read_calls(rel, tree))
+
+
 def _covered(rel: str) -> str | None:
     for key, why in FETCH_SITES.items():
         if rel == key or (key.endswith("/") and rel.startswith(key)):
@@ -332,7 +416,7 @@ def _covered(rel: str) -> str | None:
 def test_every_place_that_makes_a_web_request_is_listed_with_its_address_source():
     unlisted = {}
     for p in _py_files():
-        sinks = _net_sinks(ast.parse(p.read_text(encoding="utf-8")))
+        sinks = _unexcused_sinks(_rel(p), ast.parse(p.read_text(encoding="utf-8")))
         if sinks and _covered(_rel(p)) is None:
             unlisted[_rel(p)] = sinks[:3]
     assert not unlisted, (
@@ -345,7 +429,8 @@ def test_every_place_that_makes_a_web_request_is_listed_with_its_address_source(
 
 def test_the_fetch_list_has_no_stale_entry():
     with_sinks = {
-        _rel(p) for p in _py_files() if _net_sinks(ast.parse(p.read_text(encoding="utf-8")))
+        _rel(p) for p in _py_files()
+        if _unexcused_sinks(_rel(p), ast.parse(p.read_text(encoding="utf-8")))
     }
     stale = [
         k for k in FETCH_SITES
@@ -680,3 +765,72 @@ async def test_the_pdf_browser_may_load_only_what_is_inside_the_page(monkeypatch
     assert asked["pattern"] == "**/*"
     assert aborted == [HOSTILE_URL, "https://attacker.invalid/a.css", "file:///etc/passwd"]
     assert continued == ["data:image/png;base64,AAAA", "about:blank", "blob:x"]
+
+
+_REL = "kestrel/web/pages/settings_prefs.py"
+_HEAD = "async def _bounded_body(request: Request):\n"
+_READ = "    async for c in request.stream():\n        pass\n"
+
+
+def _flagged(src: str, rel: str = _REL) -> list[str]:
+    return [a for a, _ in _unexcused_sinks(rel, ast.parse(src))]
+
+
+def test_the_inbound_body_read_is_excused_for_that_one_call_only():
+    assert _flagged(_HEAD + _READ) == []
+    for path, (_f, why) in INBOUND_READS.items():
+        assert (ROOT / path).is_file() and len(why) > 20
+
+
+def test_the_inbound_body_exception_does_not_widen():
+    # each of these was excused by the first version of the exception
+    assert _flagged(_HEAD + _READ + "    async for c in httpx.stream('GET', u):\n        pass\n") \
+        == ["stream"]
+    assert _flagged(_HEAD + "    async for c in httpx.stream('GET', u):\n        pass\n") \
+        == ["stream"]
+    assert _flagged(_HEAD + "    async for c in client.stream():\n        pass\n") == ["stream"]
+    assert _flagged(_HEAD + "    async for c in self.x.stream():\n        pass\n") == ["stream"]
+    assert _flagged(_HEAD + "    async for c in other.stream():\n        pass\n") == ["stream"]
+    nested = _HEAD + "    async def inner(request):\n        async for c in request.stream():\n" \
+        "            pass\n"
+    assert _flagged(nested) == ["stream"]
+    assert _flagged(_HEAD + "    f = lambda r: r.stream()\n") == ["stream"]
+    deco = "@stream\n" + _HEAD + _READ
+    assert _flagged(deco) == []  # a bare decorator name is not a call to flag or to excuse
+    assert _flagged("@x.stream()\n" + _HEAD + _READ) == ["stream"]
+    # a second read, a call that is not awaited as an iterator, extra arguments, no Request type
+    assert _flagged(_HEAD + _READ + _READ) == ["stream"]
+    assert _flagged(_HEAD + "    x = request.stream()\n") == ["stream"]
+    assert _flagged(_HEAD + "    async for c in request.stream(1):\n        pass\n") == ["stream"]
+    assert _flagged("async def _bounded_body(request):\n" + _READ) == ["stream"]
+    assert _flagged("async def renamed(request: Request):\n" + _READ) == ["stream"]
+    assert _flagged(_HEAD + _READ, "kestrel/web/pages/other.py") == ["stream"]
+    # the parameter must be only the parameter: no default, and never bound again
+    for rebound in (
+            "    request = httpx.AsyncClient()\n",
+            "    request: Any = httpx.AsyncClient()\n",
+            "    request += 1\n",
+            "    (request := httpx.AsyncClient())\n",
+            "    with httpx.AsyncClient() as request:\n        pass\n",
+            "    async with httpx.AsyncClient() as request:\n        pass\n",
+            "    for request in clients:\n        pass\n",
+            "    async for request in clients:\n        pass\n",
+            "    try:\n        pass\n    except E as request:\n        pass\n",
+            "    import httpx as request\n",
+            "    from httpx import AsyncClient as request\n",
+            "    global request\n",
+            "    del request\n",
+            "    async def request():\n        pass\n",
+            "    x = [request for request in clients]\n",
+            "    match v:\n        case [*request]:\n            pass\n",
+    ):
+        assert _flagged(_HEAD + rebound + _READ) == ["stream"], rebound
+        assert _flagged(_HEAD + _READ + rebound) == ["stream"], rebound
+    assert _flagged("async def _bounded_body(request: Request = None):\n" + _READ) == ["stream"]
+    assert _flagged("async def _bounded_body(request: Request = httpx.AsyncClient()):\n"
+                    + _READ) == ["stream"]
+    # a nested function's own variable of that name does not rebind the outer parameter
+    assert _flagged(_HEAD + _READ + "    def g(request):\n        return request\n") == []
+    # an outbound call in the same function or file stays flagged
+    assert _flagged(_HEAD + _READ + "    httpx.get(u)\n") == ["get"]
+    assert _flagged(_HEAD + _READ + "def helper():\n    httpx.get(u)\n") == ["get"]

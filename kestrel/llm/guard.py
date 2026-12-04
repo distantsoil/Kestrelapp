@@ -10,7 +10,7 @@ import json
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import structlog
 from pydantic import BaseModel, ValidationError
@@ -29,6 +29,10 @@ from kestrel.llm.credit import OutOfCredit
 from kestrel.llm.docselect import build_doc_select_schema, validate_doc_selection
 from kestrel.llm.failure_kind import REPEATED, UNREADABLE, KindedReason, declined_kind
 from kestrel.llm.schemas import P3DocSelect
+from kestrel.llm.seal import Seal, SealRefused
+
+if TYPE_CHECKING:
+    from kestrel.llm.consent import EscalationApproval
 
 log = structlog.get_logger()
 
@@ -395,10 +399,16 @@ async def run_guarded(
     reasoning_hint: str | None = None,
     repair_max_tokens: int | None = None,
     reply_filter: Any = None,
+    approval: EscalationApproval | None = None,
+    seal: Seal | None = None,
 ) -> GuardResult:
     """One call, strip+parse+validate; one repair at temperature 0; then quarantine. Returns a
-    typed GuardResult and never raises past this function. `allow_external` is threaded to the
-    client so an explicit Tier 3 escalation may reach an external backend (hard rule 1); the other
+    typed GuardResult and never raises past this function. `approval` (an EscalationApproval,
+    made only by pipeline/tier3.transmit_escalation) is threaded to the client on the first
+    attempt and the repair, so a confirmed Tier 3 escalation may reach an external backend (hard
+    rule 1); `allow_external` is its old untyped name, threaded as before until #230 step 9. The
+    keyword `approval` is passed only when given, so a client that never escalates keeps its
+    signature. The other
     opt-in, Hosted mode, is checked inside the client against settings.llm.hosted_mode, and the
     handlers redact the confidential employer before calling here (pipeline._shared).
 
@@ -411,7 +421,16 @@ async def run_guarded(
     `reply_filter` (kestrel.privacy.CodeBook, D-PRIV-1): the send carried this call's random
     stand-in codes. Each reply has exactly those codes restored before it is parsed; a reply that
     still carries a code, or any five-character piece of one, is a failed attempt like invalid
-    JSON (one repair, then quarantine with the raw reply), so coded text is never accepted."""
+    JSON (one repair, then quarantine with the raw reply), so coded text is never accepted.
+
+    `seal` (kestrel/llm/seal.py, #230 step 7): the send plan's seal for `messages`. Every call
+    into the guard from kestrel/ passes it. A refused plan's seal, or one that does not cover
+    `messages`, returns a refusal before the client is called; each request made here (the first
+    attempt, a retry, the repair) is covered again by the seal, which the door checks against
+    what is sent. Its code book is the reply filter; `reply_filter` is the old name for a caller
+    with no seal, kept until #230 step 9."""
+    if seal is not None:
+        reply_filter = seal.book
 
     def check(content: str, lenient: bool) -> tuple[BaseModel | None, str | None]:
         if reply_filter is None:
@@ -433,6 +452,9 @@ async def run_guarded(
         arrive coded already, so this changes nothing in them; what the guard adds itself (the
         quoted reply, the error, the loop rule) is coded here, so a repair can never carry a
         name the first send hid."""
+        if seal is not None:
+            # The same coding, by the plan's book, and a new seal for exactly what goes.
+            return seal.cover(msgs)
         encode = getattr(reply_filter, "encode_messages", None)
         return encode(msgs) if encode is not None else msgs
 
@@ -445,10 +467,17 @@ async def run_guarded(
             "P3 doc-select must go through run_doc_select (dynamic schema + catalog "
             "validation), not run_guarded with the default schema."
         )
+    if seal is not None:
+        stop = seal.problem(messages)
+        if stop is not None:
+            # The plan refused this send, or these are not the messages it sealed: nothing is
+            # handed to the client, in the plan's own words.
+            log.warning("llm_request_refused", reason="seal")
+            return GuardResult(ok=False, error=stop, egressed=False, refused=True)
     if schema is None:
         schema = json_schema_for(model_cls)
     encode_json = getattr(reply_filter, "encode_json", None)
-    if encode_json is not None:
+    if encode_json is not None and (seal is None or seal.codes_schema):
         # The per-call schema is sent too: an enum value or key that carries a listed name (a
         # slot key, a title) goes coded like the message, and the reply's codes are restored
         # before validation (D-PRIV-804). Already-coded schemas (doc select) are unchanged.
@@ -486,6 +515,11 @@ async def run_guarded(
     first_content: str | None = None
     err: str | None = None
     while True:
+        first_kw: dict[str, Any] = {}
+        if approval is not None:
+            first_kw["approval"] = approval
+        if hint:
+            first_kw["reasoning_hint"] = hint
         try:
             res = await client.complete(
                 tier=tier,
@@ -495,7 +529,7 @@ async def run_guarded(
                 max_tokens=eff_max_tokens,
                 schema_name=schema_name,
                 allow_external=allow_external,
-                **({"reasoning_hint": hint} if hint else {}),
+                **first_kw,
             )
         except ModelDeclined as exc:
             spend(exc)  # accepted and billed: it belongs in the transmission record
@@ -552,6 +586,15 @@ async def run_guarded(
                 latency_ms=latency, cost_usd=cost,
             )
         except Exception as exc:  # request/transport error: not a quarantine, the caller can retry
+            if isinstance(exc, SealRefused):
+                # The door refused a request its seal does not cover: nothing left on this
+                # attempt, and the refusal reads as the send plan's, never a failed connection.
+                log.warning("llm_request_refused", reason="seal", why=exc.why)
+                return GuardResult(
+                    ok=False, error=exc.refusal, egressed=exhausted, refused=True,
+                    prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
+                    latency_ms=latency, cost_usd=cost,
+                )
             if isinstance(exc, OnlineSendHeld) and exc.refusal is not None:
                 # Online went off for now before this request (#282): a refusal in the send
                 # plan's words, never a failed connection. Nothing left on this attempt.
@@ -620,6 +663,8 @@ async def run_guarded(
     echo = first_content
     instruction = REPAIR_INSTRUCTION.format(error=reason_for_model(err))
     repair_kw: dict[str, Any] = {}
+    if approval is not None:
+        repair_kw["approval"] = approval
     if first_loop:
         # Echoing a whole loop back invites the model to continue it; the head is enough to
         # show what went wrong.
@@ -676,6 +721,15 @@ async def run_guarded(
     except Exception as exc:
         # The first attempt already went out, so a failure on the REPAIR is never a "never left"
         # case: the payload has been sent at least once regardless of what this attempt did.
+        if isinstance(exc, SealRefused):
+            # The repair is not covered by its seal (a deeper read whose reservation no longer
+            # holds, messages changed since they were sealed): it is not sent.
+            log.warning("llm_repair_refused", reason="seal", why=exc.why)
+            return GuardResult(
+                ok=False, raw=first_content, error=exc.refusal, egressed=True, refused=True,
+                prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
+                latency_ms=latency, cost_usd=cost,
+            )
         if isinstance(exc, OnlineSendHeld) and exc.refusal is not None:
             # Online went off for now between the first attempt and the repair (#282): the
             # repair is not sent, and the refusal reads as the send plan's, never as a failed
@@ -748,9 +802,11 @@ async def run_prompt(
     schema: dict[str, Any] | None = None,
     on_quarantine: QuarantineHook | None = None,
     reply_filter: Any = None,
+    seal: Seal | None = None,
 ) -> GuardResult:
     """Run a guarded call from a PromptSpec, threading the prompt-declared temperature/max_tokens
-    so they WIN over the tier fallback (SPEC.md 8.1). Not for P3 — use run_doc_select."""
+    so they WIN over the tier fallback (SPEC.md 8.1). Not for P3 — use run_doc_select. `seal`
+    is the send plan's seal for `messages` (run_guarded)."""
     return await run_guarded(
         client,
         tier=spec.tier,
@@ -764,6 +820,7 @@ async def run_prompt(
         reasoning_hint=getattr(spec, "reasoning", None),
         repair_max_tokens=getattr(spec, "repair_max_tokens", None),
         reply_filter=reply_filter,
+        seal=seal,
     )
 
 
@@ -780,11 +837,16 @@ async def run_doc_select(
     tier: str = "docsel",
     on_quarantine: QuarantineHook | None = None,
     codebook: Any = None,
+    seal: Seal | None = None,
 ) -> GuardResult:
     """The SAFE P3 path (hard rule 2): build the dynamic per-slot enum schema so a hallucinated
     variant key is structurally impossible, run the guard, then validate the selection against the
     live catalog as a second line of defense. A bad key becomes a validation FAILURE (ok=False),
-    never a silent default; the caller renders with slot defaults and flags defaults_used."""
+    never a silent default; the caller renders with slot defaults and flags defaults_used.
+    `seal` is the send plan's seal for `messages` (run_guarded); its code book codes the schema,
+    and `codebook` is the old name for a caller with no seal."""
+    if seal is not None:
+        codebook = seal.book
     schema = build_doc_select_schema(
         layouts=layouts, summary_variants=summary_variants, slots=slots, skill_groups=skill_groups
     )
@@ -804,6 +866,7 @@ async def run_doc_select(
         schema_name="doc_select",
         on_quarantine=on_quarantine,
         reply_filter=codebook,
+        seal=seal,
     )
     if not result.ok or result.value is None:
         return result
