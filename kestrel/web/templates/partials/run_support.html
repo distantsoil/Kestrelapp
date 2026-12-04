@@ -1,0 +1,16 @@
+{# Details for support on a run (#214 slice 2, D-PRIV-957): IDs and states only, on this computer
+   only. Included by the run drawer as a closed fold when Settings > Your data > Show details for
+   support is on; its lines load from GET /runs/{id}/support (local only), which renders this
+   file with `support_text`. The lines shown are the lines Copy puts on the clipboard
+   (support_view.run_copy_text); runs.js copies the text of the element beside the button.
+   Nothing here is sent anywhere. #}
+{% if support_text is defined %}
+<pre class="rn-sup" data-testid="run-support-text">{{ support_text }}</pre>
+<button type="button" class="k-btn k-btn--sm rn-sup-copy" data-rn-sup-copy data-testid="run-support-copy">Copy</button>
+{% else %}
+<details data-k-fold class="rn-details" data-testid="run-support-details"><summary>Details for support</summary>
+  {% if support.away %}<p class="k-muted rn-small" data-testid="run-support-away">{{ support.away }}</p>
+  {% else %}<p data-testid="run-support-help">IDs and states only, for a support request. Nothing here is sent anywhere.</p>
+  <div hx-get="/runs/{{ run.id }}/support" hx-trigger="load" hx-swap="innerHTML" data-testid="run-support-body"></div>{% endif %}
+</details>
+{% endif %}

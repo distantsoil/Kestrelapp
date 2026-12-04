@@ -250,6 +250,7 @@ def _eval_if(expression: str, *, ref: str, event: str, mode: str, version_tag: b
     python = python.replace(" not =", " !=")
     for name, value in (
         ("needs.preflight.outputs.mac_sign_mode", "MODE"),
+        ("needs.website.result", "WEBSITE_RESULT"),
         ("needs.preflight.outputs.is_version_tag", "VERSION_TAG"),
         ("github.event_name", "EVENT"),
         ("github.ref_name", "REF_NAME"),
@@ -262,6 +263,10 @@ def _eval_if(expression: str, *, ref: str, event: str, mode: str, version_tag: b
         "EVENT": event,
         "MODE": mode,
         "VERSION_TAG": "true" if version_tag else "false",
+        # every job before succeeded and the run goes on; tests/test_release_publish_conditions.py
+        # covers the other results (#292)
+        "WEBSITE_RESULT": "success",
+        "cancelled": lambda: False,
         "startsWith": lambda text, prefix: text.startswith(prefix),
         "contains": lambda haystack, needle: needle in haystack,
     }
@@ -315,10 +320,17 @@ def test_the_jobs_are_wired_as_the_design_says():
     release = jobs["release"]
     assert {"macos", "macos-sign", "macos-sign-test"} <= set(release["needs"])
     assert release["if"].endswith("!cancelled() && !failure()")
-    # the tap waits for the published release and latest.json, and runs after no failure
+    # the tap waits for the published release and latest.json, and runs after no failure; a job
+    # skipped by design before them never blocks either, a failed or cancelled one does (#292,
+    # owner option A, D-REL-641)
     tap = jobs["homebrew-tap"]
     assert set(tap["needs"]) == {"preflight", "release", "website"}
-    assert "always()" not in tap["if"] and "cancelled()" not in tap["if"]
+    assert "always()" not in tap["if"]
+    assert tap["if"].endswith("&& !cancelled() && needs.website.result == 'success'")
+    website = jobs["website"]
+    assert set(website["needs"]) == {"preflight", "release"}
+    assert "always()" not in website["if"]
+    assert website["if"].endswith("&& !cancelled() && needs.release.result == 'success'")
     uploads = [
         s["with"]["name"]
         for s in jobs["website"]["steps"]

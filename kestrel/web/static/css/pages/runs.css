@@ -165,6 +165,10 @@
 .rn-details p { margin: 6px 0 0; color: var(--muted); }
 .rn-details pre { margin: 8px 0 0; background: var(--soft); border-radius: var(--r-sm); padding: 10px 12px; font: 12px/1.5 var(--mono);
   white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink); max-height: 240px; overflow: auto; }
+/* Details for support (#214 slice 2, D-PRIV-957): the lines wrap at any width, and every line
+   shows: no height cap and no scroll inside the box (the drawer itself scrolls). */
+.rn-details pre.rn-sup { max-height: none; overflow: visible; }
+.rn-sup-copy { margin-top: 8px; }
 .rn-skip > p { margin: 0; }
 .rn-dropped__list { list-style: none; margin: 8px 0 0; padding: 10px 12px; background: var(--soft); border-radius: var(--r-sm);
   color: var(--ink); max-height: 240px; overflow: auto; }

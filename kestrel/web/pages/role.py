@@ -765,7 +765,7 @@ async def render_page(request: Request, opp_id: int, tab: str) -> Response:
 
 @router.get("/opportunities/{opp_id}/role/support", response_class=HTMLResponse,
             dependencies=[LOCAL_ONLY])
-async def support_details(request: Request, opp_id: int):
+async def support_details(request: Request, opp_id: str):
     """Details for support (#214 slice 1, D-PRIV-953): the role's IDs and states as plain lines,
     for this computer only (another device gets the guard's refusal before anything is read).
     With the switch off, or no such role, the answer is the plain not-found any unknown address
@@ -774,7 +774,10 @@ async def support_details(request: Request, opp_id: int):
 
     from kestrel.web import support_view
 
-    text = await support_view.text_for(opp_id)
+    # An id that is not a whole number from 1 to 2**63 - 1 is the plain not-found, before any
+    # query (D-PRIV-959): a larger one overflowed SQLite's INTEGER into a server error.
+    oid = support_view.parse_id(opp_id)
+    text = None if oid is None else await support_view.text_for(oid)
     if text is None:
         raise HTTPException(status_code=404)
     return templates().TemplateResponse(

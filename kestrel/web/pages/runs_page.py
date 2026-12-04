@@ -6,6 +6,8 @@ card.
                                   card), which `static/js/runs.js` patches in place
   GET  /runs/history              the timeline, ten runs or all of them (`?all=1`)
   GET  /runs/{id}/drawer          one past run: summary, roles per minute, sources, details
+  GET  /runs/{id}/support         Details for support: the run's IDs and states (this computer
+                                  only, off by default; D-PRIV-957)
   GET  /runs/start/choose         "This run only": Local or Online, with the ask-first text
   POST /runs/start                start a run now (every enabled search); an online choice
                                   needs `confirmed=1` and is checked here again
@@ -22,7 +24,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import structlog
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse
 from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
@@ -37,7 +39,13 @@ from kestrel.ingest.runner import DROPPED_SAMPLE_KEY
 from kestrel.pipeline.runlog import INTERRUPTED
 from kestrel.services import hosted_balance, run_model
 from kestrel.services.setting_overrides import load_settings_with_db
-from kestrel.web.auth import refuse_unless_local, release_credit_hold, request_is_local
+from kestrel.web import support_view
+from kestrel.web.auth import (
+    LOCAL_ONLY,
+    refuse_unless_local,
+    release_credit_hold,
+    request_is_local,
+)
 from kestrel.web.deps import sessionmaker, templates
 from kestrel.web.pages.needs_try import _role_views
 from kestrel.web.pages.runs_detail import _open_total, _quarantine_rows, _retry_quarantine
@@ -724,8 +732,30 @@ async def drawer(request: Request, run_id: int):
         "sources": sources,
         "skipped": skipped,
         "counts_json": run.counts or {},
+        # Details for support (#214 slice 2, D-PRIV-957): None while the switch is off, so no
+        # fold and no read; the away note for another device; else a fold whose lines load from
+        # the local-only route below.
+        "support": await support_view.fold_state(request),
     }
     return templates().TemplateResponse(request, "partials/runs_drawer.html", ctx)
+
+
+@router.get("/runs/{run_id}/support", response_class=HTMLResponse, dependencies=[LOCAL_ONLY])
+async def support_details(request: Request, run_id: str):
+    """Details for support on a run (#214 slice 2, D-PRIV-957): the run's IDs and states as plain
+    lines, for this computer only (another device gets the guard's refusal before anything is
+    read). With the switch off, no such run, or an id that is not a whole number from 1 to
+    2**63 - 1 (checked before any query, D-PRIV-959), the answer is the plain not-found any
+    unknown address gets."""
+    rid = support_view.parse_id(run_id)
+    if rid is None:
+        raise HTTPException(status_code=404)
+    text = await support_view.run_text_for(rid)
+    if text is None:
+        raise HTTPException(status_code=404)
+    return templates().TemplateResponse(
+        request, "partials/run_support.html", {"support_text": text}
+    )
 
 
 # ------------------------------------------------------------------------------- controls

@@ -857,7 +857,7 @@ def _plain_failure(err: object) -> str:
     return sentence
 
 
-async def _ask(client, spec, user: str, schema: dict, check, on_quarantine, book=None):
+async def _ask(client, spec, user: str, schema: dict, check, on_quarantine, plan, book=None):
     """Run one P7 call and its reference check. An invalid reference gets one corrective re-ask
     naming the error (the guard already spent its repair on JSON shape, not on references), then
     surfaces as an error. Returns (value, None) or (None, error).
@@ -865,12 +865,15 @@ async def _ask(client, spec, user: str, schema: dict, check, on_quarantine, book
     `book` (D-PRIV-1): the import's stand-in codes when the call goes online under confidential
     mode. The line text sent carries the codes; the model answers in line numbers and Kestrel
     copies the ORIGINAL lines locally, so the verbatim guarantee is untouched. Only the labels
-    the model writes itself (company, title) have the exact codes restored."""
+    the model writes itself (company, title) have the exact codes restored.
+
+    `plan` is the import's send plan (propose_import): each send, the corrective re-ask
+    included, is coded with `book` and sealed by it (#230 step 7)."""
     messages = [{"role": "system", "content": spec.system}, {"role": "user", "content": user}]
     for attempt in range(REF_RETRIES + 1):
-        sent = book.encode_messages(messages) if book is not None else messages
+        sent, seal = plan.seal(messages, book=book)
         res = await run_prompt(client, spec, sent, schema=schema,
-                               on_quarantine=on_quarantine, reply_filter=book)
+                               on_quarantine=on_quarantine, seal=seal)
         if not res.ok or res.value is None:
             return None, res.error
         try:
@@ -920,11 +923,13 @@ async def propose_import(
     lines = number_lines(markdown)
     if not lines:
         return fail("There is no text to import.")
-    from kestrel.pipeline._shared import HOSTED_REFUSAL, plan_hosted_send
+    from kestrel.pipeline._shared import plan_hosted_send
 
     plan = await plan_hosted_send(session, None, load_prompt("resume_outline/v1").tier,
                                   sender=client)
-    if plan.refuse and not (plan.refuse == HOSTED_REFUSAL and unmarked_confirmed):
+    if unmarked_confirmed:
+        plan = plan.as_written()  # lifts only the no-employer refusal (HOSTED_REFUSAL)
+    if plan.refuse:
         return fail(plan.refuse)
     mapping = plan.mapping
     every = set(lines)
@@ -997,7 +1002,7 @@ async def propose_import(
     outline_user = spec.user.replace("{numbered_lines}",
                                      _view(shown, sorted(lines), LAYOUT_WIDTH))
     got, err = await _ask(client, spec, outline_user, line_ref_schema(P7Outline, sorted(lines)),
-                          check_outline, on_quarantine, book)
+                          check_outline, on_quarantine, plan, book)
     if err is not None:
         return fail(f"Mapping the resume's layout failed: {_plain_failure(err)}")
     outline, ranges, summary, skills = got
@@ -1019,7 +1024,7 @@ async def propose_import(
                  "role, or leave one out only if it is not a role:\n" + named)
         got2, err2 = await _ask(client, spec, again,
                                 line_ref_schema(P7Outline, sorted(lines)), check_outline,
-                                on_quarantine, book)
+                                on_quarantine, plan, book)
         if err2 is None and len(got2[0].roles) >= n_first:
             outline, ranges, summary, skills = got2
             grouped = ({n for refs in summary for n in refs}
@@ -1075,7 +1080,7 @@ async def propose_import(
             "{numbered_lines}", _view(shown, nums))
         async with sem:
             return await _ask(client, role_spec, msg, line_ref_schema(P7RoleMap, nums), check,
-                              on_quarantine, book)
+                              on_quarantine, plan, book)
 
     results = await asyncio.gather(*(map_role(i) for i in range(len(outline.roles))),
                                    return_exceptions=True)

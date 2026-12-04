@@ -276,3 +276,52 @@ def test_check_runs_are_paginated(monkeypatch, capsys):
     rc, out, gh = invoke_raw(monkeypatch, capsys, {CHECKS_PATH: page1 + "\n" + page2})
     assert "--paginate" in gh.cmds[0]
     assert out[-1] == "CI GREEN: 3 checks" and rc == 0
+
+
+OPTIONAL = "windows-xdist-trial (non-blocking)"
+
+
+def test_a_failing_optional_trial_is_informational_and_the_result_stays_green(
+    monkeypatch, capsys
+):
+    rc, out, _ = invoke(monkeypatch, capsys, {
+        CHECKS_PATH: checks(run("ubuntu-latest", id_=1), run("windows-latest", id_=2),
+                            run(OPTIONAL, "failure", id_=3)),
+        f"repos/{REPO}/actions/jobs/3/logs": "FAILED tests/test_a.py::test_x\n"})
+    assert rc == 0
+    assert out[-1] == "CI GREEN: 3 checks"
+    assert any(line.startswith("INFO: optional check failed, not required") and OPTIONAL in line
+               for line in out)
+    assert not any(line.startswith("CI RED") for line in out)
+
+
+def test_an_unfinished_optional_trial_does_not_make_the_result_red(monkeypatch, capsys):
+    rc, out, _ = invoke(monkeypatch, capsys, {
+        CHECKS_PATH: checks(run("ubuntu-latest", id_=1),
+                            run(OPTIONAL, None, status="in_progress", id_=3))})
+    assert rc == 0 and out[-1] == "CI GREEN: 2 checks"
+
+
+def test_a_failing_serial_check_is_still_red_beside_a_failing_optional_one(monkeypatch, capsys):
+    rc, out, _ = invoke(monkeypatch, capsys, {
+        CHECKS_PATH: checks(run("windows-latest", "failure", id_=2),
+                            run(OPTIONAL, "failure", id_=3)),
+        f"repos/{REPO}/actions/jobs/2/logs": "FAILED a\n",
+        f"repos/{REPO}/actions/jobs/3/logs": "FAILED b\n"})
+    assert rc == 1 and out[-1] == "CI RED: 1 failed: windows-latest"
+
+
+def test_an_unknown_extra_failing_check_is_still_red(monkeypatch, capsys):
+    rc, out, _ = invoke(monkeypatch, capsys, {
+        CHECKS_PATH: checks(run("windows-xdist-trial (blocking)", "failure", id_=4),
+                            run(OPTIONAL, "failure", id_=3)),
+        f"repos/{REPO}/actions/jobs/3/logs": "FAILED b\n",
+        f"repos/{REPO}/actions/jobs/4/logs": "FAILED c\n"})
+    assert rc == 1 and out[-1] == "CI RED: 1 failed: windows-xdist-trial (blocking)"
+
+
+def test_wait_does_not_hold_for_an_unfinished_optional_trial(monkeypatch, capsys):
+    rc, out, gh = invoke(monkeypatch, capsys, {
+        CHECKS_PATH: checks(run("ubuntu-latest", id_=1),
+                            run(OPTIONAL, None, status="in_progress", id_=3))}, "--wait")
+    assert rc == 0 and len(gh.calls) == 1

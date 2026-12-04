@@ -185,7 +185,6 @@ async def assess_master(
     from kestrel.llm.guard import GuardResult, run_guarded
     from kestrel.llm.prompts import load_prompt
     from kestrel.pipeline._shared import (
-        encode_send,
         make_quarantine_hook,
         plan_hosted_send,
         record_refusal,
@@ -215,7 +214,7 @@ async def assess_master(
     messages = [{"role": "system", "content": spec.system}, {"role": "user", "content": user}]
     hook = None
     plan = None
-    book = None
+    seal = None
     res: GuardResult | None = None
     if session is not None:
         hook = make_quarantine_hook(session, tier=QUARANTINE_TIER, opportunity_id=None)
@@ -231,14 +230,14 @@ async def assess_master(
                            messages=messages)
         res = GuardResult(ok=False, quarantined=session is not None, error=plan.refuse)
     else:
-        messages, book = encode_send(messages, plan.mapping)
+        messages, seal = plan.seal(messages)
     if res is None:
         res = await run_guarded(
             client, tier=spec.tier, messages=messages, model_cls=model_cls,
             schema=assess_schema(model_cls), temperature=spec.temperature,
             max_tokens=spec.max_tokens, schema_name=VERSION.replace("/", "_"),
             on_quarantine=hook, reasoning_hint=spec.reasoning,
-            reply_filter=book,
+            seal=seal,
         )
     if not res.ok or res.value is None:
         out.quarantined = res.quarantined

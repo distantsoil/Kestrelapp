@@ -18,7 +18,7 @@ from kestrel.docs.catalog import MasterCatalog, default_config, schema_inputs
 from kestrel.llm.docselect import slot_problems
 from kestrel.llm.guard import GuardResult, run_doc_select
 from kestrel.llm.prompts import load_prompt
-from kestrel.pipeline._shared import encode_send, plan_hosted_send
+from kestrel.pipeline._shared import plan_hosted_send
 
 _DOCSEL_TIER = "docsel"
 
@@ -140,9 +140,10 @@ async def select_config(
             config=default_config(catalog), rationale={}, defaults_used=True,
             error=f"document selection skipped: {plan.refuse}",
         )
-    book = None
+    # A client double with no settings cannot be routed anywhere online: no plan, no seal.
+    seal = None
     if plan is not None:
-        messages, book = encode_send(messages, plan.mapping)
+        messages, seal = plan.seal(messages)
     si = schema_inputs(catalog)
     try:
         result: GuardResult = await run_doc_select(
@@ -153,7 +154,7 @@ async def select_config(
             slots=si["slots"],
             skill_groups=si["skill_groups"],
             on_quarantine=on_quarantine,
-            codebook=book,
+            seal=seal,
         )
     except ValueError as exc:
         # A master whose slot has no variants cannot produce a satisfiable schema (an empty enum).

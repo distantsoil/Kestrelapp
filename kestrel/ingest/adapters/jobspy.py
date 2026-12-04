@@ -21,6 +21,7 @@ from kestrel.ingest.base import (
     rate_limited,
     server_error,
 )
+from kestrel.ingest.places import expand_search_places
 
 log = structlog.get_logger()
 
@@ -90,6 +91,14 @@ DISTANCE_BOARDS: frozenset[str] = frozenset({"indeed", "glassdoor", "zip_recruit
 DEFAULT_DISTANCE_MILES = 50
 MAX_DISTANCE_MILES = 100
 DISTANCE_REFUSED = "Within must be a whole number of miles from 1 to 100."
+
+
+# Boards that are asked for one place string at a time and read no region from it (issue 287,
+# D-SRC-654). A ZIP code or a metro area name in a search's location is searched on these as the
+# short list of places it stands for; Indeed and Google keep the text as typed, and the miles
+# setting is still sent on every call. `expand_places: false` in a source's settings turns it off.
+BARE_PLACE_BOARDS: frozenset[str] = frozenset({"glassdoor", "zip_recruiter"})
+EXPAND_PLACES_KEY = "expand_places"
 
 
 def honors_distance(config: dict) -> bool:
@@ -181,10 +190,36 @@ class JobSpyAdapter:
         params = self._params(config)
         sites = params["site_name"]
         if "fetch_description" in params or "glassdoor" not in sites:
-            return [params]
-        glassdoor = {**params, "site_name": ["glassdoor"], "fetch_description": True}
-        others = [s for s in sites if s != "glassdoor"]
-        return ([{**params, "site_name": others}] if others else []) + [glassdoor]
+            calls = [params]
+        else:
+            glassdoor = {**params, "site_name": ["glassdoor"], "fetch_description": True}
+            others = [s for s in sites if s != "glassdoor"]
+            calls = ([{**params, "site_name": others}] if others else []) + [glassdoor]
+        return self._expand_places(config, calls)
+
+    @staticmethod
+    def _expand_places(config: dict, calls: list[dict]) -> list[dict]:
+        """A ZIP code or metro area name in `location` becomes one call per place on the boards
+        that take a bare place. Only the text sent changes: `config` is not touched, so the
+        stored location stays as typed, and a remote search is never given a metro. Anything the
+        offline table does not know leaves the calls as they were."""
+        if config.get(EXPAND_PLACES_KEY) is False or config.get("is_remote"):
+            return calls
+        expansion = expand_search_places(config.get("location"), config.get("distance"))
+        if not expansion.places:
+            return calls
+        out: list[dict] = []
+        for params in calls:
+            bare = [s for s in params["site_name"] if s in BARE_PLACE_BOARDS]
+            rest = [s for s in params["site_name"] if s not in BARE_PLACE_BOARDS]
+            if not bare:
+                out.append(params)
+                continue
+            if rest:
+                out.append({**params, "site_name": rest})
+            out.extend({**params, "site_name": bare, "location": place}
+                       for place in expansion.places)
+        return out
 
     async def fetch(self, config: dict, client: Any = None) -> list[RawPosting]:
         self.validate_config(config)
@@ -213,7 +248,11 @@ class JobSpyAdapter:
         if failed and len(failed) == len(calls):
             exc = failed[0][1]
             raise AdapterError(f"jobspy scrape failed: {exc}") from exc
+        reported: set[tuple[str, ...]] = set()
         for sites, exc in failed:
+            if tuple(sites) in reported:  # one notice per board, not one per place searched
+                continue
+            reported.add(tuple(sites))
             # One board's call failed and the other's did not: what was found is kept and the
             # run is partial (a notice), never a failed source.
             out.add(_board_notice(" and ".join(_BOARD_NAMES.get(s, s) for s in sites), exc))

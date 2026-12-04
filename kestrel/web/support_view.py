@@ -34,6 +34,7 @@ import asyncio
 import re
 import sqlite3
 from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
 import structlog
@@ -88,20 +89,30 @@ CHECK_STATES = frozenset({"upheld", "contradicted", "needs_confirming"})
 TASK_FLAGS = frozenset(diagnostics._TASK_FLAGS)
 TEXT_LIMIT = 80  # no shown string is longer than this
 # The release version Kestrel writes (0.7.7, 0.7.8.dev1, 1.0.0rc2).
-VERSION = re.compile(r"\d{1,3}(?:\.\d{1,4}){1,3}(?:[.+-]?[a-z]{1,8}\d{0,4})?")
-# A stored ISO time (kestrel.db.base.utcnow_iso and the dates the importers write).
-STAMP = re.compile(r"\d{4}-\d\d-\d\d(?:[T ]\d\d:\d\d(?::\d\d(?:\.\d{1,6})?)?(?:Z|[+-]\d\d:\d\d)?)?")
-# A task type: a short lower-case identifier (t1, t2, embed, ollama_pull).
-TASK_TYPE = re.compile(r"[a-z][a-z0-9_]{0,31}")
+VERSION = re.compile(r"\d{1,3}(?:\.\d{1,4}){1,3}(?:[.+-]?[a-z]{1,8}\d{0,4})?", re.ASCII)
+# A stored ISO time (kestrel.db.base.utcnow_iso and the dates the importers write). Every pattern
+# here matches ASCII only: \d would also take other scripts' digits (D-PRIV-959).
+STAMP = re.compile(
+    r"\d{4}-\d\d-\d\d(?:[T ]\d\d:\d\d(?::\d\d(?:\.\d{1,6})?)?(?:Z|[+-]\d\d:\d\d)?)?", re.ASCII)
 # A registered error code's shape (STA-001); the code must also be in the registry.
-CODE = re.compile(r"[A-Z]{3}-\d{3}")
-# A model name (D-PRIV-955). A name with a slash (an online model, hf.co/org/model:tag) shows
-# only when this computer's settings name it (configured_models): no shape tells
-# "vendor/model" from "folder/notes". A name without one is a local model tag: one token of
-# letters, digits and . _ : -, never ending in a file extension (qwen3:14b, kestrel-tier2,
-# qwen2.5:7b), so "notes.txt" is hidden too.
-LOCAL_TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]*")
-FILE_LIKE = re.compile(r"\.[A-Za-z]{2,5}$")
+CODE = re.compile(r"[A-Z]{3}-\d{3}", re.ASCII)
+# A model name (D-PRIV-955, closed by D-PRIV-959). It shows only when it is on a closed list:
+# a model this computer's settings name (configured_models) or one the app writes itself
+# (app_models). No shape decides it: "vendor/model" and "folder/notes", or a local tag and an
+# employer's name, look alike.
+def app_models() -> frozenset[str]:
+    """The model names the app itself writes: its derived tier models (kestrel-tier1 to 3), every
+    base tag the shipped catalog names (resources/config/models.yml) and the bundled in-process
+    embed model."""
+    from kestrel.llm.inprocess_embed import BUNDLED
+    from kestrel.llm.profiles import DERIVED_TIERS, derived_name, load_catalog
+
+    catalog = load_catalog()
+    names = {derived_name(tier) for tier in DERIVED_TIERS} | {BUNDLED.model_id}
+    names |= set(catalog.model_sizes_gb)
+    for profile in catalog.profiles.values():
+        names |= set(profile.models.base_tags())
+    return frozenset(names)
 
 
 def _is_model(value: object, models: frozenset[str] = frozenset()) -> bool:
@@ -109,9 +120,7 @@ def _is_model(value: object, models: frozenset[str] = frozenset()) -> bool:
         return False
     if diagnostics.looks_like_secret(value):
         return False
-    if value in models:
-        return True
-    return (LOCAL_TAG.fullmatch(value) is not None and FILE_LIKE.search(value) is None)
+    return value in models or value in app_models()
 
 
 def configured_models(settings: Settings, scrub: diagnostics.Scrubber) -> frozenset[str]:
@@ -164,6 +173,14 @@ def _task_statuses() -> frozenset[str]:
     return frozenset(TASK_STATUS)
 
 
+def _task_types() -> frozenset[str]:
+    """Every task type the app writes (D-PRIV-958): the closed list the online-consent module
+    keeps, which tests/test_online_task_types.py holds complete."""
+    from kestrel.services.online_consent import LOCAL_TASK_TYPES, ONLINE_TASK_TYPES
+
+    return frozenset(ONLINE_TASK_TYPES | LOCAL_TASK_TYPES)
+
+
 def _rule_names() -> frozenset[str]:
     return diagnostics.shipped_rule_ids() | {diagnostics.CUSTOM_RULE}
 
@@ -195,7 +212,58 @@ def _prompt_versions() -> frozenset[str]:
     return frozenset(all_versions())
 
 
-_is_stamp = _is_text(STAMP)
+# The strict pieces of a stored time (D-PRIV-959): date, then optionally a clock with seconds
+# and a fraction of one to six digits, and an offset that is Z or +HH:MM / -HH:MM. The pieces
+# are range-checked here and the instant is built with the datetime constructor: Python's own
+# fromisoformat is not the judge (3.12 reads "+00:60" as +01:00, "+05:30:15" with seconds, and
+# drops a seventh fraction digit).
+_TIME = re.compile(
+    r"(\d{4})-(\d\d)-(\d\d)"
+    r"(?:[T ](\d\d):(\d\d)(?::(\d\d)(?:\.(\d{1,6}))?)?(?:(Z)|([+-])(\d\d):(\d\d))?)?",
+    re.ASCII)
+
+
+def instant(value: object) -> datetime | None:
+    """A stored time as an instant: an aware UTC datetime with microseconds, or None when it is
+    not a time (D-PRIV-959). The one parser for every run start, finish, read time, row stamp
+    and shown time. A time with no offset is UTC, as the app reads its own stamps
+    (runs_page._parse); the app writes them with kestrel.db.base.utcnow_iso, aware UTC with six
+    fraction digits. An offset must be Z or +HH:MM / -HH:MM with HH 00 to 23 and MM 00 to 59; a
+    fraction one to six digits; the date and clock real ones. Never compared as text."""
+    if not _is_text(STAMP)(value):
+        return None
+    m = _TIME.fullmatch(str(value))
+    if m is None:
+        return None
+    year, month, day, hour, minute, second, fraction, zulu, sign, off_h, off_m = m.groups()
+    zone = UTC
+    if sign is not None:
+        if int(off_h) > 23 or int(off_m) > 59:
+            return None
+        shift = timedelta(hours=int(off_h), minutes=int(off_m))
+        zone = timezone(shift if sign == "+" else -shift)
+    try:
+        return datetime(
+            int(year), int(month), int(day), int(hour or 0), int(minute or 0), int(second or 0),
+            int((fraction or "").ljust(6, "0")), tzinfo=zone).astimezone(UTC)
+    except (ValueError, OverflowError):
+        return None
+
+
+def _is_stamp(value: object) -> bool:
+    """A stored time the strict parser reads (instant)."""
+    return instant(value) is not None
+
+
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
+
+def instant_us(value: object) -> int | None:
+    """A stored time as whole microseconds since 1970 UTC, or None (the narrowing views' time
+    filter, registered on the support connection as support_instant_us)."""
+    at = instant(value)
+    return None if at is None else (at - _EPOCH) // timedelta(microseconds=1)
+
 
 # What each allowlisted field may hold. A test holds this table to FIELDS key for key.
 VALIDATORS: dict[str, dict[str, Any]] = {
@@ -210,7 +278,7 @@ VALIDATORS: dict[str, dict[str, Any]] = {
     "blocker": {"kind": _one_of(_blocker_kinds), "check": _one_of(lambda: CHECK_STATES),
                 "reason": _one_of(_check_reasons)},
     "task": {
-        "id": _is_int, "type": _is_text(TASK_TYPE), "status": _one_of(_task_statuses),
+        "id": _is_int, "type": _one_of(_task_types), "status": _one_of(_task_statuses),
         "attempts": lambda v: _is_int(v, 1000), "flags": lambda v: isinstance(v, list) and all(
             isinstance(f, str) and f in TASK_FLAGS for f in v),
         "updated_at": _is_stamp, "code": _is_code,
@@ -275,8 +343,10 @@ class ReadRefused(sqlite3.DatabaseError):
     """A read the guard refused (see GLOBAL_TABLES)."""
 
 
-def _guard(refused: list[str]):
-    narrowed = {table for table, _column in queries.SUPPORT_NARROWED}
+def _guard(refused: list[str], narrowed_tables: tuple[tuple[str, str], ...] | None = None,
+           global_tables: Mapping[str, str] | None = None):
+    narrowed = {table for table, _column in (narrowed_tables or queries.SUPPORT_NARROWED)}
+    allowed = GLOBAL_TABLES if global_tables is None else global_tables
 
     def authorize(action: int, table: str | None, _column: str | None, db: str | None,
                   source: str | None) -> int:
@@ -288,7 +358,7 @@ def _guard(refused: list[str]):
             return sqlite3.SQLITE_DENY
         through_view = source in narrowed and table == source and db == "main"
         the_view_itself = db == "temp" and table in narrowed
-        if through_view or the_view_itself or table in GLOBAL_TABLES:
+        if through_view or the_view_itself or table in allowed:
             return sqlite3.SQLITE_OK
         refused.append(f"{db or '?'}.{table}")
         return sqlite3.SQLITE_DENY
@@ -349,13 +419,16 @@ def builder_rows(
 # ------------------------------------------------------------------------ the allowlist
 def _pick(
     section: str, values: Mapping[str, Any], models: frozenset[str] = frozenset(),
+    *, table: str = "role",
 ) -> dict[str, Any]:
-    """Only FIELDS[section], each checked by its own VALIDATORS entry: None stays None (shown as
-    "none"), a value its field accepts is kept, anything else is HIDDEN. Task flags keep only
-    the fixed flag words. `models` is the closed list a model name with a slash must be on."""
+    """Only FIELDS[section] (RUN_FIELDS for the run view), each checked by its own VALIDATORS
+    entry: None stays None (shown as "none"), a value its field accepts is kept, anything else is
+    HIDDEN. Task flags keep only the fixed flag words. `models` is the closed list a model name
+    with a slash must be on."""
     out: dict[str, Any] = {}
-    checks = VALIDATORS[section]
-    for name in FIELDS[section]:
+    fields, validators = (RUN_FIELDS, RUN_VALIDATORS) if table == "run" else (FIELDS, VALIDATORS)
+    checks = validators[section]
+    for name in fields[section]:
         value = values.get(name) if isinstance(values, Mapping) else None
         check = checks[name]
         if value is None:
@@ -555,3 +628,337 @@ async def text_for(opp_id: int) -> str | None:
     if not settings.ui.support_details:
         return None
     return await asyncio.to_thread(build, opp_id, settings, mapping, conservative)
+
+
+# ================================================================ the run drawer (#214 slice 2)
+# Details for support on a run (D-PRIV-957): the same view in the run drawer. The run row comes
+# from the zip's `recent_runs`, and the run's tasks and quarantine rows from `task_rows` and
+# `quarantine_rows`, on a private connection whose TEMP views (queries.support_narrow_run) narrow
+# `run` to this run and `task` and `quarantine` to the run's time window, under the same read
+# guard. Nothing stores which run a task belongs to, so tasks are matched by time and the lines
+# say so in NOTE.
+NOTE = "Tasks are matched to this run by time, not by a stored link."
+
+RUN_FIELDS: dict[str, tuple[str, ...]] = {
+    "header": ("version", "run"),
+    "run": ("id", "name", "status", "mode", "started_at", "finished_at"),
+    "counts": ("embed_completed", "embed_errors", "tier1_completed", "tier1_errors",
+               "tier2_completed", "tier2_errors"),
+    "task_count": ("type", "status", "count"),
+    "task": ("id", "role", "type", "status", "attempts", "flags", "updated_at", "code"),
+    "quarantine": ("id", "role", "tier", "model", "attempts", "created_at", "kind", "code"),
+    "settings": FIELDS["settings"],
+}
+
+RUN_LABELS: dict[str, str] = {
+    **LABELS, "name": "name", "mode": "mode", "started_at": "started",
+    "finished_at": "finished", "role": "role", "count": "count",
+    "embed_completed": "embed completed", "embed_errors": "embed errors",
+    "tier1_completed": "tier 1 completed", "tier1_errors": "tier 1 errors",
+    "tier2_completed": "tier 2 completed", "tier2_errors": "tier 2 errors",
+}
+
+
+def _run_names() -> frozenset[str]:
+    """The names the app records its runs under: the desktop loop's and the command line's."""
+    from kestrel.pipeline.runlog import APP_RUN_NAME
+
+    return frozenset({APP_RUN_NAME, "pipeline"})
+
+
+def _run_statuses() -> frozenset[str]:
+    from kestrel.db.enums import RUN_STATUS
+
+    return frozenset(RUN_STATUS)
+
+
+_RUN_MODES = frozenset({"local", "hosted", "both"})
+
+
+def _is_count(value: object) -> bool:
+    return _is_int(value, 10**9)
+
+
+RUN_VALIDATORS: dict[str, dict[str, Any]] = {
+    "header": {"version": _is_text(VERSION), "run": _is_int},
+    "run": {
+        "id": _is_int, "name": _one_of(_run_names), "status": _one_of(_run_statuses),
+        "mode": _one_of(lambda: _RUN_MODES), "started_at": _is_stamp, "finished_at": _is_stamp,
+    },
+    "counts": {name: _is_count for name in RUN_FIELDS["counts"]},
+    "task_count": {"type": _one_of(_task_types), "status": _one_of(_task_statuses),
+                   "count": _is_count},
+    "task": {**VALIDATORS["task"], "role": _is_int},
+    "quarantine": {**VALIDATORS["quarantine"], "role": _is_int},
+    "settings": VALIDATORS["settings"],
+}
+# A run view reads no table whole: every table its builders read is narrowed.
+RUN_GLOBAL_TABLES: dict[str, str] = {}
+
+
+MAX_ID = 2**63 - 1  # SQLite's largest INTEGER
+_ID = re.compile(r"[1-9][0-9]{0,18}", re.ASCII)
+
+
+def parse_id(raw: object) -> int | None:
+    """An id from the address: a whole number from 1 to MAX_ID written plainly, else None (the
+    route then answers the plain not-found, before any query; D-PRIV-959)."""
+    if not isinstance(raw, str) or _ID.fullmatch(raw) is None:
+        return None
+    value = int(raw)
+    return value if value <= MAX_ID else None
+
+
+def _now() -> str:
+    """The time of the read (the clock this module reads; tests patch this alias)."""
+    from kestrel.db.base import utcnow_iso
+
+    return utcnow_iso()
+
+
+Window = tuple[datetime, datetime, datetime | None]
+
+
+def run_window(conn: sqlite3.Connection, run_id: int) -> Window | None:
+    """The run's window (D-PRIV-959): (start, last, next), instants. A task or quarantine row
+    belongs to the run when start <= its time < next (when there is a next run) and its time <=
+    last, every time compared as an instant (`instant`).
+
+    The one rule: a run's rows are shown only when this run and the runs next to it (the run
+    before and the run after it by id) all have valid, past, strictly increasing starts that
+    agree with their ids, and no other run's start goes against the ids. Otherwise which run a
+    row belongs to cannot be told, and this returns None: no row is matched and the lines say
+    "hidden". A start is valid when it is an instant no later than the read (`_now`).
+
+    `last` is the earliest of the run's finish (when that is an instant at or after its start)
+    and the read; `next` is the next run's start, which the rule makes a past instant. So no
+    window is open-ended and none reaches past the read or into the next run."""
+    now = instant(_now())
+    if now is None:
+        return None
+
+    def start_of(value: object) -> datetime | None:
+        at = instant(value)
+        return at if at is not None and at <= now else None
+
+    raw = queries.support_run_window(conn, run_id)
+    if raw is None:
+        return None
+    stored_start, stored_finish, before, after = raw
+    started = start_of(stored_start)
+    if started is None:
+        return None
+    if before is not None:
+        prev = start_of(before[0])
+        if prev is None or not prev < started:
+            return None  # the run before it: not a valid past start, or not strictly earlier
+    nxt = None
+    if after is not None:
+        nxt = start_of(after[0])
+        if nxt is None or not nxt > started:
+            return None  # the run after it: not a valid past start, or not strictly later
+    for other_id, other_start in queries.support_run_starts(conn):
+        other = start_of(other_start)
+        if other is None or other_id == run_id:
+            continue
+        if (other_id > run_id and other <= started) or (other_id < run_id and other >= started):
+            return None  # another run's start goes against the ids (a clock set back)
+    finished = instant(stored_finish)
+    last = finished if finished is not None and finished >= started else now
+    return started, min(last, now), nxt
+
+
+def window_us(window: Window | None) -> tuple[int, int, int | None] | None:
+    """The window in whole microseconds since 1970 UTC, as the narrowing views compare it."""
+    if window is None:
+        return None
+    start, last, nxt = window
+
+    def us(at: datetime) -> int:
+        return (at - _EPOCH) // timedelta(microseconds=1)
+
+    return us(start), us(last), (None if nxt is None else us(nxt))
+
+
+def run_builder_rows(
+    conn: sqlite3.Connection, run_id: int, settings: Settings,
+    redaction: Mapping[str, str] | None, conservative: bool,
+) -> dict[str, Any]:
+    """The zip's own rows for one run's window, as the zip builds them (see NOTE above)."""
+    secrets = diagnostics.saved_secret_values()
+    key_scrub = diagnostics.make_scrubber(redaction, secrets)
+    scrub = diagnostics.make_scrubber(
+        redaction, secrets, addresses=diagnostics._backend_addresses(settings),
+    )
+    window = run_window(conn, run_id)
+    # The time filter runs inside the narrowing views (D-PRIV-959): they call the strict parser
+    # on each row's stamp, so no query reads a task or quarantine row outside them.
+    queries.support_register_instant(conn, instant_us)
+    try:
+        queries.support_narrow_run(conn, run_id, window_us(window))
+    except ValueError:
+        # A bound the view refuses (never expected): the run says hidden, never a not-found.
+        window = None
+        queries.support_narrow_run(conn, run_id, None)
+    refused: list[str] = []
+    conn.set_authorizer(_guard(refused, queries.SUPPORT_RUN_NARROWED, RUN_GLOBAL_TABLES))
+    try:
+        built = {
+            "runs": diagnostics.recent_runs(conn),
+            "tasks": diagnostics.task_rows(conn, scrub, conservative=conservative),
+            "quarantine": diagnostics.quarantine_rows(conn, scrub, conservative=conservative),
+        }
+    finally:
+        conn.set_authorizer(None)
+    if refused:
+        raise ReadRefused(", ".join(sorted(set(refused))))
+    if any(_unavailable(value) for value in built.values()):
+        raise ReadRefused("a builder's query could not run on the narrowed tables")
+    out: dict[str, Any] = {
+        name: diagnostics._scrub_values(value, scrub, key_scrub) for name, value in built.items()
+    }
+    out["scrub"] = scrub
+    out["window_ok"] = window is not None
+    return out
+
+
+def _run_counts(stored: object) -> dict[str, Any]:
+    counts = stored if isinstance(stored, dict) else {}
+    out: dict[str, Any] = {}
+    for tier in ("embed", "tier1", "tier2"):
+        entry = counts.get(tier)
+        entry = entry if isinstance(entry, dict) else {}
+        out[f"{tier}_completed"] = entry.get("completed")
+        out[f"{tier}_errors"] = entry.get("errors")
+    return out
+
+
+def _task_counts(member: object) -> list[dict[str, Any]]:
+    """task_rows' counts by "type/status", one line each, every part checked by its field."""
+    found = member.get("by_type_and_status") if isinstance(member, dict) else None
+    merged: dict[tuple[str, str], int | str] = {}
+    for key, n in (found.items() if isinstance(found, dict) else ()):
+        kind, _sep, status = str(key).rpartition("/")
+        shown = _pick("task_count", {"type": kind, "status": status, "count": n}, table="run")
+        # A type or status not on its list is added under "hidden", never shown by its name.
+        words = (str(shown["type"]), str(shown["status"]))
+        before, count = merged.get(words, 0), shown["count"]
+        merged[words] = (before + count if isinstance(before, int) and isinstance(count, int)
+                         else HIDDEN)
+    return [{"type": k, "status": st, "count": n} for (k, st), n in merged.items()]
+
+
+def project_run(
+    run_id: int, rows: Mapping[str, Any], settings: Settings, scrub: diagnostics.Scrubber,
+) -> dict[str, Any]:
+    """The run view: the builders' rows for `run_id`, rebuilt field by field through RUN_FIELDS."""
+    models = configured_models(settings, scrub)
+    run = next((r for r in _list(rows.get("runs"))
+                if isinstance(r, dict) and r.get("id") == run_id), None)
+    tasks = [
+        _pick("task", {**t, "role": t.get("opportunity_id"),
+                       "code": _error_code(t.get("last_error"))}, table="run")
+        for t in _rows_of(rows.get("tasks"), "recent")
+    ]
+    quarantine = []
+    for q in _rows_of(rows.get("quarantine"), "rows"):
+        kind, rest = split_stored(q.get("error") if isinstance(q.get("error"), str) else None)
+        quarantine.append(_pick("quarantine", {
+            **q, "role": q.get("opportunity_id"), "kind": kind, "code": _error_code(rest),
+        }, models, table="run"))
+    tiers = settings.llm.tiers
+
+    def model(tier: str) -> str | None:
+        cfg = tiers.get(tier)
+        return scrub(cfg.model) if cfg is not None and cfg.model else None
+
+    return {
+        "header": _pick("header", {"version": kestrel.__version__, "run": run_id}, table="run"),
+        "run": _pick("run", {**(run or {}), "id": run_id}, table="run"),
+        "counts": _pick("counts", _run_counts(run.get("counts") if run else None), table="run"),
+        "window_ok": rows.get("window_ok") is True,
+        "task_counts": _task_counts(rows.get("tasks")),
+        "tasks": tasks,
+        "quarantine": quarantine,
+        "settings": _pick("settings", {
+            "run_mode": settings.llm.mode,
+            "confidential_mode": bool(settings.confidential_mode),
+            "scoring_prompt": settings.scoring.evaluate_version,
+            "tier1_model": model("tier1"), "tier2_model": model("tier2"),
+            "tier3_model": model("tier3"),
+        }, models, table="run"),
+    }
+
+
+def _run_line(section: str, values: Mapping[str, Any], skip: tuple[str, ...] = ()) -> str:
+    return ", ".join(
+        f"{RUN_LABELS[name]} {_word(values.get(name))}" for name in RUN_FIELDS[section]
+        if name not in skip
+    )
+
+
+def run_copy_text(view: Mapping[str, Any]) -> str:
+    """The plain lines the run's fold shows and Copy puts on the clipboard."""
+    head = view["header"]
+    lines = [f"Kestrel {head['version']}, run {head['run']}"]
+    run = view["run"]
+    lines.append(f"Run {run['id']}: {_run_line('run', run, skip=('id',))}")
+    lines.append(f"Counts: {_run_line('counts', view['counts'])}")
+    lines.append(NOTE)
+    if not view["window_ok"]:
+        # The run's own start is not a time: no window, so nothing is matched (D-PRIV-958).
+        lines.append(f"Tasks: {HIDDEN}")
+        lines.append(f"Quarantine: {HIDDEN}")
+        lines.append(f"Settings now: {_run_line('settings', view['settings'])}")
+        return "\n".join(lines)
+    for c in view["task_counts"]:
+        lines.append(f"Task count: {_run_line('task_count', c)}")
+    for t in view["tasks"]:
+        lines.append(f"Task {t['id']}: {_run_line('task', t, skip=('id',))}")
+    if not view["tasks"]:
+        lines.append("Tasks: none")
+    for q in view["quarantine"]:
+        lines.append(f"Quarantine {q['id']}: {_run_line('quarantine', q, skip=('id',))}")
+    if not view["quarantine"]:
+        lines.append("Quarantine: none")
+    lines.append(f"Settings now: {_run_line('settings', view['settings'])}")
+    return "\n".join(lines)
+
+
+def build_run(
+    run_id: int, settings: Settings, redaction: Mapping[str, str] | None, conservative: bool,
+) -> str | None:
+    """The run fold's text, or None when there is no database or no such run, or when the read
+    could not be made safely (as build)."""
+    conn = diagnostics._connect()
+    if conn is None:
+        return None
+    try:
+        # One read transaction: the window and the rows come from one snapshot, so a run or a
+        # row another writer adds meanwhile cannot make them disagree (D-PRIV-959).
+        queries.support_begin_read(conn)
+        if not queries.support_run_exists(conn, run_id):
+            return None
+        rows = run_builder_rows(conn, run_id, settings, redaction, conservative)
+        return run_copy_text(project_run(run_id, rows, settings, rows["scrub"]))
+    except ReadRefused as exc:
+        log.warning("support_view_read_refused", tables=str(exc))
+        return None
+    except sqlite3.Error as exc:
+        log.warning("support_view_unavailable", error_type=type(exc).__name__)
+        return None
+    except (TypeError, ValueError, AttributeError, KeyError, IndexError) as exc:
+        log.warning("support_view_builder_failed", error_type=type(exc).__name__)
+        return None
+    finally:
+        conn.close()
+
+
+async def run_text_for(run_id: int) -> str | None:
+    """The run fold's lines for the route: None when the switch is off or there is no such run."""
+    from kestrel.web.pages.about import _effective
+
+    settings, mapping, conservative = await _effective()
+    if not settings.ui.support_details:
+        return None
+    return await asyncio.to_thread(build_run, run_id, settings, mapping, conservative)

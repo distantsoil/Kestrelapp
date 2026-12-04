@@ -1037,3 +1037,54 @@ def test_a_failure_notice_shows_its_code_under_the_sentence(live, theme, width):
         assert not errors, errors
     finally:
         ctx.close()
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("width", [390, 1280])
+def test_the_resume_page_limit_row_fits_saves_and_refuses_without_overflow(live, theme, width):
+    """D-DOC-972: the Documents card in Preferences holds the Resume page limit. It sits inside its
+    card with the help text and the box clear of each other at a phone width and a desktop width,
+    a good number saves with a message, a bad one shows its sentence under the box and keeps the
+    value in use, and the page never scrolls sideways."""
+    ctx, page, errors = _page(live, theme, width, "#preferences")
+    try:
+        page.wait_for_selector('#st-sec-preferences:not([hidden]) [data-testid="st-page-limit"]')
+        wait_for_layout(page)
+        card = '[data-testid="st-page-limit"]'
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth") is True
+        inside = page.evaluate("""sel => {
+          const c = document.querySelector(sel).getBoundingClientRect();
+          return Array.from(document.querySelectorAll(sel + ' .st-row__t, ' + sel + ' input'))
+            .every(e => { const b = e.getBoundingClientRect();
+              return b.left >= c.left - 1 && b.right <= c.right + 1; });
+        }""", card)
+        assert inside is True
+        for el in page.query_selector_all(f"{card} .st-head h3, {card} .st-row__t b"):
+            assert page.evaluate(_LINES, el) <= 1, el.inner_text()
+        for group in page.query_selector_all(f"{card} .st-row"):
+            kids = page.evaluate(_KIDS, group)
+            for i, a in enumerate(kids):
+                for b in kids[i + 1:]:
+                    assert not _overlaps(a, b), (a, b, theme, width)
+        box = '[data-testid="st-page-limit-input"]'
+        assert page.input_value(box) == "2"
+        page.fill(box, "4")
+        page.press(box, "Tab")
+        page.wait_for_selector('.k-toast:has-text("Resume page limit set to 4.")')
+        assert page.input_value(box) == "4"
+        page.fill(box, "6")
+        page.press(box, "Tab")
+        page.wait_for_selector('[data-testid="st-page-limit-error"]')
+        assert "Resume page limit must be a whole number from 1 to 5." in page.inner_text(
+            '[data-testid="st-page-limit-error"]')
+        assert page.input_value(box) == "4"  # the value still in use
+        wait_for_layout(page)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth") is True
+        for el in page.query_selector_all(f"{card} .st-err"):
+            assert el.is_visible()
+            b = page.evaluate("el => { const r = el.getBoundingClientRect(); "
+                              "return [r.left, r.right]; }", el)
+            assert b[0] >= 0 and b[1] <= width
+        assert not errors, errors
+    finally:
+        ctx.close()

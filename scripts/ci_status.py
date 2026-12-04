@@ -26,6 +26,10 @@ GH_CALL_TIMEOUT = 60
 GH_ATTEMPTS = 3
 GH_BACKOFF_SECONDS = 5
 DEFAULT_REQUIRED = ["CodeQL"]
+# Checks that can never fail the result (D-CI-1006). Matched by exact check name, case-insensitive,
+# so a similarly named check that is not this one still counts. The job carries
+# continue-on-error in ci.yml, yet GitHub still reports its own check run as failed.
+OPTIONAL_CHECKS = ("windows-xdist-trial (non-blocking)",)
 DEFAULT_TIMEOUT = 5400
 PASSING = {"success", "neutral", "skipped"}
 TIMESTAMP = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z ?")
@@ -114,8 +118,13 @@ def missing_required(runs: list[dict], required: list[str]) -> list[str]:
     return [req for req in required if not any(req.lower() in name for name in done)]
 
 
+def is_optional(run: dict) -> bool:
+    return str(run.get("name", "")).strip().lower() in {n.lower() for n in OPTIONAL_CHECKS}
+
+
 def pending(runs: list[dict]) -> list[dict]:
-    return [r for r in runs if r.get("status") != "completed"]
+    """Unfinished required checks; an optional trial never holds the wait."""
+    return [r for r in runs if r.get("status") != "completed" and not is_optional(r)]
 
 
 def is_failed(run: dict) -> bool:
@@ -201,8 +210,14 @@ def wait_for_runs(
 def summarize(repo: str, runs: list[dict], required: list[str] | None = None) -> int:
     for run in runs:
         print(f"{run.get('name', '?')}: {describe(run)}")
-    failed = [r for r in runs if is_failed(r)]
+    failed = [r for r in runs if is_failed(r) and not is_optional(r)]
+    informational = [r for r in runs if is_failed(r) and is_optional(r)]
     for run in failed:
+        if run.get("status") == "completed":
+            report_failure(repo, run)
+    for run in informational:
+        print(f"INFO: optional check failed, not required: {run.get('name', '?')} "
+              f"({describe(run)})")
         if run.get("status") == "completed":
             report_failure(repo, run)
     for run in runs:

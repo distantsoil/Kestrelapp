@@ -23,6 +23,8 @@ from pydantic import (
     ConfigDict,
     Field,
     PrivateAttr,
+    TypeAdapter,
+    ValidationError,
     field_validator,
     model_validator,
 )
@@ -568,8 +570,29 @@ class Stories(BaseModel):
     merge_threshold: float = 0.88
 
 
+_INT = TypeAdapter(int)  # pydantic's own int rules, so a value that loaded keeps loading
+
+
 class Docs(BaseModel):
     max_pages: int = 2
+
+    @field_validator("max_pages", mode="before")
+    @classmethod
+    def _usable_page_limit(cls, value: object) -> object:
+        """A value that loaded as a whole number of at least 1 before this validator loads as the
+        same number now (3, "3", 3.0 and "3.0" are all 3; a larger number stays as typed). Only
+        what could not load as a positive whole number reads as the default 2: text that is not a
+        number, a list, a mapping, null, a bool, NaN, infinity, a fraction, and anything below 1.
+        So one bad value (a hand edit, or a restored row from a file that is not Kestrel's own)
+        never stops every page from loading (D-DOC-972). The Settings row accepts 1 to 5 on save;
+        the guard does not enforce that on a hand edit."""
+        if isinstance(value, bool):
+            return 2
+        try:
+            number = _INT.validate_python(value)
+        except ValidationError:
+            return 2
+        return number if number >= 1 else 2
 
 
 class Liveness(BaseModel):

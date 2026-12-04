@@ -9,6 +9,7 @@
   POST /settings/prefs/avatar/photo  Upload a photo (kept on this computer, resized)
   POST /settings/prefs/avatar/photo/remove
   POST /settings/undo                take one change back, only if nothing changed it since
+  POST /settings/prefs/page-limit    Resume page limit: a whole number 1 to 5, blank means 2
 
 Every save answers JSON (settings_io.reply) that the page turns into a message with Undo. A
 refusal is a plain sentence, never a stack trace, and writes nothing. Nothing here sends
@@ -16,11 +17,14 @@ anything anywhere."""
 
 from __future__ import annotations
 
+import json
+import re
 from typing import Any
+from urllib.parse import parse_qs
 
 import structlog
 from fastapi import APIRouter, Request
-from fastapi.responses import Response
+from fastapi.responses import HTMLResponse, Response
 from sqlalchemy.exc import SQLAlchemyError
 
 from kestrel import ui_settings as u
@@ -32,7 +36,7 @@ from kestrel.services.setting_overrides import load_settings_with_db
 from kestrel.web import settings_io as io
 from kestrel.web import settings_view as sv
 from kestrel.web.auth import is_loopback
-from kestrel.web.deps import sessionmaker, set_ui_scheme_cache
+from kestrel.web.deps import sessionmaker, set_ui_scheme_cache, templates
 from kestrel.web.errors import authored_error, fixed_reason
 
 log = structlog.get_logger()
@@ -433,3 +437,102 @@ async def avatar_photo_remove(request: Request) -> Response:
         await s.commit()
     return io.reply("Photo removed.", value="initial")
 
+
+
+# ------------------------------------------------------------------------ Resume page limit
+PAGE_LIMIT_KEY = "docs.max_pages"
+PAGE_LIMIT_DEFAULT = 2
+PAGE_LIMIT_REFUSED = "Resume page limit must be a whole number from 1 to 5."
+_PAGE_LIMIT_OK = re.compile(r"[1-5]")  # ASCII only: no other digit, sign, space or fraction
+
+
+PAGE_LIMIT_MAX_BODY = 2048  # bytes; the real form posts about 12
+PAGE_LIMIT_MAX_FIELD = 32  # characters before trimming; room for padding around one digit
+_NO_VALUE = object()  # the body did not carry exactly one `value`
+
+
+async def _bounded_body(request: Request) -> bytes | None:
+    """The request body, or None when it is longer than PAGE_LIMIT_MAX_BODY. Reads no further
+    than the cap, so a huge body is never held."""
+    declared = request.headers.get("content-length")
+    if declared and declared.isascii() and declared.isdigit() \
+            and int(declared) > PAGE_LIMIT_MAX_BODY:
+        return None
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > PAGE_LIMIT_MAX_BODY:
+            return None
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+async def _page_limit_body(request: Request) -> Any:
+    """The one posted `value`, from a urlencoded form or a JSON object; _NO_VALUE when the body
+    is anything else (missing field, a duplicated field, another content type, malformed JSON, a
+    list, an oversize body). Only an explicit empty string is a blank; nothing here picks one of
+    two values or turns a missing value into a reset."""
+    raw = await _bounded_body(request)
+    if raw is None:
+        return _NO_VALUE
+    kind = request.headers.get("content-type", "").split(";")[0].strip().lower()
+    try:
+        if kind == "application/json":
+            body = json.loads(raw.decode("utf-8"))
+            return body["value"] if isinstance(body, dict) and "value" in body else _NO_VALUE
+        if kind == "application/x-www-form-urlencoded":
+            values = parse_qs(raw.decode("utf-8"), keep_blank_values=True,
+                              strict_parsing=False).get("value", [])
+            return values[0] if len(values) == 1 else _NO_VALUE
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        return _NO_VALUE
+    return _NO_VALUE
+
+
+def parse_page_limit(raw: Any) -> int | None:
+    """The limit a posted value stands for: an explicit empty (or whitespace-only) string is the
+    default, 1 to 5 is itself, trimmed the way the Within (miles) route trims. Anything else (no
+    value, null, a float, a bool, a list, a long string, another script's digit) is None, which
+    the route refuses. Never raises."""
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        raw = str(raw)  # a JSON number
+    if not isinstance(raw, str) or len(raw) > PAGE_LIMIT_MAX_FIELD:
+        return None
+    text = raw.strip()
+    if not text:
+        return PAGE_LIMIT_DEFAULT
+    return int(text) if _PAGE_LIMIT_OK.fullmatch(text) else None
+
+
+def _page_limit_card(request: Request, value: int, *, error: str | None = None,
+                     headers: dict | None = None) -> HTMLResponse:
+    ctx = {"pl": {"value": value, "error": error, "error_code": None}}
+    return templates().TemplateResponse(
+        request, "partials/st_page_limit.html", ctx, headers=headers or {}
+    )
+
+
+@router.post("/settings/prefs/page-limit", response_class=HTMLResponse)
+async def save_page_limit(request: Request) -> HTMLResponse:
+    """Save the Resume page limit as the `docs.max_pages` row. A refusal swaps the card with the
+    sentence under the box and writes nothing. Blank stores 2, so a hand-edited value in
+    settings.yml no longer applies. A value already stored is not written again."""
+    value = parse_page_limit(await _page_limit_body(request))
+    async with sessionmaker()() as s:
+        current = (await load_settings_with_db(s)).docs.max_pages
+        if value is None:
+            return _page_limit_card(request, current, error=PAGE_LIMIT_REFUSED)
+        if value == current:
+            return _page_limit_card(request, current)
+        try:
+            await io.write(s, PAGE_LIMIT_KEY, value)
+            await s.commit()
+        except SQLAlchemyError as exc:
+            await s.rollback()
+            log.warning("page_limit_save_failed", error=f"{type(exc).__name__}: {exc}")
+            return _page_limit_card(request, current,
+                                    error=f"Could not save that: {fixed_reason(exc)}")
+    message = f"Resume page limit set to {value}."
+    toast = json.dumps({"k-toast": {"message": message}}, ensure_ascii=True)
+    return _page_limit_card(request, value, headers={"HX-Trigger": toast})

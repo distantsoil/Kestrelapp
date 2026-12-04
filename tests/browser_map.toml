@@ -309,6 +309,25 @@ patterns = [
 ]
 files = ["test_tailor_browser.py"]
 
+# Every document preview can be read to its last line (D-UI-956): one check, with no selector of
+# its own, over each screen that shows a preview frame (Tailor, Profile > Documents, both Enlarge
+# dialogs, the role's document preview) at every breakpoint its stylesheet declares. It runs for
+# the files that size, cap or clip a preview and for the template the preview documents come from.
+[[rule]]
+patterns = [
+  "kestrel/web/static/css/pages/tailor.css",
+  "kestrel/web/static/js/tailor.js",
+  "kestrel/web/templates/renders.html",
+  "kestrel/web/templates/partials/render_review.html",
+  "kestrel/web/static/css/pages/profile.css",
+  "kestrel/web/static/js/profile.js",
+  "kestrel/web/templates/partials/documents_body.html",
+  "kestrel/web/static/css/pages/role.css",
+  "kestrel/web/static/js/role.js",
+  "kestrel/web/templates/partials/role_preview.html",
+]
+files = ["test_preview_reach_browser.py"]
+
 # The documents engine builds the preview and PDF HTML (D-TEST-7). The letter template and the
 # letter modules reach the cover letter preview and the role page that hosts it; the resume
 # template, its renderer, styles and sections reach the tailor and render review pages.
@@ -512,7 +531,7 @@ patterns = [
   "kestrel/web/unscored.py",
 ]
 files = ["test_runs_browser.py", "test_unscored_browser.py", "test_error_codes_browser.py",
-         "test_run_detail_bodies_browser.py"]
+         "test_run_detail_bodies_browser.py", "test_support_view_run_browser.py"]
 
 # ---- Sources -----------------------------------------------------------------------------------
 [[rule]]
@@ -551,7 +570,7 @@ patterns = [
   "kestrel/web/pages/onboarding.py",
   "kestrel/web/pages/setup.py",
 ]
-files = ["test_onboarding_browser.py", "test_busy_idle_browser.py", "test_model_codes_browser.py"]
+files = ["test_onboarding_browser.py", "test_onboarding_hit_browser.py", "test_busy_idle_browser.py", "test_model_codes_browser.py"]
 
 # ---- Help and About ----------------------------------------------------------------------------
 [[rule]]

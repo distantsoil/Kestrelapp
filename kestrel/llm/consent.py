@@ -201,6 +201,39 @@ def may_send(state: OnlineState, purpose: str, *, approval: object | None = None
     return ALLOWED
 
 
+@dataclass(frozen=True)
+class EscalationApproval:
+    """The approval of one confirmed deeper read (#230 step 6, D-ARCH-15): the person confirmed
+    the preview, and that confirmation is reserved as the FrontierTransmission row named by
+    `transmission_id`. It is made in one place, pipeline/tier3.transmit_escalation, after the
+    reservation is stored (tests/test_typed_approval_230.py holds that), and the guard passes it
+    to LLMClient.complete for the first attempt and the repair alike. A deeper read goes online
+    on this approval alone; the run card and the online models switch do not hold it."""
+
+    transmission_id: int
+
+    def __post_init__(self) -> None:
+        tid = self.transmission_id
+        if isinstance(tid, bool) or not isinstance(tid, int) or tid < 1:
+            raise ValueError(
+                f"an escalation approval names a stored transmission row, not {tid!r}")
+
+
+def escalation_confirmed(approval: object | None, allow_external: bool = False) -> bool:
+    """Whether a request is a confirmed deeper read, which the client sends to an online backend
+    without the online models gate: `approval` must be an EscalationApproval (anything else
+    raises TypeError, so a stray True, a dict, a subclass or a Mock cannot stand in for one: the
+    type is checked exactly, not with isinstance). `allow_external` is the
+    old untyped name, kept for callers that still pass it until #230 step 9 retargets them; no
+    module under kestrel/ except the guard's threading passes it."""
+    if approval is not None and type(approval) is not EscalationApproval:
+        raise TypeError(
+            f"approval must be an EscalationApproval, not {type(approval).__name__}")
+    if may_send(UNREADABLE_STATE, "escalation", approval=approval).allowed:
+        return True
+    return bool(allow_external)
+
+
 def online_not_in_use(settings: Settings, rows: dict[str, Any]) -> str | None:
     """Why online models are not in use now for the provider reads (the model list, the balance,
     D-REL-41), or None when they are: `may_send`'s provider_read purpose on the card `rows`."""

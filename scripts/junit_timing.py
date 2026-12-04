@@ -35,13 +35,21 @@ def per_file_seconds(report: Path) -> tuple[dict[str, float], int]:
     return dict(seconds), count
 
 
-def render(seconds: dict[str, float], count: int, top: int = 25) -> str:
+def render(seconds: dict[str, float], count: int, top: int = 25, workers: int = 1) -> str:
     total = sum(seconds.values())
     lines = [
         "### Test time per file",
         "",
         f"{count} tests in {len(seconds)} files, {total / 60:.1f} minutes of test time "
         "(sum of per-test durations; collection is not included).",
+    ]
+    if workers > 1:
+        lines += [
+            "",
+            f"Run on {workers} parallel workers: the sum is CPU-style test time and is larger "
+            "than the wall time of the pytest step.",
+        ]
+    lines += [
         "",
         "| # | File | Seconds | Share |",
         "|---|---|---:|---:|",
@@ -57,13 +65,14 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("report", type=Path)
     ap.add_argument("--top", type=int, default=25)
+    ap.add_argument("--workers", type=int, default=1, help="xdist workers the run used")
     args = ap.parse_args(argv)
     try:
         seconds, count = per_file_seconds(args.report)
     except (OSError, ET.ParseError) as exc:
         sys.stdout.write(f"Timing summary unavailable: {type(exc).__name__}: {exc}\n")
         return 0
-    sys.stdout.write(render(seconds, count, args.top))
+    sys.stdout.write(render(seconds, count, args.top, args.workers))
     return 0
 
 

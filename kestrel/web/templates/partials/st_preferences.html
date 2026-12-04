@@ -57,6 +57,8 @@
   <div class="st-pv">{{ st.sic('clock') }}<small>PREVIEW</small><span id="st-fmt-preview" data-testid="st-fmt-preview">{{ pf.region_preview }}</span></div>
 </section>
 
+{% set pl = pf.page_limit %}{% include "partials/st_page_limit.html" %}
+
 <section class="k-card st-card" id="st-notify" data-testid="st-notify">
   {{ st.head('Notifications', 'bell') }}
   <div class="st-kind">Tell me about</div>

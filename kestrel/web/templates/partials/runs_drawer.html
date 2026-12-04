@@ -32,5 +32,6 @@
 {% endif %}{% for s in sources %}{{ s.name }}: {{ s.word }}{% if s.code %}, Code {{ s.code }}{% endif %}{% if s.error %} ({{ s.error }}){% endif %}
 {% endfor %}{{ counts_json | tojson(indent=1) }}</pre>
   </details>
+  {% if support %}{% include "partials/run_support.html" %}{% endif %}
   {% if not on_page %}<div class="rn-dr__foot"><a class="k-btn" href="/runs/{{ run.id }}" data-testid="rn-dr-page">Open the full page</a></div>{% endif %}
 </div>

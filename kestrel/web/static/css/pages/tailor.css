@@ -78,7 +78,6 @@
 }
 @container kwin (min-width: 1551px) {
   .tl-mid { position: sticky; top: 0; }
-  .tl-pwrap { max-height: calc(100vh - 330px); overflow: auto; }
 }
 .tl-mid { min-width: 0; }
 .tl-right > .k-hcard { margin: 0; }
@@ -159,6 +158,14 @@
    re-flowed. tailor.js sets the scale from the width it has and the height from the page. */
 .tl-pwrap { background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-lg);
   padding: 0; overflow: hidden; position: relative; cursor: zoom-in; }
+/* In a wide window the preview column stays put (.tl-mid is sticky), so the box is capped to the
+   window and scrolls inside itself: a document longer than the box is read by scrolling it. This
+   rule must stay BELOW the base rule above. Both have the same specificity, so the later one
+   wins, and with the cap first the base rule's overflow: hidden cut the document off with no way
+   to reach the rest (issue 293). The gutter is kept so the page is sized once, beside the bar. */
+@container kwin (min-width: 1551px) {
+  .tl-pwrap { max-height: calc(100vh - 330px); overflow-y: auto; scrollbar-gutter: stable; }
+}
 .tl-pscale { width: 816px; transform-origin: top left; box-shadow: var(--shadow); }
 .tl-frame { display: block; width: 816px; height: 1056px; border: 0; }
 .tl-zoom { --modal-w: 960px; }

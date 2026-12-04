@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -2011,12 +2012,16 @@ def _flag(name: str) -> str:
 # (titles, addresses, raw replies, prose) is NULL, so no builder ever parses it. A column a
 # later builder reads that is not listed here makes that builder's query fail, and the view
 # then shows nothing (support_view.builder_rows): it fails closed.
-_PAYLOAD = (
-    "CASE WHEN typeof(payload) <> 'text' THEN json_object('opportunity_id', opportunity_id) "
-    "WHEN NOT json_valid(payload) THEN json_object('opportunity_id', opportunity_id) "
-    "ELSE json_object('opportunity_id', opportunity_id, "
-    + ", ".join(_flag(n) for n in _FLAG_NAMES) + ") END AS payload"
-)
+def _payload(role: str) -> str:
+    return (
+        f"CASE WHEN typeof(payload) <> 'text' THEN json_object('opportunity_id', {role}) "
+        f"WHEN NOT json_valid(payload) THEN json_object('opportunity_id', {role}) "
+        f"ELSE json_object('opportunity_id', {role}, "
+        + ", ".join(_flag(n) for n in _FLAG_NAMES) + ") END AS payload"
+    )
+
+
+_PAYLOAD = _payload("opportunity_id")
 SUPPORT_COLUMNS: dict[str, tuple[str, ...]] = {
     "opportunity": (
         "id", _left_out("title"), _left_out("org_name"), _left_out("location_raw"),
@@ -2077,3 +2082,123 @@ def support_blockers(conn: sqlite3.Connection, opp_id: int) -> list[Any]:
     return [raw for (raw,) in conn.execute(
         "SELECT blockers FROM evaluation WHERE opportunity_id = ? ORDER BY id", (opp_id,)
     ).fetchall()]
+
+
+# ------------------------------------------- Details for support on a run (#214 s2, D-PRIV-957)
+# The run view narrows the tables the zip's run, task and quarantine builders read to one run:
+# the run row by id, and tasks and quarantine rows by time, because nothing stores which run a
+# task or quarantine row belongs to. A task is matched by its last change (updated_at) and a
+# quarantine row by when it was made, each inside the run's window. The times are compared as
+# instants (whole microseconds since 1970 UTC) by support_instant_us, the strict parser
+# support_view registers on the connection (D-PRIV-959), never as text, inside the views.
+SUPPORT_RUN_NARROWED = (("run", "id"), ("task", "updated_at"), ("quarantine", "created_at"))
+
+
+def _count(path: str) -> str:
+    """One whole-number count from the stored run counts, else NULL."""
+    return (f"CASE WHEN json_type(counts, '{path}') = 'integer' "
+            f"THEN json_extract(counts, '{path}') ELSE NULL END")
+
+
+# The run counts the view shows: completed and errors for each tier the run row records. The rest
+# of the stored counts (a sample, a per-board breakdown, anything added later) never reaches the
+# builder. A stored value that is not JSON text becomes NULL.
+_RUN_COUNTS = (
+    "CASE WHEN typeof(counts) <> 'text' THEN NULL WHEN NOT json_valid(counts) THEN NULL "
+    "ELSE json_object("
+    + ", ".join(
+        f"'{tier}', json_object('completed', {_count(f'$.{tier}.completed')}, "
+        f"'errors', {_count(f'$.{tier}.errors')})"
+        for tier in ("embed", "tier1", "tier2"))
+    + ") END AS counts"
+)
+_RUN_ROLE = "CASE WHEN typeof(opportunity_id) = 'integer' THEN opportunity_id ELSE NULL END"
+SUPPORT_RUN_COLUMNS: dict[str, tuple[str, ...]] = {
+    "run": (
+        "id", _text("name", 40), _left_out("track"), _text("status", 20), _text("mode", 20),
+        _RUN_COUNTS, _text("started_at", 40), _text("finished_at", 40), _left_out("notes"),
+    ),
+    # The run view matches tasks by time, so a task's role column can hold anything stored
+    # (the role view selects it by value): only a whole number passes, else NULL, and the
+    # rebuilt payload names that same checked id (json_object refuses a BLOB).
+    "task": tuple(
+        _payload(_RUN_ROLE) if c == _PAYLOAD
+        else f"{_RUN_ROLE} AS opportunity_id" if c == "opportunity_id" else c
+        for c in SUPPORT_COLUMNS["task"]),
+    "quarantine": tuple(
+        f"{_RUN_ROLE} AS opportunity_id" if c == "opportunity_id" else c
+        for c in SUPPORT_COLUMNS["quarantine"]),
+}
+
+
+def support_begin_read(conn: sqlite3.Connection) -> None:
+    """Start one read transaction, so every read after it until the connection closes sees one
+    snapshot (D-PRIV-959)."""
+    conn.execute("BEGIN")
+
+
+def support_run_exists(conn: sqlite3.Connection, run_id: int) -> bool:
+    return conn.execute("SELECT 1 FROM main.run WHERE id = ?", (run_id,)).fetchone() is not None
+
+
+def support_run_window(
+    conn: sqlite3.Connection, run_id: int,
+) -> tuple[Any, Any, tuple[Any] | None, tuple[Any] | None] | None:
+    """The run's stored start and finish, raw (the caller checks them), and the stored start of
+    the run before it and the run after it by id, each as a one-item tuple, or None when there is
+    no such run on that side; None for the whole when there is no such run (D-PRIV-959)."""
+    row = conn.execute(
+        "SELECT started_at, finished_at FROM main.run WHERE id = ?", (run_id,)).fetchone()
+    if row is None:
+        return None
+    before = conn.execute("SELECT started_at FROM main.run WHERE id < ? ORDER BY id DESC LIMIT 1",
+                          (int(run_id),)).fetchone()
+    after = conn.execute("SELECT started_at FROM main.run WHERE id > ? ORDER BY id LIMIT 1",
+                         (int(run_id),)).fetchone()
+    return (row[0], row[1], None if before is None else (before[0],),
+            None if after is None else (after[0],))
+
+
+def support_run_starts(conn: sqlite3.Connection) -> list[tuple[int, Any]]:
+    """Every run's id and stored start, raw (the caller parses them)."""
+    return [(int(rid), started) for rid, started in conn.execute(
+        "SELECT id, started_at FROM main.run")]
+
+
+def support_register_instant(
+    conn: sqlite3.Connection, instant_us: Callable[[object], int | None],
+) -> None:
+    """Register the strict time parser on this connection as support_instant_us(value): whole
+    microseconds since 1970 UTC, or NULL when the value is not a time."""
+    conn.create_function("support_instant_us", 1, instant_us, deterministic=True)
+
+
+def _in_window(column: str, window: tuple[int, int, int | None] | None) -> str:
+    """start <= the row's instant <= last, and < next when there is one, in microseconds
+    (written into the view: a view takes no bound parameters, so each bound must be an int)."""
+    if window is None:
+        return "0"
+    start, last, nxt = window
+    for bound in (start, last, nxt):
+        if bound is not None and (not isinstance(bound, int) or isinstance(bound, bool)):
+            raise ValueError("a window bound is not a whole number")
+    at = f"support_instant_us({column})"
+    clause = f"{at} >= {start} AND {at} <= {last}"
+    return clause + (f" AND {at} < {nxt}" if nxt is not None else "")
+
+
+def support_narrow_run(
+    conn: sqlite3.Connection, run_id: int, window: tuple[int, int, int | None] | None,
+) -> None:
+    """TEMP views that hide every other run, and every task and quarantine row whose time is
+    not inside the window, on this connection; each column passes only with its own type and size
+    (SUPPORT_RUN_COLUMNS). The window is in whole microseconds since 1970 UTC and the row's time
+    is read by support_instant_us (support_register_instant first); None matches no row."""
+    rid = int(run_id)
+    where = {"run": f"id = {rid}", "task": _in_window("updated_at", window),
+             "quarantine": _in_window("created_at", window)}
+    for table, _column in SUPPORT_RUN_NARROWED:
+        shown = ", ".join(SUPPORT_RUN_COLUMNS[table])
+        conn.execute(
+            f"CREATE TEMP VIEW {table} AS SELECT {shown} FROM main.{table} WHERE {where[table]}"  # noqa: S608  identifiers and expressions are code constants; the run id and every bound are ints
+        )

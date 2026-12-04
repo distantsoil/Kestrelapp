@@ -21,7 +21,6 @@ from kestrel.llm.client import LLMClient
 from kestrel.llm.guard import run_prompt
 from kestrel.pipeline._shared import (
     HandlerOutcome,
-    encode_send,
     jd_budget,
     make_quarantine_hook,
     plan_hosted_send,
@@ -202,11 +201,10 @@ async def handle_t1(
             return HandlerOutcome(
                 "promoted", 1, verdict="keep", forced=True, quarantined=True, error=plan.refuse
             )
-        messages, book = encode_send(messages, plan.mapping)
+        messages, seal = plan.seal(messages)
 
         hook = make_quarantine_hook(session, tier=1, opportunity_id=opp.id)
-        result = await run_prompt(client, spec, messages, on_quarantine=hook,
-                                  reply_filter=book)
+        result = await run_prompt(client, spec, messages, on_quarantine=hook, seal=seal)
 
         if not result.ok and not result.quarantined:
             # Transport/request error, not a structural failure: let the worker retry the task.

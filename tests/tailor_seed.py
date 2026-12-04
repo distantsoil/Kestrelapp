@@ -7,6 +7,8 @@ ids a test needs. Nothing here touches the network, a browser or a model."""
 from __future__ import annotations
 
 import asyncio
+import json
+import sqlite3
 
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
@@ -201,3 +203,48 @@ async def seed_async(
 
 def seed(**kw) -> dict[str, int]:
     return asyncio.run(seed_async(**kw))
+
+
+# ---------------------------------------------------------- a resume longer than one page
+# Enough long bullets that the resume is taller than every box a preview shows it in, at every
+# width the preview tests walk (tests/test_preview_reach_browser.py requires that). 44 lines
+# was not enough: at 390 px the role's document preview drew it 539 px tall in a 738 px box.
+EXTRA_LINES = 96
+LAST_LINE = "Closing line: audited the returns dock and cleared the last open action."
+
+
+def _grow(master_id: int) -> None:
+    """Long bullets on the last role, so the document runs past one Letter page. Written
+    straight to the database file, before a server starts on it."""
+    conn = sqlite3.connect(str(paths.db_path()))
+    try:
+        sec = conn.execute(
+            "SELECT id FROM doc_section WHERE doc_master_id=? ORDER BY sort_order DESC",
+            (master_id,)).fetchone()[0]
+        for i in range(EXTRA_LINES):
+            text = LAST_LINE if i == EXTRA_LINES - 1 else (
+                f"Line {i + 1}: ran the weekly dock review across four sites and tracked "
+                "every open action to closure with the site managers.")
+            cur = conn.execute(
+                "INSERT INTO doc_slot (doc_section_id, key, sort_order, optional,"
+                " default_variant_key) VALUES (?,?,?,0,'v1')", (sec, f"x_line_{i}", 10 + i))
+            conn.execute(
+                "INSERT INTO doc_variant (doc_slot_id, key, text, tags, derived)"
+                " VALUES (?,?,?,?,0)", (cur.lastrowid, "v1", text, json.dumps(["operations"])))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def seed_long(**kw) -> dict[str, int]:
+    """`seed`, with the sample resume grown past one Letter page: EXTRA_LINES more bullets, the
+    last of them LAST_LINE. The saved picks name the new lines too, so the Tailor screen, the
+    Profile preview and the role's document preview all print them. `seed` alone is the short
+    resume, which fits on one page."""
+    slots = {key: default for key, _o, default, _v in SLOTS}
+    slots.update({f"x_line_{i}": "v1" for i in range(EXTRA_LINES)})
+    config = dict(kw.pop("config", None) or {})
+    config["slots"] = {**slots, **config.get("slots", {})}
+    ids = seed(config=config, **kw)
+    _grow(ids["master"])
+    return ids

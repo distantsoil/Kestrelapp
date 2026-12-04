@@ -27,6 +27,7 @@ from kestrel.llm.consent import (  # noqa: F401  re-exported: the owner since #2
 from kestrel.llm.failure_kind import kind_of, tag
 from kestrel.llm.guard import GuardResult, QuarantineHook, run_prompt
 from kestrel.llm.prompts import PromptSpec, load_prompt
+from kestrel.llm.seal import Seal, digest
 from kestrel.privacy import EmployerMap
 from kestrel.services import setup_state
 
@@ -119,8 +120,9 @@ HOSTED_REFUSAL = (
 
 
 @dataclass
-class HostedPlan:
-    """What a handler must do before calling the model for one tier.
+class SendPlan:
+    """What a handler must do before calling the model for one tier, and the one maker of the
+    seal its send travels with (`seal`, #230 step 7).
 
     external: the tier's backend is external and Hosted mode is on and acknowledged, so the
         payload WILL leave the machine. False for local tiers, and also when the tier names an
@@ -132,6 +134,42 @@ class HostedPlan:
     external: bool = False
     mapping: EmployerMap = field(default_factory=EmployerMap)
     refuse: str | None = None
+
+    def seal(
+        self, messages: list[dict], *, book: Any = None, also: Any = None,
+    ) -> tuple[list[dict], Seal]:
+        """(the messages to send, the seal that covers exactly them): THE one place a seal is
+        made. The plan's employer map codes the messages (D-PRIV-1, `encode_send`), and the seal
+        records this plan's decision for the coded result, so the guard and the door can tell a
+        send this plan decided from any other.
+
+        `book` is a code book the caller already drew for a unit of several calls that must
+        share their codes (an import, the deeper read from its preview to its send); the
+        messages are coded with it. `also` is a map of the caller's own, used only where this
+        plan has none (`kestrel bench`). A refused plan seals nothing for sending: its seal
+        makes the guard return the refusal and the door send nothing."""
+        if self.refuse:
+            return messages, Seal(external=self.external, refuse=self.refuse,
+                                  broken=UNREADABLE_REFUSAL, digest=digest(messages))
+        if book is not None:
+            sent = book.encode_messages(messages)
+        else:
+            sent, book = encode_send(messages, self.mapping or also)
+        return sent, Seal(external=self.external, refuse=None, broken=UNREADABLE_REFUSAL,
+                          digest=digest(sent), book=book)
+
+    def as_written(self) -> SendPlan:
+        """This plan after the person confirmed sending one text as written under Confidential
+        mode with no employer marked (the import's own bound confirmation, D-PRIV-1): only that
+        one refusal is lifted, and nothing is hidden. Any other plan is returned unchanged."""
+        if self.refuse != HOSTED_REFUSAL:
+            return self
+        return SendPlan(external=self.external)
+
+
+# The old name, kept for the construction sites tests/test_reason_words_contract.py reads and
+# for callers until #230 step 9.
+HostedPlan = SendPlan
 
 
 
@@ -374,7 +412,7 @@ async def run_prompt_hosted(
     settings = getattr(client, "settings", None)
     if settings is None:  # a test double with no settings: it cannot be routed anywhere hosted
         return await run_prompt(
-            client, spec, messages, schema=schema, on_quarantine=on_quarantine
+            client, spec, messages, schema=schema, on_quarantine=on_quarantine, seal=None
         )
     plan = await plan_hosted_send(session, settings, spec.tier, sender=client,
                                   master_id=master_id)
@@ -394,9 +432,9 @@ async def run_prompt_hosted(
             messages=messages,
         )
         return GuardResult(ok=False, quarantined=True, error=plan.refuse, refused=True)
-    sent, book = encode_send(messages, plan.mapping)
+    sent, seal = plan.seal(messages)
     return await run_prompt(
-        client, spec, sent, schema=schema, on_quarantine=on_quarantine, reply_filter=book
+        client, spec, sent, schema=schema, on_quarantine=on_quarantine, seal=seal
     )
 
 
