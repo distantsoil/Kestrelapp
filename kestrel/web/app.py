@@ -198,16 +198,27 @@ _STALL_TICK_S = 0.5
 _STALL_LOG_THRESHOLD_S = 0.25
 # A request slower than this is logged with its path (the middleware in build_app).
 _SLOW_REQUEST_MS = 400
+# Requests that are real setup work: the shell holds its App Nap activity while they run.
+_SETUP_WORK_PATHS = frozenset({
+    "/onboarding/searches/start", "/api/documents/import/read", "/api/documents/import",
+})
 
 
 async def _stall_monitor(stop: asyncio.Event, *, tick: float = _STALL_TICK_S) -> None:
     loop = asyncio.get_running_loop()
     while not stop.is_set():
         due = loop.time() + tick
+        wall_due = time.time() + tick
         await asyncio.sleep(tick)
         late = loop.time() - due
         if late > _STALL_LOG_THRESHOLD_S:
-            log.warning("event_loop_stall", stalled_ms=int(late * 1000))
+            # wall_ms beside stalled_ms: a slept or napped computer moves the wall clock by
+            # about the same as the loop clock; a blocked call on macOS can differ (issue #303).
+            log.warning(
+                "event_loop_stall",
+                stalled_ms=int(late * 1000),
+                wall_ms=int((time.time() - wall_due) * 1000),
+            )
 
 
 def _log_task_failure(task: asyncio.Task) -> None:
@@ -1585,9 +1596,19 @@ def build_app(*, worker: bool = True, scheduler: bool = False) -> FastAPI:
         (this line is absent); the event_loop_stall line beside it says whether the loop was
         blocked meanwhile. Paths only, never query strings or bodies."""
         started = time.monotonic()
-        response = await call_next(request)
+        if request.method == "POST" and request.url.path in _SETUP_WORK_PATHS:
+            from kestrel.services import busy_work
+
+            with busy_work.hold():  # keeps the shell out of App Nap while it runs (#303)
+                response = await call_next(request)
+        else:
+            response = await call_next(request)
         elapsed_ms = int((time.monotonic() - started) * 1000)
-        if elapsed_ms >= _SLOW_REQUEST_MS and not request.url.path.startswith("/static/"):
+        if (
+            elapsed_ms >= _SLOW_REQUEST_MS
+            and not request.url.path.startswith("/static/")
+            and request.url.path != "/api/window/events"  # a 20 s long poll by design
+        ):
             log.warning(
                 "slow_request", path=request.url.path, method=request.method, ms=elapsed_ms
             )

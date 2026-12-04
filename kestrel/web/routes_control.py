@@ -406,8 +406,16 @@ async def scan_start(request: Request):
     from kestrel.web.pages.sources import _run_choice
 
     form = await request.form()
-    if str(form.get("model_choice") or "usual") == "other":
-        refuse_unless_local(request)  # one model other than the usual: this computer only
+    from kestrel import ui_events
+
+    _choice = "other" if str(form.get("model_choice") or "usual") == "other" else "usual"
+    if _choice == "other":
+        try:
+            refuse_unless_local(request)  # one model other than the usual: this computer only
+        except Exception:
+            ui_events.record("run_refused", route="scan_start", reason="local_only")
+            raise
+    ui_events.record("run_requested", route="scan_start", mode="form", choice=_choice)
     # Only the no-script dialog page sends `next`; every other caller gets the button back.
     hx = bool(request.headers.get("HX-Request")) or form.get("next") is None
     sm = sessionmaker()
@@ -425,6 +433,7 @@ async def scan_start(request: Request):
                 refused = (_refusal_code(problem), problem)
     if refused is not None:
         code, text = refused
+        ui_events.record("run_refused", route="scan_start", reason=str(code))
         words, err_code = _outcome(code) or (text.replace("Not run:", "Not started:"), None)
         if not hx:
             return RedirectResponse(f"/?scan_outcome={code}", status_code=303)
@@ -441,6 +450,10 @@ async def scan_start(request: Request):
     msg = None
     if not queued and not state["scanning"]:
         msg = SCAN_OUTCOMES["none"]
+    ui_events.record(
+        "run_accepted", route="scan_start", queued=int(queued or 0), choice=_choice,
+        waits_on="already_scanning" if state["scanning"] and not queued else "worker",
+    )
     if not hx:
         return RedirectResponse("/" + ("?scan_outcome=none" if msg else ""), status_code=303)
     return _scan_button(request, state, msg, started=bool(queued))
@@ -873,6 +886,18 @@ async def track_badges(s: AsyncSession) -> dict[str, int]:
     return out
 
 
+async def setup_busy(s: AsyncSession) -> bool:
+    """Real setup work the desktop shell keeps out of App Nap (issue #303): a model pull or
+    build that made progress in the last 30 minutes, or the Start searching or a resume import
+    request in flight. An open wizard with nothing running is idle and holds nothing."""
+    from kestrel.services import busy_work, model_tasks
+
+    if busy_work.active():
+        return True
+    cutoff = (datetime.now(UTC) - timedelta(seconds=busy_work.CAP_S)).isoformat()
+    return any((t.updated_at or "") >= cutoff for t in await model_tasks.live_tasks(s))
+
+
 async def _status_payload(s: AsyncSession, *, probe: bool = True) -> dict[str, Any]:
     activity = await live_activity(s)
     settings = await load_settings_with_db(s)
@@ -922,6 +947,7 @@ async def _status_payload(s: AsyncSession, *, probe: bool = True) -> dict[str, A
         "credit": credit.notices(),
         "counts": counts,
         "scan_state": scanning,
+        "setup_busy": await setup_busy(s),
     }
 
 

@@ -13,6 +13,11 @@ signing secrets exist.
 2. Make sure `main` is green (`.github/workflows/ci.yml`: ruff and pytest on Ubuntu and Windows for pull requests, and on
    Ubuntu, macOS and Windows for pushes to `main`). macOS does not run on pull requests, so the
    first macOS result for a change is the push to `main`; the release tag builds macOS again.
+   Before the long gate, the private tree runs the ship preflight
+   (`python scripts/ship.py --preflight`, also run by every tier of `scripts/check.py`): the same
+   export checks the real ship runs, on a scratch export of HEAD, with nothing synced or pushed. It
+   prints file paths and counts only and ends with `Ship preflight passed.` or
+   `Ship preflight FAILED: <check names>`. The public tree has no such script and skips it.
 3. Tag and push:
 
    ```bash

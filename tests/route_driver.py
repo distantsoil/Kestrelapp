@@ -84,6 +84,9 @@ UNSERVED: dict[tuple[str, str], tuple[int, str, str]] = {
         (404, STATE, "Details for support is off by default: the plain not-found (D-PRIV-953)"),
     ("GET", "/runs/{run_id}/support"):
         (404, STATE, "Details for support is off by default: the plain not-found (D-PRIV-957)"),
+    ("POST", "/api/ui-event"):
+        (403, STATE, "needs the page's own origin and its launch token; the driver sends "
+                     "neither, so the refusal is the fixed one (D-DIAG-702)"),
     ("POST", "/about/install/new-id"):
         (400, BODY, "a New install ID post without the form's confirm value changes nothing"),
     ("POST", "/bench/check"): (409, STATE, "a check needs models this computer has not got"),

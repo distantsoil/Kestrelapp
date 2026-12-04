@@ -294,3 +294,11 @@ html[data-reduce-motion="1"] .sf-fra-steam path { opacity: .6; }
 @keyframes sf-fra-sway { from { transform: rotate(-4deg); } to { transform: rotate(4deg); } }
 @keyframes sf-fra-bob { 50% { transform: translateY(-4px); } }
 @keyframes sf-fra-sweep { from { transform: translateX(-18px); } to { transform: translateX(34px); } }
+
+/* Dialog fallback (no showModal, or it threw): fixed in the viewport over its own scrim, so no
+   ancestor (the Today strip clips) can cut it. */
+.k-dlg-scrim { position: fixed; inset: 0; z-index: 1000; background: var(--scrim); }
+dialog.sf-dialog[data-kfallback][open] { position: fixed; z-index: 1001; inset: 0; margin: auto;
+  height: fit-content; max-height: calc(100vh - 32px); }
+/* The page behind a run-choice dialog holds still while it is open (run-now-dialog.js holdScroll). */
+html.k-dlg-held, html.k-dlg-held body, html.k-dlg-held .k-win > .k-main { overflow: hidden; }

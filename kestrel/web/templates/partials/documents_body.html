@@ -24,8 +24,10 @@ out by position, so check the extracted text before accepting.</p>
     <label for="import-file">File</label>
     <input id="import-file" type="file" name="file" accept=".md,.txt,.pdf,.docx,.doc">
   </div>
-  <p class="muted u-m-05-0-0">Or paste markdown (a chosen file takes precedence):</p>
+  <p class="muted u-m-05-0-0">Or paste text instead. Kestrel reads whichever you added last, and says which below.</p>
   <textarea name="text" rows="8" class="u-w-100p u-m-05-0" placeholder="Paste here…"></textarea>
+  <p class="muted" role="status" aria-live="polite" data-imp-source data-testid="import-source"></p>
+<input type="hidden" name="source" value="" data-imp-source-field>
   <button class="btn" type="submit">Propose import</button>
   <div class="import-status" role="status" aria-live="polite" data-testid="import-reading">
     <span class="spin" aria-hidden="true"></span><span class="import-stage">Uploading…</span>
@@ -34,6 +36,7 @@ out by position, so check the extracted text before accepting.</p>
 <div id="import-proposal" class="import-result"></div>
 </section>
 <script src="{{ static_url('js/partials/documents-body-1.js') }}"></script>
+<script src="{{ static_url('js/import-source.js') }}"></script>
 {% endmacro %}
 
 <div class="pf-drow">

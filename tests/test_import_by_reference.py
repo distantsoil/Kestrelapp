@@ -410,12 +410,47 @@ def test_markdown_bold_is_dropped_from_copied_text_and_still_verbatim():
     assert prop.flags.clean
 
 
-def test_two_bullets_joined_into_one_get_one_corrective_retry_then_fail():
+def _source_words(text: str) -> str:
+    return " ".join(RESUME.split())
+
+
+def test_bullets_the_model_joined_are_split_at_the_seam_and_warned_not_refused():
+    """D-IMPORT-16 (a deliberate change of the pinned rule that refused these): two separate
+    bullets joined into one answer are split into their own bullets. Nothing is invented: every
+    variant is the resume's own text; the person is told, and no corrective re-ask is spent."""
     bad = json.loads(json.dumps(ROLE1))
     bad["bullets"] = [{"key": "both", "lines": [11, 12], "optional": False, "tags": []}]
     fake = _Fake(roles=(bad, ROLE2))
     prop = _run(fake)
-    assert prop.value is None and "separate bullets" in prop.error
+    assert prop.error is None
+    texts = [v.text for s in prop.value.roles[0].slots for v in s.variants]
+    assert texts == ["Ran the M&A integration of two acquired warehouses.",
+                     "Rolled out SSO to 300 staff."]
+    assert all(t in _source_words(RESUME) for t in texts)
+    assert prop.flags.split_bullets == 1
+    acme_calls = [c for c in fake.sent if "role" in c["schema_name"] and "Acme" in c["first"]]
+    assert len(acme_calls) == 1  # accepted on the first answer
+
+
+def test_bullets_that_are_not_next_to_each_other_are_split_and_warned():
+    bad = json.loads(json.dumps(ROLE1))
+    bad["bullets"] = [{"key": "gap", "lines": [9, 12], "optional": False, "tags": []}]
+    prop = _run(_Fake(roles=(bad, ROLE2)))
+    assert prop.error is None
+    texts = [v.text for s in prop.value.roles[0].slots for v in s.variants]
+    assert texts == ["Cut infrastructure costs 20% by consolidating three data centers into one.",
+                     "Rolled out SSO to 300 staff."]
+    assert prop.flags.split_bullets == 1
+    keys = [s.key for s in prop.value.roles[0].slots]
+    assert len(set(keys)) == len(keys)
+
+
+def test_a_reference_to_a_line_that_does_not_exist_is_still_refused_after_one_re_ask():
+    bad = json.loads(json.dumps(ROLE1))
+    bad["bullets"] = [{"key": "gap", "lines": [9, 99], "optional": False, "tags": []}]
+    fake = _Fake(roles=(bad, ROLE2))
+    prop = _run(fake)
+    assert prop.value is None and "do not exist" in prop.error
     acme_calls = [c for c in fake.sent if "role" in c["schema_name"] and "Acme" in c["first"]]
     assert len(acme_calls) == 2  # the original ask and one corrective re-ask
 
@@ -975,9 +1010,13 @@ def test_a_bullet_wrapped_at_a_dollar_figure_gives_one_proof_point_with_both_lin
     assert [p.claim for p in prop.value.proof_points] == [claim]
 
 
-def test_a_proof_point_that_joins_two_separate_bullets_is_refused_like_a_bullet_would_be():
+def test_a_proof_point_that_joins_two_separate_bullets_is_split_like_a_bullet_would_be():
+    """D-IMPORT-16: the same rule as a bullet. Each piece is the source's own text."""
     prop = _proof_run([5, 6], [[5, 7]])
-    assert prop.error is not None and "not consecutive" in prop.error
+    assert prop.error is None, prop.error
+    claims = [p.claim for p in prop.value.proof_points]
+    assert claims == ["Closed renewals worth ~ $450K across twelve accounts.", "Ran the desk."]
+    assert prop.flags.split_bullets == 1
 
 
 # ------------------------------------- a header outside its own range is repaired, not fatal
@@ -1297,3 +1336,116 @@ def test_new_date_shapes_are_dates():
                  "Acme | Town, ST  Jan '19 – Mar '21"):
         assert _dated(line), line
     assert _header_dates({1: "Acme | Town, ST  01/2019 - 03/2021"}, [1]) == ("01/2019", "03/2021")
+
+
+# ------------------------------------------------ round 2: order, duplicates, typed errors
+def _acme_texts(prop):
+    return [v.text for s in prop.value.roles[0].slots for v in s.variants]
+
+
+def _with_bullets(bullets, proofs=()):
+    role = json.loads(json.dumps(ROLE1))
+    role["bullets"] = [{"key": f"b{i}", "lines": ln, "optional": False, "tags": []}
+                       for i, ln in enumerate(bullets)]
+    role["proof_points"] = [{"key": f"p{i}", "lines": ln, "metric": None}
+                            for i, ln in enumerate(proofs)]
+    return _run(_Fake(roles=(role, ROLE2)))
+
+
+def test_a_line_listed_twice_in_one_answer_makes_one_bullet_not_two():
+    prop = _with_bullets([[11, 11]])
+    assert prop.error is None
+    assert _acme_texts(prop) == ["Ran the M&A integration of two acquired warehouses."]
+
+
+def test_reversed_lines_come_out_in_source_order():
+    prop = _with_bullets([[12, 11]])
+    assert prop.error is None
+    assert _acme_texts(prop) == ["Ran the M&A integration of two acquired warehouses.",
+                                 "Rolled out SSO to 300 staff."]
+
+
+def test_bullets_the_model_listed_out_of_order_keep_the_resumes_order():
+    prop = _with_bullets([[12], [9, 10], [11]])
+    assert _acme_texts(prop) == [
+        "Cut infrastructure costs 20% by consolidating three data centers into one.",
+        "Ran the M&A integration of two acquired warehouses.",
+        "Rolled out SSO to 300 staff."]
+
+
+def test_proof_points_are_exact_ordered_and_not_repeated():
+    prop = _with_bullets([[9, 10]], proofs=[[12, 11], [11, 11]])
+    assert [p.claim for p in prop.value.proof_points if p.key.startswith("r1_")] == [
+        "Ran the M&A integration of two acquired warehouses.",
+        "Rolled out SSO to 300 staff."]
+
+
+def test_the_same_line_in_two_different_bullets_is_still_refused():
+    prop = _with_bullets([[11], [11, 12]])
+    assert prop.value is None and "two bullets" in prop.error
+
+
+def test_a_format_error_whose_role_name_says_overlaps_is_not_a_reference_error():
+    outline = json.loads(json.dumps(OUTLINE))
+    outline["roles"][0]["company_label"] = "Acme overlaps"
+    prop = _run(_Fake(outline=outline, fail_role=0))
+    assert prop.value is None and "overlaps" in prop.error
+    assert prop.error_kind is None
+
+
+def test_a_line_reference_problem_is_typed_as_one():
+    bad = json.loads(json.dumps(ROLE1))
+    bad["bullets"][0]["lines"] = [99]
+    prop = _run(_Fake(roles=(bad, ROLE2)))
+    assert prop.error_kind == "reference"
+
+
+def test_the_logged_reason_follows_the_type_not_the_words():
+    from kestrel.docs.imports import ImportFlags, ImportProposal
+    from kestrel.web.pages.documents import import_failure_reason
+
+    def failed(msg, kind):
+        return ImportProposal(value=None, flags=ImportFlags(), error=msg, error_kind=kind)
+
+    assert import_failure_reason(failed("Role 1 (Acme overlaps): invalid JSON", None)) \
+        == "schema_failed"
+    assert import_failure_reason(failed("role 1 starts at line 9", "reference")) \
+        == "reference_failed"
+    assert import_failure_reason(failed("The import took too long", None)) == "timeout"
+
+
+def test_reversed_adjacent_wrap_lines_are_one_bullet_in_source_order():
+    """Lines 9 and 10 are one wrapped bullet. Listed as [10, 9] they must still read as the
+    source does, one bullet, never two fragments."""
+    prop = _with_bullets([[10, 9]])
+    assert prop.error is None
+    assert _acme_texts(prop) == [
+        "Cut infrastructure costs 20% by consolidating three data centers into one."]
+    assert prop.flags.split_bullets == 0
+    assert _acme_texts(prop) == _acme_texts(_with_bullets([[9, 10]]))
+
+
+def test_seeded_random_answers_always_come_out_unique_ascending_and_verbatim():
+    import random
+
+    rng = random.Random(305)  # noqa: S311 (a seeded test, not a secret)
+    source = " ".join(RESUME.split())
+    runs = []
+    for case in range(256):
+        picks = [[rng.choice([8, 9, 10, 11, 12]) for _ in range(rng.randint(1, 4))]
+                 for _ in range(rng.randint(1, 4))]
+        runs.append((case, picks, _with_bullets(picks)))
+    refused = [r for r in runs if r[2].error is not None]
+    accepted = [r for r in runs if r[2].error is None]
+    assert refused and accepted  # the seed exercises both outcomes
+    assert all(p.value is None and "two bullets" in p.error for _c, _k, p in refused)
+    for case, picks, prop in accepted:
+        texts = _acme_texts(prop)
+        order = [source.index(t[:20]) for t in texts]
+        assert len(texts) == len(set(texts)), (case, picks, texts)
+        assert order == sorted(order) and len(set(order)) == len(order), (case, picks, texts)
+        assert all(t in source for t in texts), (case, picks, texts)
+        # A reversed or repeated list reads exactly as the ascending one does.
+        tidy = _with_bullets([sorted(set(ln)) for ln in picks])
+        assert _acme_texts(tidy) == texts, (case, picks)
+        assert tidy.flags.split_bullets == prop.flags.split_bullets, (case, picks)

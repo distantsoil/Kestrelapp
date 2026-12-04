@@ -471,6 +471,37 @@ def _export_lint(py: str) -> bool:
                   "these lines); fix the private source or the rewrite rule.")
             return False
     print(f"    ok ({time.monotonic() - started:.0f}s)", flush=True)
+    return _ship_preflight(py)
+
+
+# scripts/ship.py PREFLIGHT_LINE: the gate runs the offline preflight (no public clone)
+SHIP_PREFLIGHT_LINE = "Ship preflight passed (offline: public clone checks and CodeQL not run)."
+
+
+def _ship_preflight(py: str) -> bool:
+    """Run the private ship's export-side checks on a scratch export of HEAD (D-GATE-980), so a
+    head the ship would refuse fails in the first stage, not after the full gate. It pushes and
+    syncs nothing. Passes only on exit 0 with the exact last line. The public tree has no
+    scripts/ship.py and steps aside."""
+    ship = diff_gate.ROOT / "scripts" / "ship.py"
+    if not ship.is_file():
+        return True
+    print("==> ship preflight (the ship's export checks on HEAD; nothing synced or pushed)",
+          flush=True)
+    started = time.monotonic()
+    proc = subprocess.run(
+        [py, "-B", str(ship), "--preflight"], capture_output=True, text=True,
+        encoding="utf-8", errors="replace", check=False, cwd=diff_gate.ROOT,
+        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},  # no __pycache__ in the checkout
+    )
+    lines = [line for line in (proc.stdout or "").splitlines() if line.strip()]
+    last = lines[-1].strip() if lines else ""
+    if proc.returncode != 0 or last != SHIP_PREFLIGHT_LINE:
+        print("\n".join(lines[-20:]))
+        print("Not ready to push: the ship preflight failed; the real ship would refuse this "
+              "head (fix the private source or a scripts/publicize.py rule).")
+        return False
+    print(f"    ok ({time.monotonic() - started:.0f}s)", flush=True)
     return True
 
 
@@ -868,8 +899,8 @@ def _known_facts_line() -> str | None:
 
 def _gate(args: argparse.Namespace) -> int:
     py = sys.executable
-    if args.stress:
-        if not _stress_gate(py, True):
+    if args.stress:  # the export lint and ship preflight run in every tier (D-GATE-980)
+        if not _export_lint(py) or not _stress_gate(py, True):
             return 1
         print(PASS_LINES["stress"])
         return 0

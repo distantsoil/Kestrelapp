@@ -16,6 +16,7 @@
 {% if error %}
   {% import "ui/macros.html" as ui %}<div class="warnbox u-mt-08" data-testid="import-error">{{ error }}{{ ui.err_code(error_code) }}</div>
   {% if retryable and markdown %}
+    <p class="muted u-mt-05" data-testid="import-recovery">Kestrel could not read your resume this time. Nothing was saved. Press Try again, or choose Paste text and paste it in.</p>
     {# Retry on the text already read: no re-upload, no re-conversion. Same processing panel. #}
     {% include "partials/import_processing.html" %}
   {% endif %}
@@ -66,6 +67,11 @@
       {% if proposal.flags.overlap_trimmed %}
         <div class="warnbox" data-testid="import-overlap-trimmed">
           <b>{{ proposal.flags.overlap_note }}</b>
+        </div>
+      {% endif %}
+      {% if proposal.flags.split_bullets %}
+        <div class="warnbox" data-testid="import-split-bullets">
+          <b>{{ proposal.flags.split_bullets_note }}</b>
         </div>
       {% endif %}
       {% if proposal.flags.missed_roles %}

@@ -241,6 +241,8 @@
           <button class="k-btn" type="button" data-ob-fold="ob-paste" data-fold-more="Paste text" data-fold-less="Hide pasted text" aria-expanded="false" aria-controls="ob-paste">Paste text</button>
         </div>
       </div>
+      <p class="ob-dsm" role="status" aria-live="polite" data-imp-source data-testid="import-source"></p>
+<input type="hidden" name="source" value="" data-imp-source-field>
       <div class="ob-fold" id="ob-paste"><div><div class="ob-in">
         <textarea class="k-input" name="text" rows="6" placeholder="Paste your resume text here" aria-label="Resume text"></textarea>
       </div></div></div>
@@ -259,6 +261,7 @@
     {% endif %}
   </section>
   <div id="import-proposal" class="import-result" data-testid="ob-import-proposal"></div>
+  <script src="{{ static_url('js/import-source.js') }}"></script>
 
 {% elif key == 'wants' %}
   <form id="ob-wants" hx-post="/onboarding/save/wants" hx-target="#ob-step" hx-swap="outerHTML" method="post" action="/onboarding/save/wants"

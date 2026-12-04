@@ -1608,7 +1608,17 @@ async def _read_source(form) -> dict:
                  "reason": None}  # reason: a fixed code for the import log, never text
     upload = form.get("file")
     filename = str(getattr(upload, "filename", "") or "")
-    if upload is not None and filename:
+    # A file and pasted text can arrive together; the page says which one it means in `source`
+    # (#305). It is never guessed: both with no field is refused, and the one not named is ignored.
+    source = str(form.get("source") or "")
+    has_text = bool(str(form.get("text") or "").strip())
+    if upload is not None and filename and has_text and source not in ("file", "paste"):
+        ctx["error"] = ("You added both a file and pasted text, and Kestrel cannot tell which "
+                        "to read. Remove one of them, then read again.")
+        ctx["reason"] = "both_sources"
+        async with closing_upload(upload):
+            return ctx
+    if upload is not None and filename and source != "paste":
         ctx["filename"] = filename
         # `closing_upload` wraps the whole block, not just the read: there are early returns here
         # on a conversion error and on a parser crash, and a converter that raises on a hostile
@@ -1638,6 +1648,9 @@ async def _read_source(form) -> dict:
                 ctx["error"] = f"{filename!r} contained no text to import."
                 ctx["reason"] = "no_text"
         return ctx
+    if upload is not None and filename:  # the page named the pasted text: the file is not read
+        async with closing_upload(upload):
+            pass
     # Pasted text, or the second (processing) step re-posting what the first step read.
     ctx["markdown"] = str(form.get("text") or "").strip()
     ctx["source_format"] = str(form.get("source_format") or "") or None
@@ -1706,6 +1719,9 @@ class _ImportLog:
         self.stage, self.event = stage, f"import_{stage}"
         self._t0, self.logged = time.monotonic(), False
         self._request = request
+        from kestrel import ui_events
+
+        self._notes = ui_events.begin_import_notes()
         log.info("import_started", stage=stage)
 
     def done(self, outcome: str, reason: str | None, ctx: dict, proposal=None,
@@ -1728,6 +1744,15 @@ class _ImportLog:
             flags = proposal.flags
             fields.update(roles=len(value.roles), reasked=flags.reasked,
                           missed_roles=len(flags.missed_roles), unplaced=len(flags.unplaced))
+        from kestrel import ui_events
+
+        noted = {**self._notes}
+        ui_events.record(
+            "import_stage", stage=self.stage, outcome=outcome, reason=reason,
+            ms=fields["ms"], roles=fields.get("roles"),
+            **{k: noted.get(k, getattr(proposal, "error_path" if k == "field_path" else k, None))
+               for k in ("model", "tier", "field_path", "prompt_tokens", "completion_tokens")},
+        )
         quiet = outcome == "ok" or reason == "needs_confirmation"
         (log.info if quiet else log.warning)(self.event, **fields)
 
@@ -1979,20 +2004,23 @@ async def _import_markdown(request: Request, track: _ImportLog):
             client = LLMClient(settings, http=http)
             # The send decides its own hiding from this client; `send` (checked above) is the
             # person's confirmation that this text may go as written where nothing is marked.
-            proposal = await _run_capped(propose_import(
-                client, ctx["markdown"], source_format=ctx["source_format"],
-                session=s, unmarked_confirmed=bool(send),
-            ), request)
+            from kestrel import ui_events
+            from kestrel.docs.imports import begin_facts
+
+            facts = begin_facts()
+            try:
+                proposal = await _run_capped(propose_import(
+                    client, ctx["markdown"], source_format=ctx["source_format"],
+                    session=s, unmarked_confirmed=bool(send),
+                ), request)
+            finally:  # a failed or stopped import still says what it spent and where it failed
+                ui_events.note_import(**facts.fields())
         ctx.update({"proposal": proposal, "error": proposal.error})
         ctx["current_offer"] = _current_offer(proposal, ctx["track"])
         if proposal.error is None:
             track.done("ok", None, ctx, proposal)
         else:
-            lowered = proposal.error.lower()
-            reason = ("empty_text" if "no text to import" in lowered
-                      else "timeout" if "too long" in lowered or "timed out" in lowered
-                      else "schema_failed")
-            track.done("error", reason, ctx)
+            track.done("error", import_failure_reason(proposal), ctx)
     except Exception as exc:  # a model that is not running must not 500 the page
         log.warning("import_propose_failed", error_type=type(exc).__name__)
         if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
@@ -2003,6 +2031,17 @@ async def _import_markdown(request: Request, track: _ImportLog):
                    else "model_error", ctx)
     ctx["retryable"] = ctx["error"] is not None
     return templates().TemplateResponse(request, "partials/import_proposal.html", ctx)
+
+
+def import_failure_reason(proposal) -> str:
+    """The fixed reason code for a failed proposal. A line-reference failure is known by its type
+    (`error_kind`), never by the words of its message (D-IMPORT-16)."""
+    lowered = (proposal.error or "").lower()
+    if "no text to import" in lowered:
+        return "empty_text"
+    if "too long" in lowered or "timed out" in lowered:
+        return "timeout"
+    return "reference_failed" if proposal.error_kind == "reference" else "schema_failed"
 
 
 _UNREDACTED_WARNING = (

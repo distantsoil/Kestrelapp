@@ -63,7 +63,12 @@
         </span>
       </a>
       <span class="td-seg__act">
-        {% include "partials/scan_button.html" %}
+        {# The scan button and its dialog's slot, side by side: /scan/button replaces #scan-btn,
+           never the slot, so a dialog open in it survives every refresh of the button. #}
+        <span class="score-again td-scanwrap">
+          {% include "partials/scan_button.html" %}
+          <span class="score-again-slot" id="scan-dialog-slot"></span>
+        </span>
         {% if st.state == 'active' %}<button type="button" class="k-link td-linkbtn" data-testid="run-pause" data-td-refresh
                 hx-post="/api/worker/pause" hx-swap="none">Pause</button>
         {% elif st.state == 'paused' %}<button type="button" class="k-link td-linkbtn" data-testid="run-resume" data-td-refresh

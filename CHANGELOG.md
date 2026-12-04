@@ -4,8 +4,13 @@ All notable changes to Kestrel are listed here, newest first. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **The "Starting your first search" card no longer stays up for good.** If Kestrel does not answer within 45 seconds, the card now shows a Close button so you can go back and press Start searching again. On a Mac, Kestrel also asks macOS not to slow it down while a search, scoring or a model download is running.
+
 ### Added
 
+- **More detail in the diagnostics file.** The diagnostics zip now lists which window opened or closed, the kind of page error, failed page requests, the window size and zoom, whether a run started or was refused, how long each resume import stage took with the model, the token counts and the schema field that failed, and each setup step change. These lines hold short codes and numbers only; a name or text is replaced by the word other. Nothing is sent anywhere.
 - **Search a ZIP code or a metro area by its nearby towns, without sending your location anywhere.** A search whose place is a US ZIP code (for example 75201) or a metro area name (for example Dallas-Fort Worth) is now run on Glassdoor and ZipRecruiter as up to five nearby towns, using public Census Bureau tables that ship inside Kestrel (about 1.2 MB). Nothing is looked up online, the place you typed is saved as you typed it, remote searches are left alone, and a ZIP or name Kestrel does not know is searched exactly as before. There is no screen for this yet.
 - **A Resume page limit setting.** Settings, then Preferences, then Documents has a Resume page limit box. Type a whole number from 1 to 5, or leave it blank for 2. It is how many pages a resume or capability statement can run before Kestrel lists lines you could leave out; Kestrel never cuts text for you.
 - **A "Within (miles)" setting on a job search.** Open a search under Sources, then Show details and Edit settings. Searches that use Indeed, Glassdoor or ZipRecruiter show the field. Leave it blank for 50 miles, or type a whole number from 1 to 100. Searches on other boards do not show it. The help text under the field also no longer runs off the edge of a narrow drawer.
@@ -23,6 +28,10 @@ All notable changes to Kestrel are listed here, newest first. The format follows
 - **A role captured with the browser extension now says where it came from.** The role page header reads "From the browser extension" with the site in brackets (the site is left out in confidential mode), and a capture with no company name reads "Unknown company". Nothing more is sent from the page.
 - **Errors about your data and your imports now show a code.** When a backup, a restore from the command line, a profile save, an Undo, a learning step or an import (a resume, a profile file, a photo, a spreadsheet or a connections file) is refused, the message now has a code under it, such as Code DAT-002 or Code IMP-001. Look the code up in the error codes help page to see what happened and what to do. The message itself and what Kestrel saves or refuses are unchanged.
 ### Fixed
+
+- **A resume import no longer fails when the model groups bullets that are not next to each other.** Kestrel now splits them into separate bullets, every one copied from your resume, and tells you in the review to check them. A failed import also says that nothing was saved and that you can press Try again or paste the text.
+- **The resume import is no longer a dead end.** After a file is read, "Edit this text" puts the text in the box so you can change it, and "Remove this file and start again" clears the file. A line under the file picker says whether Kestrel will read the file or your pasted text; text you paste after choosing a file is the one it reads, and the app and the page always agree on which. "Edit this text" never replaces what is in the box: if you had pasted text, the read text goes below it after a line saying where it came from, so you can delete what you do not want. Removing the file also clears what was read from it.
+- **A run-choice dialog is never cut off or stuck.** If the window cannot open the dialog as a modal, "Run now" and "Score again" now show it fixed in the window, centered over a dim backdrop, with every option and button visible. Escape, a click outside, or Cancel closes it, and opening it twice shows only one.
 
 - **A release now publishes its update notice and Homebrew cask even when a signing step was skipped on purpose.** When a signing step does not run (signing not set up, or a test-only step), the update notice that installed copies read and the Homebrew cask were skipped too, so 0.7.7's update notice was published by hand. They now wait only for the release itself to succeed; a failed or cancelled step still stops all three.
 

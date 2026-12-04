@@ -441,6 +441,27 @@ def test_searches_lists_the_plain_lines_and_start_is_the_only_primary(live, them
         ctx.close()
 
 
+def test_a_start_that_never_answers_offers_a_close_after_the_quiet_period(live):
+    """A stalled event loop left the starting overlay up for good (issue #303). The request is
+    held and never answered; after the quiet period the card shows a Close, and Close lets the
+    person back to the wizard."""
+    ctx, page, errors = _open(live, "light", 1280, "searches")
+    try:
+        held: list = []
+        page.route("**/onboarding/searches/start", lambda route: held.append(route))
+        page.evaluate("document.getElementById('ob-start').dataset.quietMs = '300'")
+        assert not page.is_visible("[data-ob-start-stuck]")
+        page.click('[data-testid="ob-start-searching"]')
+        page.wait_for_selector("#ob-start.on")
+        page.wait_for_selector("[data-ob-start-stuck]", state="visible", timeout=5000)
+        page.click('[data-testid="ob-start-close"]')
+        page.wait_for_selector("#ob-start", state="hidden", timeout=5000)
+        assert page.is_enabled('[data-testid="ob-start-searching"]')
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
 @pytest.mark.parametrize("step", ["about", "resume", "wants"])
 def test_the_page_mounts_unmounts_and_mounts_again_with_one_set_of_everything(live, step):
     """The page lifecycle (D-UI-210): onboarding mounts Profile's form behavior and its own as one

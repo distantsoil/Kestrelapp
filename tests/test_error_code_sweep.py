@@ -69,7 +69,8 @@ _QUICK = (
     "quick-answer JSON errors (bad input, not found); no registered code covers them yet "
     "(plan slice 20, owner wording)"
 )
-# (file, function) -> (how many calls, why it has no code yet): 8 functions, 16 calls.
+_DIAG = "fixed-body refusals for a loopback diagnostics POST; no person sees them"
+# (file, function) -> (how many calls, why it has no code yet): 9 functions, 17 calls.
 KNOWN_UNCODED_JSON: dict[tuple[str, str], tuple[int, str]] = {
     ("kestrel/web/routes_learning.py", "calibrate_reveal"): (2, _LEARNING),
     ("kestrel/web/routes_learning.py", "calibrate_rate"): (3, _LEARNING),
@@ -79,6 +80,7 @@ KNOWN_UNCODED_JSON: dict[tuple[str, str], tuple[int, str]] = {
     ("kestrel/web/routes_window.py", "_not_found"): (1, _WINDOW),
     ("kestrel/web/routes_quick.py", "answer"): (3, _QUICK),
     ("kestrel/web/routes_quick.py", "offer_settings"): (1, _QUICK),
+    ("kestrel/ui_events.py", "ui_event"): (1, _DIAG),
 }
 
 
@@ -541,6 +543,7 @@ PINNED_REASONS = {
         "quick-answer JSON errors (bad input, not found); no registered code covers them yet "
         "(plan slice 20, owner wording)"
     ),
+    "_DIAG": "fixed-body refusals for a loopback diagnostics POST; no person sees them",
     "_SHOWN_WHY": (
         "a sentence a person can see or a script reads, with no code; coded in slice 20 with "
         "owner-approved wording (W6)"
@@ -549,10 +552,12 @@ PINNED_REASONS = {
 
 
 def test_every_known_list_reason_is_the_exact_pinned_text():
-    assert {_LEARNING, _WINDOW, _QUICK} == {
-        PINNED_REASONS["_LEARNING"], PINNED_REASONS["_WINDOW"], PINNED_REASONS["_QUICK"]}
+    assert {_LEARNING, _WINDOW, _QUICK, _DIAG} == {
+        PINNED_REASONS["_LEARNING"], PINNED_REASONS["_WINDOW"], PINNED_REASONS["_QUICK"],
+        PINNED_REASONS["_DIAG"]}
     assert {why for _n, why in KNOWN_UNCODED_JSON.values()} <= {
-        PINNED_REASONS["_LEARNING"], PINNED_REASONS["_WINDOW"], PINNED_REASONS["_QUICK"]}
+        PINNED_REASONS["_LEARNING"], PINNED_REASONS["_WINDOW"], PINNED_REASONS["_QUICK"],
+        PINNED_REASONS["_DIAG"]}
     assert _SHOWN_WHY == PINNED_REASONS["_SHOWN_WHY"]
     for key, (count, _why) in KNOWN_UNCODED_JSON.items():
         assert count >= 1, key
@@ -654,12 +659,13 @@ def test_the_plain_status_replies_are_hidden_by_the_pattern_or_listed():
 
 
 def test_the_numbers_of_the_sweep_add_up():
-    """216 plain 4xx and 5xx replies in 162 functions (round 1 measurement): 87 hidden by the
-    pattern, 113 listed as shown (81 functions), and the 16 JSON sentence calls (8 functions)."""
+    """217 plain 4xx and 5xx replies in 163 functions (round 1 measurement plus the diagnostics
+    post): 87 hidden by the pattern, 113 listed as shown (81 functions), and the 17 JSON sentence
+    calls (9 functions)."""
     json_calls = sum(count for count, _why in KNOWN_UNCODED_JSON.values())
-    assert (HIDDEN_REPLY_COUNT, SHOWN_REPLY_COUNT, json_calls) == (87, 113, 16)
-    assert HIDDEN_REPLY_COUNT + SHOWN_REPLY_COUNT + json_calls == 216
-    assert len(KNOWN_UNCODED_SHOWN) == 81 and len(KNOWN_UNCODED_JSON) == 8
+    assert (HIDDEN_REPLY_COUNT, SHOWN_REPLY_COUNT, json_calls) == (87, 113, 17)
+    assert HIDDEN_REPLY_COUNT + SHOWN_REPLY_COUNT + json_calls == 217
+    assert len(KNOWN_UNCODED_SHOWN) == 81 and len(KNOWN_UNCODED_JSON) == 9
 
 
 # ------------------------------------------------------- the troubleshooting guide, pair by pair

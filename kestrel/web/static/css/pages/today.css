@@ -64,6 +64,10 @@
 .td-quiet { color: var(--muted); }
 .td-scan { display: inline-flex; align-items: center; gap: 8px; }
 .td-scanform { margin: 0; display: inline; }
+/* The scan button (#scan-btn, replaced on every refresh) and its dialog's slot, side by side.
+   The wrapper keeps the row the button had on its own: same gap, shrinkable, and the empty slot
+   takes no room (score-again-slot:empty below). */
+.td-scanwrap { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
 .td-scanmsg { color: var(--muted); font-size: var(--fs-sm); }
 /* The registry code under a refused Run now: its own line, never clipped. */
 .td-scancode { display: block; font-weight: 700; font-size: 12.5px; }
@@ -135,6 +139,7 @@
   .td-seg:has(.td-scanmsg) { flex-wrap: wrap; }
   .td-seg:has(.td-scanmsg) .td-seg__act { flex: 1 1 100%; min-width: 0; flex-wrap: wrap;
     padding-bottom: 12px; }
+  .td-seg__act .td-scanwrap:has(.td-scanmsg) { flex: 1 1 auto; }
   .td-seg__act .td-scan:has(.td-scanmsg) { flex-wrap: wrap; min-width: 0; }
   .td-scanmsg { flex: 1 1 100%; min-width: 0; }
 }

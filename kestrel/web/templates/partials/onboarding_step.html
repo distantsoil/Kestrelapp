@@ -46,13 +46,17 @@
     {% for h, p in c.more %}<h4>{{ h }}</h4><p>{{ p }}</p>{% endfor %}
   {% endcall %}
   {% endfor %}
-  <div class="ob-start" id="ob-start" hidden>
+  <div class="ob-start" id="ob-start" data-quiet-ms="45000" hidden>
     <div class="k-card" role="status" aria-live="polite">
       <h2>Starting your first search</h2>
       <div class="ob-rw"><span class="ob-ok ob-ok--spin" data-ob-start-row="1"></span><div class="k-grow"><b>Opening your sources</b></div></div>
       <div class="ob-rw"><span class="ob-ok" data-ob-start-row="2"></span><div class="k-grow"><b>Looking for your first roles</b></div></div>
       <div class="ob-rw"><span class="ob-ok" data-ob-start-row="3"></span><div class="k-grow"><b>Getting Today ready</b></div></div>
       <div class="ob-sbar" aria-hidden="true"><i data-ob-start-bar></i></div>
+      <div class="ob-stuck" data-ob-start-stuck hidden>
+        <p class="k-muted">This is taking longer than expected. Close this and press Start searching to try again.</p>
+        <button class="k-btn" type="button" data-ob-start-close data-testid="ob-start-close">Close</button>
+      </div>
     </div>
   </div>
 </div>

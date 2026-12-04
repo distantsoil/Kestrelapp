@@ -356,6 +356,9 @@ p.ob-keylinks { padding-left: 0; margin-top: 12px; }
   transition: width 4s cubic-bezier(.22, .8, .3, 1); }
 .ob-start[hidden] { display: none; }
 .ob-start .k-card { width: min(420px, 90%); box-shadow: var(--shadow); }
+.ob-stuck { margin-top: 12px; }
+.ob-stuck[hidden] { display: none; }
+.ob-stuck p { margin: 0 0 8px; }
 .ob-start h2 { margin: 0 0 10px; font-size: 19px; }
 
 /* ----------------------------------------------- legacy classes the shared import partials use */

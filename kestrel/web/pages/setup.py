@@ -136,9 +136,29 @@ async def system_panel(request: Request):
     return await _system_partial(request, await setup_state(), message=msg, message_code=code)
 
 
+_last_step: dict[str, object] = {"key": None, "polls": 0}
+
+
+def _log_setup_step(state: object) -> None:
+    """One diagnostics line per change of the setup state, with the poll count since the last
+    (D-DIAG-701). Codes and counts only; a state without a recognizable step logs nothing."""
+    from kestrel import ui_events
+
+    steps = getattr(state, "steps", None) or []
+    open_step = next((x for x in steps if getattr(x, "status", "") in ("now", "warn")), None)
+    key = getattr(open_step, "key", None) or "done"
+    status = getattr(open_step, "status", None) or "ok"
+    _last_step["polls"] = int(_last_step["polls"]) + 1  # type: ignore[call-overload]
+    if (key, status) != _last_step["key"]:
+        ui_events.record("setup_step", step=key, state=status, poll=_last_step["polls"])
+        _last_step.update(key=(key, status), polls=0)
+
+
 @router.get("/setup/steps", response_class=HTMLResponse)
 async def setup_steps(request: Request):
-    return await _steps_partial(request, await setup_state())
+    state = await setup_state()
+    _log_setup_step(state)
+    return await _steps_partial(request, state)
 
 
 @router.post("/setup/mode", dependencies=[LOCAL_ONLY])

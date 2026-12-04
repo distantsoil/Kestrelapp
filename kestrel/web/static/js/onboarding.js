@@ -244,12 +244,20 @@
   /* It fades in (mockup .ob-start, .3s) with a progress bar under the three rows. The bar eases
      toward the end while the request runs and completes when it answers. */
   var startTimer = 0;
+  var stuckTimer = 0;
+  /* A request that never answers (a frozen app, a slept computer) must not hold the overlay for
+     good: after a quiet period the card offers a Close (the freeze issue). */
   function startOverlay(show) {
     var o = doc.getElementById('ob-start');
     if (!o) return;
     var bar = $('[data-ob-start-bar]', o);
+    var stuck = $('[data-ob-start-stuck]', o);
     cx.clear(startTimer);
+    cx.clear(stuckTimer);
+    if (stuck) stuck.hidden = true;
     if (show) {
+      var quiet = parseInt(o.dataset.quietMs, 10) || 45000;
+      stuckTimer = cx.after(quiet, function () { if (stuck) stuck.hidden = false; });
       o.hidden = false;
       if (bar) { bar.style.transition = 'none'; bar.style.width = '0'; }
       root.requestAnimationFrame(function () {
@@ -262,6 +270,13 @@
       o.classList.remove('on');
       startTimer = cx.after(320, function () { o.hidden = true; });
     }
+  }
+  function onStartClose(e) {
+    var t = e.target;
+    if (!t || !t.closest || !t.closest('[data-ob-start-close]')) return;
+    var form = $('[data-ob-start-form]');
+    if (form && root.htmx) root.htmx.trigger(form, 'htmx:abort');
+    startOverlay(false);
   }
   function onStartRequest(e) {
     if (e.detail.elt && e.detail.elt.hasAttribute && e.detail.elt.hasAttribute('data-ob-start-form')) {
@@ -458,6 +473,7 @@
       ctx.on(doc, 'change', onFoldSwitch);
       ctx.on(doc, 'input', onInput);
       ctx.on(doc, 'change', onChange);
+      ctx.on(doc, 'click', onStartClose);
       ctx.on(doc, 'htmx:beforeRequest', onStartRequest);
       ctx.on(doc, 'htmx:beforeOnLoad', onStartAnswer);
       ctx.on(doc, 'htmx:afterRequest', onStartDone);
