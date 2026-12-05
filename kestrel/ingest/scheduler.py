@@ -5,6 +5,8 @@ functions here are what the pipeline and tests use."""
 
 from __future__ import annotations
 
+import asyncio
+import weakref
 from datetime import datetime, timedelta
 
 from sqlalchemy import func, or_, select, update
@@ -93,6 +95,18 @@ async def _has_pending_scrape(session: AsyncSession, source_id: int) -> bool:
     return ((await session.execute(stmt)).scalar() or 0) > 0
 
 
+_locks: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+
+
+def _enqueue_lock() -> asyncio.Lock:
+    """One lock per running event loop (a lock is bound to the loop that first waits on it)."""
+    loop = asyncio.get_running_loop()
+    lock = _locks.get(loop)
+    if lock is None:
+        lock = _locks[loop] = asyncio.Lock()
+    return lock
+
+
 async def enqueue_due_scrapes(
     session: AsyncSession, queue: TaskQueue, *, now: datetime | None = None, operator: bool = False
 ) -> int:
@@ -105,11 +119,14 @@ async def enqueue_due_scrapes(
     elif await scan_hold_until(session, now=now) is not None:
         return 0
     enqueued = 0
-    for source in await due_sources(session, now=now):
-        if await _has_pending_scrape(session, source.id):
-            continue
-        await queue.enqueue("scrape", {"source_id": source.id})
-        enqueued += 1
+    # One caller at a time: a second Start searching while the first still works must see the
+    # first one's scrape rows, not race it to the same source (#303 review round 1).
+    async with _enqueue_lock():
+        for source in await due_sources(session, now=now):
+            if await _has_pending_scrape(session, source.id):
+                continue
+            await queue.enqueue("scrape", {"source_id": source.id})
+            enqueued += 1
     return enqueued
 
 

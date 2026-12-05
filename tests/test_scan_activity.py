@@ -1035,3 +1035,35 @@ def test_a_paused_run_carried_into_the_next_cycle_keeps_its_held_settings(monkey
     runs = _rows(Run)
     assert len(runs) == 1 and runs[0].status == "done"
     assert app_mod.confirmed_run_settings() is None
+
+
+def test_two_first_search_starts_at_once_enqueue_one_scrape_per_source():
+    """Pressing Start searching again after Close, while the first request is still working, must
+    not queue the same source twice (round 1 review of #303)."""
+    import asyncio
+
+    from kestrel.ingest.scheduler import enqueue_due_scrapes
+    from kestrel.queue.queue import TaskQueue
+
+    asyncio.run(_seed([_src("A")]))
+
+    async def go(sm):
+        q = TaskQueue(sm)
+        calls: list[int] = []
+        real = q.enqueue
+
+        async def slow(*a, **k):
+            calls.append(1)
+            await asyncio.sleep(0.05)  # lets the other start run its check before this commits
+            return await real(*a, **k)
+
+        q.enqueue = slow
+
+        async def one():
+            async with sm() as s:
+                return await enqueue_due_scrapes(s, q, operator=True)
+
+        return await asyncio.gather(one(), one()), len(calls)
+
+    results, calls = _with_session(go)
+    assert calls == 1 and sorted(results) == [0, 1]

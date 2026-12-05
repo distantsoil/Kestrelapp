@@ -331,6 +331,11 @@ INBOUND_READS: dict[str, tuple[str, str]] = {
         "_bounded_body",
         "incoming request body, no outbound request: the cap is checked while it is read",
     ),
+    "kestrel/ui_events.py": (
+        "_read_capped",
+        "incoming request body of the diagnostics post, no outbound request: the 2 KB cap is "
+        "checked while it is read",
+    ),
 }
 _NESTED_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
 
@@ -780,6 +785,24 @@ def test_the_inbound_body_read_is_excused_for_that_one_call_only():
     assert _flagged(_HEAD + _READ) == []
     for path, (_f, why) in INBOUND_READS.items():
         assert (ROOT / path).is_file() and len(why) > 20
+
+
+def test_the_diagnostics_body_read_is_excused_for_that_one_call_only():
+    rel = "kestrel/ui_events.py"
+    head = "async def _read_capped(request: Request):\n"
+    read = "    async for c in request.stream():\n        pass\n"
+    assert _flagged(head + read, rel) == []
+    # an outbound call in the same file or function stays flagged, so does a second read of
+    # another receiver and the same read in another function of the file
+    assert _flagged(head + read + "    httpx.get('http://x')\n", rel) == ["get"]
+    assert _flagged(head + read + "    async for c in httpx.stream('GET', u):\n        pass\n",
+                    rel) == ["stream"]
+    assert _flagged(head + read + "    async for c in other.stream():\n        pass\n",
+                    rel) == ["stream"]
+    assert _flagged("async def ui_event(request: Request):\n" + read, rel) == ["stream"]
+    assert _flagged("def other():\n    httpx.post('http://x')\n", rel) == ["post"]
+    shipped = ast.parse((ROOT / rel).read_text(encoding="utf-8"))
+    assert _unexcused_sinks(rel, shipped) == []  # the shipped file has no outbound call
 
 
 def test_the_inbound_body_exception_does_not_widen():

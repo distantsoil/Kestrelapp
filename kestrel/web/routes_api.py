@@ -169,6 +169,11 @@ async def quit_app():
     return {"quitting": request_quit()}
 
 
+from kestrel.ui_events import router as _ui_event_router  # noqa: E402  (D-DIAG-701)
+
+router.include_router(_ui_event_router, dependencies=[LOCAL_ONLY])
+
+
 @router.post("/api/focus")
 async def focus():
     # A second launch POSTs here to raise the running window (SPEC-INTERFACES 1.1 F5). The desktop

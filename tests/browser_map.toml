@@ -21,6 +21,7 @@ files = [
   "test_surfaces_browser.py",
   "test_busy_idle_browser.py",
   "test_csp_browser.py",
+  "test_ui_events_browser.py",
   "test_search_button_fit_browser.py",
 ]
 
@@ -54,6 +55,7 @@ patterns = [
   "kestrel/web/static/js/htmx.min.js",
   "kestrel/web/static/js/alpine.min.js",
   "kestrel/web/static/js/palette.js",
+  "kestrel/web/static/js/diag-events.js",
   "kestrel/web/static/js/scenes/*",
   "kestrel/web/static/fonts/*",
   "kestrel/web/static/favicon.ico",
@@ -109,7 +111,8 @@ patterns = [
   "kestrel/web/templates/run_now_page.html",
   "kestrel/web/pages/updates.py",
 ]
-files = ["test_surfaces_browser.py", "test_consent_dialogs_browser.py"]
+files = ["test_surfaces_browser.py", "test_consent_dialogs_browser.py",
+         "test_dialog_fallback_browser.py"]
 
 # The shared ask-first hint (D-UI-240): the partial that renders it and the script that shows it.
 [[rule]]
@@ -571,6 +574,11 @@ patterns = [
   "kestrel/web/pages/setup.py",
 ]
 files = ["test_onboarding_browser.py", "test_onboarding_hit_browser.py", "test_busy_idle_browser.py", "test_model_codes_browser.py"]
+
+# ---- Resume import source (#305) ---------------------------------------------------------------
+[[rule]]
+patterns = ["kestrel/web/static/js/import-source.js"]
+files = ["test_import_dead_end_browser.py", "test_import_progress_browser.py", "test_onboarding_browser.py"]
 
 # ---- Help and About ----------------------------------------------------------------------------
 [[rule]]

@@ -289,11 +289,22 @@ class ValidationReason(str):
     (issue #218, KF-071, D-PRIV-804)."""
 
     for_model: str
+    field_path: str
 
     def __new__(cls, exc: ValidationError) -> ValidationReason:
         self = super().__new__(cls, f"schema validation failed: {exc}")
         self.for_model = validation_reason(exc)
+        self.field_path = _field_path(exc)
         return self
+
+
+def _field_path(exc: ValidationError) -> str:
+    """Where the first failure sits, as dotted names and indexes (`roles.2.bullets`), for the
+    diagnostics line. Location only, never the value; a key the reply chose is still in it, so
+    the diagnostics table (`ui_events`) keeps only the schema's own names and shows the rest as
+    `other`."""
+    errors = exc.errors(include_input=False, include_context=False, include_url=False)
+    return ".".join(str(p) for p in errors[0].get("loc", ())) if errors else ""
 
 
 def reason_for_model(err: object) -> str:

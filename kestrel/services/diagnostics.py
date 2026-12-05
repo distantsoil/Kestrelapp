@@ -92,6 +92,14 @@ CONTENTS: tuple[tuple[str, str], ...] = (
         "runs and the last 10 scans, and live and recent tasks by type and status with each recent "
         "task's last error and flags (role IDs only, no posting text)",
     ),
+    (
+        "logs/ (screen and step events)",
+        "short lines named diag_ in kestrel.log, made on this computer only: which window opened "
+        "or closed, the kind of page error, a failed page request, the window size and zoom, a run "
+        "requested, accepted or refused, how long an import stage took, and each setup step "
+        "change. They hold short codes and numbers only; a name or text is replaced by the word "
+        "other",
+    ),
     ("doctor.json", "the saved preflight report, or a quick kestrel doctor run if none was saved"),
     (
         "settings.redacted.yml",

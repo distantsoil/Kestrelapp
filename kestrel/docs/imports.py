@@ -13,6 +13,7 @@ P7 through the guard; accept_import is the only writer."""
 from __future__ import annotations
 
 import re
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 
 import structlog
@@ -31,6 +32,8 @@ _MAX_DERIVED_PER_SLOT = 2
 
 # The #217 review note, one wording for both review pages. The owner signs this wording off
 # before merge: change it here, never in a template.
+SPLIT_BULLETS_NOTE = ("Some bullets were split because they were not next to each other. "
+                      "Check them below.")
 OVERLAP_NOTE = ("Kestrel kept {n} line{s} with {its} role. {Those} also looked like summary or "
                 "skills. Check the summary and skills in the list.")
 
@@ -57,10 +60,17 @@ class ImportFlags:
     # Lines the model called both part of a role and summary or skills: the role keeps them and
     # the duplicate classification is dropped (#217). Shown in the review, never silent.
     overlap_trimmed: int = 0
+    # Bullets the model joined that were not next to each other (or were separate bullets), split
+    # in code at each seam (D-IMPORT-16). Shown in the review, never silent.
+    split_bullets: int = 0
 
     @property
     def clean(self) -> bool:
         return not self.non_verbatim and not self.too_many_derived
+
+    @property
+    def split_bullets_note(self) -> str:
+        return SPLIT_BULLETS_NOTE
 
     @property
     def overlap_note(self) -> str:
@@ -76,6 +86,9 @@ class ImportProposal:
     value: object | None  # P7ResumeImport
     flags: ImportFlags
     error: str | None = None
+    # "reference" when the import failed on a line reference Kestrel checked, None for any other
+    # failure. Set from the error's type where the check raises, never from its words.
+    error_kind: str | None = None
     # What the markdown was converted from ("md", "txt", "docx", "pdf", "doc"), when known. Recorded
     # for the operator's review only; it changes nothing about validation.
     source_format: str | None = None
@@ -494,13 +507,17 @@ def _join(lines: dict[int, str], refs) -> str:
     return " ".join(p for p in parts if p)
 
 
-def _check_bullet_lines(lines: dict[int, str], refs: list[int], where: str) -> None:
-    """One bullet is consecutive lines and only its first carries a list marker; anything else
-    would merge two bullets into one variant (D-IMPORT-3 review)."""
-    if refs and refs != list(range(refs[0], refs[0] + len(refs))):
-        raise _RefError(f"{where} joins lines {refs} that are not consecutive")
-    if any(_BULLET_RE.match(lines[n]) for n in refs[1:]):
-        raise _RefError(f"{where} joins lines {refs} that are separate bullets")
+def _split_joined(lines: dict[int, str], refs: list[int]) -> list[list[int]]:
+    """One bullet is consecutive lines and only its first carries a list marker. A model answer
+    that joins lines which are not next to each other, or two separate bullets, is split at each
+    seam into its own bullets (D-IMPORT-16); the lines are still the resume's own, in order."""
+    groups: list[list[int]] = []
+    for n in sorted(set(refs)):  # source order, each line once
+        if groups and n == groups[-1][-1] + 1 and not _BULLET_RE.match(lines[n]):
+            groups[-1].append(n)
+        else:
+            groups.append([n])
+    return groups
 
 
 def _skill_items(lines: dict[int, str], refs, label: str) -> list[str]:
@@ -694,6 +711,11 @@ class _RefError(ValueError):
     """A reference outside the source or outside its role: surfaced, never defaulted away."""
 
 
+class _RefFailure(str):
+    """The text of a failed line-reference check. A str, so every caller that shows it is
+    unchanged, but its TYPE says what failed: the label never depends on the words (D-IMPORT-16)."""
+
+
 def _settle_role_ranges(outline):
     """Resolve the two overlaps a model commonly answers with, in code, before the strict check.
 
@@ -845,6 +867,8 @@ def _plain_failure(err: object) -> str:
     for prefix in ("request error: ", "repair request error: "):
         if text.startswith(prefix) and "HTTP " not in text and "://" not in text:
             return text[len(prefix):]  # the guard's own fixed sentence
+    if isinstance(err, _RefFailure):
+        return text  # Kestrel's own reference error: line numbers, a role label
     if isinstance(err, BaseException):
         if not is_model_failure(err):
             log.warning("resume_import_role_failed", error_type=type(err).__name__)
@@ -855,6 +879,46 @@ def _plain_failure(err: object) -> str:
     log.warning("resume_import_model_failed", error_type=type(err).__name__, status=status,
                 reason=code)
     return sentence
+
+
+@dataclass
+class ImportFacts:
+    """What an import's model calls did, as plain codes and counts, for the caller's log line
+    (D-DIAG-701). The import only fills this in; the web layer decides what is logged, so the
+    domain layer never reaches up to the diagnostics. A schema field path is dotted schema names
+    and indexes, never the reply's values."""
+
+    model: str | None = None
+    tier: str | None = None
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    field_path: str | None = None
+
+    def record(self, client, spec, res) -> None:
+        self.tier = str(spec.tier)
+        try:
+            self.model = client.settings.llm.tiers[spec.tier].model
+        except (AttributeError, KeyError, TypeError):  # a client with no settings has no model
+            pass
+        self.prompt_tokens += res.prompt_tokens or 0
+        self.completion_tokens += res.completion_tokens or 0
+        where = getattr(res.error, "field_path", "")
+        if where and not res.ok:
+            self.field_path = where
+
+    def fields(self) -> dict[str, object]:
+        return {k: v for k, v in vars(self).items() if v is not None}
+
+
+_facts: ContextVar[ImportFacts | None] = ContextVar("import_facts", default=None)
+
+
+def begin_facts() -> ImportFacts:
+    """Start collecting the facts of the import this request runs; model calls made from here
+    (including the tasks it starts) fill the returned object in."""
+    facts = ImportFacts()
+    _facts.set(facts)
+    return facts
 
 
 async def _ask(client, spec, user: str, schema: dict, check, on_quarantine, plan, book=None):
@@ -874,13 +938,16 @@ async def _ask(client, spec, user: str, schema: dict, check, on_quarantine, plan
         sent, seal = plan.seal(messages, book=book)
         res = await run_prompt(client, spec, sent, schema=schema,
                                on_quarantine=on_quarantine, seal=seal)
+        facts = _facts.get()
+        if facts is not None:
+            facts.record(client, spec, res)
         if not res.ok or res.value is None:
             return None, res.error
         try:
             return check(res.value), None
         except _RefError as exc:
             if attempt == REF_RETRIES:
-                return None, str(exc)
+                return None, _RefFailure(str(exc))
             # The history holds real text; the next send codes it again.
             said = book.decode(res.raw or "") if book is not None else (res.raw or "")
             messages = [*messages, {"role": "assistant", "content": said or ""},
@@ -916,8 +983,8 @@ async def propose_import(
         P7Variant,
     )
 
-    def fail(msg: str) -> ImportProposal:
-        return ImportProposal(value=None, flags=ImportFlags(), error=msg,
+    def fail(msg: str, kind: str | None = None) -> ImportProposal:
+        return ImportProposal(value=None, flags=ImportFlags(), error=msg, error_kind=kind,
                               source_format=source_format)
 
     lines = number_lines(markdown)
@@ -1004,7 +1071,8 @@ async def propose_import(
     got, err = await _ask(client, spec, outline_user, line_ref_schema(P7Outline, sorted(lines)),
                           check_outline, on_quarantine, plan, book)
     if err is not None:
-        return fail(f"Mapping the resume's layout failed: {_plain_failure(err)}")
+        return fail(f"Mapping the resume's layout failed: {_plain_failure(err)}",
+                    "reference" if isinstance(err, _RefFailure) else None)
     outline, ranges, summary, skills = got
     n_first = len(outline.roles)
     grouped = {n for refs in summary for n in refs} | {n for _g, refs in skills for n in refs}
@@ -1055,6 +1123,8 @@ async def propose_import(
         r = outline.roles[i]
         return (" | ".join(x for x in (r.company_label, r.title) if x) or f"role {i + 1}")[:80]
 
+    split_by_role: dict[int, int] = {}
+
     async def map_role(i: int):
         first, last = ranges[i]
         nums = [n for n in sorted(lines) if first <= n <= last]
@@ -1064,16 +1134,35 @@ async def propose_import(
         def check(rmap):
             _check_refs(rmap.context_lines, inside, f"{where} context")
             seen: set[int] = set()
+            splits = 0
+            bullets = []
             for b in rmap.bullets:
                 refs = _check_refs(b.lines, inside, f"{where} bullet {b.key!r}")
-                _check_bullet_lines(lines, refs, f"{where} bullet {b.key!r}")
-                if seen.intersection(refs):
-                    raise _RefError(f"{where} placed line(s) {sorted(seen & set(refs))} in two "
+                groups = _split_joined(lines, refs)
+                splits += max(len(groups) - 1, 0)
+                for k, g in enumerate(groups):
+                    bullets.append(b.model_copy(update={
+                        "lines": g, "key": b.key if k == 0 else f"{b.key}_{k + 1}"}))
+                mine = set(refs)
+                if seen & mine:
+                    raise _RefError(f"{where} placed line(s) {sorted(seen & mine)} in two "
                                     "bullets")
-                seen.update(refs)
+                seen.update(mine)
+            proofs = []
             for pp in rmap.proof_points:
                 refs = _check_refs(pp.lines, inside, f"{where} proof point {pp.key!r}")
-                _check_bullet_lines(lines, refs, f"{where} proof point {pp.key!r}")
+                groups = _split_joined(lines, refs)
+                splits += max(len(groups) - 1, 0)
+                for k, g in enumerate(groups):
+                    if any(o.lines == g for o in proofs):
+                        continue  # the same claim twice is one proof point
+                    proofs.append(pp.model_copy(update={
+                        "lines": g, "key": pp.key if k == 0 else f"{pp.key}_{k + 1}",
+                        "metric": pp.metric if k == 0 else None}))
+            bullets.sort(key=lambda b: b.lines[0] if b.lines else 0)
+            proofs.sort(key=lambda p: p.lines[0] if p.lines else 0)
+            rmap.bullets, rmap.proof_points = bullets, proofs
+            split_by_role[i] = splits  # only the answer this call judges counts
             return rmap
 
         msg = role_spec.user.replace("{role_label}", role_label(i)).replace(
@@ -1085,13 +1174,16 @@ async def propose_import(
     results = await asyncio.gather(*(map_role(i) for i in range(len(outline.roles))),
                                    return_exceptions=True)
     errors = []
+    kinds = []
     for i, r in enumerate(results):
         if isinstance(r, BaseException):  # a hook or transport fault in one role, reported
             errors.append(f"Role {i + 1} ({role_label(i)}): {_plain_failure(r)}")
+            kinds.append(None)
         elif r[1] is not None:
             errors.append(f"Role {i + 1} ({role_label(i)}): {_plain_failure(r[1])}")
+            kinds.append("reference" if isinstance(r[1], _RefFailure) else None)
     if errors:
-        return fail("; ".join(errors))
+        return fail("; ".join(errors), "reference" if all(kinds) else None)
 
     for i, (rmap, _err) in enumerate(results):
         _attach_continuations(lines, ranges[i], outline.roles[i].header_lines, rmap)
@@ -1183,6 +1275,7 @@ async def propose_import(
     )
     flags = flag_proposal(value, markdown)
     flags.overlap_trimmed = overlap_trimmed
+    flags.split_bullets = sum(split_by_role.values())
     # Coverage (hard rule 4 in spirit), shown and never silently dropped: every line inside a
     # role that is not its header, context or a bullet (a missed wrap, a skipped bullet), and
     # every bullet line outside all roles that the summary and skills did not take (a role the

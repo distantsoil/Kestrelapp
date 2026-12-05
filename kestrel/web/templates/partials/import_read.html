@@ -9,6 +9,10 @@
       {% for w in warnings %}
         <div class="warnbox u-mb-05">{{ w }}</div>
       {% endfor %}
+      <p class="u-m-05-0-0">
+        <button class="btn" type="button" tabindex="0" data-imp-edit data-name="{{ filename or 'your file' }}" data-testid="import-edit-text">Edit this text</button>
+        <button class="btn" type="button" tabindex="0" data-imp-restart data-testid="import-start-over">Remove this file and start again</button>
+      </p>
       <details>
         <summary class="muted">Extracted markdown ({{ markdown.splitlines() | length }} lines)</summary>
         <pre class="u-ws-pre-wrap u-maxh-24 u-ov-auto u-m-05-0-0">{{ markdown }}</pre>

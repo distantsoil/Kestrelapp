@@ -32,7 +32,7 @@ domain = ["analytics", "bench", "docs", "evals", "intelligence", "interview", "l
 # web/pages/settings.py and desktop/shell.py import it, so services is the lowest layer that
 # holds it with no upward import of its own (D-ARCH-2).
 services = ["services", "startup_health"]
-interfaces = ["mcp", "web"]
+interfaces = ["mcp", "ui_events", "web"]
 # doctor and setup sit with the shells, as design memo 1.4 places them.
 shells = ["cli", "desktop", "doctor", "setup"]
 

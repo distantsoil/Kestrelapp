@@ -527,6 +527,9 @@ def templates() -> Jinja2Templates:
         # D-PRIV-1: the role editor's names-to-hide chips.
         t.env.globals["is_common_word"] = is_common_word
         t.env.globals["common_word_warning"] = COMMON_WORD_WARNING
+        from kestrel import ui_events
+
+        t.env.globals["diag_token"] = ui_events.TOKEN  # the page's diagnostics post (D-DIAG-702)
         t.env.globals["default_hide_names"] = default_names
         t.env.filters["tier_label"] = tier_label
         t.env.filters["short_model"] = short_model_name

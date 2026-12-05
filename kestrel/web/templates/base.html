@@ -16,6 +16,7 @@
   <link rel="icon" href="{{ static_url('icon.svg') }}" type="image/svg+xml">
   <link rel="apple-touch-icon" href="{{ static_url('icon-512.png') }}">
   <meta name="theme-color" content="#4F5BD5">
+  <meta name="kestrel-diag" content="{{ diag_token }}">
   {# Stylesheets, in this order: the legacy sheet, then the design system. tokens.css wins on
      every name both define (higher selector specificity, later in source), so every page reads
      the new --paper, --ink, --line and --bg. A converted screen overrides legacy_css with
@@ -38,6 +39,7 @@
      and no style attribute copied while a swap settles. #}
   <meta name="htmx-config" content='{"allowEval": false, "includeIndicatorStyles": false, "attributesToSettle": ["class", "width", "height"]}'>
   <script src="{{ static_url('js/htmx.min.js') }}" defer></script>
+  <script src="{{ static_url('js/diag-events.js') }}" defer></script>
   {# Scenes and seasonal touches register on window, the band renderer draws them, then the UI
      runtime (theme, toasts, flyouts, slide-overs, modals). Deferred scripts run in order. #}
   <script src="{{ static_url('js/scenes/scenes-base.js') }}" defer></script>

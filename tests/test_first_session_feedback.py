@@ -425,3 +425,17 @@ def test_no_re_ask_when_the_operator_set_an_effort_or_the_cut_was_not_reasoning(
                                   messages=[{"role": "user", "content": "x"}]))
     # A real truncation: no reasoning re-ask helps, but the one larger-budget retry (D-LLM-7) runs.
     assert res.quarantined and route.call_count == 2
+
+
+def test_a_failed_proposal_says_what_happened_and_how_to_go_on(monkeypatch):
+    """#304: a failed read leaves a plain sentence, Try again and the paste route, not only the
+    technical reason."""
+    client = _import_client(monkeypatch, _FailingP7)
+    r = client.post("/api/documents/import",
+                    data={"track": "employment", "doc_kind": "resume", "text": SAMPLE_MD,
+                          "filename": "cv.md", "source_format": "md", "extracted_shown": "1"})
+    html = as_written(r.text)
+    recovery = html.split('data-testid="import-recovery"')[1].split("</p>")[0]
+    assert "Nothing was saved." in recovery and "Try again" in recovery
+    assert "Paste text" in recovery
+    assert html.index('data-testid="import-recovery"') < html.index('data-testid="import-retry"')

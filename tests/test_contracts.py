@@ -1229,6 +1229,9 @@ SWEEP_REFUSES = {
     # #204: New install ID acts only on confirm=new, so the generic form gets 400 (D-TEST-1004).
     "/about/install/new-id": REFUSES_FORM,
     "/api/diag/page": REFUSES_FORM,
+    # D-DIAG-702: the page post needs the app's exact origin and a per-launch token; the sweep has
+    # neither, so it gets 403 and nothing is logged.
+    "/api/ui-event": "needs the page's own origin and launch token: 403 without them (D-DIAG-702)",
     "/api/extension/features": REFUSES_KEY,
     "/api/extension/open": REFUSES_KEY,
     "/api/extension/roles/{opp_id}/applied": REFUSES_KEY,

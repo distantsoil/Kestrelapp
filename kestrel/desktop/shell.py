@@ -901,6 +901,10 @@ def _tooltip_poller() -> None:
         tick += 1
         try:
             status = _status()
+            if IS_MACOS:  # App Nap would freeze the shared event loop mid-run (issue #303)
+                from kestrel.desktop import app_nap
+
+                app_nap.observe(status)
             # One rebinding, never clear() then update(): the macOS menu reads this dict on the
             # main thread and must never see it half filled.
             paused_changed = bool(status.get("paused")) != bool(_last_status.get("paused"))

@@ -338,6 +338,37 @@ async def test_stall_monitor_names_a_blocked_event_loop():
     assert stalls and stalls[0]["stalled_ms"] >= 250
 
 
+async def test_stall_log_carries_the_wall_clock_delay_beside_the_loop_one():
+    """A stall of the loop clock alone cannot tell a slept computer from a blocked call; the wall
+    clock delay beside it can (issue #303)."""
+    from kestrel.web.app import _stall_monitor
+
+    stop = asyncio.Event()
+    with structlog.testing.capture_logs() as logs:
+        monitor = asyncio.create_task(_stall_monitor(stop, tick=0.05))
+        await asyncio.sleep(0.1)
+        time.sleep(0.4)  # noqa: ASYNC251 - the blocking call the monitor exists to expose
+        await asyncio.sleep(0.15)
+        stop.set()
+        await monitor
+    stalls = [e for e in logs if e.get("event") == "event_loop_stall"]
+    assert stalls and stalls[0]["wall_ms"] >= 250 and "stalled_ms" in stalls[0]
+
+
+def test_the_long_poll_is_never_logged_as_a_slow_request(monkeypatch):
+    """/api/window/events holds for about 20 s by design; logging it hid the real slow ones."""
+    from kestrel.web import app as app_mod
+
+    monkeypatch.setattr(app_mod, "_SLOW_REQUEST_MS", 0)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    client = _fresh_app()
+    with structlog.testing.capture_logs() as logs:
+        client.get("/help")
+        client.get("/api/window/events?since=0&wait=0")
+    paths = [e["path"] for e in logs if e.get("event") == "slow_request"]
+    assert "/help" in paths and "/api/window/events" not in paths
+
+
 # ------------------------------------------------------------------------- copy and wayfinding
 def test_hosted_intro_is_three_panels_with_a_tiers_link(monkeypatch):
     """The Hosted tab opened with one 170-word paragraph. Now a one-line lead, three panels, and

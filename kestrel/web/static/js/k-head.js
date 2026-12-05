@@ -266,6 +266,9 @@
     'no-modal': modalIn('dialog:modal'),
     'no-td-top-modal': modalIn('#td-top dialog:modal'),
     'no-td-quick-modal': modalIn('#td-quick dialog:modal'),
+    // No button refresh while a run-choice dialog is open (in #scan-dialog-slot, or without
+    // showModal in <body>); the slot sits outside #scan-btn as well (reviews of 4b3094f7, 14eb4299).
+    'no-scan-dialog': modalIn('#scan-dialog-slot dialog[open], dialog.sf-dialog[data-kfallback][open]'),
     'sources-poll-ok': function () { return typeof window.srcPollOk === 'function' && !!window.srcPollOk(); },
     'pipeline-idle': function () {
       var a = doc.activeElement, rows = doc.getElementById('not-fit-rows');

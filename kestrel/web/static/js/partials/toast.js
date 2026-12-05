@@ -130,7 +130,10 @@
     var btn = box('scan-btn');
     if (fresh && btn && window.htmx
         && btn.getAttribute('data-scanning') !== sig.getAttribute('data-scanning')) {
-      htmx.ajax('GET', '/scan/button', {target: '#scan-btn', swap: 'outerHTML', headers: {'X-Kestrel-Background': '1'}});
+      // The button is the source, so its data-k-when applies: no refresh while a run-choice
+      // dialog is open (k-head.js no-scan-dialog), which the swap would remove mid-use.
+      htmx.ajax('GET', '/scan/button', {source: '#scan-btn', target: '#scan-btn', swap: 'outerHTML',
+        headers: {'X-Kestrel-Background': '1'}});
     }
     fresh = false;
   }
