@@ -138,6 +138,17 @@ def test_cli_still_prints_the_whole_section(tmp_path, capsys):
 
 # ------------------------------------------------------------------------------ real file
 REAL = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+
+
+def _with_prerelease_block(text: str) -> str:
+    """A release leaves [Unreleased] empty, so a prerelease check has no block of its own: give
+    it the newest release's body. Text that already has one is returned unchanged."""
+    if "## [Unreleased]\n\n### In short" in text:
+        return text
+    latest = re.search(r"\n## \[\d[^\]]*\] - [^\n]*\n(.*?)(?=\n## \[)", text, re.S)
+    assert latest, "no released section to borrow a body from"
+    return text.replace("## [Unreleased]\n", "## [Unreleased]\n" + latest.group(1), 1)
+
 FIRST_SHORT = (0, 7, 6)
 
 
@@ -484,7 +495,7 @@ def test_a_giant_version_argument_is_never_echoed(tmp_path, capsys, monkeypatch)
 
 def test_a_prerelease_is_not_blocked_by_a_bad_historical_block(tmp_path, capsys):
     old = "- **Fixed:** A job source can only send its own service's key."
-    text = _real_with("0.7.6", old, old[:-1] + " with *care*.")
+    text = _with_prerelease_block(_real_with("0.7.6", old, old[:-1] + " with *care*."))
     path = tmp_path / "c.md"
     path.write_text(text, encoding="utf-8")
     stable = cs.main(["0.7.7", "--file", str(path), "--check-release"])
@@ -495,7 +506,7 @@ def test_a_prerelease_is_not_blocked_by_a_bad_historical_block(tmp_path, capsys)
 
 
 def test_a_prerelease_with_a_bad_own_block_is_still_blocked(tmp_path, capsys):
-    text = REAL.replace(
+    text = _with_prerelease_block(REAL).replace(
         "## [Unreleased]\n\n### In short\n\n", "## [Unreleased]\n\n### In short\n\n- bad\n", 1
     )
     path = tmp_path / "c.md"
