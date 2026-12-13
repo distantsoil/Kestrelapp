@@ -8,11 +8,12 @@ nothing leaves the machine. Gated like the other live-browser tests: KESTREL_LIV
 from __future__ import annotations
 
 import os
+import sys
 
 import pytest
 
 from tests import profile_seed
-from tests.browser import launch_sync, wait_for_layout
+from tests.browser import default_timeout_ms, launch_sync, wait_for_layout
 from tests.browser_plugin import browser_artifacts  # noqa: F401
 
 pytestmark = pytest.mark.skipif(
@@ -37,6 +38,8 @@ def live(request):
     master_id = profile_seed.seed()
     with running_server(worker=False) as base, sync_playwright() as p:
         if request.param == "webkit":
+            if sys.platform == "win32":
+                pytest.skip("WebKit is not run on Windows in this file (D-TEST-3327, #355)")
             try:
                 browser = p.webkit.launch()
             except PlaywrightError as exc:  # not installed here: say so, never pass silently
@@ -74,7 +77,7 @@ def page(live, monkeypatch):
     base, browser, master_id = live
     ctx = browser.new_context(viewport={"width": 1280, "height": 900})
     pg = ctx.new_page()
-    pg.set_default_timeout(4000)
+    pg.set_default_timeout(default_timeout_ms())  # the suite's setting, not 4 s (D-TEST-3323)
     pg.sent = Sent()
     real = documents._read_source
 
@@ -262,12 +265,155 @@ def test_remove_and_start_again_never_touch_the_box(page):
         assert page.input_value(_BOX) == _DRAFT
 
 
+_HELD = """() => [['session', window.sessionStorage], ['local', window.localStorage]].flatMap(
+  ([where, st]) => Object.keys(st).map((k) => [where, k, st.getItem(k)]))"""
+_KEY = "kestrel-import-draft"
+
+
 def test_nothing_is_kept_outside_the_page(page):
+    """D-UI-997 (#310) changed this: the box's text is kept, but only as one localStorage entry
+    under the one Kestrel key; nothing in sessionStorage and no other key holds it."""
     page.fill(_BOX, _DRAFT)
     _edit_after_read(page)
-    held = page.evaluate("""() => [window.sessionStorage, window.localStorage].flatMap(
-      (st) => Object.keys(st).map((k) => k + "=" + st.getItem(k)))""")
-    assert not [h for h in held if "Pasted line" in h or "Ran the desk" in h or "kImport" in h]
+    held = page.evaluate(_HELD)
+    holding = [(w, k) for w, k, v in held if "Pasted line" in v or "Ran the desk" in v]
+    assert holding == [("local", _KEY)]
+    assert not [k for _w, k, _v in held if "kImport" in k]
+
+
+# ---- #310: the box keeps a local draft across a reload (D-UI-997) -------------------------------
+def test_a_reload_restores_the_draft_and_the_status(page):
+    page.fill(_BOX, _DRAFT)
+    page.reload()
+    page.wait_for_selector("#import-form")
+    assert page.input_value(_BOX).replace("\r\n", "\n") == _DRAFT
+    assert _say(page).strip() == "kestrel will read your pasted text."
+
+
+def test_clearing_the_box_drops_the_draft(page):
+    page.fill(_BOX, _DRAFT)
+    page.fill(_BOX, "")
+    assert page.evaluate(f"window.localStorage.getItem('{_KEY}')") is None
+    page.reload()
+    page.wait_for_selector("#import-form")
+    assert page.input_value(_BOX) == ""
+
+
+def test_an_accepted_import_drops_the_draft_and_a_failed_one_keeps_it(page):
+    page.fill(_BOX, _DRAFT)
+    # A failed accept answers with no event: the draft stays.
+    page.evaluate("""() => document.body.dispatchEvent(new CustomEvent('htmx:afterRequest',
+      { bubbles: true, detail: { successful: false } }))""")
+    assert _held_text(page) == _DRAFT
+    # The accept response's HX-Trigger event, as htmx fires it on the accept form.
+    page.evaluate("""() => document.body.dispatchEvent(
+      new CustomEvent('kestrel-import-accepted', { bubbles: true }))""")
+    assert page.evaluate(f"window.localStorage.getItem('{_KEY}')") is None
+    page.reload()
+    page.wait_for_selector("#import-form")
+    assert page.input_value(_BOX) == ""
+
+
+def test_an_old_draft_never_replaces_what_is_being_typed(page):
+    page.fill(_BOX, _DRAFT)
+    page.evaluate(f"""() => window.localStorage.setItem('{_KEY}', JSON.stringify({{
+      epoch: document.documentElement.getAttribute('data-k-epoch'),
+      text: 'An older invented draft.' }}))""")
+    page.evaluate("() => window.dispatchEvent(new Event('pageshow'))")
+    assert page.input_value(_BOX).replace("\r\n", "\n") == _DRAFT
+
+
+def _held_text(pg) -> str | None:
+    """The text the stored draft holds, or None when there is no draft text."""
+    return pg.evaluate(f"""() => {{
+      const v = window.localStorage.getItem('{_KEY}');
+      if (v === null) return null;
+      try {{ const o = JSON.parse(v); return (o && o.text) ? o.text.replace(/\\r\\n/g, '\\n')
+                                                          : null; }}
+      catch (e) {{ return v; }}
+    }}""")
+
+
+# ---- the review's blocker (D-UI-998 amendment 2): a second tab open during a reset ------------
+def test_a_second_tab_open_during_a_reset_cannot_bring_the_draft_back(page, live):
+    base = live[0]
+    page.fill(_BOX, _DRAFT)  # tab B
+    tab_a = page.context.new_page()
+    r = tab_a.request.post(f"{base}/onboarding/restart",
+                           form={"choice": "clear", "confirm": "RESET", "keep_keys": "on"})
+    assert r.ok
+    tab_a.goto(f"{base}/documents")  # the first page of the cleared data
+    page.click(_BOX)
+    page.keyboard.press("End")
+    page.keyboard.type("x")  # one keystroke in the tab that was open during the reset
+    assert _held_text(page) is None
+    fresh = page.context.new_page()
+    fresh.goto(f"{base}/documents")
+    fresh.wait_for_selector("#import-form")
+    assert fresh.input_value(_BOX) == ""
+    assert _held_text(fresh) is None
+
+
+# ---- the round 2 review's blocker (D-UI-998 amendment 3): a restore in this same tab ------------
+_SAME_DOC = "() => window.__k310 === 1"
+
+
+def _documents_in_place(pg, base, master_id):
+    """Back to Documents the way the app moves between pages: in place, the same document."""
+    # The old page's form is marked, so the wait is for the new page's form (from Documents to
+    # Documents the old one would match at once, mid-swap).
+    pg.evaluate("""() => { window.__k310 = 1;
+      const f = document.getElementById('import-form');
+      if (f) f.setAttribute('data-k310-old', '1'); }""")
+    pg.evaluate(f"window.KUI.navigate('{base}/documents?master_id={master_id}')")
+    pg.wait_for_selector("#import-form:not([data-k310-old])")
+    wait_for_layout(pg)
+    assert pg.evaluate(_SAME_DOC)  # no full page load happened
+
+
+def test_a_restore_from_settings_in_this_tab_cannot_bring_the_draft_back(page, live, tmp_path):
+    from kestrel.services.backup import create_backup
+
+    base, _browser, master_id = live
+    archive = create_backup(tmp_path)
+    page.fill(_BOX, _DRAFT)
+    assert _held_text(page) == _DRAFT
+    before = page.get_attribute("html", "data-k-epoch")
+    page.goto(f"{base}/settings#data")
+    page.wait_for_selector('[data-testid="st-nav-data"]')
+    wait_for_layout(page)
+    page.set_input_files("#st-restore-file", str(archive))
+    page.wait_for_selector('#st-restore-dialog[aria-hidden="false"]')
+    wait_for_layout(page)
+    page.click('[data-testid="st-restore-go"]')
+    page.wait_for_selector('#st-restore-res [data-testid="st-restored"]')
+    page.wait_for_function(
+        f"() => document.documentElement.getAttribute('data-k-epoch') !== '{before}'")
+    assert _held_text(page) is None  # gone with the answer, before any other page
+    _documents_in_place(page, base, master_id)
+    assert page.input_value(_BOX) == ""
+    assert _held_text(page) is None
+
+
+def test_an_in_place_page_of_restored_data_never_restores_the_old_draft(page, live, tmp_path):
+    """No answer reaches this tab (the restore ran elsewhere): the in-place page change alone
+    carries the new epoch."""
+    from kestrel.services.backup import create_backup
+
+    base, _browser, master_id = live
+    archive = create_backup(tmp_path)
+    page.fill(_BOX, _DRAFT)
+    r = page.request.post(f"{base}/settings/restore",
+                          multipart={"from_settings": "1",
+                                     "backup_file": {"name": "kestrel-backup.zip",
+                                                     "mimeType": "application/zip",
+                                                     "buffer": archive.read_bytes()}})
+    assert r.ok and "warnbox" not in r.text()
+    page.fill(_BOX, "")
+    page.fill(_BOX, _DRAFT)  # typed again on the replaced data's page: kept under its old epoch
+    _documents_in_place(page, base, master_id)
+    assert page.input_value(_BOX) == ""
+    assert _held_text(page) is None
 
 
 def test_after_a_reload_the_status_describes_the_box_it_finds(page):

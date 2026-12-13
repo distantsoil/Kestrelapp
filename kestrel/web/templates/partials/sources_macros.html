@@ -61,9 +61,29 @@
 </section>
 {%- endmacro %}
 
+{# The sentence under a search's place field (issue 287, W2), or nothing. `note` is already text;
+   autoescape does the rest. The same element is swapped by GET /sources/place-note. #}
+{% macro place_note(note, id) -%}
+<div id="{{ id }}" class="src-place-note" data-testid="place-note" role="status" aria-live="polite">{% if note %}<small class="src-note">{{ note }}</small>{% endif %}</div>
+{%- endmacro %}
+
+{# The Include nearby towns switch (issue 287, W1b), on the Add sheet and in the drawer. A hidden
+   marker says the field was on the screen, so an unchecked box means off and a post without the
+   field leaves the setting alone. `url_extra` names the place field a change re-reads. #}
+{% macro nearby_toggle(on, note_id, place_ref, was=none, w1=false) -%}
+<div class="k-field src-nearby" data-testid="nearby-field">
+  <input type="hidden" name="expand_places_shown" value="1">
+  <input type="hidden" name="expand_places_was" value="{{ '1' if (on if was is none else was) else '' }}">
+  <label class="src-check" for="{{ note_id }}-t"><input id="{{ note_id }}-t" type="checkbox" name="expand_places" value="1"{% if on %} checked{% endif %}
+    hx-get="/sources/place-note" hx-trigger="change" hx-target="#{{ note_id }}" hx-swap="outerHTML" hx-include="{{ place_ref }}" data-testid="nearby-toggle"> Include nearby towns</label>
+  <small>Search the largest towns around this place too. Turn it off to search only what you typed.</small>
+  {% if w1 %}<small>Enter a city, a ZIP code or a metro area such as Dallas-Fort Worth. Kestrel also searches up to four of the biggest towns nearby.</small>{% endif %}
+</div>
+{%- endmacro %}
+
 {# The settings editor shown under Show details in the drawer (the JSON the checks read, validated
    before anything is saved). Posts to the drawer. #}
-{% macro edit_form(src, vals, tracks, kinds, config_text, miles) -%}
+{% macro edit_form(src, vals, tracks, kinds, config_text, miles, nearby=none) -%}
 <form hx-post="/sources/{{ src.id }}" hx-target="#src-drawer-slot" hx-swap="innerHTML" class="src-edit" data-testid="edit-form">
   <input type="hidden" name="drawer" value="1">
   <div class="k-field"><label for="ed-name">Name</label>
@@ -80,6 +100,11 @@
   <div class="k-field" data-testid="distance-field"><label for="ed-miles">Within (miles)</label>
     <input id="ed-miles" class="k-input" type="number" inputmode="numeric" name="distance" min="1" max="{{ miles.max }}" step="1" placeholder="{{ miles.default }}" value="{{ vals.distance if vals else miles.value }}">
     <small>How far from your place to look. Indeed, Glassdoor and ZipRecruiter use it. Leave it blank for {{ miles.default }}.</small></div>
+  {% endif %}
+  {% if nearby and nearby.show %}
+  <input type="hidden" id="ed-place" name="place" value="{{ nearby.place }}">
+  {{ nearby_toggle(nearby.on, 'ed-place-note', '#ed-place', nearby.was, true) }}
+  {{ place_note(nearby.note, 'ed-place-note') }}
   {% endif %}
   <div class="k-field"><label for="ed-cfg">Settings (JSON)</label>
     <textarea id="ed-cfg" class="k-input src-mono-area" name="config" rows="5">{{ vals.config if vals else config_text.get(src.id, '{}') }}</textarea>

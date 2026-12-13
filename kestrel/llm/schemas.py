@@ -52,15 +52,18 @@ def _cap(n: int) -> AfterValidator:
     return AfterValidator(v)
 
 
-def _dedupe_cap(n: int | None = None) -> AfterValidator:
-    """An enum list: drop repeats keeping first-seen order, then cap at `n`. A model that names
-    one signal twice (or, looping, fifty times, D-LLM-2) has still said something valid; the
-    repeats are noise, never a validation failure."""
+def _dedupe_cap(n: int | None = None, first: frozenset[str] = frozenset()) -> AfterValidator:
+    """An enum list: drop repeats keeping first-seen order, move the values in `first` to the
+    front (each keeps its order), then cap at `n`. A model that names one signal twice (or,
+    looping, fifty times, D-LLM-2) has still said something valid; the repeats are noise, never a
+    validation failure. `first` holds the values code reads, so the cap never drops one."""
 
     def v(x):
         if not isinstance(x, list):
             return x
         out = list(dict.fromkeys(x))
+        if first:
+            out = [s for s in out if s in first] + [s for s in out if s not in first]
         return out[:n] if n is not None else out
 
     return AfterValidator(v)
@@ -117,11 +120,17 @@ P1Signal = Literal[
 ]
 
 
+# The quick screen's pay signals (P1, P1C), read by kestrel.pipeline.tier1.is_pay_kill: a kill
+# naming one on pay with no read is kept (D-SCORE-921). The only P1 and P1C signals code reads, so
+# the five-signal cap puts them first and never drops one.
+PAY_KILL_SIGNALS = frozenset({"comp_below_floor", "rate_below_floor"})
+
+
 class P1Triage(_Base):
     verdict: Literal["keep", "kill"]
     confidence: Confidence
     reason: Annotated[str, _truncate(140)]
-    signals: Annotated[list[P1Signal], _dedupe_cap(5), _max_items(5)]
+    signals: Annotated[list[P1Signal], _dedupe_cap(5, PAY_KILL_SIGNALS), _max_items(5)]
 
 
 # ===== P1C — triage consulting
@@ -154,6 +163,14 @@ class P1CTriage(_Base):
     reason: str
     implied_engagement: str | None = None
     signals: Annotated[list[P1CSignal], _dedupe_cap()]
+
+
+class P1CTriageV3(P1CTriage):
+    """triage_consulting/v3 only: `signals` is held to five in the schema the model is sent and
+    on the parse, as P1Triage does, because v3 looped on it to the token cap (D-SCORE-921). v1
+    and v2 keep P1CTriage, so their schema is byte for byte what it was."""
+
+    signals: Annotated[list[P1CSignal], _dedupe_cap(5, PAY_KILL_SIGNALS), _max_items(5)]
 
 
 # ===== P2 — six-block eval
@@ -270,10 +287,18 @@ P2LegitSignal = Literal[
 ]
 
 
+# The full read's legitimacy signals kestrel.pipeline.scoring._check_signal can uphold from
+# Kestrel's own data; only an upheld one keeps `suspect`, so the eight-signal cap puts them first
+# and never drops one (#340). The schema sent to the model is unchanged.
+LEGIT_UPHOLDABLE_SIGNALS = frozenset({"reposted_repeatedly", "no_comp_no_location_no_team"})
+
+
 class P2Legitimacy(_Base):
     status: Literal["clean", "suspect", "reject"]
     confidence: Confidence
-    signals: Annotated[list[P2LegitSignal], _dedupe_cap(8), _max_items(8)]
+    signals: Annotated[
+        list[P2LegitSignal], _dedupe_cap(8, LEGIT_UPHOLDABLE_SIGNALS), _max_items(8)
+    ]
 
 
 class P2Eval(_Base):
@@ -906,6 +931,8 @@ SCHEMA_BY_VERSION: dict[str, type[BaseModel]] = {
     "evaluate/v1": P2Eval,
     "triage/v2": P1Triage,
     "triage_consulting/v2": P1CTriage,
+    "triage/v3": P1Triage,
+    "triage_consulting/v3": P1CTriageV3,
     "evaluate/v2": P2Eval,
     "evaluate_consulting/v2": P2CEval,
     # v3 adds OPERATOR_CORRECTIONS to the USER template only; the schema is v2's (D-SCORE-1).
@@ -915,6 +942,8 @@ SCHEMA_BY_VERSION: dict[str, type[BaseModel]] = {
     # worth_checking (issue #208, D-SCORE-24).
     "evaluate/v4": P2EvalV4,
     "evaluate_consulting/v4": P2CEvalV4,
+    "evaluate/v5": P2EvalV4,
+    "evaluate_consulting/v5": P2CEvalV4,
     "cover/v4": P4Cover,  # adds accepted stories as a source (D-LETTER-2)
     "cover/v3": P4Cover,
     "engagement_outline/v3": P4CEngagement,

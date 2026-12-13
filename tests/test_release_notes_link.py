@@ -81,6 +81,7 @@ def test_about_for_a_dev_version_falls_back_to_the_changelog(monkeypatch):
 
 # --------------------------------------------------- empty [Unreleased] (item 2, D-UPD-12)
 EMPTY = "# Changelog\n\n## [Unreleased]\n\n## [0.7.6] - 2026-11-12\n\n### Added\n\n- A thing.\n"
+WITH_BLOCK = EMPTY.replace("### Added", "### In short\n\n- **New:** A thing exists.\n\n### Added")
 HEADINGS_ONLY = EMPTY.replace("## [Unreleased]\n", "## [Unreleased]\n\n### Added\n\n### Fixed\n")
 FILLED = EMPTY.replace("## [Unreleased]\n", "## [Unreleased]\n\n### Fixed\n\n- Soon.\n")
 
@@ -165,7 +166,7 @@ def test_the_cli_check_exits_nonzero_on_a_mismatch_and_zero_on_a_match(tmp_path,
 
 def test_the_feed_build_never_fails_on_a_date_it_only_notes(capsys):
     """The website job runs after the release is published, so it cannot fail on a date."""
-    feed = _feed(EMPTY, "2026-11-13T00:05:00Z")
+    feed = _feed(WITH_BLOCK, "2026-11-13T00:05:00Z")
     assert feed.version == "0.7.6"
 
 
@@ -173,7 +174,7 @@ def test_a_tag_at_2320_utc_with_the_website_after_midnight_still_builds(tmp_path
     for name in ("SHA256SUMS.txt", "SIGNING.txt"):
         (tmp_path / name).write_text((ROOT / "tests/fixtures/release" / name).read_text("utf-8"),
                                      encoding="utf-8")
-    (tmp_path / "CHANGELOG.md").write_text(EMPTY, encoding="utf-8")
+    (tmp_path / "CHANGELOG.md").write_text(WITH_BLOCK, encoding="utf-8")
     argv = ["--version", "0.7.6", "--changelog", str(tmp_path / "CHANGELOG.md"),
             "--sums", str(tmp_path / "SHA256SUMS.txt"), "--signing", str(tmp_path / "SIGNING.txt"),
             "--assets-base", "https://github.com/example/app/releases/download/v0.7.6",
@@ -301,8 +302,10 @@ def _run_reldate(tmp_path, tag_stamp: str | None, changelog_date: str, *, tag: s
     import shutil
     import subprocess
 
-    bash = shutil.which("bash")
-    assert bash, "bash is needed to run the preflight script"
+    from tests.git_bash import git_bash
+
+    bash = git_bash()
+    assert bash, "bash is needed to run the preflight script (Git for Windows provides it)"
     step = next(
         s for s in _workflow()["jobs"]["preflight"]["steps"]
         if s.get("name") == "Changelog date matches the tag date"
@@ -338,7 +341,8 @@ def _run_reldate(tmp_path, tag_stamp: str | None, changelog_date: str, *, tag: s
     run_env = {**env, "GITHUB_EVENT_NAME": event, "GITHUB_REF_NAME": tag,
                "GITHUB_OUTPUT": str(out)}
     proc = subprocess.run([bash, "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
-                          cwd=work, env=run_env, capture_output=True, text=True, check=False)
+                          cwd=work, env=run_env, capture_output=True, text=True,
+                          check=False)
     return proc, out.read_text(encoding="utf-8") if out.exists() else ""
 
 

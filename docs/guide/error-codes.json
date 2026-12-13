@@ -121,6 +121,13 @@
       "what_to_do": "Make the change yourself on the Profile page."
     },
     {
+      "code": "DAT-008",
+      "area": "DAT",
+      "title": "Data file could not be checked",
+      "what_happened": "Kestrel could not read the details of its data file, so the backup did not copy it.",
+      "what_to_do": "Check that the computer has free disk space and that Kestrel's data folder is where Kestrel made it, then try again. If it fails again, save diagnostics from Settings and report it."
+    },
+    {
       "code": "MDL-001",
       "area": "MDL",
       "title": "The AI request did not finish",
@@ -170,6 +177,20 @@
       "what_to_do": "Read the message beside the code, check the model name and the free disk space, then choose Try again."
     },
     {
+      "code": "MDL-008",
+      "area": "MDL",
+      "title": "The built-in search model is missing or damaged",
+      "what_happened": "The small model Kestrel uses on this computer to compare your text is missing or damaged. It always runs on this computer, even when you use an online model.",
+      "what_to_do": "Reinstall Kestrel, then try again."
+    },
+    {
+      "code": "MDL-009",
+      "area": "MDL",
+      "title": "Another setup step is still running",
+      "what_happened": "Kestrel runs one setup step at a time, and another was still running, so this one did not start.",
+      "what_to_do": "Wait for the running step to finish, then try again."
+    },
+    {
       "code": "ONL-001",
       "area": "ONL",
       "title": "The online service did not accept the key",
@@ -210,6 +231,27 @@
       "title": "Nothing was sent: online models are off",
       "what_happened": "Kestrel sent nothing online because online models are off.",
       "what_to_do": "Turn on online models under Settings, Online models, or pick a model on this computer."
+    },
+    {
+      "code": "ONL-007",
+      "area": "ONL",
+      "title": "Online models cannot run yet",
+      "what_happened": "You asked for a run on an online model, but online models are not ready to run, so Kestrel sent nothing.",
+      "what_to_do": "Read the reason beside the code, finish that step under Settings, Online models, then try again."
+    },
+    {
+      "code": "ONL-008",
+      "area": "ONL",
+      "title": "The online model list could not be shown",
+      "what_happened": "Kestrel could not show the list of models for this online service.",
+      "what_to_do": "Check that a key is saved for the service under Settings, This computer, and that this computer is online. Then try again."
+    },
+    {
+      "code": "ONL-009",
+      "area": "ONL",
+      "title": "The key was not saved",
+      "what_happened": "Kestrel refused to save what you entered as a key, so nothing was stored.",
+      "what_to_do": "Paste the key again on one line, with no extra characters, and save it again."
     },
     {
       "code": "SRC-001",
@@ -518,6 +560,13 @@
       "title": "The change was not recorded",
       "what_happened": "Kestrel could not save the change.",
       "what_to_do": "Try again in Kestrel itself."
+    },
+    {
+      "code": "NET-017",
+      "area": "NET",
+      "title": "Your settings file was not changed",
+      "what_happened": "Kestrel could not change your settings file safely, so it left the file as it was.",
+      "what_to_do": "Close and reopen Kestrel, then try again. If it keeps happening, save diagnostics from Settings and report it."
     },
     {
       "code": "MCP-001",

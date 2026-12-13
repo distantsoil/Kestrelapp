@@ -26,6 +26,7 @@ from kestrel.config import Settings
 from kestrel.db.models import Evaluation, Label, Opportunity, OpportunityEmbedding, VerdictOverride
 from kestrel.learning.active import UncertainItem, rank_uncertain
 from kestrel.llm.embeddings import current_model
+from kestrel.rules.helpers import pinned_today
 
 _ALL = 10**9  # rank_uncertain's limit for "the whole order"
 
@@ -43,7 +44,7 @@ def clear() -> None:
     _cache.clear()
 
 
-async def _fingerprint(session: AsyncSession, track: str, settings: Settings) -> tuple:
+async def _fingerprint(session: AsyncSession, track: str, settings: Settings, on: date) -> tuple:
     model = current_model(settings)
     opp = (
         await session.execute(
@@ -109,7 +110,7 @@ async def _fingerprint(session: AsyncSession, track: str, settings: Settings) ->
         track,
         model,
         float(settings.thresholds.apply),
-        date.today().isoformat(),
+        on.isoformat(),
         tuple(opp),
         tuple(ev),
         tuple(lab),
@@ -123,11 +124,21 @@ async def ranked(
     session: AsyncSession, track: str, settings: Settings, *, limit: int = 10
 ) -> list[UncertainItem]:
     """`rank_uncertain(session, track, settings, limit=limit)`, served from the cache while its
-    inputs are unchanged. The rows of the slice are loaded fresh in `session`."""
-    key = await _fingerprint(session, track, settings)
+    inputs are unchanged. The rows of the slice are loaded fresh in `session`.
+
+    Today is read once per call: the key names the same day the order's recency is counted from,
+    even when midnight passes during the ranking (issue #299)."""
+    return await _ranked(session, track, settings, limit, date.today())
+
+
+async def _ranked(
+    session: AsyncSession, track: str, settings: Settings, limit: int, on: date
+) -> list[UncertainItem]:
+    key = await _fingerprint(session, track, settings, on)
     entry = _cache.get(track)
     if entry is None or entry.key != key:
-        full = await rank_uncertain(session, track, settings, limit=_ALL)
+        with pinned_today(on):
+            full = await rank_uncertain(session, track, settings, limit=_ALL)
         entry = _Entry(
             key,
             tuple(
@@ -159,6 +170,6 @@ async def ranked(
     for oid, eid, u, parts in head:
         if oid not in opps or eid not in evs:  # deleted under us: rank afresh
             _cache.pop(track, None)
-            return await ranked(session, track, settings, limit=limit)
+            return await _ranked(session, track, settings, limit, on)
         out.append(UncertainItem(opps[oid], evs[eid], u, dict(parts)))
     return out

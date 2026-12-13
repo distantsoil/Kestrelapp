@@ -11,13 +11,12 @@ Gated like the other live-browser tests: set KESTREL_LIVE_BROWSER=1.
 from __future__ import annotations
 
 import os
-import pathlib
-import tempfile
 
 import pytest
 
 from tests.browser import launch_sync, wait_for_layout
 from tests.browser_plugin import browser_artifacts  # noqa: F401
+from tests.shot_dir import shot_dir  # this run's own folder (D-TEST-1018)
 
 pytestmark = [
     pytest.mark.skipif(
@@ -27,7 +26,6 @@ pytestmark = [
     pytest.mark.usefixtures("_isolate_data_home"),
 ]
 
-SHOTS = pathlib.Path(os.environ.get("KESTREL_SHOT_DIR") or tempfile.gettempdir())
 PANEL = '[data-testid="pf-pp-diff"]'
 
 
@@ -64,7 +62,7 @@ def test_cancel_closes_the_diff_without_a_policy_violation(live, theme, width):
         page.click('[data-testid="pf-pp-refresh"]')
         page.wait_for_selector(f'{PANEL} [data-testid="pf-pp-cancel"]')
         wait_for_layout(page)
-        page.locator(PANEL).screenshot(path=str(SHOTS / f"pp-diff-{theme}-{width}.png"))
+        page.locator(PANEL).screenshot(path=str(shot_dir() / f"pp-diff-{theme}-{width}.png"))
         page.click(f'{PANEL} [data-testid="pf-pp-cancel"]')
         page.wait_for_selector(PANEL, state="detached", timeout=3000)
         assert page.locator('[data-testid="pf-proof-points"]').count() == 1  # the card stays

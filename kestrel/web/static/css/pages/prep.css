@@ -123,7 +123,6 @@
 @container (max-width: 760px) {
   .pp-tabrow { flex-wrap: wrap; }
   .pp-tabs { flex: 1 1 100%; gap: 16px; }
-  .pp-slist { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* --------------------------------------------------------------------- empty and states */
@@ -298,6 +297,9 @@ button.pp-th:hover { border-color: var(--brand); transform: translateY(-1px); }
 .pp-listhead { display: flex; align-items: center; gap: 10px; }
 .pp-listhead b { font-size: 16px; }
 .pp-slist { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+/* Below the app's 760 px container breakpoint: one column. Must stay BELOW the base rule above
+   (same specificity, the later one wins); at its old place above it, it never applied. */
+@container (max-width: 760px) { .pp-slist { grid-template-columns: minmax(0, 1fr); } }
 .pp-scard { border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--paper);
   padding: 0; display: flex; flex-direction: column; min-width: 0; }
 .pp-scard { transition: transform .2s, border-color .2s, box-shadow .2s; }

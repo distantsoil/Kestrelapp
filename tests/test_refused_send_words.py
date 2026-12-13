@@ -177,8 +177,12 @@ def test_a_stored_research_failure_is_shown_in_the_words(stored, words):
                           summary_md=f"Research failed: {stored}", angle=None, unknowns=[])
     shown = redact_research(row, lambda text: text)["summary_md"]
     assert shown == f"Research failed: {words}"
-    assert errors.refusal_shown(f"Research failed: {stored}") == f"Research failed: {words}"
-    assert errors.refusal_shown("A plain summary.") == "A plain summary."
+    assert errors.refusal_shown(f"Research failed: {stored}", failed=True) == (
+        f"Research failed: {words}")
+    assert errors.refusal_shown("A plain summary.", failed=True) == "A plain summary."
+    # A record the application did not mark failed is the model's text, never translated.
+    assert errors.refusal_shown(f"Research failed: {stored}", failed=False) == (
+        f"Research failed: {stored}")
 
 
 # -------------------- round 3: a repair withheld after the first request went out is not "not sent"
@@ -207,3 +211,88 @@ def test_the_after_send_sentence_is_the_one_the_owner_approved():
     assert errors.REFUSED_OFF_AFTER_SEND == (
         "The first request went to the online model, but online models were turned off before "
         "Kestrel asked again, so the second request was not sent.")
+
+
+# ------------- a send stopped in flight because Confidential mode changed (#295; owner W-20)
+CHANGED_SENTENCE = ("Confidential mode was turned on while this was sending, so Kestrel stopped "
+                    "it. Nothing more was sent.")
+
+
+def _in_flight_words(stop) -> tuple[str, str]:
+    """(stored line, what a person reads) for a send whose last look found `stop`."""
+    from kestrel.llm.seal import Seal, SealRefused
+
+    seal = Seal(external=True, refuse=None, broken="", digest="", again=lambda: stop)
+    with pytest.raises(SealRefused) as caught:
+        seal.last_look()
+    assert caught.value.kind == stop.kind  # the typed fact, raised by the seal itself
+    stored = caught.value.stored(False)  # the line the guard keeps when nothing had gone
+    assert errors.stop_of(stored) == errors.SendStop(stop.kind, False)
+    return stored, errors.refused_send_words(stored)
+
+
+def _map(name):
+    from kestrel.privacy import Employer, EmployerMap
+
+    return EmployerMap([Employer(name=name, shown_as="a print workshop")])
+
+
+OFF = (None, None)
+UNREADABLE = ("invalid", None)
+NO_EMPLOYER = ("no_employer", None)
+UNREADABLE_SENTENCE = "Kestrel could not read your privacy setting, so nothing was sent."
+OTHER_SENTENCE = "Nothing was sent. Kestrel refused this online send."
+
+
+@pytest.mark.parametrize(("was", "now", "words"), [
+    # (a) Confidential mode was turned on: the approved W-20 sentence.
+    (OFF, (None, _map("Invented Works")), CHANGED_SENTENCE),
+    (OFF, NO_EMPLOYER, CHANGED_SENTENCE),
+    # (b) the marked employer changed while Confidential mode stayed on: the general refusal.
+    ((None, _map("Invented Works")), (None, _map("Other Works")), OTHER_SENTENCE),
+    ((None, _map("Invented Works")), NO_EMPLOYER, OTHER_SENTENCE),
+    (NO_EMPLOYER, (None, _map("Invented Works")), OTHER_SENTENCE),
+    # (c) the setting could not be read: the existing unreadable-setting sentence.
+    (OFF, UNREADABLE, UNREADABLE_SENTENCE),
+    ((None, _map("Invented Works")), UNREADABLE, UNREADABLE_SENTENCE),
+])
+def test_each_in_flight_stop_reads_its_own_sentence(was, now, words):
+    from kestrel.pipeline._shared import privacy_stop
+
+    stored, shown = _in_flight_words(privacy_stop(was, now))
+    assert shown == words
+    assert errors.refused_send_words(f"t2 quarantine: {stored}") == words
+    assert errors.shown_failure(stored) == words
+    assert INTERNAL not in shown.lower()
+
+
+def test_an_unreadable_privacy_reread_reads_the_unreadable_sentence(monkeypatch):
+    """The reread itself fails (a locked database): the (c) sentence, not the W-20 one."""
+    from types import SimpleNamespace
+
+    from kestrel.pipeline import _shared
+
+    def boom(*_a, **_k):
+        raise _shared._ReadWaited()
+
+    monkeypatch.setattr(_shared, "_hiding_now", boom)
+    again = _shared._privacy_again(SimpleNamespace(bind=None), None, OFF, master_id=None,
+                                   also=None, always=False)
+    stored, shown = _in_flight_words(again())
+    assert shown == UNREADABLE_SENTENCE
+
+
+def test_a_stop_is_still_the_plans_own_refusal_to_every_other_reader():
+    """The stop is a str equal to the refusal it names, so held logic that compares it is
+    unchanged."""
+    from kestrel.pipeline._shared import privacy_stop
+
+    assert privacy_stop(OFF, NO_EMPLOYER) == HOSTED_REFUSAL
+    assert privacy_stop(OFF, UNREADABLE) == UNREADABLE_REFUSAL
+    assert privacy_stop(OFF, OFF) is None
+
+
+def test_the_in_flight_sentence_is_the_one_the_owner_approved():
+    """Owner, 2026-12-05, item 31 ("Approve all as shown, with W-20 and W-84 fixes")."""
+    assert errors.REFUSED_CONFIDENTIAL_CHANGED == CHANGED_SENTENCE
+    assert "—" not in CHANGED_SENTENCE

@@ -5,6 +5,7 @@ discovers: lint, the full test suite (which includes the workflow, installer-scr
 third-party-notice guards), in that order, stopping at the first failure.
 
     uv run --extra dev python scripts/check.py          # everything, plus the midnight run
+                                                        # (only after --quick passed here)
     uv run --extra dev python scripts/check.py --quick  # lint, packaging guards, static checks
     uv run --extra dev python scripts/check.py --fast   # quick plus the whole suite, no coverage,
                                                         # no browser stage (slow PCs, D-TEST-8)
@@ -55,7 +56,8 @@ import static_checks  # noqa: E402  (same folder)
 import stress  # noqa: E402  (same folder)
 import test_floor  # noqa: E402  (same folder)
 
-QUICK_TESTS = ["tests/test_packaging.py", "tests/test_notices.py"]
+# test_ruff_security: ruff passes a security noqa with no reason, only this test fails it.
+QUICK_TESTS = ["tests/test_packaging.py", "tests/test_notices.py", "tests/test_ruff_security.py"]
 
 
 # CI's environment (ci.yml `env:`); without it a desktop session takes the tray/browser paths.
@@ -401,20 +403,37 @@ def _static_gates() -> bool:
     return not problems
 
 
+# The debt manifest, set by this run's red-first stage while inherited debt is in range: the full
+# gate then ends with its debt line, never the pass line (D-GATE-1001).
+_DEBT_RUN: list = []
+
+
 def _red_first_gate() -> bool:
     base, note = diff_gate.diff_base()
     if base is None:
         print(f"Not ready to push: the red-first proof cannot run, {note}. Run "
               "`git fetch origin main`.")
         return False
+    # Inherited debt (D-GATE-1001): history first, before anything runs.
+    manifest = test_floor.debt_manifest()
+    history = test_floor.debt_history_problems(diff_gate.ROOT, manifest)
+    if history:
+        for line in history:
+            print(line)
+        print(f"Not ready to push: {len(history)} inherited debt problem(s) above.")
+        return False
     print("==> red-first proof for fix: commits (D-TEST-6)", flush=True)
-    result = test_floor.red_first_run(base)
+    # Signed records (D-GATE-997): a verified ok record stands for a run; the rest run here.
+    result = test_floor.red_first_run(base, records=test_floor.gate_records(diff_gate.ROOT))
     _write_red_first_record(result)
+    _DEBT_RUN[:] = [] if result.debt is None else [manifest]
     for line in [*result.warnings, *result.problems]:
         print(line)
     print(f"    red-first: {len(result.checked)} checked, {len(result.unchecked)} not checked "
           f"({len(result.waived)} waived), {result.elapsed_s:.0f}s of a {result.budget_s:.0f}s "
-          f"budget on {result.workers} worker(s)", flush=True)
+          f"budget on {result.workers} worker(s); records: {result.records['verified']} "
+          f"verified, {result.records['recomputed']} run, {result.records['refused']} refused",
+          flush=True)
     if result.problems:
         print(f"Not ready to push: {len(result.problems)} red-first problem(s): fix commits "
               "without a failing test, or not checked and not waived.")
@@ -518,7 +537,8 @@ def _stress_gate(py: str, alone: bool = False) -> bool:
         print(f"==> stress: {note}", flush=True)
     names, _lines = diff_gate.git_changes(base)
     texts = stress.read_test_texts(diff_gate.ROOT)
-    files = stress.affected_test_files(names, texts, stress.read_texts("kestrel", diff_gate.ROOT))
+    files = stress.affected_test_files(names, texts, stress.read_texts("kestrel", diff_gate.ROOT),
+                                       diff_gate.file_set_changes(base))  # D-GATE-2081
     runs = stress.plan(files, stress.clock_seeding(files, texts),
                        now=datetime.now(UTC))
     if not runs:
@@ -840,6 +860,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--keep-going", action="store_true",
                         help="the old order: every test stage runs to its end and lists every "
                              f"failure (also {KEEP_GOING_ENV}=1; D-CI-614)")
+    parser.add_argument("--verify-full", action="store_true",
+                        help="only say whether the full gate may start; runs nothing")
     return parser
 
 
@@ -851,12 +873,12 @@ def _never_fail_on_a_character() -> None:
             stream.reconfigure(errors="backslashreplace")
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     """Run the gate. The exit code always matches the words: 0 only when no "Not ready" line was
     printed and the last line is this tier's pass line (INSTRUCTIONS.md section 6), so
     `check.py && git push` is safe."""
     parser = _build_parser()
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if sum((args.quick, args.fast, args.stress)) > 1:
         parser.error("choose one of --quick, --fast or --stress")
     tier = ("quick" if args.quick else "fast" if args.fast
@@ -876,6 +898,8 @@ def main() -> int:
         print("Not ready to push: a stage printed a failure but the gate went on "
               f"({tee.not_ready!r}).")
         return 1
+    if tier == "full" and _DEBT_RUN and last == _DEBT_RUN[0].DEBT_LINE:
+        return 1  # every stage passed, and it is still not a pass: the words and the code agree
     if last != PASS_LINES[tier]:
         print(f"Not ready to push: the gate stopped without its pass line (last line: {last!r}).")
         return 1
@@ -899,7 +923,15 @@ def _known_facts_line() -> str | None:
 
 def _gate(args: argparse.Namespace) -> int:
     py = sys.executable
+    _DEBT_RUN.clear()
     if args.stress:  # the export lint and ship preflight run in every tier (D-GATE-980)
+        # The stress tier runs no static stage, so the history check is here (D-GATE-1001).
+        history = test_floor.debt_history_problems(diff_gate.ROOT)
+        if history:
+            for line in history:
+                print(line)
+            print(f"Not ready to push: {len(history)} inherited debt problem(s) above.")
+            return 1
         if not _export_lint(py) or not _stress_gate(py, True):
             return 1
         print(PASS_LINES["stress"])
@@ -969,6 +1001,12 @@ def _gate(args: argparse.Namespace) -> int:
         print(dirty)
     if FAILFAST_RECORD.exists():
         write_record(FAILFAST_RECORD, [], "ready")  # cleared only by a whole passing gate
+    if _DEBT_RUN:
+        if sys.platform != _DEBT_RUN[0].PLATFORM:
+            print("Not ready to push: the inherited debt list is checked only on macOS.")
+            return 1
+        print(_DEBT_RUN[0].DEBT_LINE)
+        return 0
     print("Ready to push.")
     return 0
 
@@ -1132,5 +1170,149 @@ def _browser_stage(py: str, args: argparse.Namespace, browser: list[str],
     return _browser_evidence_gate(junit, browser)
 
 
+# ---- quick before full (D-PROC-65) --------------------------------------------------------------
+# The record and the refusal live at the command-line entry, so every way of running the gate as a
+# script meets them and an in-process main() is unchanged.
+
+QUICK_RECORD = Path(".gate") / "check-quick.json"
+QUICK_RULE = "RULE quick before full: "
+QUICK_VERSION = 1
+# Test settings that change what the full gate proves; it never inherits them (D-PROC-92).
+INHERITED_SETTINGS = ("KESTREL_FROZEN_AT", "KESTREL_CLOCK_RATE", "KESTREL_BROWSER_WORKERS")
+SETTINGS_RULE = "RULE full gate settings: "
+VERIFIED_LINE = "Full gate may start."
+
+
+def _head_of(root: Path) -> str:
+    proc = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", check=False, cwd=root)
+    return proc.stdout.strip() if proc.returncode == 0 else ""
+
+
+def _tree_changes(root: Path) -> list[str]:
+    """Uncommitted paths. gate.py owns this answer (D-PROC-18); the public export has no gate.py
+    and lists everything git status names."""
+    if Path(__file__).with_name("gate.py").is_file():
+        import gate  # noqa: PLC0415  (same folder; not part of every copy of this tree)
+
+        return gate.dirty_paths(root)
+    out = subprocess.run(["git", "status", "--porcelain"], cwd=root, capture_output=True,
+                         text=True, encoding="utf-8", errors="replace", check=False).stdout
+    return [line[3:].strip().strip('"') for line in out.splitlines() if line.strip()]
+
+
+def _utc_now() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _write_quick_record(root: Path, record: dict) -> None:
+    path = root / QUICK_RECORD
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(record, indent=1) + "\n", encoding="utf-8")
+        tmp.replace(path)
+    except OSError as exc:
+        print(f"note: the quick record was not written ({exc})")
+
+
+def _recorded_quick(argv: list[str] | None, root: Path) -> int:
+    """Run the quick tier and record how it ended, a failure or a crash included, so a later
+    failure always overwrites an earlier pass."""
+    record = {"version": QUICK_VERSION, "tier": "quick", "sha_start": _head_of(root),
+              "dirty_start": _tree_changes(root), "started": _utc_now()}
+    _never_fail_on_a_character()  # main() sees the wrapper below, not the real stream
+    real = sys.stdout
+    tee = _LastLine(real)
+    code = 1  # what the interpreter exits with when main() raises
+    sys.stdout = tee
+    try:
+        code = main(argv)
+    finally:
+        sys.stdout = real
+        last = tee.final_line()
+        record.update(sha_end=_head_of(root), dirty_end=_tree_changes(root), exit=code,
+                      last_line=last, passed=code == 0 and last == PASS_LINES["quick"],
+                      ended=_utc_now(), platform=sys.platform)
+        _write_quick_record(root, record)
+    return code
+
+
+def quick_record_problems(root: Path) -> list[str]:
+    """Why the recorded quick run does not cover this commit and tree; empty when it does."""
+    try:
+        record = json.loads((root / QUICK_RECORD).read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        record = None
+    head = _head_of(root)
+    problems: list[str] = []
+    if (not isinstance(record, dict) or record.get("version") != QUICK_VERSION
+            or record.get("tier") != "quick"):
+        problems.append("no quick record; run python scripts/check.py --quick (or python "
+                        "scripts/gate.py quick) on this commit first (a fast or full run does "
+                        "not count)")
+    else:
+        if (record.get("passed") is not True or record.get("exit") != 0
+                or record.get("last_line") != PASS_LINES["quick"]):
+            problems.append("the last quick run did not pass (last line: "
+                            f"{record.get('last_line')!r})")
+        started = str(record.get("sha_start"))
+        if started != record.get("sha_end"):
+            problems.append("a commit was made while the quick run ran; run it again")
+        if not head or started != head:
+            problems.append(f"the quick run was on {started[:10]}, HEAD is {head[:10]}; run it "
+                            "again on this commit")
+        seen = [record.get("dirty_start"), record.get("dirty_end")]
+        if seen != [[], []]:
+            names = dict.fromkeys(str(p) for part in seen if isinstance(part, list) for p in part)
+            problems.append(f"the quick run saw uncommitted changes ({', '.join(list(names)[:5])});"
+                            " commit and run it again")
+    if now := _tree_changes(root):
+        problems.append(f"the tree has uncommitted changes ({', '.join(now[:5])}); commit them "
+                        "and run the quick check again")
+    return [QUICK_RULE + problem for problem in problems]
+
+
+def inherited_setting_problems(environ: dict[str, str] | None = None) -> list[str]:
+    """One problem per test setting present, empty included. The value is never printed."""
+    environ = os.environ if environ is None else environ
+    return [f"{SETTINGS_RULE}{name} is set; unset it (env -u {name} <command>) and launch again"
+            for name in INHERITED_SETTINGS if name in environ]
+
+
+def full_start_problems(root: Path, environ: dict[str, str] | None = None) -> list[str]:
+    """Everything that must hold before the full gate's first stage."""
+    return quick_record_problems(root) + inherited_setting_problems(environ)
+
+
+def _cli(argv: list[str] | None = None, root: Path | None = None) -> int:
+    """The script's entry: records a quick run, and starts the full gate only after one."""
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    root = root or diff_gate.ROOT
+    chosen = [name for name in ("quick", "fast", "stress") if getattr(args, name)]
+    if args.verify_full:
+        if chosen:
+            parser.error("--verify-full takes no tier")
+        problems = full_start_problems(root)
+        for problem in problems:
+            print(problem)
+        if problems:
+            print(f"Not ready to push: the full gate may not start ({len(problems)} "
+                  "precondition problem(s) above).")
+            return 1
+        print(VERIFIED_LINE)
+        return 0
+    if chosen == ["quick"]:
+        return _recorded_quick(argv, root)
+    if not chosen and (problems := full_start_problems(root)):
+        for problem in problems:
+            print(problem)
+        print(f"Not ready to push: the full gate did not start ({len(problems)} precondition "
+              "problem(s) above).")
+        return 1
+    return main(argv)
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(_cli())

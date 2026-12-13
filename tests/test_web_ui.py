@@ -9,14 +9,19 @@ its OWN throwaway engine against the same WAL database file, so no engine is sha
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timedelta
 
 import pytest
 from sqlalchemy import func, select
 
 from kestrel import paths
 from kestrel.db import migrate
+from kestrel.db.base import iso
 from kestrel.db.engine import make_async_engine, reset_engine
 from kestrel.db.models import Evaluation, Opportunity, Org, Source, VerdictOverride
+from kestrel.web import queries
+from kestrel.web.serve import running_server  # at import, so a frozen test clock reaches it
+from tests import today_seed
 from tests.browser import launch_sync
 
 pytestmark = pytest.mark.usefixtures("_isolate_data_home")
@@ -27,7 +32,7 @@ def _wipe_db() -> None:
         paths.db_path().with_name(paths.db_path().name + suffix).unlink(missing_ok=True)
 
 
-async def _seed() -> int:
+async def _seed(first_seen_at: str) -> int:
     await reset_engine()  # release any cached app engine so the server creates its own on its loop
     _wipe_db()  # fresh db: _isolate_data_home gives this test its OWN app-db file (function-scoped)
     migrate.run_migrations()
@@ -45,7 +50,7 @@ async def _seed() -> int:
             title="VP of Information Technology", org_name="Acme Corp", url="https://x/1",
             description_md="Own IT strategy and security for a services firm.", stage="t2_done",
             ghost_score=0.1, comp_min=200000, comp_max=250000, comp_currency="USD",
-            comp_interval="year",
+            comp_interval="year", first_seen_at=first_seen_at,
         )
         s.add(opp)
         await s.flush()
@@ -82,12 +87,16 @@ async def _override_count(opp_id: int) -> int:
     return n
 
 
-def test_review_ui_end_to_end():
+def test_review_ui_end_to_end(monkeypatch):
     from playwright.sync_api import sync_playwright
 
-    from kestrel.web.serve import running_server
-
-    opp_id = asyncio.run(_seed())
+    # The role is found today, so Your call leaves it out (step 2: today's roles wait in Top
+    # matches, queries.needs_decision_clause). Its first_seen_at is set here, an hour into the
+    # local day the app's "new today" cut is pinned to, so a test that crosses local midnight
+    # keeps the same day (D-TEST-880 pattern; D-TEST-TBD-122-1).
+    today_seed.pin_today(monkeypatch)
+    day_start = datetime.fromisoformat(queries.local_day_start_iso())
+    opp_id = asyncio.run(_seed(iso(day_start + timedelta(hours=1))))
 
     with running_server(worker=False) as base:
         with sync_playwright() as p:

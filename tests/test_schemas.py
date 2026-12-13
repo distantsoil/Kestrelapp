@@ -57,7 +57,8 @@ def test_overlong_list_capped():
     m = P1Triage.model_validate(
         {"verdict": "keep", "confidence": 0.5, "reason": "r", "signals": distinct * 2}
     )
-    assert len(m.signals) == 5 and m.signals == distinct[:5]
+    # The pay signal code reads (sixth here) goes first, then the cap (D-SCORE-921).
+    assert len(m.signals) == 5 and m.signals == ["comp_below_floor", *distinct[:4]]
 
 
 def test_missing_required_field_is_a_failure():

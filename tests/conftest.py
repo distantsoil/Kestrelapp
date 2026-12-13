@@ -74,6 +74,14 @@ def pytest_unconfigure(config):
 
 _isolate_the_process_from_the_host()
 
+# D-TEST-3311: bind the real settings loaders in every page module and every module that binds
+# one by name, before any test can patch the loader at its source and build the app first (a
+# stub captured that way stayed for the rest of the worker). After the isolation above, so the
+# imports read the throwaway data home.
+from tests.binding_preload import preload  # noqa: E402
+
+preload()
+
 
 @pytest.fixture(autouse=True)
 def _isolate_data_home(tmp_path_factory):
@@ -174,10 +182,14 @@ def _reset_process_globals():
     Also the queue's first-claim stamp (D-TEST-32): queue._CLAIMS_SINCE is set once per process
     by the first lease, so under the stress run's shifted or 10x clock an earlier test's later
     stamp made a later test's own lease look like an earlier process's, and a clean quit then
-    kept its attempt (test_quit_grace)."""
+    kept its attempt (test_quit_grace).
+    Also the record of models this process sent to its local Ollama (client._USED, D-VRAM-3,
+    KF-006): a test that dispatches one would otherwise hand the next test's release a model it
+    never used."""
     import structlog
 
     from kestrel import logging_setup, startup_health
+    from kestrel.llm import client as llm_client
     from kestrel.queue import queue as queue_mod
     from kestrel.services import count_cache, tracks
 
@@ -191,6 +203,7 @@ def _reset_process_globals():
         tracks._cache["value"] = None
         count_cache.clear()
         queue_mod._CLAIMS_SINCE.clear()
+        llm_client._USED.clear()
 
     # D-TEST-576: the detected hardware is cached once per process. A test that fakes a machine
     # (an RTX 4080, a weak laptop) and fills the cache must not leave that machine for the next
@@ -677,7 +690,13 @@ def _no_git_config_from_the_host(monkeypatch):
     """D-TEST-577: the git a test runs reads no global or system config. A developer's
     commit.gpgsign, core.hooksPath or init.templateDir made the temporary repositories of the
     check, ship and export tests sign, run hooks or start from a template. Tests that commit set
-    their own user.name and user.email in their repository."""
+    their own user.name and user.email in their repository.
+
+    D-TEST-1017: every GIT_* variable the host exported is removed first. An agent's shell
+    exports GIT_TERMINAL_PROMPT=0, which made a test asserting the preflight's own value pass
+    from the host's value alone and a test asserting absence fail."""
+    for name in [k for k in os.environ if k.upper().startswith("GIT_")]:
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
 

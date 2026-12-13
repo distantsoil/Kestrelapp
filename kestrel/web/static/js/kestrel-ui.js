@@ -2068,6 +2068,10 @@
       var v = nh.getAttribute(n);
       if (v !== null && h.getAttribute(n) !== v) h.setAttribute(n, v);
     });
+    // The data epoch the import draft belongs to (#310, D-UI-998 amendment 3): a page of data a
+    // restore or a reset replaced must not keep its old epoch here, or the old draft comes back.
+    var ep = nh.getAttribute('data-k-epoch');
+    if (ep !== null && root.kDraftEpoch) root.kDraftEpoch(ep);
     var own = null;
     try { own = root.localStorage.getItem('kestrel-scheme'); } catch (e) { /* storage off */ }
     var sc = nh.getAttribute('data-scheme');

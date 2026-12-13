@@ -22,6 +22,7 @@ import structlog
 from bs4 import BeautifulSoup
 
 from kestrel.ingest.signal_base import RawSignal, SourceConfigError
+from kestrel.netloc import log_host
 
 _DEFAULT_RATE = 1.0
 _MIN_NAME_LEN = 2
@@ -122,8 +123,10 @@ class PePortfolioSignalSource:
                     firm_url, rate_per_sec=rate, check_robots=True, public_only=True
                 )
             except Exception as exc:  # one bad/disallowed firm never sinks the whole source
+                # The address and the error text can carry a path or token (D-DIAG-990).
                 log.warning(
-                    "pe_portfolio.fetch_failed", firm=firm_name, url=firm_url, error=str(exc)
+                    "pe_portfolio.fetch_failed", firm=firm_name, host=log_host(firm_url),
+                    error_type=type(exc).__name__,
                 )
                 continue
             for company, link in _extract_companies(html, firm_url, css_selector):

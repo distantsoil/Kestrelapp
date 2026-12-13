@@ -244,7 +244,8 @@ async def start_action(name: str) -> tuple[ss.SetupState, str | None, str | None
             ss.verify()
         except ss.ActionBusy as exc:
             log.info("setup_action_busy", action=name, error=str(exc))
-            return state, f"Not started: {plain_error(exc)}.", "busy"
+            said = plain_error(exc)
+            return state, f"Not started: {said[:1].lower()}{said[1:]}.", "busy"
         return state, None, None
     if state.ollama_version is None:
         return state, (

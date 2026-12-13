@@ -36,11 +36,30 @@ HOME_SEARCH_MILES = 10  # the home place is the largest town this close to the Z
 MAX_HOME_DISTANCE_MILES = 25  # else the nearest town within this; farther has no home place
 _EARTH_RADIUS_MILES = 3958.8
 
-_ZIP = re.compile(r"(\d{5})(?:-\d{4})?")
+_ZIP = re.compile(r"(\d{5})(?:-\d{4})?", re.ASCII)
+# _normalize_metro joins the words with single spaces first, so a literal space is enough here and
+# no pattern repeats whitespace (CodeQL py/polynomial-redos).
 _METRO_SUFFIX = re.compile(
-    r"\s+(?:metropolitan\s+statistical\s+area|metropolitan\s+area|metro\s+area|metro|msa|area)$"
+    r" (?:metropolitan statistical area|metropolitan area|metro area|metro|msa|area)$"
 )
-_STATE = re.compile(r"^(.*?)(?:,\s*|\s+)([A-Za-z]{2}(?:-[A-Za-z]{2})*)$")
+_STATE = re.compile(r"^(.*?)(?:, ?| )([A-Za-z]{2}(?:-[A-Za-z]{2})*)$")
+
+# Text that names a place outside the United States, from a closed set (issue 287, W2): a Canadian
+# or UK postal code, a Canadian province or territory code after a comma, or a country name. None of
+# the province codes is a US state or DC code, so a US search is never read as foreign.
+_CA_POSTAL = re.compile(r"[A-Za-z]\d[A-Za-z][ -]?\d[A-Za-z]\d", re.ASCII)
+_UK_POSTCODE = re.compile(r"[A-Za-z]{1,2}\d[A-Za-z\d]? ?\d[A-Za-z]{2}", re.ASCII)
+# A place text a message may quote: ASCII letters, digits, space and . , ' - only, so a pasted
+# markup, control character, look-alike digit or accented letter gets no sentence at all.
+_QUOTABLE = re.compile(r"[A-Za-z0-9 .,'-]{1,200}")
+_CA_PROVINCES = frozenset({"AB", "BC", "MB", "NB", "NL", "NS", "NT", "NU", "ON", "PE", "QC",
+                           "SK", "YT"})
+_COUNTRIES = frozenset({
+    "canada", "united kingdom", "uk", "england", "scotland", "wales", "ireland", "mexico",
+    "australia", "new zealand", "india", "germany", "france", "spain", "italy", "netherlands",
+    "japan", "china", "brazil", "singapore", "south africa", "philippines", "israel",
+})
+MAX_NOTE_TEXT = 200  # the sheet already cuts a place at this many characters
 
 
 @dataclass(frozen=True)
@@ -250,7 +269,50 @@ def expand_search_places(location: object, radius_miles: object = None,
         return _expand_zip(data, zip_match.group(1), radius, cap)
     if text.lower() in {"remote", "anywhere", "worldwide"}:
         return Expansion("none", (), "remote")
+    if _is_not_us(text, data):
+        return Expansion("none", (), "not_us")
     found = _find_metro(data, text)
     if isinstance(found, str):
         return Expansion("none", (), found)
     return _expand_metro(data, found, radius, cap)
+
+
+@lru_cache(maxsize=1)
+def _town_names() -> frozenset[str]:
+    return frozenset(p.name.lower() for p in _load().places)
+
+
+def _is_not_us(text: str, data: _Data) -> bool:
+    if _CA_POSTAL.fullmatch(text) or _UK_POSTCODE.fullmatch(text):
+        return True
+    tail = text.rsplit(",", 1)[-1].strip()
+    if "," in text:
+        return tail.upper() in _CA_PROVINCES or tail.lower() in _COUNTRIES
+    # A bare country name is a place, not a country, when a US town has the name (Mexico, MO).
+    lowered = text.lower()
+    return lowered in _COUNTRIES and lowered not in _town_names()
+
+
+# The three messages the owner approved word for word (item 99, W2). A bare city, a place the
+# tables know and every other reason show nothing, so the typed text stands without comment.
+_NOTES = {
+    "unknown_zip": "Kestrel does not know the ZIP code {t}. It searches {t} as you typed it.",
+    "ambiguous_metro": ("More than one metro area matches {t}. Add the state, such as Portland, "
+                        "OR. It searches {t} as you typed it."),
+    "not_us": ("Kestrel's place list covers the United States only, so it searches {t} as you "
+               "typed it."),
+}
+
+
+def place_note(location: object) -> str | None:
+    """The sentence under a search's place field, or None. Pure: the same text always gives the
+    same answer and nothing is logged. The text is cut at MAX_NOTE_TEXT characters first, the way a
+    save cuts it, so the sentence explains the value that is stored; text outside _QUOTABLE gets
+    no sentence. Whitespace is collapsed; the page escapes it."""
+    if not isinstance(location, str):
+        return None
+    text = location.strip()[:MAX_NOTE_TEXT]  # the value a save stores (sources_ui._text)
+    if not _QUOTABLE.fullmatch(text):
+        return None
+    sentence = _NOTES.get(expand_search_places(text).reason)
+    return None if sentence is None else sentence.format(t=" ".join(text.split()))

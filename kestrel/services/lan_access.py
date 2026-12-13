@@ -40,6 +40,8 @@ _FLOW_BIND = re.compile(r"bind_all[ \t]*:[ \t]*[^,}\s]+")
 class LanAccessError(UserFacingError, ValueError):
     """The settings file could not be changed safely. Nothing was written."""
 
+    code = "NET-017"
+
 
 # The fixed refusals set_bind_all can raise. The two that name an error type (could not be read,
 # could not be written) are not on the list; the Settings route shows a fallback for them

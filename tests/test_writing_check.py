@@ -426,9 +426,10 @@ def test_the_scoring_prompts_keep_their_version_and_get_no_plain_writing_block()
         "employment": "evaluate/v3", "consulting": "evaluate_consulting/v3",
     }
     assert harness.DEFAULT_PROMPT_VERSION == tier2._VERSION
-    assert "evaluate/v5" not in SCHEMA_BY_VERSION
+    assert "evaluate/v6" not in SCHEMA_BY_VERSION
     for version in ("evaluate/v2", "evaluate_consulting/v2", "evaluate/v3",
-                    "evaluate_consulting/v3", "evaluate/v4", "evaluate_consulting/v4"):
+                    "evaluate_consulting/v3", "evaluate/v4", "evaluate_consulting/v4",
+                    "evaluate/v5", "evaluate_consulting/v5"):
         assert plain_writing() not in load_prompt(version).system
     for track in ("evaluate", "evaluate_consulting"):
         assert load_prompt(f"{track}/v3").system == load_prompt(f"{track}/v2").system

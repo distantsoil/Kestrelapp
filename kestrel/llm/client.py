@@ -12,15 +12,18 @@ required) is applied ONCE here, in json_schema mode.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import re
 import socket
 import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 import httpx
 
+from kestrel import netloc
 from kestrel.config import BackendConfig, HostedModelCaps, JsonMode, Settings
 from kestrel.errors import PROVIDER_DECLINED_PREFIX
 from kestrel.llm import credit, egress, engine_cycle
@@ -33,6 +36,29 @@ _THINK_RE = re.compile(r"<think(?:ing)?>.*?</think(?:ing)?>", re.DOTALL | re.IGN
 # Qwen3's template opens <think> in the PROMPT, so a reply can be reasoning, a lone </think>, then
 # the answer, with no opening tag (D-LLM-9). Everything up to and including it is reasoning.
 _LONE_CLOSE_RE = re.compile(r"^.*?</think(?:ing)?>", re.DOTALL | re.IGNORECASE)
+
+
+def reply_text(content: object) -> str:
+    """The text of a chat reply's `message.content` (D-LLM-990). A string is the text. A list of
+    parts is the join of the parts' "text" fields (a part that is not a mapping with a string
+    `text` adds nothing). Anything else (None, a number, a mapping) is no text at all: the guard
+    then repairs once and quarantines it like any unusable reply. Never parsed or guessed at."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(
+            p["text"] for p in content if isinstance(p, dict) and isinstance(p.get("text"), str)
+        )
+    return ""
+
+
+def reply_raw(content: object) -> str:
+    """What the provider sent as `message.content`, kept as the raw reply when it is not text
+    (D-LLM-990 amendment 1): "" for a string (the text is the raw reply), else its JSON. Kept for
+    the quarantine row only; it is never parsed as the answer."""
+    if isinstance(content, str):
+        return ""
+    return json.dumps(content, default=str)
 
 
 def strip_think_text(text: str) -> str:
@@ -74,6 +100,8 @@ class OllamaClient:
     def unload_others(self, keep: str | None = None, timeout: float = 30.0) -> int:
         """Unload every loaded model except `keep` (the doctor's probes; #112). Same logic as the
         async client's recovery: /api/ps, then keep_alive 0 per model. Never raises."""
+        if not recovery_allowed(self.native_url):
+            return 0
         try:
             r = egress.send_sync("GET", f"{self.native_url}/api/ps", purpose="local",
                                  timeout=timeout)
@@ -86,11 +114,12 @@ class OllamaClient:
             if same_model(name, keep):
                 continue
             try:
-                egress.send_sync("POST", f"{self.native_url}/api/generate", purpose="local",
-                                 json=unload_body(name), timeout=timeout)
-                sent += 1
+                r = egress.send_sync("POST", f"{self.native_url}/api/generate", purpose="local",
+                                     json=unload_body(name), timeout=timeout)
             except httpx.HTTPError:
                 continue
+            if r.is_success:  # only a 2xx answer is an unload Ollama took (D-VRAM-3 round 9)
+                sent += 1
         return sent
 
     def show(self, model: str, timeout: float = 15.0) -> dict:
@@ -138,6 +167,7 @@ class OllamaClient:
             body["reasoning_effort"] = reasoning_effort
         if response_format is not None:
             body["response_format"] = response_format
+        note_used(model, self.base_url)
         r = egress.send_sync(
             "POST",
             f"{self.base_url}/chat/completions",
@@ -168,6 +198,7 @@ class OllamaClient:
             body["max_tokens"] = max_tokens
         if reasoning_effort is not None:
             body["reasoning_effort"] = reasoning_effort
+        note_used(model, self.base_url)
         r = egress.send_sync(
             "POST",
             f"{self.base_url}/chat/completions",
@@ -827,7 +858,7 @@ def _complete_json(content: str) -> bool:
 
     try:
         return isinstance(json.loads(extract_json(content)), dict)
-    except ValueError:
+    except (ValueError, RecursionError):
         return False
 
 
@@ -852,7 +883,7 @@ def reasoning_exhausted(data: dict) -> bool:
     details = usage.get("completion_tokens_details") or {}
     used = usage.get("completion_tokens") or 0
     reasoning = details.get("reasoning_tokens") if isinstance(details, dict) else None
-    content = (first.get("message") or {}).get("content") or ""
+    content = reply_text((first.get("message") or {}).get("content"))
     if not content.strip():
         return True  # nothing written at all: the cap went to thinking (or to nothing)
     if reasoning and used:
@@ -930,10 +961,13 @@ class ProviderError(RuntimeError):
             )
         if status == 402 and "max_tokens" in message.lower():
             message = f"{credit.TOO_BIG_NOTE} {message}"
-        super().__init__(f"HTTP {status} from {url}: {message}")
+        # The address keeps its host only (D-DIAG-710): the path or query of a custom provider
+        # address can carry a token, and this text reaches quarantine records and log lines.
+        host = netloc.log_host(url)
+        super().__init__(f"HTTP {status} from {host}: {message}")
         self.status = status
         self.message = message
-        self.url = url
+        self.url = host
         # The error code/type strings the body carried (`INSUFFICIENT_BALANCE`, `billing_error`),
         # for classifying the failure; never shown (D-SEC-2).
         self.codes = codes
@@ -980,6 +1014,90 @@ def _flight_key(model: str) -> str:
     return model[:-7] if model.endswith(":latest") else model
 
 
+# The models THIS process dispatched to an Ollama on this computer, per Ollama address (D-VRAM-3,
+# reviews r2 and r3 of item 136, and the second-family review). The release after a run and on
+# quit unloads only names recorded for the address it asks: a resident model this process never
+# sent there may be another Kestrel window's or tool's, and an online request records nothing (it
+# loads nothing locally). Only an address kestrel.netloc places on this computer is ever recorded:
+# a LAN or online Ollama is another person's or another machine's memory, never Kestrel's to
+# free. Model names are keyed without ":latest"; one entry per model and address this process
+# called.
+_USED: dict[str | tuple, set[str]] = {}
+_THE_LOOPBACKS = (ipaddress.ip_address("127.0.0.1"), ipaddress.ip_address("::1"))
+_DEFAULT_PORT = {"http": 80, "https": 443}
+
+
+def _one_loopback_server(host: str) -> bool:
+    """Whether `host` names the loopback Ollama every local spelling reaches: `localhost` (with
+    or without a trailing dot), 127.0.0.1 or ::1 in any written form, an IPv4-mapped one included.
+    Read from the one classifier (kestrel.netloc). Another 127.x address is on this computer but
+    is another address a server may not listen on, so it stays its own key (a missed unload,
+    never another server's model)."""
+    if netloc.classify_host(host) != netloc.THIS_COMPUTER:
+        return False
+    host = host.lower()
+    if host in ("localhost", "localhost."):
+        return True
+    ip = ipaddress.ip_address(host)  # a strict literal: classify_host has just accepted it
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip in _THE_LOOPBACKS
+
+
+def ollama_key(url: str) -> str | tuple[str, str, int | None, str]:
+    """One key for both addresses of one Ollama: the /v1 base and the native one."""
+    key = url.strip().rstrip("/").lower()
+    key = key[:-3] if key.endswith("/v1") else key.rstrip("/")
+    try:
+        parts = urlsplit(key)
+        host = parts.hostname or ""
+        port = parts.port
+    except ValueError:  # not a parseable address: keep the text as it is
+        return key
+    if not _one_loopback_server(host):
+        return key
+    # Every loopback spelling is one server (the same rule as engine_cycle.same_engine), and an
+    # explicit default port is the implicit one. A tuple, not text: no hostname (a LAN name
+    # literally "loopback" included) can equal it.
+    port = port if port is not None else _DEFAULT_PORT.get(parts.scheme)
+    return ("loopback", parts.scheme, port, parts.path)
+
+
+def on_this_computer(url: str) -> bool:
+    """Whether `url` is an Ollama on this computer (kestrel.netloc), the only kind whose memory
+    Kestrel ever records or frees (D-VRAM-3). An empty address is not one: nothing is sent."""
+    return bool(url.strip()) and netloc.classify_url(url) == netloc.THIS_COMPUTER
+
+
+def recovery_allowed(native_url: str) -> bool:
+    """Whether the native recovery requests (/api/ps, keep_alive 0: after a load crash, on a
+    tier switch, in the doctor's probes) may go to `native_url`: never to an address netloc
+    classifies as the internet (D-VRAM-3 round 4), whatever the consent state, since no consent
+    covers freeing memory on a server online. This computer and the local network are
+    unchanged (whether a LAN Ollama keeps crash recovery is the owner's open decision). Logged,
+    never the address."""
+    if egress.local_address(native_url):  # the door's own rule, asked here to log the skip
+        return True
+    import structlog
+
+    structlog.get_logger().info("ollama_recovery_skipped_not_local")
+    return False
+
+
+def note_used(model: str, url: str) -> None:
+    """Record that this process dispatched `model` to the Ollama at `url` (the one owning
+    function). Called only at a local dispatch; an address not on this computer (a LAN or online
+    Ollama) is never recorded. No I/O; a value that is not text is ignored, so it never raises
+    into a send."""
+    if isinstance(model, str) and isinstance(url, str) and model and on_this_computer(url):
+        _USED.setdefault(ollama_key(url), set()).add(_flight_key(model))
+
+
+def used_models(url: str) -> frozenset[str]:
+    """The models this process dispatched to the Ollama at `url`."""
+    return frozenset(_USED.get(ollama_key(url), ()))
+
+
 def enter_flight(model: str) -> None:
     _IN_FLIGHT[_flight_key(model)] = _IN_FLIGHT.get(_flight_key(model), 0) + 1
 
@@ -1016,14 +1134,17 @@ async def unload_model(
     another request is using the model right now (it is never unloaded under a running call)."""
     import structlog
 
+    if not recovery_allowed(native_url):
+        return False
     if in_flight(name):
         structlog.get_logger().info("ollama_unload_skipped_in_use", model=name)
         return False
     try:
-        await egress.send(
+        r = await egress.send(
             client, f"{native_url.rstrip('/')}/api/generate", purpose="local",
             json=unload_body(name), request_timeout=timeout,
         )
+        r.raise_for_status()  # only a 2xx answer is an unload Ollama took (D-VRAM-3 round 9)
         return True
     except httpx.HTTPError as exc:
         structlog.get_logger().warning(
@@ -1039,6 +1160,8 @@ async def unload_loaded_models(
     many unload requests were sent. A failure to list or unload one is logged and skipped."""
     import structlog
 
+    if not recovery_allowed(native_url):
+        return 0
     try:
         r = await egress.send(client, f"{native_url.rstrip('/')}/api/ps", purpose="local",
                               method="GET", request_timeout=timeout)
@@ -1105,6 +1228,9 @@ class ChatResult:
     # USD cost as reported by the provider (OpenRouter with usage.include), else None. A hosted call
     # whose cost is unknown says so; it is never rendered as zero.
     cost_usd: float | None = None
+    # The provider's own `message.content` as JSON when it was not text (then `content` is ""):
+    # the raw reply a quarantine row keeps. Empty for a text reply.
+    raw_content: str = ""
 
 
 class ExternalBackendError(RuntimeError):
@@ -1452,6 +1578,8 @@ class LLMClient:
         t0 = time.perf_counter()
         shared = self._shared(backend)
         client = shared or self._new_client(backend)
+        if not backend.external and backend.engine == "http":
+            note_used(tcfg.model, backend.base_url)  # local dispatch only (D-VRAM-3)
         enter_flight(tcfg.model)
 
         def _credit_check(exc: ProviderError) -> None:
@@ -1554,6 +1682,7 @@ class LLMClient:
             else None,
             "latency_ms": int((time.perf_counter() - t0) * 1000),
         }
+        raw_content = ""
         if backend.protocol == "responses":
             content = responses_output_text(data)
             prompt_tokens = usage.get("input_tokens", 0)
@@ -1581,7 +1710,7 @@ class LLMClient:
                     else f"llm.tiers.{tier}.max_tokens" if hosted_tier else None
                 ),
             )
-            text = message.get("content") or ""
+            text = reply_text(message.get("content"))
             if problem and not _complete_json(text):
                 # A JSON-mode model can finish the object and then pad to the cap with
                 # whitespace: that reply is whole, so it goes on to validation, not quarantine.
@@ -1613,12 +1742,14 @@ class LLMClient:
                     json.dumps(data)[:4000],
                     **spent,
                 )
-            content = message.get("content") or ""
+            content = reply_text(message.get("content"))
+            raw_content = reply_raw(message.get("content"))
             prompt_tokens = usage.get("prompt_tokens", 0)
             completion_tokens = usage.get("completion_tokens", 0)
         cost = usage.get("cost")
         return ChatResult(
             content=content,
+            raw_content=raw_content,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             latency_ms=int((time.perf_counter() - t0) * 1000),

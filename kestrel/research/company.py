@@ -50,6 +50,15 @@ def failed_summary(error: str | None) -> str:
     return f"Research failed: {refused_send_words(error) or error or 'unknown error'}"
 
 
+def model_failed(record: OrgResearch) -> bool:
+    """Whether this record is one `research_org` wrote for a model call that did not answer (a
+    refused, failed or quarantined call), from the record's own state: it is marked failed
+    (`insufficient_sources`) and holds the summary `failed_summary` wrote. Too few sources is
+    marked failed with no summary; a successful answer is never marked failed, whatever its
+    summary says (KF-032)."""
+    return bool(record.insufficient_sources) and record.summary_md is not None
+
+
 def _render_user(
     template: str, *, org_name: str, excerpts: ExcerptSet, operator_paste: str | None
 ) -> str:

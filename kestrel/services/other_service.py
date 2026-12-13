@@ -87,6 +87,9 @@ class Connection(BaseModel):
             external=True,
             provider="generic",
             protocol="chat_completions",
+            # Nothing about thinking is sent: whether a service accepts either switch is not
+            # verified here, like the four shipped online backends (D-LLM-991).
+            thinking_control="none",
         )
 
 
@@ -106,13 +109,15 @@ def apply(settings: Settings) -> Settings:
         try:
             backend = Connection(base_url=value).backend()
         except ValidationError:
-            backend = BackendConfig(external=True, api_key_env=KEY_ENV)
+            backend = BackendConfig(external=True, api_key_env=KEY_ENV, thinking_control="none")
         settings.llm.backends[BACKEND] = backend
     elif existing or any(
         t.backend == BACKEND
         for t in (*settings.llm.tiers.values(), *settings.llm.hosted_tiers.values())
     ):
-        settings.llm.backends[BACKEND] = BackendConfig(external=True, api_key_env=KEY_ENV)
+        settings.llm.backends[BACKEND] = BackendConfig(
+            external=True, api_key_env=KEY_ENV, thinking_control="none"
+        )
     return settings
 
 
@@ -122,9 +127,9 @@ async def key_action(
     """Test writes nothing. Save stores both values privately; no model sends or consent."""
     from pydantic import ValidationError
 
+    from kestrel.llm import consent
     from kestrel.llm import providers as prov
     from kestrel.services import hosted_models
-    from kestrel.services.hosted_connect import _set
 
     try:
         candidate = Connection(base_url=base_url, api_key=api_key)
@@ -152,11 +157,11 @@ async def key_action(
     old = settings.llm.backends.get(BACKEND)
     # Hold existing assignments before changing their destination, including on a partial write.
     if old and old.base_url != candidate.base_url:
-        await _set(session, "llm.hosted_mode.acknowledged_at", None)
+        await consent.clear_tick(session)
         await session.commit()
     try:
         if candidate.api_key:
-            prov.write_secret(KEY_ENV, candidate.api_key)
+            consent.save_key(KEY_ENV, candidate.api_key)
         prov.write_secret(URL_ENV, candidate.base_url)
     except (ValueError, OSError):
         return {"ok": False, "text": "The connection was not saved. Try again."}

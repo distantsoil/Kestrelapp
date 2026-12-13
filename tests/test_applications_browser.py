@@ -22,6 +22,7 @@ from tests.browser import (
     TITLE_RIGHT_JS,
     art_visible_left,
     assert_page_remounts_clean,
+    default_timeout_ms,
     launch_sync,
     swap_result,
     wait_for_layout,
@@ -331,7 +332,7 @@ def _wait_sort(page, col: str, direction: int) -> None:
         """([c, d]) => { const b = document.querySelector('#apps-board');
           return !!b && b.dataset.sortcol === c && Number(b.dataset.sortdir) === d
             && !document.querySelector('.htmx-request'); }""",
-        arg=[col, direction], timeout=8000)
+        arg=[col, direction], timeout=default_timeout_ms())
     page.wait_for_function("() => document.querySelectorAll('.ap-table tbody tr').length > 0")
 
 
@@ -417,7 +418,8 @@ def test_rows_glide_to_their_new_place_and_reduced_motion_snaps(live):
         page.evaluate("document.querySelector('th[data-sort=role] button').click()")
         # The server's table is swapped in, then the moved rows animate from their old places.
         page.wait_for_function("""() => Array.from(document.querySelectorAll('.ap-table tbody tr'))
-            .reduce((k, r) => k + r.getAnimations().length, 0) >= 2""", timeout=8000)
+            .reduce((k, r) => k + r.getAnimations().length, 0) >= 2""",
+            timeout=default_timeout_ms())
     finally:
         ctx.close()
     ctx, page, errors, url = _open_table(live, reduced_motion="reduce")
@@ -481,18 +483,18 @@ def test_a_new_search_opens_on_the_first_page_and_a_trailing_space_keeps_the_tot
         page.fill("#ap-q", "a")
         page.wait_for_function(
             "() => { const e = document.querySelector('[data-testid=table-page]');"
-            " return !!e && /matching/.test(e.textContent); }", timeout=8000)
+            " return !!e && /matching/.test(e.textContent); }", timeout=default_timeout_ms())
         text = _paged_text(page)
         assert "Showing 1 to 3 of" in text and "Page 1 of" in text, text
         page.fill("#ap-q", "")
         page.wait_for_function(
             "() => { const e = document.querySelector('[data-testid=table-page]');"
-            " return !!e && !/matching/.test(e.textContent); }", timeout=8000)
+            " return !!e && !/matching/.test(e.textContent); }", timeout=default_timeout_ms())
         page.click('[data-testid="more-filters"]')
         page.fill('[data-f="company"]', "e")
         page.wait_for_function(
             "() => { const e = document.querySelector('[data-testid=table-page]');"
-            " return !!e && /matching/.test(e.textContent); }", timeout=8000)
+            " return !!e && /matching/.test(e.textContent); }", timeout=default_timeout_ms())
         exact = _paged_text(page)
         page.fill('[data-f="company"]', "e ")
         page.wait_for_timeout(900)
@@ -512,7 +514,8 @@ def test_the_pager_keeps_the_keyboard_on_the_button_that_was_pressed(live, monke
         page.focus('[data-testid="table-next"]')
         page.keyboard.press("Enter")
         page.wait_for_function("() => /Page 2 of/.test(document.querySelector("
-                               "'[data-testid=table-page]').textContent)", timeout=8000)
+                               "'[data-testid=table-page]').textContent)",
+                               timeout=default_timeout_ms())
         page.wait_for_timeout(300)
         assert page.evaluate("document.activeElement.getAttribute('data-testid')") == "table-next"
         assert not errors, errors

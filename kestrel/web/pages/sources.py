@@ -146,30 +146,17 @@ async def _all_sources(session: AsyncSession, *, removed: bool = False) -> list[
 
 
 async def _recent_runs(
-    session: AsyncSession, sources: list[Source], n: int = 10
+    session: AsyncSession, sources: list[Source], n: int = sv.RECENT_RUNS
 ) -> dict[int, list[ScrapeRun]]:
     """The last `n` scrape runs per source, newest first, for the sparkline and the drawer's
     health history. Bounded like `_latest_runs`: a source with no runs has no entry."""
     ids = [s.id for s in sources]
     if not ids:
         return {}
-    rows = (
-        (
-            await session.execute(
-                select(ScrapeRun)
-                .where(ScrapeRun.source_id.in_(ids))
-                .order_by(ScrapeRun.started_at.desc())
-                .limit(max(500, 12 * len(ids)))
-            )
-        )
-        .scalars()
-        .all()
-    )
+    rows = (await session.execute(sv.recent_runs_stmt(ids, n))).scalars().all()
     out: dict[int, list[ScrapeRun]] = {}
     for run in rows:
-        bucket = out.setdefault(run.source_id, [])
-        if len(bucket) < n:
-            bucket.append(run)
+        out.setdefault(run.source_id, []).append(run)
     return out
 
 
@@ -987,6 +974,28 @@ def _apply_distance(config: dict, raw: object, saved: object) -> str | None:
     return None
 
 
+def _apply_expand_places(config: dict, form, saved: object) -> None:
+    """The drawer's Include nearby towns box into the config. On is the default and is saved as no
+    setting; off is `expand_places: false`. Like the distance field it counts only when it changed
+    from what the form showed, so a setting typed in the settings text stands when the box is left
+    alone, and a post without the box's marker changes nothing."""
+    if not form.get("expand_places_shown") or config.get("is_remote"):
+        return
+    # What the box showed when the form was drawn, which is what a change is measured from; a
+    # replayed save then says the same thing twice. Without it, what is saved now.
+    if "expand_places_was" in form:
+        was_on = bool(form.get("expand_places_was"))
+    else:
+        was_on = not (isinstance(saved, dict) and saved.get("expand_places") is False)
+    want_on = bool(form.get("expand_places"))
+    if want_on == was_on:
+        return
+    if want_on:
+        config.pop("expand_places", None)
+    else:
+        config["expand_places"] = False
+
+
 # ------------------------------------------------------------------------------- per-row routes
 @router.post("/sources/{source_id}", response_class=HTMLResponse)
 async def update_source(request: Request, source_id: int):
@@ -1015,6 +1024,8 @@ async def update_source(request: Request, source_id: int):
             _refuse_remote_secret_name(request, config, src.config)
         if error is None and kind == "jobspy":
             error = _apply_distance(config, form.get("distance"), src.config)
+            if error is None:
+                _apply_expand_places(config, form, src.config)
 
         if error is None:
             src.name = name
@@ -1032,6 +1043,7 @@ async def update_source(request: Request, source_id: int):
                 "name": name, "track": track, "kind": kind,
                 "cadence_hours": cadence_raw, "config": config_raw, "enabled": enabled,
                 "distance": str(form.get("distance") or "").strip(),
+                "expand_places": bool(form.get("expand_places")),
             }
             ctx = await _panel_ctx(
                 request, s, edit_error={"id": source_id, "message": error, "values": values}

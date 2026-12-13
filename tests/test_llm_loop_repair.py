@@ -260,8 +260,11 @@ def test_p2_and_p2c_legitimacy_flags_are_deduped_and_capped():
         "no_company_detail", "no_comp_no_location_no_team", "no_company_detail",
         "generic_boilerplate", "mlm_pattern", "commission_only", "reposted_repeatedly",
         "personal_email_contact", "upfront_cost_or_purchase", "unlimited_earning_language"]})
-    assert legit.signals[:3] == ["no_company_detail", "no_comp_no_location_no_team",
-                                 "generic_boilerplate"]
+    # The two signs Kestrel's data can uphold go first, then the rest in order (#340).
+    assert legit.signals == ["no_comp_no_location_no_team", "reposted_repeatedly",
+                             "no_company_detail", "generic_boilerplate", "mlm_pattern",
+                             "commission_only", "personal_email_contact",
+                             "upfront_cost_or_purchase"]
     assert len(legit.signals) == 8 and len(set(legit.signals)) == 8
     c = P2CLegitimacy.model_validate({"status": "clean", "confidence": 1,
                                       "signals": ["thin"] * 500 + [f"s{i}" for i in range(20)]})

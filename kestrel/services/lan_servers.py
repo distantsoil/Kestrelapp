@@ -19,12 +19,10 @@ from urllib.parse import urlsplit
 
 import httpx
 import structlog
-from sqlalchemy import delete
 
 from kestrel import netloc
 from kestrel.config import Settings
-from kestrel.db.models import Setting
-from kestrel.llm import egress
+from kestrel.llm import consent, egress
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -169,17 +167,6 @@ def backend_row(kind: str, base_url: str, name: str, *, with_key: bool) -> dict[
     return row
 
 
-async def _put(session: AsyncSession, key: str, value: Any) -> None:
-    from kestrel.db.base import utcnow_iso
-
-    row = await session.get(Setting, key)
-    if row is None:
-        session.add(Setting(key=key, value=value))
-    else:
-        row.value = value
-        row.updated_at = utcnow_iso()
-
-
 async def save_server(
     session: AsyncSession, *, base_url: str, kind: str, api_key: str
 ) -> tuple[str, str, bool]:
@@ -197,10 +184,10 @@ async def save_server(
         if shape:
             return name, f"{shape}. Nothing was saved.", False
         try:
-            prov.write_secret(key_env(name), key)
+            consent.save_key(key_env(name), key)
         except ValueError:
             return name, "The key could not be saved on this computer. Nothing was saved.", False
-    await _put(session, f"llm.backends.{name}", row)
+    await consent.save_backend(session, name, row)
     return name, f"Saved {netloc.host_of(base_url)}.", True
 
 
@@ -216,15 +203,13 @@ async def assign_tier(
         return False, "Pick a server and a model first."
     if backend.location == netloc.INTERNET:
         return False, "That server is not on your network."
-    await _put(session, f"llm.tiers.{tier}.backend", name)
-    await _put(session, f"llm.tiers.{tier}.model", model)
+    await consent.assign_step(session, tier, name, model, online=False)
     step = dict(ASSIGNABLE)[tier]
     return True, f"{step} now uses {model} on {netloc.host_of(backend.base_url)}."
 
 
 async def reset_tier(session: AsyncSession, tier: str) -> None:
-    await session.execute(delete(Setting).where(Setting.key.in_(
-        [f"llm.tiers.{tier}.backend", f"llm.tiers.{tier}.model"])))
+    await consent.unassign_step(session, tier, online=False, at_once=True)
 
 
 async def remove_server(
@@ -235,13 +220,19 @@ async def remove_server(
     for tier, cfg in settings.llm.tiers.items():
         if cfg.backend == name:
             await reset_tier(session, tier)
-    await session.execute(delete(Setting).where(Setting.key == f"llm.backends.{name}"))
-    from kestrel.llm import providers as prov
-
+    # The owner sends this DELETE straight away: a delete that fails is raised here and leaves
+    # the key as it was (#230 step 8b review rounds 1 and 2).
+    await consent.remove_backend(session, name)
     try:
-        prov.write_secret(key_env(name), "")
-    except ValueError:
-        log.warning("lan_server_key_not_removed")
+        consent.remove_key(key_env(name))
+    except (ValueError, OSError) as exc:
+        # A refused name or value, or a key file that cannot be written. Not ok, so the caller
+        # does not commit: the row, its steps and its Remove button stay with the key the store
+        # still holds (D-ARCH-22).
+        log.warning("lan_server_key_not_removed", error=type(exc).__name__)
+        host = netloc.host_of(settings.llm.backends[name].base_url)
+        # OWNER-ONLY DRAFT wording (D-ARCH-22): the owner approves or rewrites it.
+        return False, f"The key for {host} could not be removed, so nothing was removed."
     return True, "Removed."
 
 

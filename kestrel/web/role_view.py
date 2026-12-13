@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from kestrel.pipeline.scoring import counted_blockers
+from kestrel.rules.margin import floor_comparable
 from kestrel.web import pipeline_view as pv
 from kestrel.web.calibrate_view import DIM_WORDS
 
@@ -127,7 +128,8 @@ def read_card(opp, ev_json: dict | None, fit_word: str | None) -> dict[str, str]
             parts.append(_sentence(situ["stated"]))
         if isinstance(thesis, dict) and thesis.get("engagement"):
             parts.append(_sentence(thesis["engagement"]))
-        if isinstance(econ, dict) and econ.get("vs_floor") in _PAY_SENTENCES:
+        if (isinstance(econ, dict) and econ.get("vs_floor") in _PAY_SENTENCES
+                and floor_comparable(opp)):
             parts.append(_PAY_SENTENCES[econ["vs_floor"]].replace("The pay", "The rate"))
     else:
         fit = b.get("b_fit") or {}
@@ -142,7 +144,8 @@ def read_card(opp, ev_json: dict | None, fit_word: str | None) -> dict[str, str]
         for m in (strong or shown)[:2]:
             parts.append(_sentence(m["evidence"]))
         comp = b.get("d_comp") or {}
-        if isinstance(comp, dict) and comp.get("vs_floor") in _PAY_SENTENCES:
+        if (isinstance(comp, dict) and comp.get("vs_floor") in _PAY_SENTENCES
+                and floor_comparable(opp)):
             parts.append(_PAY_SENTENCES[comp["vs_floor"]])
         level = b.get("c_level") or {}
         if isinstance(level, dict) and level.get("relative_level") in _LEVEL_SENTENCES:
@@ -191,14 +194,16 @@ def _weak_reasons(opp, ev_json: dict | None) -> list[str]:
         parts.append(_LEGIT_SENTENCES[legit["status"]])
     if getattr(opp, "track", None) == "consulting":
         econ = _blocks(ev_json).get("d_economics") or {}
-        if isinstance(econ, dict) and econ.get("vs_floor") == "below_floor":
+        if (isinstance(econ, dict) and econ.get("vs_floor") == "below_floor"
+                and floor_comparable(opp)):
             parts.append(_PAY_SENTENCES["below_floor"].replace("The pay", "The rate"))
         return parts
     gaps = sorted(gap_rows(ev_json), key=lambda g: not g["fatal"])
     for g in gaps[:2]:
         parts.append(f"Gap: {g['text'].rstrip('.')}.")
     comp = _blocks(ev_json).get("d_comp") or {}
-    if isinstance(comp, dict) and comp.get("vs_floor") == "below_floor":
+    if (isinstance(comp, dict) and comp.get("vs_floor") == "below_floor"
+            and floor_comparable(opp)):
         # A job board's estimate is not the employer's pay (#66): say which it is.
         below = _PAY_SENTENCES["below_floor"]
         if pv.is_estimate(opp):
@@ -440,8 +445,10 @@ def pay_band(
         ),
     }
     mid = ((lo_v or hi_v) + (hi_v or lo_v)) / 2 if (lo_v or hi_v) else None
-    if not interval_ok:
-        mid = None  # an hourly or monthly figure does not sit on a yearly band
+    if not interval_ok or not floor_comparable(opp):
+        # An hourly or monthly figure does not sit on a yearly band, and pay Kestrel cannot
+        # compare (another currency, an assumed one, a lead's rate not per day) sits on none.
+        mid = None
     marks = [v for v in (floor, target, mid) if v]
     bracket = None
     if stats and not consulting:

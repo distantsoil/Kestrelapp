@@ -205,6 +205,27 @@ def test_yes_runs_install_then_fails_cleanly_when_ollama_never_answers(calls):
 
 
 # --------------------------------------------------------------------------- ollama present
+def _ollama_api(monkeypatch, fail_pull: bool = False) -> list[tuple[str, dict]]:
+    """Pull and build go to Ollama's HTTP API through Kestrel's door (D-VRAM-3 round 8), never
+    the command line: every /api/pull and /api/create is recorded as (path, body) and answered
+    with a finished stream, or with Ollama's error line for a pull when `fail_pull`."""
+    import json
+
+    seen: list[tuple[str, dict]] = []
+
+    async def handle(self, request):
+        await request.aread()
+        seen.append((request.url.path, json.loads(request.content)))
+        if fail_pull and request.url.path == "/api/pull":
+            lines = b'{"error":"pull failed: no network"}\n'
+        else:
+            lines = b'{"status":"success"}\n'
+        return httpx.Response(200, content=lines, request=request)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle)
+    return seen
+
+
 def test_yes_pulls_missing_bases_builds_models_and_records_profile(calls, monkeypatch):
     _ollama_answers(
         monkeypatch, calls, tags=["qwen3:4b-instruct-2507-q4_K_M", "nomic-embed-text:latest"])
@@ -218,6 +239,7 @@ def test_yes_pulls_missing_bases_builds_models_and_records_profile(calls, monkey
 
     monkeypatch.setattr(doctor_mod, "run_doctor", lambda quick=False: _Report())
     monkeypatch.setattr(doctor_mod, "format_report", lambda rep: "(doctor report)")
+    api = _ollama_api(monkeypatch)
 
     result = runner.invoke(root, ["setup", "--yes"])
     out = result.output
@@ -225,13 +247,14 @@ def test_yes_pulls_missing_bases_builds_models_and_records_profile(calls, monkey
     assert "Ollama 0.9.0 running" in out
     assert "qwen3:4b-instruct-2507-q4_K_M already pulled" in out
     assert "nomic-embed-text already pulled" in out
-    pulls = [c for c in calls.run if c[:2] == ["ollama", "pull"]]
-    assert pulls == [["ollama", "pull", "qwen3:14b"]]
-    creates = [c for c in calls.run if c[:2] == ["ollama", "create"]]
-    assert [c[2] for c in creates] == [f"kestrel-{t}" for t in profiles.DERIVED_TIERS]
+    assert [c for c in calls.run if c[:1] == ["ollama"]] == []  # no command-line client
+    pulls = [body for path, body in api if path == "/api/pull"]
+    assert pulls == [{"model": "qwen3:14b", "stream": True}]
+    creates = [body for path, body in api if path == "/api/create"]
+    assert [c["model"] for c in creates] == [f"kestrel-{t}" for t in profiles.DERIVED_TIERS]
     models_dir = paths.config_dir() / "models"
-    for c in creates:
-        assert c[3] == "-f" and c[4].startswith(str(models_dir))
+    for t, c in zip(profiles.DERIVED_TIERS, creates, strict=True):
+        assert c["modelfile"] == (models_dir / f"Modelfile.{t}").read_text(encoding="utf-8")
     assert "FROM qwen3:14b" in (models_dir / "Modelfile.tier2").read_text().splitlines()
     rec = profiles.load_active_profile()
     assert rec is not None and rec.profile == "gpu_16gb" and rec.hardware["vram_gb"] == 16.0
@@ -244,17 +267,13 @@ def test_failed_pull_blocks_build_and_exits_non_zero(calls, monkeypatch):
     _ollama_answers(monkeypatch, calls, tags=[])
     monkeypatch.setattr(setup_mod.shutil, "which", lambda name: "/usr/bin/ollama")
 
-    def failing_run(cmd, **kwargs):
-        calls.run.append(list(cmd))
-        rc = 1 if cmd[:2] == ["ollama", "pull"] else 0
-        return subprocess.CompletedProcess(cmd, rc, stdout="", stderr="pull failed: no network")
-
-    monkeypatch.setattr(setup_mod.subprocess, "run", failing_run)
+    api = _ollama_api(monkeypatch, fail_pull=True)
     result = runner.invoke(root, ["setup", "--yes"])
     out = result.output
     assert result.exit_code == 1, out
-    assert "exited 1" in out
-    assert not any(c[:2] == ["ollama", "create"] for c in calls.run)
+    assert "pull failed: no network" in out
+    assert [path for path, _ in api if path == "/api/create"] == []
+    assert [c for c in calls.run if c[:1] == ["ollama"]] == []
     assert "Doctor: skipped" in out
     assert "Setup did not finish: Pull" in out
     assert "Traceback" not in out

@@ -554,12 +554,20 @@ class _Popen:
 
     started: list[tuple[list[str], dict]] = []
     release = threading.Event()
+    wait_entered = threading.Event()
+    wait_exited = threading.Event()
+    wait_threads: list[str] = []
+    caller_thread: threading.Thread | None = None
 
     def __init__(self, argv, **kwargs) -> None:
         type(self).started.append((list(argv), kwargs))
 
     def wait(self) -> int:
-        type(self).release.wait(30)
+        type(self).wait_threads.append(threading.current_thread().name)
+        type(self).wait_entered.set()
+        if threading.current_thread() is not type(self).caller_thread:
+            type(self).release.wait(30)
+        type(self).wait_exited.set()
         return 0
 
 
@@ -567,10 +575,16 @@ class _Popen:
 def popen(monkeypatch):
     _Popen.started = []
     _Popen.release = threading.Event()
+    _Popen.wait_entered = threading.Event()
+    _Popen.wait_exited = threading.Event()
+    _Popen.wait_threads = []
+    _Popen.caller_thread = None
     monkeypatch.setattr(alert_sound.subprocess, "Popen", _Popen)
     monkeypatch.setattr(alert_sound, "_reported", set())
-    yield _Popen
-    _Popen.release.set()
+    try:
+        yield _Popen
+    finally:
+        _Popen.release.set()
 
 
 def _which(*present: str):
@@ -594,13 +608,82 @@ def test_windows_hands_the_file_to_winsound_without_waiting(monkeypatch):
 def test_macos_uses_afplay(monkeypatch, popen):
     monkeypatch.setattr(alert_sound.sys, "platform", "darwin")
     monkeypatch.setattr(alert_sound.shutil, "which", _which("afplay"))
+    returned = threading.Event()
+    results: list[bool] = []
+
+    def _invoke() -> None:
+        try:
+            results.append(alert_sound._start(Path("/tmp/chime.wav")))
+        finally:
+            returned.set()
+
+    caller = threading.Thread(target=_invoke, name="test-sound-caller", daemon=True)
+    popen.caller_thread = caller
     began = time_mod.monotonic()
-    assert alert_sound._start(Path("/tmp/chime.wav")) is True  # returns while the player runs
-    # D-TEST-825: the fake player holds for 30 s; a 20 s ceiling still proves no waiting.
-    assert time_mod.monotonic() - began < 20
+    try:
+        caller.start()
+        # D-TEST-825 + D-TEST-1020: keep the 20 s caller-return budget alongside event
+        # synchronization proving _start returns while the player is still blocked on release.
+        assert returned.wait(timeout=10)
+        assert time_mod.monotonic() - began < 20
+        assert results == [True]
+        assert not popen.wait_exited.is_set()
+        assert popen.wait_entered.wait(timeout=1.5)
+        assert not popen.wait_exited.is_set()
+        assert popen.wait_threads == ["alert-sound-reaper"]
+    finally:
+        popen.release.set()
+        caller.join(timeout=10)
+    assert popen.wait_exited.wait(timeout=10)
     argv, kwargs = popen.started[0]
     assert argv == ["/usr/bin/afplay", str(Path("/tmp/chime.wav"))]  # the machine's own spelling
     assert kwargs["stdout"] is alert_sound.subprocess.DEVNULL
+
+
+@pytest.mark.parametrize("delta", [21.0, 25.0])
+def test_macos_uses_afplay_rejects_stale_clock_delta(monkeypatch, popen, delta):
+    # D-TEST-825 + D-TEST-1020: a caller-side monotonic stall past the 20 s budget must still fail.
+    real_time = time_mod
+    now = [100.0]
+    real_init = popen.__init__
+
+    def delayed_init(self, argv, **kwargs) -> None:
+        now[0] += delta
+        real_init(self, argv, **kwargs)
+
+    monkeypatch.setattr(popen, "__init__", delayed_init)
+    fake_time = types.SimpleNamespace(sleep=real_time.sleep, monotonic=lambda: now[0])
+    monkeypatch.setattr(sys.modules[__name__], "time_mod", fake_time)
+    with pytest.raises(AssertionError):
+        test_macos_uses_afplay(monkeypatch, popen)
+    assert now[0] == 100.0 + delta
+
+
+def test_macos_uses_afplay_passes_under_uniform_delay(monkeypatch, popen):
+    # A uniform clock offset plus modest uniform load delay on caller and reaper stays green.
+    real_time = time_mod
+    real_init = popen.__init__
+    real_reap = alert_sound._reap
+    delayed = [0]
+
+    def uniform_init(self, argv, **kwargs) -> None:
+        delayed[0] += 1
+        real_time.sleep(0.2)
+        real_init(self, argv, **kwargs)
+
+    def uniform_reap(proc, tool: str) -> None:
+        real_time.sleep(0.2)
+        real_reap(proc, tool)
+
+    monkeypatch.setattr(popen, "__init__", uniform_init)
+    monkeypatch.setattr(alert_sound, "_reap", uniform_reap)
+    fake_time = types.SimpleNamespace(
+        sleep=real_time.sleep, monotonic=lambda: real_time.monotonic() + 1000.0
+    )
+    monkeypatch.setattr(sys.modules[__name__], "time_mod", fake_time)
+    test_macos_uses_afplay(monkeypatch, popen)
+    assert delayed == [1]
+    assert popen.wait_exited.is_set()
 
 
 def test_linux_prefers_paplay_then_aplay(monkeypatch, popen):

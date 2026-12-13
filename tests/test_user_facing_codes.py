@@ -25,18 +25,12 @@ PACKAGE = ROOT / "kestrel"
 # "module:Class" -> why it shows no code yet. Each batch of #174 removes its own entries.
 # The DAT errors left this list in batch D2 (DAT-001 to DAT-007), the IMP errors in D3.
 UNCODED: dict[str, str] = {
-    "kestrel.services.backup:DatabaseUnchecked": (
-        "DAT: unreadable file details are not DAT-002's cases; no approved code yet"),
-    # Other areas: each waits for its own batch and shows no code until then.
-    "kestrel.config:HostedModeError": "ONL, the online-consent batch (D-ERR-513)",
-    "kestrel.llm.credit:OutOfCredit": "ONL, the online-consent batch",
-    "kestrel.services.hosted_models:ModelListError": "ONL, the online-consent batch",
-    "kestrel.llm.providers:SecretWriteError": "ONL, the online-consent batch",
-    "kestrel.llm.inprocess_embed:EmbedModelMissing": "MDL, the model-failure batch",
-    "kestrel.errors:RobotsDisallowed": "SRC, sources show their own SRC code from the runner",
-    "kestrel.ingest.base:SourceConfigError": "SRC, sources show their own SRC code",
-    "kestrel.services.lan_access:LanAccessError": "NET, batch F",
-    "kestrel.services.setup_state:ActionBusy": "setup, batch F or later",
+    # The three consent-owner classes wait for #230 step 9 (call sites retargeted); their
+    # codes ONL-007, ONL-002 and ONL-009 are registered (W6, item 115), not yet set on the class.
+    "kestrel.config:HostedModeError": "ONL-007, set after #230 step 9 retargets its call sites",
+    "kestrel.llm.credit:OutOfCredit": "ONL-002, set after #230 step 9 retargets its call sites",
+    "kestrel.llm.providers:SecretWriteError": (
+        "ONL-009, set after #230 step 9 retargets its call sites"),
 }
 
 
@@ -122,3 +116,23 @@ def test_every_listed_class_still_exists_and_still_has_no_code():
         assert qualified in found, f"{qualified} is no longer a user-facing error"
         assert _load(qualified).code is None, f"{qualified} has a code now: remove it"
         assert reason.strip(), qualified
+
+
+# The seven classes coded by W6 (item 115, owner-approved 2026-12-04): class -> its own code.
+W6_CODES: dict[str, str] = {
+    "kestrel.services.hosted_models:ModelListError": "ONL-008",
+    "kestrel.llm.inprocess_embed:EmbedModelMissing": "MDL-008",
+    "kestrel.services.setup_state:ActionBusy": "MDL-009",
+    "kestrel.services.lan_access:LanAccessError": "NET-017",
+    "kestrel.services.backup:DatabaseUnchecked": "DAT-008",
+    "kestrel.errors:RobotsDisallowed": "SRC-005",
+    "kestrel.ingest.base:SourceConfigError": "SRC-001",
+}
+
+
+@pytest.mark.parametrize("qualified,code", sorted(W6_CODES.items()))
+def test_each_w6_class_shows_its_approved_code_set_in_its_own_body(qualified, code):
+    cls = _load(qualified)
+    assert "code" in vars(cls), qualified
+    assert cls.code == code
+    assert qualified not in UNCODED

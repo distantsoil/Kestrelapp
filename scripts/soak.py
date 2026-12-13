@@ -7,6 +7,7 @@ Steps, in order:
   crawl      the layout crawl (KESTREL_LAYOUT_CRAWL=1), if its test file exists
   random     the test files changed on this branch, three times, in a random order
   prompts    real-model prompt evals (skipped with a line if Ollama is not reachable)
+  pay        real-model pay evals (scripts/soak_pay.py; skipped the same way)
   mutation   mutation testing on changed lines
 
 Ends with a table and `SOAK PASS: soak` or `SOAK FAIL: soak: N findings` (N = failed steps).
@@ -30,7 +31,8 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 from soak_common import out_dir  # noqa: E402
 
-STEPS = ("browser", "crawl", "random", "prompts", "mutation")
+STEPS = ("browser", "crawl", "random", "prompts", "pay", "mutation")
+TOOLS = {"prompts": "soak_prompts.py", "pay": "soak_pay.py", "mutation": "soak_mutation.py"}
 PYTEST = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
 CRAWL = ROOT / "tests" / "test_layout_crawl_browser.py"
 
@@ -140,7 +142,7 @@ def run_step(step: str, args, root_out: Path) -> Result:
                 note = f"order seed {seed} failed: {note}. Rerun with the same seed to reproduce"
                 break
     else:
-        script = "soak_prompts.py" if step == "prompts" else "soak_mutation.py"
+        script = TOOLS[step]
         cmd = [sys.executable, str(ROOT / "scripts" / script), "--out", str(root_out / step)]
         if step == "mutation":
             cmd += ["--max", str(args.max)]

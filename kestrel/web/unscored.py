@@ -54,13 +54,18 @@ _STOPPED_WORDS: tuple[tuple[tuple[str, ...], str], ...] = (
 
 def stopped_words(error: str | None) -> str:
     """Why a scoring task gave up, in one sentence."""
+    from kestrel.errors import refused_send_words
     from kestrel.web.fit import failure_words
 
+    words = refused_send_words(error)  # a refusal or a stop: its approved words, exactly
+    if words is not None:
+        return words
     low = (error or "").lower()
     for needles, words in _STOPPED_WORDS:
         if any(n in low for n in needles):
             return words
-    return failure_words(error).capitalize() + "."
+    words = failure_words(error)
+    return words[:1].upper() + words[1:] + ("" if words.endswith(".") else ".")
 
 
 def _swept(opp: Any) -> bool:

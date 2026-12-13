@@ -211,6 +211,31 @@ class _HostLimiter:
             self._next[host] = max(earliest, time.monotonic()) + 1.0 / rate_per_sec
 
 
+class GlobalPacer:
+    """At most `rate_per_sec` requests a second across every host, for a caller that visits many
+    sites in a row (the per-host limiter does not wait on a host's first request). The clock and
+    the sleep are parameters so a test can drive time without waiting."""
+
+    def __init__(
+        self, rate_per_sec: float, *, clock=time.monotonic, sleep=asyncio.sleep
+    ) -> None:
+        if rate_per_sec <= 0:
+            raise ValueError("a pace needs a rate above zero")
+        self._gap = 1.0 / rate_per_sec
+        self._clock = clock
+        self._sleep = sleep
+        self._next: float | None = None
+        self._lock = asyncio.Lock()
+
+    async def wait(self) -> None:
+        async with self._lock:
+            now = self._clock()
+            if self._next is not None and now < self._next:
+                await self._sleep(self._next - now)
+                now = self._clock()
+            self._next = now + self._gap
+
+
 class HttpClient:
     def __init__(
         self,
@@ -220,8 +245,11 @@ class HttpClient:
         timeout: float = 60.0,
         respect_robots: bool = True,
         max_attempts: int = 3,
+        pacer: GlobalPacer | None = None,
     ) -> None:
         self.user_agent = user_agent
+        # One pace across all hosts, robots.txt reads included; None keeps only the per-host one.
+        self._pacer = pacer
         # Attempts per request including the first. The company board lookup sets 1 so its
         # probe count is the request count (review finding 11).
         self.max_attempts = max(1, max_attempts)
@@ -255,6 +283,8 @@ class HttpClient:
                         "GET", f"{base}/robots.txt", headers=None, json=None, follow=True
                     )
                 else:
+                    if self._pacer is not None:
+                        await self._pacer.wait()
                     r = await self._client.get(f"{base}/robots.txt", timeout=10.0)
                 rp.parse(r.text.splitlines() if r.status_code == 200 else [])
             except UnsafeURLError:
@@ -295,6 +325,8 @@ class HttpClient:
         last_exc: Exception | None = None
         for attempt in range(retries if retries is not None else self.max_attempts):
             await self._limiter.wait(host, rate)
+            if self._pacer is not None and not public_only:  # the public path paces each hop
+                await self._pacer.wait()
             try:
                 if public_only:
                     r = await self._public_request(
@@ -328,6 +360,8 @@ class HttpClient:
         current = url
         for _ in range(MAX_PUBLIC_HOPS + 1):
             addrs = await assert_public_url(current)
+            if self._pacer is not None:  # every request actually sent, a redirect hop included
+                await self._pacer.wait()
             host = urlparse(current).hostname or ""
             pinned = None if _proxied(current) else _PinnedTransport(_PinnedBackend(host, addrs))
             client = (

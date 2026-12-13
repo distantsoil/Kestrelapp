@@ -547,7 +547,8 @@ patterns = [
   "kestrel/web/source_view.py",
   "kestrel/web/retry_words.py",
 ]
-files = ["test_sources_browser.py", "test_consent_dialogs_browser.py", "test_error_codes_browser.py"]
+files = ["test_sources_browser.py", "test_consent_dialogs_browser.py", "test_error_codes_browser.py",
+         "test_nearby_towns_browser.py"]
 
 # ---- Needs a try (quarantine and retry) ----------------------------------------------------------
 [[rule]]
@@ -579,6 +580,11 @@ files = ["test_onboarding_browser.py", "test_onboarding_hit_browser.py", "test_b
 [[rule]]
 patterns = ["kestrel/web/static/js/import-source.js"]
 files = ["test_import_dead_end_browser.py", "test_import_progress_browser.py", "test_onboarding_browser.py"]
+
+# ---- The import draft's reset and restore mark (#310, D-UI-998) ------------------------------
+[[rule]]
+patterns = ["kestrel/web/import_draft.py"]
+files = ["test_import_dead_end_browser.py", "test_settings_browser.py", "test_onboarding_browser.py"]
 
 # ---- Help and About ----------------------------------------------------------------------------
 [[rule]]

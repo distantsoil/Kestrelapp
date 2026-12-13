@@ -16,6 +16,7 @@ from kestrel.learning.reranker import load_active_reranker, predict_score
 from kestrel.llm.embeddings import current_model, from_bytes
 from kestrel.pipeline._shared import HandlerOutcome
 from kestrel.pipeline.tasks import enqueue_once
+from kestrel.rules.margin import posted_pay_without_read
 
 log = structlog.get_logger()
 
@@ -31,6 +32,10 @@ async def try_reranker_tier1(
 ) -> HandlerOutcome | None:
     if not settings.learning.build_model:
         return None  # switched off in Settings > Scoring and learning: the model reads
+    if posted_pay_without_read(opp):
+        # Its raw comp_min and comp_max are in another currency or period than the ones the
+        # reranker learned from: the guarded quick screen decides it (D-SCORE-921).
+        return None
     model = current_model(settings)
     loaded = await load_active_reranker(session, opp.track, embed_model=model)
     if loaded is None:

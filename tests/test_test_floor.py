@@ -5,6 +5,7 @@ pass, and a fix commit whose tests also pass on the old code."""
 from __future__ import annotations
 
 import importlib.util
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -998,7 +999,7 @@ def test_an_exception_in_a_commit_outside_its_check_starts_no_other(toy, monkeyp
                 looked.wait(10)
             super().set()
 
-    def fake_commit(sha, files, scratch, repo=None):
+    def fake_commit(sha, files, scratch, repo=None, attempts=None):
         calls.append(sha)
         return None
 
@@ -1038,6 +1039,11 @@ def test_browser_fix_commits_are_checked_in_the_gate_by_default():
 
 def test_the_waiver_file_is_a_protected_path():
     assert tf.RED_FIRST_WAIVERS in tf.PROTECTED_PATHS
+
+
+def test_the_red_first_record_signer_is_a_protected_path():
+    """It decides whether a stored record stands for a red-first run (D-GATE-997)."""
+    assert "scripts/redfirst_sign.py" in tf.PROTECTED_PATHS
 
 
 # ---- the whole static run against a real repository --------------------------------------------
@@ -1365,3 +1371,193 @@ def test_the_quit_grace_file_passes_the_lint_as_it_stands():
     assert all(f.warning for f in found)
     source = path.read_text(encoding="utf-8")
     assert "CANCEL_WAIT_S + 1.0" in source  # the setting-relative form the message recommends
+
+
+# ---- #324: only a commit's own tests prove it ---------------------------------------------------
+
+
+def test_an_unrelated_parent_failure_is_not_proof(toy, tmp_path):
+    """The fix changes only a docstring; another test fails on its first run only. It is not the
+    commit's test, so its failure on the parent proves nothing."""
+    marker = tmp_path / "seen"
+    body = (
+        "from pathlib import Path\n\n\ndef test_unrelated():\n"
+        f"    first = not Path({str(marker)!r}).exists()\n"
+        f"    Path({str(marker)!r}).write_text('x')\n"
+        "    assert not first\n\n\ndef test_touched():\n    \"\"\"{doc}\"\"\"\n"
+        "    assert len('ab') == 2\n"
+    )
+    _commit(toy, "chore: two tests", {"tests/test_mod.py": body.replace("{doc}", "old")})
+    _commit(toy, "fix: only a docstring", {"tests/test_mod.py": body.replace("{doc}", "new")})
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    reason = tf.red_first_commit(_head(toy), ["tests/test_mod.py"], scratch, toy)
+    assert reason is not None
+    assert isinstance(reason, (tf.PassesOnParent, tf.NotProven))
+
+
+def test_a_new_test_that_fails_on_the_old_code_still_proves_the_fix(toy, tmp_path):
+    _commit(toy, "fix: add subtracted", {
+        "calc.py": "def add(a, b):\n    return a + b\n",
+        "tests/test_calc.py": (
+            "import pytest\n\nfrom calc import add\n\n\nclass TestAdd:\n"
+            "    @pytest.mark.parametrize('n', [1, 2])\n"
+            "    def test_add(self, n):\n        assert add(n, n) == 2 * n\n"
+        ),
+    })
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    assert tf.red_first_commit(_head(toy), ["tests/test_calc.py"], scratch, toy) is None
+
+
+def test_a_test_the_run_was_killed_in_reads_as_failed_only_after_its_timeout(tmp_path):
+    """A test the run ended inside is a failure only when pytest-timeout ended the run (its
+    closing banner is the run's last line); a run that ended any other way (a kill or a crash,
+    which on Windows exits with the timeout's own status) was interrupted (D-GATE-1013
+    amendment 2, round 2: the banner, not a duration, which a test's own timeout marker breaks)."""
+    path = tmp_path / "events.jsonl"
+    path.write_text(
+        json.dumps(["tests/test_x.py::test_a", "running", ""]) + "\n"
+        + json.dumps(["tests/test_x.py::test_a", "passed", ""]) + "\n"
+        + json.dumps(["tests/test_x.py::test_b", "running", ""]) + "\n",
+        encoding="utf-8",
+    )
+    timed_out = tf.read_events(path, timed_out=True)
+    assert timed_out is not None
+    assert timed_out.ids("failed") == ["tests/test_x.py::test_b"]
+    assert timed_out.ids("passed") == ["tests/test_x.py::test_a"]
+    assert "ended" in timed_out.tests["tests/test_x.py::test_b"][1]
+    killed = tf.read_events(path, timed_out=False)
+    assert killed is not None and killed.ids("interrupted") == ["tests/test_x.py::test_b"]
+
+
+def test_only_the_timeouts_closing_banner_as_the_last_line_shows_a_timeout():
+    """pytest-timeout's thread method writes a "Timeout" banner, the test's captured output, the
+    stacks and the banner again, then exits. Only that closing banner as the last line counts: a
+    test that prints the banner itself is followed by more output (amendment 2, round 2)."""
+    banner = "+" * 30 + " Timeout " + "+" * 30
+    assert tf.ended_by_timeout(f"..\n{banner}\nstack\n{banner}\n\n")
+    assert not tf.ended_by_timeout(f"{banner}\nprinted by a test\n")
+    assert not tf.ended_by_timeout("1 passed in 0.1s\n")
+    assert not tf.ended_by_timeout("")
+
+
+def test_a_kill_after_the_global_timeout_in_a_test_with_its_own_longer_timeout_is_not_proof(
+    toy, monkeypatch
+):
+    """Redesign review round 1: a test marked with its own longer timeout, killed after the global
+    one (os._exit(1) stands in for taskkill /F), read as timed out and the fix read ok."""
+    monkeypatch.setattr(tf, "RED_FIRST_TIMEOUT_S", 2, raising=False)
+    args = list(tf.RED_FIRST_PYTEST_ARGS)
+    args[args.index("--timeout") + 1] = "2"
+    monkeypatch.setattr(tf, "RED_FIRST_PYTEST_ARGS", tuple(args))
+    base = _git(toy, "rev-parse", "HEAD")
+    (toy / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    (toy / "tests" / "test_calc.py").write_text(
+        "import os\nimport time\n\nimport pytest\n\nfrom calc import add\n\n\n"
+        "@pytest.mark.timeout(20)\ndef test_add():\n    time.sleep(3)\n"
+        "    if add(1, 2) == -1:\n        os._exit(1)  # as a forced kill after 3 s\n"
+        "    assert add(1, 2) == 3\n",
+        encoding="utf-8",
+    )
+    _git(toy, "add", "-A")
+    _git(toy, "commit", "-q", "-m", "fix: add subtracted")
+    problems, _warnings = tf.red_first_problems(base, log=lambda _l: None, repo=toy)
+    assert len(problems) == 1 and "NOT proven" in problems[0]
+
+
+def test_a_running_row_in_the_final_record_is_an_interruption(tmp_path):
+    """outcome.json is written only at session end and holds no times, so a row still running
+    there shows no timeout: it reads as interrupted, never failed (D-GATE-1013 amendment 2)."""
+    path = tmp_path / "outcome.json"
+    path.write_text(json.dumps({"tests/test_x.py::test_b": ["running", ""]}), encoding="utf-8")
+    outcome = tf.read_outcome(path)
+    assert outcome is not None and outcome.ids("interrupted") == ["tests/test_x.py::test_b"]
+
+
+def test_a_fix_whose_test_ends_the_parent_run_is_proved_by_a_pass_on_the_fix(toy, monkeypatch):
+    """On 0a0fd34112's parent a new test ran into a real build until its timeout ended the whole
+    pytest run, so the run left no record and red-first said not proven. The run now records
+    each test as it starts and ends; the test a real timeout ended the run in counts as failed
+    (D-GATE-1013; amendment 2: a real timeout, here shortened to 2 s)."""
+    monkeypatch.setattr(tf, "RED_FIRST_TIMEOUT_S", 2, raising=False)
+    args = list(tf.RED_FIRST_PYTEST_ARGS)
+    args[args.index("--timeout") + 1] = "2"
+    monkeypatch.setattr(tf, "RED_FIRST_PYTEST_ARGS", tuple(args))
+    base = _git(toy, "rev-parse", "HEAD")
+    (toy / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    (toy / "tests" / "test_calc.py").write_text(
+        "import time\n\nfrom calc import add\n\n\ndef test_add_before():\n    assert 1\n\n\n"
+        "def test_add():\n    if add(1, 2) != 3:\n        time.sleep(30)  # the timeout ends it\n"
+        "    assert add(1, 2) == 3\n",
+        encoding="utf-8",
+    )
+    _git(toy, "add", "-A")
+    _git(toy, "commit", "-q", "-m", "fix: add subtracted")
+    logs: list[str] = []
+    problems, warnings = tf.red_first_problems(base, log=logs.append, repo=toy)
+    assert problems == [] and warnings == []
+    assert any("ok" in line for line in logs)
+
+
+def test_a_test_that_ends_the_run_on_the_fix_too_is_not_proof(toy, monkeypatch):
+    """The timed-out test is a failure on the fix commit as well, never a pass (D-GATE-1013;
+    amendment 2: a real timeout, shortened to 2 s, since an instant exit reads as a kill)."""
+    monkeypatch.setattr(tf, "RED_FIRST_TIMEOUT_S", 2, raising=False)
+    args = list(tf.RED_FIRST_PYTEST_ARGS)
+    args[args.index("--timeout") + 1] = "2"
+    monkeypatch.setattr(tf, "RED_FIRST_PYTEST_ARGS", tuple(args))
+    base = _git(toy, "rev-parse", "HEAD")
+    (toy / "tests" / "test_calc.py").write_text(
+        "import time\n\n\ndef test_add():\n    time.sleep(30)\n", encoding="utf-8"
+    )
+    _git(toy, "add", "-A")
+    _git(toy, "commit", "-q", "-m", "fix: add subtracted")
+    problems, _warnings = tf.red_first_problems(base, log=lambda _l: None, repo=toy)
+    assert len(problems) == 1 and "fail on the fix" in problems[0]
+
+
+def test_a_parent_run_killed_before_its_timeout_is_not_proof(toy):
+    """Review round 2 of D-GATE-1013: on Windows a forced kill (taskkill /F) exits with status 1,
+    as a timeout does, so a kill inside a test that passes on the parent read as a failure and
+    the fix read ok. A run that ended before the timeout shows nothing (amendment 2)."""
+    base = _git(toy, "rev-parse", "HEAD")
+    (toy / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    (toy / "tests" / "test_calc.py").write_text(
+        "import os\n\nfrom calc import add\n\n\ndef test_add():\n    if add(1, 2) == -1:\n"
+        "        os._exit(1)  # as a forced kill on the parent run\n"
+        "    assert add(1, 2) == 3\n",
+        encoding="utf-8",
+    )
+    _git(toy, "add", "-A")
+    _git(toy, "commit", "-q", "-m", "fix: add subtracted")
+    problems, _warnings = tf.red_first_problems(base, log=lambda _l: None, repo=toy)
+    assert len(problems) == 1 and "NOT proven" in problems[0]
+
+
+def test_an_interrupted_parent_run_is_not_proof(toy):
+    """Review round 1 of D-GATE-1013: a Ctrl+C inside a test that passes on the parent left its
+    row "running", which read as failed, and the fix read ok. An interrupt is not a failure."""
+    base = _git(toy, "rev-parse", "HEAD")
+    (toy / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    (toy / "tests" / "test_calc.py").write_text(
+        "from calc import add\n\n\ndef test_add():\n    if add(1, 2) == -1:\n"
+        "        raise KeyboardInterrupt  # as a Ctrl+C on the parent run\n"
+        "    assert add(2, 2) == 4 or add(2, 2) == 0\n",
+        encoding="utf-8",
+    )
+    _git(toy, "add", "-A")
+    _git(toy, "commit", "-q", "-m", "fix: add subtracted")
+    problems, _warnings = tf.red_first_problems(base, log=lambda _l: None, repo=toy)
+    assert len(problems) == 1 and "NOT proven" in problems[0]
+
+
+def test_a_run_that_ended_inside_a_test_counts_only_when_pytest_exited_as_a_timeout_does():
+    """A row the run ended in is a failure only with the exit status a timeout ends it with (1);
+    any other status shows nothing (D-GATE-1013 amendment 1)."""
+    killed = tf.RunOutcome({"tests/test_x.py::test_a": ("failed", tf.ENDED_INSIDE)})
+    fixed = _run(test_a="passed")
+    assert tf.red_first_verdict(1, 0, killed, fixed) is None
+    for status in (2, 3, 4):
+        assert isinstance(tf.red_first_verdict(status, 0, killed, fixed), (tf.NotProven, str))
+        assert tf.red_first_verdict(status, 0, killed, fixed) is not None

@@ -23,7 +23,11 @@ that use a changed script, test helper or test module (`from tests import x`, `i
 `tests.x`, `x.py`); for a changed package `__init__.py`, the files that import names defined in it
 rather than its submodules; for a changed non-Python file under kestrel/ (a template, a prompt),
 the test files of the modules that name it. tests/conftest.py selects every file. Browser files
-are left to the browser stage.
+are left to the browser stage. When a file under kestrel/ is added, removed or renamed
+(`file_set`, from diff_gate.file_set_changes), the record tests that count the tree's files are
+selected too: tests/test_layers.py always, and every test file that reads a
+tests/contracts/*.toml record (D-GATE-2081; on 2026-12-10 a merge that added a kestrel file
+broke tests/test_layers.py, which no stress selection named).
 
 Everything here except `PortHolder` and `read_texts` is pure, so tests/test_stress_run.py can test
 it without git or a subprocess.
@@ -56,6 +60,11 @@ SHARED_PLUMBING = frozenset({"tests/conftest.py"})
 NOT_STRESSED = ("_browser.py",)
 NOT_STRESSED_FILES = frozenset({"tests/test_clock_boundaries.py"})
 CLOCK_SEED_USE = re.compile(r"\bclock_seed\b")
+# Record tests that count the files under kestrel/ (D-GATE-2081): always these, plus every test
+# file that reads a tests/contracts/*.toml record.
+FILE_COUNT_TESTS = frozenset({"tests/test_layers.py"})
+CONTRACT_RECORD_READ = re.compile(
+    r"load_toml\(|contracts/\w+\.toml|[\"']contracts[\"']\s*/\s*[\"']\w+\.toml")
 
 Matcher = Callable[[str], bool]
 
@@ -161,19 +170,30 @@ def _non_python_users(name: str, app_texts: dict[str, str]) -> list[str]:
                   if m.endswith(".py") and m != name and base.search(text))
 
 
+def file_count_tests(test_texts: dict[str, str]) -> set[str]:
+    """The record tests that count the files under kestrel/ (D-GATE-2081)."""
+    return {n for n, text in test_texts.items() if _is_test_file(n) and (
+        n in FILE_COUNT_TESTS or CONTRACT_RECORD_READ.search(text))}
+
+
 def affected_test_files(changed: list[str], test_texts: dict[str, str],
-                        app_texts: dict[str, str] | None = None) -> list[str]:
+                        app_texts: dict[str, str] | None = None,
+                        file_set: list[str] | tuple[str, ...] = ()) -> list[str]:
     """The test files to stress, sorted. `test_texts` maps each test file (repo-relative, forward
-    slashes) to its source; `app_texts` does the same for kestrel/."""
+    slashes) to its source; `app_texts` does the same for kestrel/. `file_set` lists the paths
+    the change added or removed (a rename is both names)."""
     app_texts = app_texts or {}
     candidates = sorted(n for n in test_texts if _is_test_file(n))
     if any(n in SHARED_PLUMBING for n in changed):
         return candidates
+    chosen: set[str] = set()
+    if any(n.startswith("kestrel/") for n in file_set):
+        chosen |= file_count_tests(test_texts)
     sources = set(changed)
     for n in changed:
         if n.startswith("kestrel/") and not n.endswith(".py"):
             sources.update(_non_python_users(n, app_texts))
-    chosen = {n for n in sources if n in test_texts and _is_test_file(n)}
+    chosen |= {n for n in sources if n in test_texts and _is_test_file(n)}
     matchers = [m for n in sorted(sources) for m in _matchers(n, app_texts)]
     for name in candidates:
         if name not in chosen and any(m(test_texts[name]) for m in matchers):

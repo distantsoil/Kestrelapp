@@ -2034,6 +2034,22 @@ def _boot_steps(busy: bool) -> None:
             show_window()  # a quiet start with no tray to open it from must still show
 
 
+def _menu_options() -> dict[str, Any]:
+    """webview.start's menu argument: on macOS, Save diagnostics file, Open Help and Open About
+    page in the Kestrel menu (#302, D-UI-988); nothing elsewhere, so Windows and Linux start
+    exactly as before. The entries act only once the app has replaced the loading page."""
+    from kestrel.desktop import mac_menu
+
+    return mac_menu.start_options(
+        IS_MACOS,
+        ready=lambda: _started and not _quitting and window is not None,
+        open_page=open_in_window,
+        save=lambda: mac_menu.save_diagnostics(
+            _port, reveal=reveal_file, open_page=open_in_window
+        ),
+    )
+
+
 def _run_window(webview: Any, *, busy: bool) -> int:
     global window, _frame_api, _quiet, _started, _splash_server, _app_channel
     from kestrel.desktop import frame
@@ -2133,7 +2149,7 @@ def _run_window(webview: Any, *, busy: bool) -> int:
         _install_mac_app_delegate()
         start_tray()  # the icon joins the window's Cocoa loop, built on the main thread
     log.info("webview_start")
-    webview.start(_boot, (busy,))  # blocks until window.destroy()
+    webview.start(_boot, (busy,), **_menu_options())  # blocks until window.destroy()
     set_window_frame(False)
     set_window_api(None, None)
     if _splash_server is not None:

@@ -89,7 +89,7 @@ def _opp(org, src, i, **kw) -> Opportunity:
         description_md="Own IT strategy, security and vendors.",
         first_seen_at=iso(_seen_today()), seen_count=3, location_raw="Austin, TX",
         remote_type="hybrid", comp_min=230000, comp_max=260000, comp_currency="USD",
-        comp_interval="year",
+        comp_currency_known=True, comp_interval="year", comp_interval_known=True,
     )
     base.update(kw)
     return Opportunity(**base)

@@ -42,6 +42,8 @@ def _opp(**kw) -> Opportunity:
         opp_type="job_posting",
         remote_type="hybrid",
         comp_source="parsed",
+        comp_currency="USD",
+        comp_currency_known=True,
         seen_count=1,
         ghost_score=0.1,
         stage="new",

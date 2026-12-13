@@ -5,6 +5,8 @@ bundle build is replaced by a stub (its contents and privacy are test_about_page
 
 from __future__ import annotations
 
+import errno
+import os
 import sys
 import zipfile
 from pathlib import Path
@@ -96,6 +98,79 @@ def test_reveal_refuses_anything_but_a_file_it_saved(downloads, stub_build, shel
         # 200 so htmx 2 swaps the refusal in; a 404 left Open folder looking dead.
         assert r.status_code == 200, name
         assert "not one Kestrel saved here" in r.text, name
+    assert shell == []
+
+
+_PREFIX, _SUFFIX = "kestrel-diagnostics-", ".zip"
+
+
+def _name_of_length(total: int) -> str:
+    """A name of the saved shape, `total` characters long."""
+    return _PREFIX + "a" * (total - len(_PREFIX) - len(_SUFFIX)) + _SUFFIX
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        _name_of_length(255),  # the longest name most file systems allow
+        _name_of_length(256),  # one past it
+        _name_of_length(1000),  # far past it
+        _PREFIX + "é" * 140 + _SUFFIX,  # under 255 characters, over 255 bytes
+        _PREFIX + "漢" * 300 + _SUFFIX,  # over 255 characters and bytes
+    ],
+    ids=["255", "256", "1000", "unicode-bytes", "unicode-long"],
+)
+def test_reveal_refuses_an_overlong_name_without_an_error(downloads, stub_build, shell, name):
+    """#313: an over-length name posted to the real route gets the same handled refusal as any
+    other unsaved name, never a server error."""
+    c = _client()
+    c.post("/about/diagnostics/save")  # a real saved file exists, so the folders are real
+    r = c.post("/about/diagnostics/reveal", data={"name": name})
+    assert r.status_code == 200
+    assert 'data-testid="diagnostics-reveal"' in r.text
+    assert "That file is not one Kestrel saved here." in r.text
+    assert "Traceback" not in r.text
+    assert shell == []
+
+
+def _lookup_raises(monkeypatch, err: int) -> None:
+    """Path.is_file raises OSError(err) for the saved name only; every other path is real."""
+    real_is_file = Path.is_file
+
+    def _raising(self: Path) -> bool:
+        if self.name == NAME:
+            raise OSError(err, os.strerror(err), str(self))
+        return real_is_file(self)
+
+    monkeypatch.setattr(Path, "is_file", _raising)
+
+
+def test_reveal_treats_a_name_too_long_for_the_file_system_as_a_refusal(
+    downloads, stub_build, shell, monkeypatch
+):
+    """#313: ENAMETOOLONG from the folder lookup is the handled refusal, not a server error."""
+    c = _client()
+    c.post("/about/diagnostics/save")
+    assert (downloads / NAME).is_file()
+    _lookup_raises(monkeypatch, errno.ENAMETOOLONG)
+    r = c.post("/about/diagnostics/reveal", data={"name": NAME})
+    assert r.status_code == 200
+    assert "That file is not one Kestrel saved here." in r.text
+    assert shell == []
+
+
+def test_reveal_does_not_hide_a_real_io_error_as_a_refusal(
+    downloads, stub_build, shell, monkeypatch
+):
+    """#313 review: only a name too long is a refusal. A genuine I/O error from the lookup keeps
+    the behavior it had before the fix (it propagates), never the ordinary refusal."""
+    c = _client()
+    c.post("/about/diagnostics/save")
+    assert (downloads / NAME).is_file()
+    _lookup_raises(monkeypatch, errno.EIO)
+    with pytest.raises(OSError) as caught:
+        c.post("/about/diagnostics/reveal", data={"name": NAME})
+    assert caught.value.errno == errno.EIO
     assert shell == []
 
 
@@ -404,14 +479,15 @@ def test_a_database_error_during_the_build_is_shown_not_swallowed(downloads, mon
     with capture_logs() as logs:
         r = _client().post("/about/diagnostics/save")
     assert r.status_code == 200
-    # D-SEC-4: the page shows a fixed sentence; the class name and text go to the log
+    # D-SEC-4: the page shows a fixed sentence; the class name goes to the log, and the text
+    # no longer does (#302 r1, D-UI-988: codes and numbers only, an error's text can name a path)
     assert "Could not build the diagnostics file" in r.text
     assert "the database could not be read" in r.text
     assert "DatabaseError" not in r.text and "file is not a database" not in r.text
     failed = [e for e in logs if e["event"] == "diagnostics_build_failed"]
     assert len(failed) == 1
     assert failed[0]["error_type"] == "DatabaseError"
-    assert failed[0]["error"] == "file is not a database"
+    assert "error" not in failed[0]
 
 
 def test_a_failed_build_leaves_no_partial_zip_and_saves_never_overwrite(tmp_path, monkeypatch):

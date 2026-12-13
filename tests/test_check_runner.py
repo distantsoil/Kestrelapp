@@ -34,6 +34,9 @@ def runner(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "_browser_evidence_gate", lambda *args: True)
     monkeypatch.setattr(module, "_export_lint", lambda *args: True)  # D-CI-27: tested below
     monkeypatch.setattr(module, "_stress_gate", lambda *args: True)  # D-CI-26: tested below
+    # D-GATE-1001: the history check is tested in tests/test_red_first_debt.py.
+    monkeypatch.setattr(module.test_floor, "debt_history_problems", lambda *a: [],
+                        raising=False)
     # No git selection and no record of a real gate: S4 and S5 select nothing unless a test
     # says so (D-CI-610, D-CI-612); tested in tests/test_failfast_gate.py.
     monkeypatch.setattr(module, "_changed_selection", lambda: ([], []))
@@ -1292,15 +1295,21 @@ def test_the_base_falls_back_to_main_without_the_integration_branch(tmp_path, mo
 
 # ---- KESTREL_DIFF_BASE is honored by --stress alone, ignored everywhere else (D-PROC-15) ---------
 
-def test_base_override_is_read_only_for_the_stress_tier_run_alone(capsys):
+def test_base_override_is_read_only_for_the_stress_tier_run_alone(monkeypatch):
     check = _load_check()
+    # What check.py itself prints, not all of stdout: another thread's log line would otherwise
+    # break the "prints nothing" check below (D-TEST-2074).
+    printed: list[str] = []
+    monkeypatch.setattr(check, "print", lambda *a, **_k: printed.append(" ".join(map(str, a))),
+                        raising=False)
     env = {"KESTREL_DIFF_BASE": " cut "}
     assert check.base_override(True, env) == "cut"
     assert check.base_override(False, env) is None
-    assert "KESTREL_DIFF_BASE=cut is ignored by this tier" in capsys.readouterr().out
+    assert any("KESTREL_DIFF_BASE=cut is ignored by this tier" in p for p in printed)
+    printed.clear()
     assert check.base_override(True, {}) is None
     assert check.base_override(False, {}) is None
-    assert capsys.readouterr().out == ""
+    assert printed == []
 
 
 def test_stress_alone_selects_from_the_override_base(monkeypatch, capsys):
@@ -1395,8 +1404,13 @@ def test_an_over_budget_red_first_stage_fails_the_gate_and_records_the_unchecked
     repo, base = _toy_with_unchecked_fix(tmp_path)
     real_run = runner.test_floor.red_first_run
     monkeypatch.setattr(runner.diff_gate, "diff_base", lambda: (base, "note"))
-    monkeypatch.setattr(runner.test_floor, "red_first_run",
-                        lambda b: real_run(b, budget=-1, repo=repo, log=lambda _l: None))
+    stores: list = []
+
+    def run(b, records=None):
+        stores.append(records)
+        return real_run(b, budget=-1, repo=repo, log=lambda _l: None)
+
+    monkeypatch.setattr(runner.test_floor, "red_first_run", run)
     record_file = tmp_path / "gate" / "red-first.json"
     monkeypatch.setattr(runner, "RED_FIRST_RECORD", record_file)
     monkeypatch.setenv("KESTREL_GATE_RUN_ID", "run-from-gate-py")
@@ -1404,6 +1418,9 @@ def test_an_over_budget_red_first_stage_fails_the_gate_and_records_the_unchecked
     out = capsys.readouterr().out
     assert "Not ready to push" in out and "fix: a fix the budget never reached" in out
     assert "Ready to push." not in out.replace("Not ready to push", "")
+    # The stage hands the run the machine's record store (D-GATE-997) and prints its counts.
+    assert [type(s).__name__ for s in stores] == ["Store"]
+    assert "records: 0 verified, 0 run, 0 refused" in out
     import json
 
     record = json.loads(record_file.read_text(encoding="utf-8"))
@@ -1412,3 +1429,31 @@ def test_an_over_budget_red_first_stage_fails_the_gate_and_records_the_unchecked
     assert record["waived"] == [] and record["problems"] and record["written"]
     # gate.py matches the sidecar to its own run by this id, not by the clock (D-GATE-960).
     assert record["run_id"] == "run-from-gate-py"
+
+
+def test_debt_mode_ends_with_the_debt_line_and_exit_1(monkeypatch, capsys, tmp_path):
+    """Every stage passed and inherited debt is in range: the gate says so in its last line and
+    never "Ready to push.", and the exit code agrees (D-GATE-1001)."""
+    check = _load_check()  # its own red-first stage, which the runner fixture stubs out
+    manifest = argparse.Namespace(PLATFORM=sys.platform,
+                                  DEBT_LINE="Full gate not passed: invented debt.")
+    result = check.test_floor.RedFirstResult([], [], [], [], [], 600.0, 1.0, 1)
+    result.debt = {"platform": sys.platform}
+    monkeypatch.delenv("KESTREL_KEEP_GOING", raising=False)
+    monkeypatch.setattr(check.test_floor, "debt_manifest", lambda: manifest)
+    monkeypatch.setattr(check.test_floor, "debt_history_problems", lambda *a: [])
+    monkeypatch.setattr(check.test_floor, "red_first_run", lambda base, **kw: result)
+    monkeypatch.setattr(check.test_floor, "gate_records", lambda repo: None)
+    monkeypatch.setattr(check.diff_gate, "diff_base", lambda: ("abc", "note"))
+    monkeypatch.setattr(check, "_write_red_first_record", lambda result: None)
+    for name in ("_static_gates", "_coverage_step", "_export_lint", "_stress_gate",
+                 "_browser_evidence_gate"):
+        monkeypatch.setattr(check, name, lambda *a: True)
+    monkeypatch.setattr(check, "_changed_selection", lambda: ([], []))
+    monkeypatch.setattr(check, "FAILFAST_RECORD", tmp_path / "failfast.json")
+    _full_gate(check, monkeypatch, ([], {}, []), [(True, [])])
+    assert check.main() == 1
+    out = capsys.readouterr().out.strip().splitlines()
+    assert out[-1] == "Full gate not passed: invented debt."
+    assert "Ready to push." not in out
+    assert not [line for line in out if line.startswith("Not ready to push")]

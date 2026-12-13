@@ -85,11 +85,6 @@ _SHORTHANDS: dict[str, tuple[str, ...]] = {
 # someone decides. Fixing one removes its line here (the last test fails on an entry that is no
 # longer a finding).
 EXEMPT: dict[tuple[str, str, str], str] = {
-    ("pages/prep.css", ".pp-slist", "grid-template-columns"):
-        "prep.css:126 sets one column at max-width 760px and prep.css:300 sets two columns "
-        "later, so the app shows two columns at every width. The locked mockup shows two "
-        "columns, and one column at max-width 900px and below. Which of these the app should "
-        "do is the owner's decision; nothing is changed here.",
 }
 
 

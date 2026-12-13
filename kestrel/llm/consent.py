@@ -14,7 +14,10 @@ and the llm layer's own modules. Three parts:
   `held_for_approval`, `held_for_consent`, `approval_covers`, `confirmation_matches` and
   `settings_with_override`, with the helpers they need.
 
-The writers of the consent state are not here yet (#230 step 8).
+The writers came here in #230 step 8: the switch rows (`turn_on`, `turn_off`, `clear_tick`,
+step 8a), the step and server rows (`assign_step`, `unassign_step`, `set_local_model`,
+`save_backend`, `remove_backend`, `set_backend_option`, step 8b) and the model keys
+(`save_key`, `remove_key`, step 8c, D-ARCH-21).
 """
 
 from __future__ import annotations
@@ -26,13 +29,13 @@ from dataclasses import dataclass
 from typing import Any
 
 import structlog
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from kestrel import paths
+from kestrel import errors, paths
 from kestrel.config import (
     ONLINE_CONSENT_HOW,
     RUN_CARD_KEYS,
@@ -262,6 +265,186 @@ def online_send_held(settings: Settings) -> str | None:
 
 HOSTED_ROW_PREFIX = "llm.hosted_mode."
 
+# The online models switch (#230 step 8a, D-ARCH-19). These rows are written only here: turn_on
+# by a form on this computer that showed the disclosure and had it ticked (Settings > Online
+# models, Connect, `kestrel setup --hosted` after its yes), turn_off and clear_tick from any
+# path, since turning online off is always allowed.
+ENABLED_KEY = "llm.hosted_mode.enabled"
+ACKED_AT_KEY = "llm.hosted_mode.acknowledged_at"
+ACKED_TERMS_KEY = "llm.hosted_mode.acknowledged_terms"
+# The rows that record the person's online consent: written only from a ticked disclosure form.
+CONSENT_ROWS = (ENABLED_KEY, ACKED_AT_KEY, ACKED_TERMS_KEY)
+
+
+def turn_on_rows(now: str, terms: dict[str, Any]) -> dict[str, Any]:
+    """The rows that turn online models on, in the order they are written: the switch, when the
+    disclosure was accepted and what it said then (HostedMode.disclosure_terms), so a later
+    change to the disclosure voids this acceptance. For a caller that writes a batch of rows
+    (setup.hosted_rows); the caller has checked the tick."""
+    return {ENABLED_KEY: True, ACKED_AT_KEY: now, ACKED_TERMS_KEY: terms}
+
+
+async def _write_row(session: AsyncSession, key: str, value: Any, *, stamp: bool = True) -> None:
+    """Store `value` under `key`. With `stamp` the row's timestamp moves even when the value is
+    the one already stored (what the forms' own writers did); without it a repeat of the stored
+    value changes nothing at all, and a real change is still stamped by the column itself."""
+    from kestrel.db.base import utcnow_iso
+
+    row = await session.get(Setting, key)
+    if row is None:
+        session.add(Setting(key=key, value=value))
+    else:
+        row.value = value
+        if stamp:
+            row.updated_at = utcnow_iso()
+
+
+async def turn_on(session: AsyncSession, now: str, terms: dict[str, Any]) -> None:
+    """Turn online models on in `session` (not committed). Only after the tick was checked."""
+    for key, value in turn_on_rows(now, terms).items():
+        await _write_row(session, key, value)
+
+
+async def turn_off(session: AsyncSession) -> None:
+    """Turn online models off in `session` (not committed). The acceptance stays as a record."""
+    await _write_row(session, ENABLED_KEY, False)
+
+
+async def clear_tick(session: AsyncSession) -> None:
+    """Withdraw the acceptance in `session` (not committed), so online models are held until
+    the disclosure is ticked again. The switch row is left as it is."""
+    await _write_row(session, ACKED_AT_KEY, None)
+
+
+# The step and server rows (#230 step 8b, D-ARCH-20): which backend and model each step uses
+# (llm.tiers.* on this computer or the network, llm.hosted_tiers.* online) and the saved servers
+# with their options (llm.backends.*). These rows are written only here. Assigning a step turns
+# nothing on: the switch rows above decide whether an online assignment may send. Every caller
+# has checked its own input (the step, the server, the model) before it calls.
+
+
+def assign_step_rows(tier: str, backend: Any, model: Any, *, online: bool) -> dict[str, Any]:
+    """The two rows that point `tier` at `model` on `backend`, backend first: in the online set
+    when `online`, else in the first set. The deeper read is online in both modes and has always
+    lived in the first set (D-HOSTED-2). For a caller that writes a batch of rows
+    (setup.hosted_rows, setup.embed_rows, hosted_models.apply_connect)."""
+    head = "llm.hosted_tiers." if online and tier != prov.FRONTIER_TIER else "llm.tiers."
+    return {f"{head}{tier}.backend": backend, f"{head}{tier}.model": model}
+
+
+def step_keys(tier: str, *, online: bool) -> tuple[str, str]:
+    """(the backend key, the model key) of `tier` in that set, for a reader of the rows."""
+    backend_key, model_key = assign_step_rows(tier, None, None, online=online)
+    return backend_key, model_key
+
+
+# The options of one backend this writer stores, each its own row under llm.backends.<name>.
+# "protocol" sits on the backend itself; the other three are its online privacy and effort
+# options and sit one level down.
+BACKEND_OPTIONS = frozenset({"protocol", "zdr", "data_collection", "reasoning_effort"})
+
+
+def backend_option_row(name: str, option: str, value: Any) -> dict[str, Any]:
+    """The one row that stores `option` of backend `name`. An option outside BACKEND_OPTIONS is
+    refused with a fixed message, so no caller can reach another field of the backend (its
+    address, its key name) through this writer."""
+    if option not in BACKEND_OPTIONS:
+        raise ValueError("not a backend option this writer stores")
+    head = "llm.backends."
+    if option == "protocol":
+        return {f"{head}{name}.protocol": value}
+    return {f"{head}{name}.hosted.{option}": value}
+
+
+async def _drop_row(session: AsyncSession, key: str) -> None:
+    row = await session.get(Setting, key)
+    if row is not None:
+        await session.delete(row)
+
+
+async def assign_step(
+    session: AsyncSession, tier: str, backend: str, model: str, *, online: bool,
+    stamp: bool = True,
+) -> None:
+    """Point `tier` at `model` on `backend` in `session` (not committed). `stamp=False` is for
+    the command line, whose repeat of the stored assignment has always left the rows and their
+    timestamps as they were."""
+    for key, value in assign_step_rows(tier, backend, model, online=online).items():
+        await _write_row(session, key, value, stamp=stamp)
+
+
+async def unassign_step(
+    session: AsyncSession, tier: str, *, online: bool, at_once: bool = False
+) -> None:
+    """Remove the assignment of `tier` from that set in `session` (not committed), so the step
+    runs what the shipped configuration and the other set say. As the forms always did, each
+    row is looked up and deleted if it is there. `at_once` is for the network page, which has
+    always sent one DELETE statement for both rows straight away, stored or not, so a database
+    that cannot be written refuses right there."""
+    if at_once:
+        await session.execute(
+            delete(Setting).where(Setting.key.in_(list(step_keys(tier, online=online))))
+        )
+        return
+    for key in step_keys(tier, online=online):
+        await _drop_row(session, key)
+
+
+async def set_local_model(
+    session: AsyncSession, tier: str, model: str | None, *, at_once: bool = False
+) -> None:
+    """The model `tier` runs on this computer, in `session` (not committed): only the model row
+    of the first set, the backend row is left as it is. None removes the row, so the step is
+    back on its shipped default. Picking the model already stored changes nothing, its timestamp
+    included, as on the Models page before. `at_once` with None is the page's Reset, which
+    has always sent its DELETE statement straight away, stored row or not."""
+    key = f"llm.tiers.{tier}.model"
+    if model is None and at_once:
+        await session.execute(delete(Setting).where(Setting.key == key))
+    elif model is None:
+        await _drop_row(session, key)
+    else:
+        await _write_row(session, key, model, stamp=False)
+
+
+async def save_backend(session: AsyncSession, name: str, row: dict[str, Any]) -> None:
+    """Store the whole row of a server the person added (not committed)."""
+    await _write_row(session, f"llm.backends.{name}", row)
+
+
+async def remove_backend(session: AsyncSession, name: str) -> None:
+    """Remove the row of a server the person added (not committed): one DELETE statement, sent
+    straight away whether or not the row is stored, so a failure is raised here, before the
+    caller goes on to the server's key."""
+    await session.execute(delete(Setting).where(Setting.key == f"llm.backends.{name}"))
+
+
+async def set_backend_option(session: AsyncSession, name: str, option: str, value: Any) -> None:
+    """Store one option of backend `name` in `session` (not committed)."""
+    for key, stored in backend_option_row(name, option, value).items():
+        await _write_row(session, key, stored)
+
+
+# The model keys (#230 step 8c, D-ARCH-21): the key of an online provider, of the Other service
+# and of a server on the network. They are written only here, to Kestrel's private key store
+# through providers.write_secret, which checks the name and the value and never logs the value.
+# The job-source keys (web/pages/sources.py) and the Other service's address stay on
+# write_secret: they are not model keys. Saving a key turns nothing on; the switch rows above
+# decide whether anything may be sent. Every caller has resolved the key name itself (a preset,
+# a configured backend or a saved server) before it calls.
+
+
+def save_key(env_name: str, value: str) -> None:
+    """Store the model key `value` under `env_name`. An empty value removes the key, as the
+    Settings form's blank save always did. Raises providers.SecretWriteError (fixed words, no
+    key) for a name or value the store refuses, and OSError when the file cannot be written."""
+    prov.write_secret(env_name, value)
+
+
+def remove_key(env_name: str) -> None:
+    """Remove the model key stored under `env_name`; nothing happens when none is stored."""
+    save_key(env_name, "")
+
 
 def hosted_mode_from_rows(hosted: HostedMode, rows: Mapping[str, Any]) -> HostedMode:
     """`hosted` with every `llm.hosted_mode.<field>` row laid over it and the run card's rows as
@@ -372,11 +555,10 @@ async def online_send_held_now(settings: Settings) -> str | None:
 # stale), and the one refusal a send stopped for them shows: the send plan's and, on a repair,
 # the guard's (#282). Pages put it in plain words (web/retry_words.py).
 OFF_REASONS: frozenset[str] = frozenset({"switched_off", "tick_stale", "not_ticked"})
-SWITCHED_OFF_REFUSAL = "hosted send refused: Hosted mode was turned off before sending"
+SWITCHED_OFF_REFUSAL = errors.SWITCHED_OFF_REFUSAL
 # The same reason on a repair: the first request of the call had already gone out, so the
 # refusal must never read as "nothing was sent" (#230 step 3 round 3).
-REPAIR_OFF_REFUSAL = ("hosted send refused: online sending was turned off after the first "
-                      "request was sent, so the repair was not sent")
+REPAIR_OFF_REFUSAL = errors.REPAIR_OFF_REFUSAL
 
 
 def send_refusal(why: str, off_sentence: str) -> str:

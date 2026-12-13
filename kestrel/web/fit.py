@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from kestrel.db.enums import APPLIED_OR_LATER
+from kestrel.errors import DEAD_TASK_MARK as _DEAD_TASK_MARK
 
 STRONG = "strong fit"
 GOOD = "good fit"
@@ -79,9 +80,12 @@ _FAILURE_WORDS: tuple[tuple[tuple[str, ...], str], ...] = (
      "the reply was not in the expected shape"),
 )
 FAILURE_FALLBACK = "scoring did not finish"
+_REFUSAL_NEEDLES = frozenset({"no redaction map is configured", "hosted mode was turned off",
+                             "invalid confidential mode"})
 # Marks a quarantine row written for a scoring task that used up its tries (D-WORKER-5,
-# pipeline.deadletter): the reader names the cause the way the Stopped state does.
-DEAD_TASK_MARK = "[scoring task stopped after its tries] "
+# pipeline.deadletter): the reader names the cause the way the Stopped state does. Defined in
+# kestrel.errors (read only where the worker writes it, `errors.dead_task_error`).
+DEAD_TASK_MARK = _DEAD_TASK_MARK
 
 # Hidden as applied before any model read it (issue #59): the applied-history import
 # (D-IMPORT-1) and a re-post of a role already applied for (SPEC.md 5.6). Tier 0 skips hidden
@@ -191,8 +195,16 @@ def failure_words(error: str | None) -> str:
     from kestrel.llm.failure_kind import split_stored
 
     low = split_stored(error)[1].lower()  # the stored kind line is typing, not a message
+    from kestrel.errors import refusal_of, stop_of
+
+    stop = stop_of(error)
+    if stop is not None:  # a privacy change stopped it: its own words, never "waiting"
+        return stop.words.rstrip(".")
+    # Kestrel's own refusal words are read only from a stored line that is a refusal, never from
+    # a model's reply or a provider's text quoted back by another error.
+    refusal = (refusal_of(error) or "").lower()
     for needles, words in _FAILURE_WORDS:
-        if any(n in low for n in needles):
+        if any(n in (refusal if n in _REFUSAL_NEEDLES else low) for n in needles):
             return words
     return FAILURE_FALLBACK
 
@@ -201,11 +213,13 @@ def failure_sentence(error: str | None) -> str:
     """failure_words as a sentence (D-WORKER-9): a capital first letter and a full stop, since
     the Pipeline row, its panel, the role page and the Runs card each print it as a sentence of
     its own. A dead scoring task's row (DEAD_TASK_MARK) names the cause the way Stopped does."""
-    text = error or ""
-    if DEAD_TASK_MARK in text:
+    from kestrel.errors import dead_task_error
+
+    dead = dead_task_error(error)  # the worker's mark, only where the worker writes it
+    if dead is not None:
         from kestrel.web.unscored import stopped_words
 
-        return stopped_words(text.split(DEAD_TASK_MARK, 1)[1])
+        return stopped_words(dead)
     words = failure_words(error)
     return words[:1].upper() + words[1:] + ("" if words.endswith(".") else ".")
 
@@ -266,6 +280,8 @@ _FORCED_SENTENCES = {
     "low_confidence_forced_keep": "The quick screen was unsure, so it went to a full read.",
     "t1_quarantine_promoted": "The quick screen failed, so it went to a full read.",
     "t1_hosted_refused": "The online quick screen refused it, so it went to a full read.",
+    "t1_pay_no_read": "The quick screen tried to turn it down based on pay Kestrel cannot "
+    "compare with your floor, so Kestrel sent it to a full read.",
     "reranker": "Adjusted by your ranker.",
 }
 _BLOCKER_WORDS = {
@@ -366,6 +382,8 @@ _CHECK_REASONS = {
     "location_unknown": "the posting does not say where the role is",
     "citizenship_required": "the posting asks for citizenship, which Kestrel cannot check",
     "other_currency": "the pay is in another currency, so Kestrel could not compare it",
+    "not_day_rate": (
+        "the rate is not posted per day, so Kestrel did not compare it with your day rate"),
     "no_floor": "you have not set a minimum",
     "near_floor": "the top of the band is just under your minimum, within the margin you set",
     "remote_in_allowed_country": "the role is remote in your country",
@@ -647,6 +665,7 @@ def _days(value: Any) -> int | None:
 def _detail(rule: str, opp: Any, profile: Any, settings: Any, org: Any) -> str:
     """The concrete clause for `rule`, or a plain generic one when the facts are not there."""
     from kestrel.rules import helpers
+    from kestrel.rules.margin import floor_comparable
 
     eterms = _get(profile, "employment_terms") or {}
     cterms = _get(profile, "consulting_terms") or {}
@@ -657,6 +676,23 @@ def _detail(rule: str, opp: Any, profile: Any, settings: Any, org: Any) -> str:
             return (f"the title reads as {LEVEL_LABELS[rank]}, and your lowest level is "
                     f"{LEVEL_LABELS[floor]}")
         return "the title reads as below the lowest level you set"
+    if (rule in ("comp_floor", "rate_floor") and not floor_comparable(opp)
+            and _get(opp, "comp_source") != "inferred"):
+        # Set aside before #319 on pay Kestrel no longer compares: what was posted, in its own
+        # currency and period, never "below" a dollar floor (D-SCORE-920). An estimate keeps
+        # its own sentence below: it is never called posted pay (#66).
+        from kestrel.web.pipeline_view import pay_text
+
+        posted = pay_text(opp)
+        if rule == "comp_floor" and posted and _get(eterms, "comp_floor_usd") is not None:
+            return (f"the posted pay is {posted}, which Kestrel cannot compare with your floor "
+                    f"of {_money(_get(eterms, 'comp_floor_usd'))}")
+        if rule == "rate_floor" and posted and _get(cterms, "day_rate_floor") is not None:
+            return (f"the posted rate is {posted}, which Kestrel cannot compare with your day "
+                    f"rate floor of {_money(_get(cterms, 'day_rate_floor'))}")
+        # No posted pay or no floor to name (floor unset, profile not loaded): the generic
+        # sentence stands. Falling through would call pay with no read "below" (D-SCORE-920).
+        return ""
     if rule == "comp_floor":
         cap, floor = _get(opp, "comp_max"), _get(eterms, "comp_floor_usd")
         if cap is not None and floor is not None and _get(opp, "comp_source") == "inferred":

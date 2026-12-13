@@ -61,11 +61,13 @@ MONTH_MODULES = ["tests/test_hosted_balance.py", "tests/test_analytics.py"]
 # (D-TEST-840), and the boundary plugin freezes the clock in each of them.
 @pytest.mark.timeout(960)
 @pytest.mark.parametrize("label", INSTANT_LABELS)
-def test_time_sensitive_modules_pass_just_after_midnight(label):
+def test_time_sensitive_modules_pass_just_after_midnight(label, tmp_path):
     env = {**os.environ, "KESTREL_FROZEN_AT": _instants()[label].isoformat()}
     env.pop("KESTREL_BOUNDARY", None)
+    # Its own temp folders: the shared default makes the child prune other runs' (D-TEST-3324).
     proc = subprocess.run(
-        [sys.executable, "-m", "pytest", "-n", "4", "-q", "-p", "tests.boundary_clock",
+        [sys.executable, "-m", "pytest", "--basetemp", str(tmp_path / "child-basetemp"),
+         "-n", "4", "-q", "-p", "tests.boundary_clock",
          "-p", "no:cacheprovider", *(MONTH_MODULES if "UTC" in label else MODULES)],
         cwd=ROOT, env=env, capture_output=True, text=True, timeout=900,
     )

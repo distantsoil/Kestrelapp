@@ -44,7 +44,7 @@
 {# The two dashed cards that stand in for the cards (D-UI-92): done for now, or no matches yet. #}
 {% macro empty_card(found, consulting) -%}
 {% if found %}
-<div class="td-empty" data-testid="td-done">
+<div class="td-empty" data-td-done data-testid="td-done">
   <div>{{ ui.icon('check', 'k-ic--lg') }}<h4>You're done for now!</h4>
     <p>Run another scan or check out your pipeline.</p>
     <div class="td-btns td-btns--center"><button type="button" class="k-btn k-btn--primary" data-td-runnow>Run a scan</button><a class="k-btn" href="/opportunities">Open Pipeline</a></div></div>

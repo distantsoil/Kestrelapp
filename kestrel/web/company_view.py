@@ -103,7 +103,8 @@ def _cap(text: str) -> str:
 
 
 def money(n: float, currency: str | None) -> str:
-    symbol = {"USD": "$", "GBP": "£", "EUR": "€", "CAD": "$", "AUD": "$"}.get(
+    # Canadian and Australian dollars are never shown as "$" (D-SCORE-920), as the Pay box prints.
+    symbol = {"USD": "$", "GBP": "£", "EUR": "€", "CAD": "CA$", "AUD": "A$"}.get(
         currency or "USD", ""
     )
     prefix = symbol or ""
@@ -213,6 +214,10 @@ def pay_view(opps: list[Opportunity]) -> dict[str, Any]:
         o for o in opps
         if o.comp_interval == "year" and (o.comp_min is not None or o.comp_max is not None)
         and getattr(o, "comp_source", None) != "inferred"  # a job-board estimate is not posted pay
+        # A lead's pay with no stated period is stored as "year"; it is not a yearly figure
+        # (owner, 2026-12-07: an assumed period is a salary's only; D-SCORE-920).
+        and not (getattr(o, "track", None) == "consulting"
+                 and getattr(o, "comp_interval_known", None) is not True)
     ]
     # One role reposted is one observation: count each (title, range) once.
     seen: set[tuple] = set()
@@ -506,7 +511,8 @@ def redact_research(research: Any, fn: Any) -> dict[str, Any]:
         "researched_at": research.researched_at,
         "insufficient_sources": research.insufficient_sources,
         # A stored refusal in the person's words, never the internal string (#230 step 3).
-        "summary_md": fn(refusal_shown(research.summary_md or "")),
+        "summary_md": fn(refusal_shown(research.summary_md or "",
+                                       failed=bool(research.insufficient_sources))),
         "angle": fn(research.angle or ""),
         "unknowns": [
             fn(str(u.get("statement") if isinstance(u, dict) else u))

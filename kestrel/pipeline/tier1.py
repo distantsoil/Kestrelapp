@@ -11,6 +11,8 @@ advanced stage and is completed without a second model call)."""
 
 from __future__ import annotations
 
+from typing import cast
+
 import structlog
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -19,6 +21,7 @@ from kestrel.config import Settings
 from kestrel.db.models import Evaluation, Opportunity, Org, Source
 from kestrel.llm.client import LLMClient
 from kestrel.llm.guard import run_prompt
+from kestrel.llm.schemas import PAY_KILL_SIGNALS, P1CTriage, P1Triage
 from kestrel.pipeline._shared import (
     HandlerOutcome,
     jd_budget,
@@ -29,11 +32,25 @@ from kestrel.pipeline._shared import (
 )
 from kestrel.pipeline.context import build_tier1_values, render_user
 from kestrel.pipeline.tasks import enqueue_once
+from kestrel.rules.margin import floor_comparable
 
 log = structlog.get_logger()
 
 _TIER1_HEAD_TOKENS = 1200  # SPEC.md 6.2: Tier 1 sees the first 1200 tokens of the description
-_VERSION = {"employment": "triage/v2", "consulting": "triage_consulting/v2"}
+_VERSION = {"employment": "triage/v3", "consulting": "triage_consulting/v3"}
+# The quick screen's own pay signals (P1, P1C). A kill that names one on pay `floor_comparable`
+# refuses (another currency or period, or no posted figure, where the model read pay from the text)
+# is kept and goes to the full read (D-SCORE-921, hard rule 4). Defined beside the schemas, whose
+# five-signal cap keeps them first so it never drops one.
+_PAY_KILL_SIGNALS = PAY_KILL_SIGNALS
+
+
+def is_pay_kill(opp, model_verdict: str, signals, forced: bool) -> bool:
+    """A confident kill that names pay on a role `floor_comparable` refuses: kept, not rejected."""
+    return (
+        not forced and model_verdict == "kill" and not floor_comparable(opp)
+        and bool(_PAY_KILL_SIGNALS.intersection(signals))
+    )
 
 
 async def handle_t1(
@@ -241,10 +258,16 @@ async def handle_t1(
         value = result.value
         model_verdict = value.verdict
         forced = value.confidence < settings.pipeline.tier1_min_confidence
-        verdict = "keep" if forced else model_verdict
+        # run_prompt parsed the reply with spec.model_cls: P1Triage or P1CTriage (or V3).
+        signals = cast("P1Triage | P1CTriage", value).signals
+        pay_kill = is_pay_kill(opp, model_verdict, signals, forced)
+        verdict = "keep" if (forced or pay_kill) else model_verdict
         ev.verdict = verdict
         ev.verdict_model = model_verdict
-        ev.forced_by = "low_confidence_forced_keep" if forced else None
+        ev.forced_by = (
+            "low_confidence_forced_keep" if forced else "t1_pay_no_read" if pay_kill else None
+        )
+        forced = forced or pay_kill
         ev.blocks = {
             "reason": value.reason,
             "signals": list(value.signals),

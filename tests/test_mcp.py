@@ -64,7 +64,8 @@ async def _seed():
                          legitimacy={"status": "clean", "signals": []}))
         for m in (200000, 210000, 220000):  # only 3 -> comp intel must report insufficient
             s.add(CompObservation(normalized_title="vp of it", geo_bucket="CA", org_size_band="mid",
-                                  min=m, max=m, currency="USD", interval="year", source="posting",
+                                  min=m, max=m, currency="USD", currency_known=True,
+                                  interval="year", source="posting",
                                   observed_at=utcnow_iso()))
         await s.commit()
     await _eng.dispose()

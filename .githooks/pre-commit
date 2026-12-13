@@ -1,0 +1,8 @@
+#!/bin/sh
+# Opt in once per clone: git config core.hooksPath .githooks   (D-CI-2)
+# Refuses a commit whose staged files no preflight run covers (D-PROC-123): run
+#   python scripts/preflight.py <the files>
+# first. GIT_INDEX_FILE and GIT_DIR stay set: they name the index being committed. A checkout
+# without the private preflight scripts (the public tree) has nothing to check.
+[ -f scripts/preflight.py ] && [ -f scripts/preflight_hook.py ] || exit 0
+exec uv run --extra dev python scripts/preflight_hook.py --pre-commit

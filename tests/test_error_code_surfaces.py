@@ -102,9 +102,10 @@ def test_settings_backup_refusal_names_dat_002(monkeypatch):
     assert r.text.endswith("\nCode DAT-002")
 
 
-def test_unreadable_database_details_name_no_copy_code(monkeypatch, tmp_path):
+def test_unreadable_database_details_show_dat_008_never_dat_002(monkeypatch, tmp_path):
     """#174 review: DAT-002 says the data file is a link, not a plain file or has a second name.
-    When its details could not be read at all, that is not proven, so no code shows."""
+    When its details could not be read at all, that is not proven, so DAT-002 never shows; the
+    approved code for it is DAT-008 (W6, item 115)."""
     from kestrel import paths
     from kestrel.services import backup as bs
 
@@ -116,11 +117,11 @@ def test_unreadable_database_details_name_no_copy_code(monkeypatch, tmp_path):
     monkeypatch.setattr(paths.os, "lstat", unreadable)
     with pytest.raises(bs.DatabaseRefused) as caught:
         bs._refuse_a_linked_database(db)
-    assert error_code(caught.value) is None
+    assert error_code(caught.value) == "DAT-008"
     assert bs.database_refused_reason(caught.value).startswith(paths.DATABASE_UNCHECKED)
 
 
-def test_settings_backup_with_unreadable_database_details_names_no_code(monkeypatch):
+def test_settings_backup_with_unreadable_database_details_shows_dat_008(monkeypatch):
     from kestrel import paths
     from kestrel.services import backup as bs
 
@@ -131,7 +132,8 @@ def test_settings_backup_with_unreadable_database_details_names_no_code(monkeypa
     monkeypatch.setattr(bs, "create_backup_to_temp", refuse)
     r = _fresh_app().get("/settings/data/backup")
     assert r.status_code == 409 and r.text.startswith("Could not build the backup:")
-    assert CODE_HEADER not in r.headers and "Code " not in r.text
+    assert r.headers[CODE_HEADER] == "DAT-008" and r.text.endswith("\nCode DAT-008")
+    assert "DAT-002" not in r.text
 
 
 def test_settings_backup_os_failure_names_no_code(monkeypatch):

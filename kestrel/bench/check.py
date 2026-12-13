@@ -61,7 +61,7 @@ STEP_LABEL = {"quick_screen": "Quick screen", "rating": "Rating", "deeper_read":
 DEFAULT_STEPS = ("quick_screen", "rating")
 TRIAGE_VERSION_TRACKS = ("employment", "consulting")
 TRIAGE_VERSION = {
-    "employment": "triage/v2", "consulting": "triage_consulting/v2",
+    "employment": "triage/v3", "consulting": "triage_consulting/v3",
 }
 # A Quick screen reply under this confidence counts as "keep" (hard rule 4), as in production.
 KEEP_BELOW_CONFIDENCE = 0.6

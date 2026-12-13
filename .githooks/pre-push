@@ -2,4 +2,22 @@
 # Opt in once per clone: git config core.hooksPath .githooks   (D-CI-2)
 # Runs what CI runs before anything leaves the machine; CI minutes are metered.
 # Skip in an emergency with: git push --no-verify
-exec uv run --extra dev python scripts/check.py
+# Git exports GIT_DIR (an absolute path from a linked worktree), GIT_PREFIX, GIT_EXEC_PATH and
+# any `git -c` setting to this hook; a test's git in a scratch folder would follow GIT_DIR into
+# this clone (#330, D-GATE-1005). The gate starts at the worktree root, where git finds the
+# repository itself.
+for name in $(env | sed -n 's/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$name"; done
+# Git's list of the refs being pushed arrives on stdin; the gate runs below must not eat it.
+refs=
+[ -t 0 ] || refs=$(cat)
+uv run --extra dev python scripts/check.py --quick || exit 1
+# The public tree has no gate runner or push tool: its full check is the whole hook, as before.
+if [ ! -f scripts/gate.py ] || [ ! -f scripts/push_gated.py ]; then
+  exec uv run --extra dev python scripts/check.py
+fi
+# The full run, recorded by gate.py. A record left by an earlier run is removed first, so a run
+# that does not start leaves none. A pass is a pass. Any other end is judged by push_gated.py,
+# the code behind `--need debt`: it allows only the exact accepted inherited debt (D-GATE-1010).
+rm -f .gate/full.json
+uv run --extra dev python scripts/gate.py full && exit 0
+printf '%s\n' "$refs" | uv run --extra dev python scripts/push_gated.py --hook-debt

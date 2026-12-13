@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from kestrel.date_display import format_display
-from kestrel.rules.margin import NEAR_FLOOR_TAG, tags_from_stage_reason
+from kestrel.rules.margin import NEAR_FLOOR_TAG, floor_comparable, tags_from_stage_reason
 
 # The seven colors a company's monogram can take, as theme-token classes (pl-mono-N).
 MONO_TONES = 7
@@ -139,7 +139,7 @@ def pay_text(opp) -> str:
         text = f"{_money(lo, cur)} to {_money(hi, cur)}"
     else:
         text = _money(hi or lo, cur)
-    unit = {"day": " a day", "hour": " an hour", "month": " a month"}.get(
+    unit = {"day": " a day", "hour": " an hour", "week": " a week", "month": " a month"}.get(
         getattr(opp, "comp_interval", None) or "", ""
     )
     est = " est." if getattr(opp, "comp_source", None) == "inferred" else ""
@@ -179,6 +179,7 @@ def near_floor(opp) -> bool:
     never carries it."""
     return bool(
         (getattr(opp, "comp_max", None) or getattr(opp, "comp_min", None))
+        and floor_comparable(opp)
         and NEAR_FLOOR_TAG in tags_from_stage_reason(getattr(opp, "stage_reason", None))
     )
 
@@ -295,7 +296,9 @@ def pay_box(opp, ev_json: dict | None) -> dict[str, Any]:
     b = _blocks(ev_json)
     comp = b.get("d_economics" if consulting else "d_comp") or {}
     vs = comp.get("vs_floor") if isinstance(comp, dict) else None
-    scale = (_CONSULT_PAY_SCALE if consulting else _PAY_SCALE).get(vs)
+    # Pay that cannot be set against the floor has no read, whatever the model said (#319).
+    scale = (_CONSULT_PAY_SCALE if consulting else _PAY_SCALE).get(vs) if (
+        isinstance(vs, str) and floor_comparable(opp)) else None
     posted = pay_text(opp)
     if not posted and isinstance(comp, dict) and not consulting and comp.get("stated"):
         posted = _s(comp["stated"])

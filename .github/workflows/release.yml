@@ -78,6 +78,9 @@ jobs:
           ALLOW=""
           case "$VERSION" in *-*) ALLOW="--allow-unreleased" ;; esac
           python3 scripts/changelog_section.py "$VERSION" $ALLOW > /dev/null
+          # From 0.7.6 a stable version's section opens with a valid "In short" block; the check
+          # prints one fixed line per problem and stops the run before anything builds (D-REL-1130).
+          python3 scripts/changelog_section.py "$VERSION" $ALLOW --check-release
       - name: Changelog date matches the tag date
         id: reldate
         # Before anything builds, so a wrong heading date stops the run while nothing is public.
@@ -741,32 +744,140 @@ jobs:
           }
       - name: Verify every binary in the signing kit before the login
         # Fails closed: every executable file in the kit must carry a valid Authenticode
-        # signature from the publisher expected for its folder, and the compiler must be the
-        # pinned Inno Setup version. The hashes behind these files are pinned in windows-tools.
+        # signature whose CN is allowed for that file. The only exception is Inno Setup's four
+        # compiler stubs, which are unsigned by design and are accepted only at their exact paths
+        # with their pinned SHA-256, checked even when the file is Valid-signed; any status other
+        # than Valid fails every other file. That digest rule is about those four paths, not a
+        # general signature. It is a content pin, not a signature check. Microsoft Corporation
+        # and Pyrsys B.V. may sign any file in their folder, so their additional or renamed
+        # signed files still pass and there is no complete inventory apart from the four required
+        # stubs. The three other identities are path-limited and a file at a new path fails.
+        # Issuer and timestamp are not pinned. The compiler must be exactly the pinned Inno Setup
+        # version, read from the kit's uninstaller. The hashes behind the kit are pinned in
+        # windows-tools. A pinned-version bump fails on this version rule or on a signer, status
+        # or path rule, not on every change.
         shell: pwsh
         run: |
           $kit = Join-Path $env:RUNNER_TEMP "kit"
+          # The common name is the subject's CN attribute (OID 2.5.4.3) read from the DER subject,
+          # whole. This never falls back to another attribute (GetNameInfo can), and it rejects an
+          # ambiguous or unreadable subject: more than one CN, a multi-valued RDN that holds a CN,
+          # or a CN whose encoding does not decode as a character string.
+          function Get-CertificateCommonNameFromSubject([byte[]] $RawSubject) {
+            $cn = $null
+            $reader = [System.Formats.Asn1.AsnReader]::new([ReadOnlyMemory[byte]]$RawSubject, [System.Formats.Asn1.AsnEncodingRules]::DER)
+            $subject = $reader.ReadSequence()
+            while ($subject.HasData) {
+              $set = $subject.ReadSetOf()
+              $attributes = @()
+              while ($set.HasData) {
+                $attribute = $set.ReadSequence()
+                $oid = $attribute.ReadObjectIdentifier()
+                $attributes += [pscustomobject]@{ Oid = $oid; Encoded = $attribute.ReadEncodedValue() }
+              }
+              $cns = @($attributes | Where-Object { $_.Oid -eq "2.5.4.3" })
+              if ($cns.Count -gt 0 -and $attributes.Count -gt 1) {
+                return [pscustomobject]@{ Name = $null; Problem = "multi-valued RDN with a CN" }
+              }
+              foreach ($attribute in $cns) {
+                if ($null -ne $cn) { return [pscustomobject]@{ Name = $null; Problem = "more than one CN" } }
+                try {
+                  $value = [System.Formats.Asn1.AsnReader]::new($attribute.Encoded, [System.Formats.Asn1.AsnEncodingRules]::DER)
+                  $tag = $value.PeekTag()
+                  $cn = $value.ReadCharacterString([System.Formats.Asn1.UniversalTagNumber]$tag.TagValue)
+                } catch {
+                  return [pscustomobject]@{ Name = $null; Problem = "CN cannot be decoded" }
+                }
+              }
+            }
+            return [pscustomobject]@{ Name = $cn; Problem = $null }
+          }
+          function Get-CertificateCommonName([System.Security.Cryptography.X509Certificates.X509Certificate2] $Certificate) {
+            return Get-CertificateCommonNameFromSubject $Certificate.SubjectName.RawData
+          }
+          # These two identities sign a whole folder in this pinned kit. They are folder-wide: an
+          # additional or renamed file from either one still passes if it is Valid. There is no
+          # required file inventory. No pattern; nothing else is accepted by folder alone.
           $publishers = @{
-            "signtool" = @("Microsoft Corporation", "Microsoft 3rd Party Application Component")
-            "dlib"     = @("Microsoft Corporation", "Microsoft 3rd Party Application Component")
+            "signtool" = @("Microsoft Corporation")
+            "dlib"     = @("Microsoft Corporation")
             "inno"     = @("Pyrsys B.V.")
           }
-          $binaries = @(Get-ChildItem -Path $kit -Recurse -File | Where-Object { @(".exe", ".dll", ".e32", ".pyd", ".sys", ".ocx") -contains $_.Extension.ToLower() })
+          # These three identities are path-limited: each is allowed only where it was seen in the
+          # pinned kit (windows-tools pins each package by SHA-256). A file one of them signed at a
+          # new path or under a new name fails here, naming the file and its CN; extend the list
+          # deliberately. Microsoft Corporation and Pyrsys B.V. above stay folder-wide.
+          $filePublishers = @{
+            "signtool\appxsip.dll"                                    = @("Microsoft Windows Kits Publisher")
+            "signtool\Microsoft.Diagnostics.Tracing.EventSource.dll"  = @("Microsoft Windows")
+            "dlib\concrt140.dll"                                      = @("Microsoft Windows")
+            "dlib\msvcp140.dll"                                       = @("Microsoft Windows")
+            "dlib\msvcp140_codecvt_ids.dll"                           = @("Microsoft Windows")
+            "dlib\vccorlib140.dll"                                    = @("Microsoft Windows")
+            "dlib\vcruntime140.dll"                                   = @("Microsoft Windows")
+            "dlib\vcruntime140_1.dll"                                 = @("Microsoft Windows")
+            "inno\isbunzip.dll"                                       = @("Open Source Developer, Martijn Laan")
+            "inno\isbzip.dll"                                         = @("Open Source Developer, Martijn Laan")
+            "inno\isunzlib.dll"                                       = @("Open Source Developer, Martijn Laan")
+            "inno\iszlib.dll"                                         = @("Open Source Developer, Martijn Laan")
+            "inno\Examples\MyDll.dll"                                 = @("Open Source Developer, Martijn Laan")
+          }
+          # Inno Setup does not Authenticode-sign its four compiler stubs. Their bytes are fixed by
+          # the pinned Inno Setup 6.7.1 installer, so each SHA-256 is pinned by its exact relative
+          # path and checked before signature status: a Valid-signed file at one of these paths
+          # must still match, and all four paths must be ordinary files this scan hashed. This is
+          # a content pin, not a signature check, and it applies only to these four paths. The
+          # installer and uninstaller Inno builds are what gets signed later.
+          $stubDigests = @{
+            "inno\Setup.e32"            = "34105d458e138b5af63a1bea82b6519856f309904e1e2b0ed7cebed52c7a374b"
+            "inno\SetupCustomStyle.e32" = "681ebdcf6864bd647b28b3abcedd31730b4471e69224f0eeb0cdf738ce6c0bbd"
+            "inno\SetupLdr.e32"         = "eb95b6ea1abb86dfb53023c2c8ce3c2e8d51cfc52f7a8efa61cc33e198feff23"
+            "inno\SetupLdr.e64"         = "e8502209965f4c93997996dd2c6acedab4d71054a3b20bd34984808ffac0e184"
+          }
+          # -Force includes hidden and system files: a binary that is hidden from a plain listing
+          # is still a binary this job would use, so it is scanned like any other.
+          $binaries = @(Get-ChildItem -Path $kit -Recurse -File -Force | Where-Object { @(".exe", ".dll", ".e32", ".e64", ".pyd", ".sys", ".ocx") -contains $_.Extension.ToLower() })
           if ($binaries.Count -lt 4) { throw "the signing kit holds $($binaries.Count) executable files; it is not the kit windows-tools built" }
           $bad = @()
+          $hashedStubs = @{}
           foreach ($file in $binaries) {
-            $folder = $file.FullName.Substring($kit.Length + 1).Split("\")[0]
-            $expected = $publishers[$folder]
-            if (-not $expected) { $bad += "$($file.Name): unexpected folder $folder"; continue }
+            $relative = $file.FullName.Substring($kit.Length + 1)
+            $folder = $relative.Split("\")[0]
+            if (-not $publishers.ContainsKey($folder)) { $bad += "${relative}: unexpected folder $folder"; continue }
+            $expected = @($publishers[$folder])
+            if ($filePublishers.ContainsKey($relative)) { $expected += $filePublishers[$relative] }
+            $pinnedStub = $stubDigests.ContainsKey($relative)
+            if ($pinnedStub) {
+              $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+              $hashedStubs[$relative] = $true
+              if ($hash -ne $stubDigests[$relative]) { $bad += "${relative}: SHA-256 $hash is not the pinned stub digest"; continue }
+            }
             $sig = Get-AuthenticodeSignature -FilePath $file.FullName
-            if ($sig.Status -ne "Valid") { $bad += "$($file.Name): $($sig.Status)"; continue }
-            $cn = [regex]::Match($sig.SignerCertificate.Subject, 'CN=(?<cn>[^,]+)').Groups["cn"].Value.Trim('" ')
-            if ($expected -notcontains $cn) { $bad += "$($file.Name): signed by $cn"; continue }
+            if ($sig.Status -ne "Valid") {
+              if ($pinnedStub -and $sig.Status -eq "NotSigned") { continue }
+              $bad += "${relative}: $($sig.Status)"; continue
+            }
+            $identity = Get-CertificateCommonName $sig.SignerCertificate
+            if ($identity.Problem) { $bad += "${relative}: $($identity.Problem)"; continue }
+            if (-not $identity.Name) { $bad += "${relative}: its signer's subject has no CN"; continue }
+            if ($expected -notcontains $identity.Name) { $bad += "${relative}: signed by $($identity.Name)"; continue }
+          }
+          # Each pin must be a file this scan saw and hashed, not merely a path that exists: a
+          # directory or another non-file at a pinned path was never hashed and cannot pass.
+          foreach ($stub in $stubDigests.Keys) {
+            if (-not $hashedStubs.ContainsKey($stub)) {
+              if (Test-Path -LiteralPath (Join-Path $kit $stub)) { $bad += "${stub}: pinned stub path is not an ordinary file that was scanned" }
+              else { $bad += "${stub}: pinned stub is missing" }
+            }
           }
           Write-Host "signing kit binaries checked: $($binaries.Count)"
           if ($bad.Count -gt 0) { $bad | ForEach-Object { Write-Host $_ }; throw "$($bad.Count) file(s) in the signing kit are not signed by an expected publisher" }
-          $iscc = Get-Item (Join-Path $kit "inno\ISCC.exe")
-          if (-not $iscc.VersionInfo.ProductVersion.StartsWith("6.7.1")) { throw "ISCC.exe is not Inno Setup 6.7.1" }
+          # ISCC.exe carries no useful version resource; the pinned installer records its version
+          # in the uninstaller it writes into the kit. Exact match: "6.7.10" must not pass 6.7.1.
+          $pinnedInno = "6.7.1"
+          $uninstaller = Get-Item (Join-Path $kit "inno\unins000.exe")
+          $installedInno = "$($uninstaller.VersionInfo.ProductVersion)".Trim()
+          if ($installedInno -ne $pinnedInno) { throw "the signing kit is Inno Setup [$installedInno], not the pinned $pinnedInno" }
       - name: Write the signing metadata
         shell: pwsh
         env:
@@ -937,32 +1048,140 @@ jobs:
           }
       - name: Verify every binary in the signing kit before the login
         # Fails closed: every executable file in the kit must carry a valid Authenticode
-        # signature from the publisher expected for its folder, and the compiler must be the
-        # pinned Inno Setup version. The hashes behind these files are pinned in windows-tools.
+        # signature whose CN is allowed for that file. The only exception is Inno Setup's four
+        # compiler stubs, which are unsigned by design and are accepted only at their exact paths
+        # with their pinned SHA-256, checked even when the file is Valid-signed; any status other
+        # than Valid fails every other file. That digest rule is about those four paths, not a
+        # general signature. It is a content pin, not a signature check. Microsoft Corporation
+        # and Pyrsys B.V. may sign any file in their folder, so their additional or renamed
+        # signed files still pass and there is no complete inventory apart from the four required
+        # stubs. The three other identities are path-limited and a file at a new path fails.
+        # Issuer and timestamp are not pinned. The compiler must be exactly the pinned Inno Setup
+        # version, read from the kit's uninstaller. The hashes behind the kit are pinned in
+        # windows-tools. A pinned-version bump fails on this version rule or on a signer, status
+        # or path rule, not on every change.
         shell: pwsh
         run: |
           $kit = Join-Path $env:RUNNER_TEMP "kit"
+          # The common name is the subject's CN attribute (OID 2.5.4.3) read from the DER subject,
+          # whole. This never falls back to another attribute (GetNameInfo can), and it rejects an
+          # ambiguous or unreadable subject: more than one CN, a multi-valued RDN that holds a CN,
+          # or a CN whose encoding does not decode as a character string.
+          function Get-CertificateCommonNameFromSubject([byte[]] $RawSubject) {
+            $cn = $null
+            $reader = [System.Formats.Asn1.AsnReader]::new([ReadOnlyMemory[byte]]$RawSubject, [System.Formats.Asn1.AsnEncodingRules]::DER)
+            $subject = $reader.ReadSequence()
+            while ($subject.HasData) {
+              $set = $subject.ReadSetOf()
+              $attributes = @()
+              while ($set.HasData) {
+                $attribute = $set.ReadSequence()
+                $oid = $attribute.ReadObjectIdentifier()
+                $attributes += [pscustomobject]@{ Oid = $oid; Encoded = $attribute.ReadEncodedValue() }
+              }
+              $cns = @($attributes | Where-Object { $_.Oid -eq "2.5.4.3" })
+              if ($cns.Count -gt 0 -and $attributes.Count -gt 1) {
+                return [pscustomobject]@{ Name = $null; Problem = "multi-valued RDN with a CN" }
+              }
+              foreach ($attribute in $cns) {
+                if ($null -ne $cn) { return [pscustomobject]@{ Name = $null; Problem = "more than one CN" } }
+                try {
+                  $value = [System.Formats.Asn1.AsnReader]::new($attribute.Encoded, [System.Formats.Asn1.AsnEncodingRules]::DER)
+                  $tag = $value.PeekTag()
+                  $cn = $value.ReadCharacterString([System.Formats.Asn1.UniversalTagNumber]$tag.TagValue)
+                } catch {
+                  return [pscustomobject]@{ Name = $null; Problem = "CN cannot be decoded" }
+                }
+              }
+            }
+            return [pscustomobject]@{ Name = $cn; Problem = $null }
+          }
+          function Get-CertificateCommonName([System.Security.Cryptography.X509Certificates.X509Certificate2] $Certificate) {
+            return Get-CertificateCommonNameFromSubject $Certificate.SubjectName.RawData
+          }
+          # These two identities sign a whole folder in this pinned kit. They are folder-wide: an
+          # additional or renamed file from either one still passes if it is Valid. There is no
+          # required file inventory. No pattern; nothing else is accepted by folder alone.
           $publishers = @{
-            "signtool" = @("Microsoft Corporation", "Microsoft 3rd Party Application Component")
-            "dlib"     = @("Microsoft Corporation", "Microsoft 3rd Party Application Component")
+            "signtool" = @("Microsoft Corporation")
+            "dlib"     = @("Microsoft Corporation")
             "inno"     = @("Pyrsys B.V.")
           }
-          $binaries = @(Get-ChildItem -Path $kit -Recurse -File | Where-Object { @(".exe", ".dll", ".e32", ".pyd", ".sys", ".ocx") -contains $_.Extension.ToLower() })
+          # These three identities are path-limited: each is allowed only where it was seen in the
+          # pinned kit (windows-tools pins each package by SHA-256). A file one of them signed at a
+          # new path or under a new name fails here, naming the file and its CN; extend the list
+          # deliberately. Microsoft Corporation and Pyrsys B.V. above stay folder-wide.
+          $filePublishers = @{
+            "signtool\appxsip.dll"                                    = @("Microsoft Windows Kits Publisher")
+            "signtool\Microsoft.Diagnostics.Tracing.EventSource.dll"  = @("Microsoft Windows")
+            "dlib\concrt140.dll"                                      = @("Microsoft Windows")
+            "dlib\msvcp140.dll"                                       = @("Microsoft Windows")
+            "dlib\msvcp140_codecvt_ids.dll"                           = @("Microsoft Windows")
+            "dlib\vccorlib140.dll"                                    = @("Microsoft Windows")
+            "dlib\vcruntime140.dll"                                   = @("Microsoft Windows")
+            "dlib\vcruntime140_1.dll"                                 = @("Microsoft Windows")
+            "inno\isbunzip.dll"                                       = @("Open Source Developer, Martijn Laan")
+            "inno\isbzip.dll"                                         = @("Open Source Developer, Martijn Laan")
+            "inno\isunzlib.dll"                                       = @("Open Source Developer, Martijn Laan")
+            "inno\iszlib.dll"                                         = @("Open Source Developer, Martijn Laan")
+            "inno\Examples\MyDll.dll"                                 = @("Open Source Developer, Martijn Laan")
+          }
+          # Inno Setup does not Authenticode-sign its four compiler stubs. Their bytes are fixed by
+          # the pinned Inno Setup 6.7.1 installer, so each SHA-256 is pinned by its exact relative
+          # path and checked before signature status: a Valid-signed file at one of these paths
+          # must still match, and all four paths must be ordinary files this scan hashed. This is
+          # a content pin, not a signature check, and it applies only to these four paths. The
+          # installer and uninstaller Inno builds are what gets signed later.
+          $stubDigests = @{
+            "inno\Setup.e32"            = "34105d458e138b5af63a1bea82b6519856f309904e1e2b0ed7cebed52c7a374b"
+            "inno\SetupCustomStyle.e32" = "681ebdcf6864bd647b28b3abcedd31730b4471e69224f0eeb0cdf738ce6c0bbd"
+            "inno\SetupLdr.e32"         = "eb95b6ea1abb86dfb53023c2c8ce3c2e8d51cfc52f7a8efa61cc33e198feff23"
+            "inno\SetupLdr.e64"         = "e8502209965f4c93997996dd2c6acedab4d71054a3b20bd34984808ffac0e184"
+          }
+          # -Force includes hidden and system files: a binary that is hidden from a plain listing
+          # is still a binary this job would use, so it is scanned like any other.
+          $binaries = @(Get-ChildItem -Path $kit -Recurse -File -Force | Where-Object { @(".exe", ".dll", ".e32", ".e64", ".pyd", ".sys", ".ocx") -contains $_.Extension.ToLower() })
           if ($binaries.Count -lt 4) { throw "the signing kit holds $($binaries.Count) executable files; it is not the kit windows-tools built" }
           $bad = @()
+          $hashedStubs = @{}
           foreach ($file in $binaries) {
-            $folder = $file.FullName.Substring($kit.Length + 1).Split("\")[0]
-            $expected = $publishers[$folder]
-            if (-not $expected) { $bad += "$($file.Name): unexpected folder $folder"; continue }
+            $relative = $file.FullName.Substring($kit.Length + 1)
+            $folder = $relative.Split("\")[0]
+            if (-not $publishers.ContainsKey($folder)) { $bad += "${relative}: unexpected folder $folder"; continue }
+            $expected = @($publishers[$folder])
+            if ($filePublishers.ContainsKey($relative)) { $expected += $filePublishers[$relative] }
+            $pinnedStub = $stubDigests.ContainsKey($relative)
+            if ($pinnedStub) {
+              $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+              $hashedStubs[$relative] = $true
+              if ($hash -ne $stubDigests[$relative]) { $bad += "${relative}: SHA-256 $hash is not the pinned stub digest"; continue }
+            }
             $sig = Get-AuthenticodeSignature -FilePath $file.FullName
-            if ($sig.Status -ne "Valid") { $bad += "$($file.Name): $($sig.Status)"; continue }
-            $cn = [regex]::Match($sig.SignerCertificate.Subject, 'CN=(?<cn>[^,]+)').Groups["cn"].Value.Trim('" ')
-            if ($expected -notcontains $cn) { $bad += "$($file.Name): signed by $cn"; continue }
+            if ($sig.Status -ne "Valid") {
+              if ($pinnedStub -and $sig.Status -eq "NotSigned") { continue }
+              $bad += "${relative}: $($sig.Status)"; continue
+            }
+            $identity = Get-CertificateCommonName $sig.SignerCertificate
+            if ($identity.Problem) { $bad += "${relative}: $($identity.Problem)"; continue }
+            if (-not $identity.Name) { $bad += "${relative}: its signer's subject has no CN"; continue }
+            if ($expected -notcontains $identity.Name) { $bad += "${relative}: signed by $($identity.Name)"; continue }
+          }
+          # Each pin must be a file this scan saw and hashed, not merely a path that exists: a
+          # directory or another non-file at a pinned path was never hashed and cannot pass.
+          foreach ($stub in $stubDigests.Keys) {
+            if (-not $hashedStubs.ContainsKey($stub)) {
+              if (Test-Path -LiteralPath (Join-Path $kit $stub)) { $bad += "${stub}: pinned stub path is not an ordinary file that was scanned" }
+              else { $bad += "${stub}: pinned stub is missing" }
+            }
           }
           Write-Host "signing kit binaries checked: $($binaries.Count)"
           if ($bad.Count -gt 0) { $bad | ForEach-Object { Write-Host $_ }; throw "$($bad.Count) file(s) in the signing kit are not signed by an expected publisher" }
-          $iscc = Get-Item (Join-Path $kit "inno\ISCC.exe")
-          if (-not $iscc.VersionInfo.ProductVersion.StartsWith("6.7.1")) { throw "ISCC.exe is not Inno Setup 6.7.1" }
+          # ISCC.exe carries no useful version resource; the pinned installer records its version
+          # in the uninstaller it writes into the kit. Exact match: "6.7.10" must not pass 6.7.1.
+          $pinnedInno = "6.7.1"
+          $uninstaller = Get-Item (Join-Path $kit "inno\unins000.exe")
+          $installedInno = "$($uninstaller.VersionInfo.ProductVersion)".Trim()
+          if ($installedInno -ne $pinnedInno) { throw "the signing kit is Inno Setup [$installedInno], not the pinned $pinnedInno" }
       - name: Write the signing metadata
         shell: pwsh
         env:

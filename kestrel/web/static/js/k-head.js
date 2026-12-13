@@ -89,6 +89,14 @@
   }
   window.addEventListener('pageswap', settleTransition);
   window.addEventListener('pagereveal', settleTransition);
+  // When the arriving page does not paint within Chromium's 4 s paint-holding timeout
+  // (kNewContentRenderingDelay), the browser skips the incoming cross-document transition before
+  // pagereveal ("Page already revealed") and pagereveal then carries viewTransition = null, so
+  // its rejected ready promise never reached settleTransition. From commit until that skip, the
+  // transition is document.activeViewTransition (CSS View Transitions Level 2).
+  if (document.activeViewTransition) {
+    settleTransition({ viewTransition: document.activeViewTransition });
+  }
   // The outgoing side of the same record (D-UI-209): Chromium decides here whether the page
   // being left gets a transition, so note what this page was doing when it decided.
   if (document.documentElement.getAttribute('data-k-desktop') === '1') {
@@ -331,3 +339,40 @@
     }
   });
 })();
+/* #310 draft epoch: start */
+// D-UI-998 amendment 2: the import paste box's local draft is saved with the data epoch of the
+// page it was typed on (<html data-k-epoch>, kestrel/web/import_draft.py). A reset or a restore
+// writes a new epoch, so on any page of the new data a draft of another epoch is discarded: only
+// the epoch is kept (no text), which also tells a tab still showing the old data to stop saving
+// (import-source.js). Nothing else is touched and nothing is sent.
+// Amendment 3: this is the one function that moves a tab to a new epoch. It runs at every full
+// page load, on every in-place navigation (kestrel-ui.js navShell, which passes the fetched
+// page's epoch) and on a restore's answer (the `kestrel-data-epoch` event), so a tab that ran a
+// restore never puts the old draft back.
+(function () {
+  function kDraftEpoch(e) {
+    var h = document.documentElement;
+    if (typeof e === 'string') {
+      if (h.getAttribute('data-k-epoch') !== e) h.setAttribute('data-k-epoch', e);
+    } else {
+      e = h.getAttribute('data-k-epoch');
+    }
+    if (!e) return;  // the epoch could not be read: change nothing
+    try {
+      var v = localStorage.getItem('kestrel-import-draft');
+      if (v === null) return;
+      var o = null;
+      try { o = JSON.parse(v); } catch (err) { o = null; }
+      if (o && typeof o === 'object' && o.epoch === e) return;
+      localStorage.setItem('kestrel-import-draft', JSON.stringify({ epoch: e }));
+    } catch (err) { /* storage off */ }
+  }
+  window.kDraftEpoch = kDraftEpoch;
+  kDraftEpoch();
+  // A restore answers in place (Settings > Your data): its answer names the new epoch.
+  document.addEventListener('kestrel-data-epoch', function (ev) {
+    var e = ev && ev.detail && ev.detail.value;
+    if (typeof e === 'string' && /^[0-9a-f]{32}$/.test(e)) kDraftEpoch(e);
+  });
+})();
+/* #310 draft epoch: end */

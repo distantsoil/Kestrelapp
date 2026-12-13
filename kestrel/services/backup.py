@@ -587,9 +587,10 @@ class DatabaseRefused(UserFacingError, PermissionError):
 class DatabaseUnchecked(DatabaseRefused):
     """The database file's details could not be read (paths.DATABASE_UNCHECKED), so the backup
     did not copy it. Refused the same way, but it is not proven to be one of DAT-002's cases (a
-    link, a second name, not a plain file), so it shows no code (#174 review, KF-038)."""
+    link, a second name, not a plain file), so it shows DAT-008, never DAT-002 (#174 review,
+    KF-038; D-ERR-992)."""
 
-    code = None
+    code = "DAT-008"
 
 
 # What the backup says when it stops at the database, one sentence per paths.database_refusal

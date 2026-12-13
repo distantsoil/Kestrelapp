@@ -935,6 +935,12 @@ Once promoted, Tier 1 becomes a millisecond operation. Items where the reranker'
 falls within `settings.learning.reranker_uncertain_band` of the threshold still escalate to the
 LLM. The LLM path is never deleted; it remains the cold-start behavior and the fallback.
 
+**Pay with no read (D-SCORE-921).** The reranker never decides a role whose posted pay is not
+`floor_comparable` (another currency, an assumed one, a lead's rate not stated per day): its raw
+`comp_min` and `comp_max` features would mix units. `try_reranker_tier1` returns before loading the
+model, and the role takes the guarded Tier 1 path. Its features, training and promotion are
+unchanged; redesigning them for pay in more than one unit is a follow-up.
+
 **`ml_model`** — `id`, `kind`, `track`, `version`, `trained_at`, `n_samples`, `metrics` json,
 `artifact_path`, **`pca_artifact_path`**, **`sklearn_version`**, **`feature_names`** json,
 `is_active`, `promoted_at`, `promoted_by` (`auto` | `operator`).

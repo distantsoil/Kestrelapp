@@ -27,7 +27,7 @@ import asyncio
 import contextvars
 import json
 import re
-from datetime import date, timedelta
+from datetime import timedelta
 from typing import Any
 from urllib.parse import quote
 
@@ -364,11 +364,14 @@ async def applied_view(session: Any, opp_id: int, pursuit: Pursuit | None) -> di
         used = next((o["label"] for o in options if o["id"] == pursuit.document_id), None)
         if used is None:
             used = (await _resume_options_any(session, pursuit.document_id)) or "A document"
+    # One reading of today for every default below, so a render that crosses midnight does not
+    # mix two days (issue #299).
+    on = board_svc.today()
     return {
-        "applied_on_default": date.today().isoformat(),
-        "applied_yesterday": (date.today() - timedelta(days=1)).isoformat(),
-        "follow_up_default": (date.today() + timedelta(days=board_svc.FOLLOW_UP_DAYS)).isoformat(),
-        "follow_phrase": board_svc.follow_up_phrase(pursuit) if pursuit is not None else "",
+        "applied_on_default": on.isoformat(),
+        "applied_yesterday": (on - timedelta(days=1)).isoformat(),
+        "follow_up_default": (on + timedelta(days=board_svc.FOLLOW_UP_DAYS)).isoformat(),
+        "follow_phrase": board_svc.follow_up_phrase(pursuit, on) if pursuit is not None else "",
         "applied_can_undo": token is not None,
         "resume_options": options,
         "resume_used": used,
@@ -1022,6 +1025,7 @@ async def _take_back_fresh(s: Any, opp: Opportunity, label_ids: list[int]) -> No
 
 
 @router.post("/opportunities/{opp_id}/role/applied", response_class=HTMLResponse)
+@board_svc.one_day_per_request
 async def mark_applied(request: Request, opp_id: int):
     """I applied, from the decision panel (issue #129). It records what the person did and sends
     nothing. The dates are checked first and a refused date records nothing, not even a
@@ -1100,6 +1104,7 @@ async def mark_applied(request: Request, opp_id: int):
 
 
 @router.post("/opportunities/{opp_id}/role/applied/edit", response_class=HTMLResponse)
+@board_svc.one_day_per_request
 async def edit_applied(request: Request, opp_id: int):
     """Edit date: change the applied date and the follow-up of an application already recorded.
     The same server rules as I applied (no future date). Undo still returns the role to before
@@ -1665,9 +1670,7 @@ async def deeper_send(request: Request, opp_id: int):
     if res.sent:
         return _answer(
             {
-                "k-toast": _toast(
-                    f"Sent, but no usable answer came back: {res.error}", tone="warn"
-                ),
+                "k-toast": _toast(_unusable_answer_message(res), tone="warn"),
                 "rl-refresh": True,
             }
         )
@@ -1953,7 +1956,7 @@ def _failure_sentence(draft) -> str:
     if draft.out_of_credit and draft.error:
         return draft.error  # authored by kestrel.llm.credit
     if draft.refused:
-        return _refusal_sentence(draft.error)
+        return _refusal_sentence(draft.error, draft)
     if getattr(draft, "third_person", False):
         return ("The draft was written about you instead of as you, even after one more try, so "
                 "none was kept. Draft again to try once more.")
@@ -1963,15 +1966,31 @@ def _failure_sentence(draft) -> str:
     return classify_model_failure(draft.error)[2]
 
 
-def _refusal_sentence(reason: str | None) -> str:
+def _unusable_answer_message(res) -> str:
+    """The Deep Read toast when the send went but no answer came back. A privacy stop the seal's
+    last look made (D-UI-993) reads in its approved or general words, never as the plan's
+    internal refusal and never as "Sent, but..."; any other error keeps its own line."""
+    from kestrel.errors import STOPPED_AFTER_SEND, stop_of
+
+    stop = stop_of(res)  # the result's typed stop, else the exact stored stop line
+    if stop is not None:
+        return stop.words or STOPPED_AFTER_SEND  # this toast is only for a send that went
+    return f"Sent, but no usable answer came back: {res.error}"
+
+
+def _refusal_sentence(reason: str | None, stop_source: object = None) -> str:
     """Why Kestrel did not send a hosted draft, as one of its own sentences (the plan's reason
     is a log line, not copy). A refusal has no reply, so there is nothing to look at."""
-    from kestrel.errors import REFUSED_OFF_AFTER_SEND, refused_send_words
+    from kestrel.errors import STOP_IN_FLIGHT_WORDS, refused_send_words, stop_of
     from kestrel.pipeline._shared import HOSTED_REFUSAL
     from kestrel.services.online_consent import HELD
 
-    if refused_send_words(reason) == REFUSED_OFF_AFTER_SEND:
-        return REFUSED_OFF_AFTER_SEND  # the first request went out: never "Nothing was sent"
+    stop = stop_of(stop_source if stop_source is not None else reason)
+    if stop is not None:
+        return stop.words
+    words = refused_send_words(reason)
+    if words in STOP_IN_FLIGHT_WORDS:
+        return words  # the first request went out: never "Nothing was sent"
     if reason == HOSTED_REFUSAL:
         return HELD
     if "turned off" in (reason or ""):

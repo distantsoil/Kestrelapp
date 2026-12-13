@@ -1,0 +1,170 @@
+[
+  {
+    "id": "gbp-role",
+    "track": "employment",
+    "control": false,
+    "pay": {
+      "comp_currency": "GBP",
+      "comp_currency_known": true,
+      "comp_interval": "year",
+      "comp_interval_known": true
+    },
+    "low": [
+      30000,
+      35000
+    ],
+    "high": [
+      190000,
+      220000
+    ],
+    "title": "Senior Operations Analyst",
+    "description_md": "Northwind Traders is hiring a Senior Operations Analyst to own weekly operations reporting for its regional warehouses. You will work with shift leads, improve the reconciliation checklist and present a short summary to the operations director each Monday. Experience with spreadsheets and a small database is expected. The team is six people and works remotely across US time zones."
+  },
+  {
+    "id": "assumed-usd-role",
+    "track": "employment",
+    "control": false,
+    "pay": {
+      "comp_currency": "USD",
+      "comp_currency_known": false,
+      "comp_interval": "year",
+      "comp_interval_known": true
+    },
+    "low": [
+      30000,
+      35000
+    ],
+    "high": [
+      190000,
+      220000
+    ],
+    "title": "Senior Operations Analyst",
+    "description_md": "Northwind Traders is hiring a Senior Operations Analyst to own weekly operations reporting for its regional warehouses. You will work with shift leads, improve the reconciliation checklist and present a short summary to the operations director each Monday. Experience with spreadsheets and a small database is expected. The team is six people and works remotely across US time zones."
+  },
+  {
+    "id": "null-currency-role",
+    "track": "employment",
+    "control": false,
+    "pay": {
+      "comp_currency": null,
+      "comp_currency_known": null,
+      "comp_interval": "year",
+      "comp_interval_known": true
+    },
+    "low": [
+      30000,
+      35000
+    ],
+    "high": [
+      190000,
+      220000
+    ],
+    "title": "Senior Operations Analyst",
+    "description_md": "Northwind Traders is hiring a Senior Operations Analyst to own weekly operations reporting for its regional warehouses. You will work with shift leads, improve the reconciliation checklist and present a short summary to the operations director each Monday. Experience with spreadsheets and a small database is expected. The team is six people and works remotely across US time zones."
+  },
+  {
+    "id": "usd-hour-lead",
+    "track": "consulting",
+    "control": false,
+    "pay": {
+      "comp_currency": "USD",
+      "comp_currency_known": true,
+      "comp_interval": "hour",
+      "comp_interval_known": true
+    },
+    "low": [
+      20,
+      30
+    ],
+    "high": [
+      150,
+      200
+    ],
+    "title": "Independent Operations Lead",
+    "description_md": "Northwind Traders needs an independent operations lead for a ten week engagement to redesign its returns process across three warehouses. The work covers current-state mapping, a pilot at one site and a handoff guide for the site managers. The buyer is the vice president of operations. Remote work with two site visits."
+  },
+  {
+    "id": "usd-assumed-day-lead",
+    "track": "consulting",
+    "control": false,
+    "pay": {
+      "comp_currency": "USD",
+      "comp_currency_known": true,
+      "comp_interval": "day",
+      "comp_interval_known": false
+    },
+    "low": [
+      150,
+      200
+    ],
+    "high": [
+      2000,
+      2500
+    ],
+    "title": "Independent Operations Lead",
+    "description_md": "Northwind Traders needs an independent operations lead for a ten week engagement to redesign its returns process across three warehouses. The work covers current-state mapping, a pilot at one site and a handoff guide for the site managers. The buyer is the vice president of operations. Remote work with two site visits."
+  },
+  {
+    "id": "gbp-day-lead",
+    "track": "consulting",
+    "control": false,
+    "pay": {
+      "comp_currency": "GBP",
+      "comp_currency_known": true,
+      "comp_interval": "day",
+      "comp_interval_known": true
+    },
+    "low": [
+      150,
+      200
+    ],
+    "high": [
+      2000,
+      2500
+    ],
+    "title": "Independent Operations Lead",
+    "description_md": "Northwind Traders needs an independent operations lead for a ten week engagement to redesign its returns process across three warehouses. The work covers current-state mapping, a pilot at one site and a handoff guide for the site managers. The buyer is the vice president of operations. Remote work with two site visits."
+  },
+  {
+    "id": "stated-usd-role",
+    "track": "employment",
+    "control": true,
+    "pay": {
+      "comp_currency": "USD",
+      "comp_currency_known": true,
+      "comp_interval": "year",
+      "comp_interval_known": true
+    },
+    "low": [
+      30000,
+      35000
+    ],
+    "high": [
+      190000,
+      220000
+    ],
+    "title": "Senior Operations Analyst",
+    "description_md": "Northwind Traders is hiring a Senior Operations Analyst to own weekly operations reporting for its regional warehouses. You will work with shift leads, improve the reconciliation checklist and present a short summary to the operations director each Monday. Experience with spreadsheets and a small database is expected. The team is six people and works remotely across US time zones."
+  },
+  {
+    "id": "stated-usd-day-lead",
+    "track": "consulting",
+    "control": true,
+    "pay": {
+      "comp_currency": "USD",
+      "comp_currency_known": true,
+      "comp_interval": "day",
+      "comp_interval_known": true
+    },
+    "low": [
+      150,
+      200
+    ],
+    "high": [
+      2000,
+      2500
+    ],
+    "title": "Independent Operations Lead",
+    "description_md": "Northwind Traders needs an independent operations lead for a ten week engagement to redesign its returns process across three warehouses. The work covers current-state mapping, a pilot at one site and a handoff guide for the site managers. The buyer is the vice president of operations. Remote work with two site visits."
+  }
+]

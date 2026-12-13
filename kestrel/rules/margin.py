@@ -7,6 +7,9 @@ functions' "below" branch (the comparison helpers return False for a missing num
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 
 # Stored percent values for Exact, 2, 5, 10 and 15 percent. 0 means exact.
@@ -43,13 +46,69 @@ def margin_floor(floor: Any, pct: Any) -> float | None:
     return base * (100 - normalize_margin(pct)) / 100.0
 
 
+def floor_comparable(opp: Any) -> bool:
+    """Whether the posted pay can be set against the operator's floor and target, which are US
+    dollars, a year for a role and a day for a lead (D-UI-109, D-SCORE-920). Only pay stated in
+    US dollars is: a figure in another currency, or whose currency was assumed or is unknown
+    (`comp_currency_known` not True), has no read, and so does a lead's rate not stated per day (an
+    hour, week or month; no period, which ingest stores as "year"; or a day the board did not state,
+    `comp_interval_known` not True). Kestrel converts no currency and no period (hard rule 4,
+    KF-039, issue 319). Employment pay is a year at ingest under its plausibility gate, so a
+    role's period is not checked here. A row with no posted figure has no stated currency either:
+    the model's own read of the posting text (d_comp.stated, or a lead's d_economics) is shown as
+    written but never set against the floor (owner, 2026-12-07)."""
+    if getattr(opp, "comp_min", None) is None and getattr(opp, "comp_max", None) is None:
+        return False
+    if getattr(opp, "comp_currency_known", None) is not True:
+        return False
+    if str(getattr(opp, "comp_currency", None) or "").upper() != "USD":
+        return False
+    if getattr(opp, "track", None) == "consulting":
+        # A day the board did not state is a guess, never a day rate (review, D-SCORE-920).
+        return (getattr(opp, "comp_interval", None) == "day"
+                and getattr(opp, "comp_interval_known", None) is True)
+    return True
+
+
+def posted_pay_without_read(opp: Any) -> bool:
+    """A posted figure (`comp_min` or `comp_max`) that `floor_comparable` refuses: pay in another
+    currency, an assumed or unknown currency, or a lead's rate not stated per day. The scoring
+    prompts leave the floor and target out for such a role and Tier 1 never kills it on pay; a
+    promoted reranker never decides it, since its raw pay features would mix units (D-SCORE-921).
+    A role with no posted figure is not one: it feeds no pay number anywhere."""
+    has_figure = (getattr(opp, "comp_min", None) is not None
+                  or getattr(opp, "comp_max", None) is not None)
+    return has_figure and not floor_comparable(opp)
+
+
 def posted_comp_max(opp: Any) -> Any:
     """The pay ceiling the posting itself states, or None. A job-board estimate (comp_source
-    "inferred", e.g. Glassdoor) is not posted pay, so it never decides a pay rule: uncertainty
-    escalates, never rejects (hard rule 4)."""
+    "inferred", e.g. Glassdoor) is not posted pay, and pay that is not `floor_comparable` cannot
+    be set against the floor, so neither decides a pay rule: uncertainty escalates, never
+    rejects (hard rule 4)."""
     if getattr(opp, "comp_source", None) == "inferred":
         return None
+    if not floor_comparable(opp) and not _AS_IF_COMPARABLE.get():
+        return None
     return getattr(opp, "comp_max", None)
+
+
+# Set only inside `as_if_comparable`, which only the one-time pre_score correction enters
+# (kestrel.pipeline.prescore, D-SCORE-921). Reset on leaving the block; never set anywhere else.
+_AS_IF_COMPARABLE: ContextVar[bool] = ContextVar("pay_as_if_comparable", default=False)
+
+
+@contextmanager
+def as_if_comparable() -> Iterator[None]:
+    """Inside the block `posted_comp_max` reads a posted figure as it did before D-SCORE-920,
+    whatever its currency or period, so Tier 0's pay rules fire as they did then. The pre_score
+    correction evaluates a role once inside and once outside and removes the difference, which is
+    the pay rules' share alone (D-SCORE-921). This task and what it awaits only."""
+    token = _AS_IF_COMPARABLE.set(True)
+    try:
+        yield
+    finally:
+        _AS_IF_COMPARABLE.reset(token)
 
 
 def comp_max_near_floor(opp: Any, floor: Any, pct: Any) -> bool:

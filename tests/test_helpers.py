@@ -27,7 +27,7 @@ def test_comp_helpers_null_safe():
     opp = SimpleNamespace(comp_max=None)
     assert h.comp_max_below(opp, 100000) is False
     assert h.comp_max_at_least(opp, 100000) is False
-    opp2 = SimpleNamespace(comp_max=150000)
+    opp2 = SimpleNamespace(comp_max=150000, comp_currency="USD", comp_currency_known=True)
     assert h.comp_max_below(opp2, 200000) is True
     assert h.comp_max_at_least(opp2, 100000) is True
 

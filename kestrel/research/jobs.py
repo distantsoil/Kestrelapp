@@ -19,7 +19,7 @@ from kestrel.llm.client import LLMClient
 from kestrel.llm.engine_cycle import engine_unreachable
 from kestrel.pipeline._shared import plan_hosted_send
 from kestrel.queue.queue import REASON_STOPPED, TaskQueue
-from kestrel.research.company import research_org
+from kestrel.research.company import model_failed, research_org
 from kestrel.research.contacts import discover_contacts
 from kestrel.research.errors import ModelTransportError
 from kestrel.research.excerpts import acquire_excerpts
@@ -226,13 +226,13 @@ async def _run(sm: async_sessionmaker[AsyncSession], task: Task) -> None:
                         session, client, org, settings=settings, excerpts=excerpts,
                         raise_on_transport=True,
                     )
-                    message = (
-                        "Too few public sources to rely on."
-                        if record.insufficient_sources
-                        else "Research complete."
-                    )
-                    if (record.summary_md or "").startswith("Research failed:"):
+                    # From the record's own state, never from its summary text (KF-032).
+                    if model_failed(record):
                         message = "The model reply needs another try. See Needs another try."
+                    elif record.insufficient_sources:
+                        message = "Too few public sources to rely on."
+                    else:
+                        message = "Research complete."
                 else:
                     contacts = await discover_contacts(
                         session, client, org, excerpts, opportunity=opp, commit=False,

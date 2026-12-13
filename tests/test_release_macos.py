@@ -1637,7 +1637,11 @@ def test_with_no_apple_values_a_release_ships_unsigned_says_so_and_leaves_the_ta
     )[1]
     assert marker.startswith("macos: unsigned: ")
 
-    changelog = "# Changelog\n\n## [1.2.3] - 2026-11-15\n\n### Added\n\n- An invented change.\n"
+    changelog = (
+        "# Changelog\n\n## [1.2.3] - 2026-11-15\n\n### In short\n\n"
+        "- **New:** An invented change.\n\n"
+        "### Added\n\n- An invented change.\n"
+    )
     sums = "\n".join(
         f"{'b' * 64}  {name}"
         for name in (

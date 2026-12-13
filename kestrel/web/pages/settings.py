@@ -425,6 +425,7 @@ async def restore_from_upload(request: Request):
     )
     from kestrel.services.reset import IDLE_WAIT_S
     from kestrel.web import app as app_mod
+    from kestrel.web.import_draft import new_epoch  # a restore replaces the data (D-UI-998)
 
     form = await request.form()
     upload = form.get("backup_file")
@@ -520,6 +521,10 @@ async def restore_from_upload(request: Request):
             await app_mod._seed_shipped_sources()
             await app_mod._seed_shipped_layouts()
             await app_mod._load_enabled_tracks()
+            # Drafts typed against the replaced data are stale, even when the backup carried
+            # the very epoch they were saved under. The answer names the new epoch, so the tab
+            # that ran the restore moves to it at once (D-UI-998 amendment 3).
+            epoch = await asyncio.to_thread(new_epoch)
 
     # Escaped: the restored config and document file names come from the archive, which the
     # uploader controls (the same reason no refusal above quotes an entry name).
@@ -555,7 +560,7 @@ async def restore_from_upload(request: Request):
             toast["tone"] = "warn"
         return HTMLResponse(
             f'<p class="st-note {tone}" role="status" data-testid="st-restored">{text}</p>',
-            headers={"HX-Trigger": _json.dumps({"k-toast": toast})},
+            headers={"HX-Trigger": _json.dumps({"k-toast": toast, "kestrel-data-epoch": epoch})},
         )
     lines = "<br>".join(html.escape(line) for line in result.summary_lines())
     head = ("Restore partly complete. Kestrel is using the restored database now."
@@ -744,6 +749,7 @@ def _lan_join_html(token: str, request: Request) -> str:
 # the data-home .env; everything else is a setting-table row.
 import structlog  # noqa: E402
 
+from kestrel.llm import consent  # noqa: E402
 from kestrel.llm import providers as prov  # noqa: E402
 from kestrel.services.hosted_connect import FREE_PROVIDERS, provider_order, tier_label  # noqa: E402
 
@@ -982,7 +988,7 @@ async def hosted_save_key(request: Request):
                                     return_to=back)
             return _hosted_partial(request, ctx)
         try:
-            prov.write_secret(backend.api_key_env, value)
+            consent.save_key(backend.api_key_env, value)
         except ValueError as exc:
             ctx = await _hosted_ctx(s, settings, message=plain_error(exc), ok=False, return_to=back)
             return _hosted_partial(request, ctx)
@@ -1035,7 +1041,7 @@ async def _keybox_op(op: str, backend, label: str, value: str) -> dict:
     saved = bool(backend.api_key) or prov.secret_present(backend.api_key_env)
     if op == "remove":
         try:
-            prov.write_secret(backend.api_key_env, "")
+            consent.remove_key(backend.api_key_env)
         except ValueError as exc:
             return {"ok": False, "text": f"The {label} key was not removed: {plain_error(exc)}."}
         return {"ok": True, "text": f"{label} key removed."}
@@ -1049,7 +1055,7 @@ async def _keybox_op(op: str, backend, label: str, value: str) -> dict:
         if shape:
             return {"ok": False, "text": f"{shape}. Nothing was saved."}
         try:
-            prov.write_secret(backend.api_key_env, value)
+            consent.save_key(backend.api_key_env, value)
         except ValueError as exc:
             return {"ok": False, "text": f"The {label} key was not saved: {plain_error(exc)}."}
         tail = key_tail(backend.model_copy(update={"api_key": value}))
@@ -1222,6 +1228,7 @@ async def hosted_mode_toggle(request: Request):
     off goes through its one writer (setup_state.set_run_mode), and on only completes an Online
     model choice the person already made on the run card (apply_pending_hosted_mode), so both
     pages read the same rows the moment this answers."""
+    from kestrel.llm import consent
     from kestrel.services import setup_state
     from kestrel.web.pages.setup import _rows as _card_rows
 
@@ -1238,13 +1245,8 @@ async def hosted_mode_toggle(request: Request):
                 )
                 return _hosted_partial(request, ctx)
             now = utcnow_iso()
-            await _set(s, "llm.hosted_mode.enabled", True)
-            await _set(s, "llm.hosted_mode.acknowledged_at", now)
-            # What was accepted, so a later change to the disclosure voids this acceptance.
-            await _set(
-                s, "llm.hosted_mode.acknowledged_terms",
-                settings.llm.hosted_mode.disclosure_terms(),
-            )
+            # What was accepted is stored too, so a later change to the disclosure voids it.
+            await consent.turn_on(s, now, settings.llm.hosted_mode.disclosure_terms())
             # Online model chosen on the run card before this tick: its mode row is written
             # now, in this transaction, not by whichever page is opened next (D-PRIV-882). With
             # any other choice stored nothing more is written: this never chooses for the person.
@@ -1254,7 +1256,7 @@ async def hosted_mode_toggle(request: Request):
             chosen = setup_state.run_choice(fresh, card)[0] in ("hosted", "both")
             msg = (ACCEPTED_ON if chosen else ACCEPTED_ON_CHOOSE).format(date=now)
         elif action == "off":
-            await _set(s, "llm.hosted_mode.enabled", False)
+            await consent.turn_off(s)
             # The off switch is the person's run choice too (Settings > This computer reads it).
             await setup_state.set_run_mode(s, "local", settings)
             msg = (
@@ -1398,8 +1400,7 @@ async def _unroute_legacy_external_tiers(
     if only is not None:  # one warning's button: that step's row, when it is such a row
         legacy = [t for t in legacy if t == only]
     for tier in legacy:
-        await _unset(s, f"llm.tiers.{tier}.backend")
-        await _unset(s, f"llm.tiers.{tier}.model")
+        await consent.unassign_step(s, tier, online=False)
     if not legacy:
         return [], []
     await s.flush()
@@ -1442,13 +1443,11 @@ async def hosted_save_tiers(request: Request):
                 or (cur.external and (backend_name, model) == (cur.backend, cur.model))
             ):
                 continue  # unchanged: leave the row and its Default/Override state alone
-            prefix = "llm.tiers" if tier == prov.FRONTIER_TIER else "llm.hosted_tiers"
             if backend_name == "local":
                 if tier == prov.FRONTIER_TIER:
                     problems.append("deeper reads must stay on an online model service")
                     continue
-                await _unset(s, f"{prefix}.{tier}.backend")
-                await _unset(s, f"{prefix}.{tier}.model")
+                await consent.unassign_step(s, tier, online=True)
                 changed.append(f"{tier}: stays local")
                 manual[tier] = None
                 continue
@@ -1458,8 +1457,7 @@ async def hosted_save_tiers(request: Request):
             if not model:
                 problems.append(f"{tier_label(tier)}: a model id is required")
                 continue
-            await _set(s, f"{prefix}.{tier}.backend", backend_name)
-            await _set(s, f"{prefix}.{tier}.model", model)
+            await consent.assign_step(s, tier, backend_name, model, online=True)
             changed.append(f"{tier}: {backend_name}/{model}")
             manual[tier] = (backend_name, model)
         # A pick here that differs from Connect's default counts as an override, so connecting
@@ -1699,8 +1697,7 @@ async def hosted_save_model(request: Request):
                 s, settings, message="Pick an external backend and a model id.", ok=False
             )
             return _hosted_partial(request, ctx)
-        await _set(s, "llm.tiers.frontier.backend", backend_name)
-        await _set(s, "llm.tiers.frontier.model", model[:200])
+        await consent.assign_step(s, prov.FRONTIER_TIER, backend_name, model[:200], online=True)
         from kestrel.services.hosted_models import CAPS_KEY, caps_for_picks
 
         # How the model takes JSON, looked up now (or "unknown", the safe JSON mode) so the
@@ -1711,13 +1708,13 @@ async def hosted_save_model(request: Request):
         )
         protocol = str(form.get("protocol") or "")
         if backend.provider == "openmodel" and protocol in ("messages", "responses"):
-            await _set(s, f"llm.backends.{backend_name}.protocol", protocol)
+            await consent.set_backend_option(s, backend_name, "protocol", protocol)
         if backend.provider == "openrouter":
-            hosted = f"llm.backends.{backend_name}.hosted"
-            await _set(s, f"{hosted}.zdr", "on" in form.getlist("zdr"))
-            await _set(
-                s,
-                f"{hosted}.data_collection",
+            await consent.set_backend_option(
+                s, backend_name, "zdr", "on" in form.getlist("zdr")
+            )
+            await consent.set_backend_option(
+                s, backend_name, "data_collection",
                 "allow" if form.get("data_collection") == "allow" else "deny",
             )
         # Reasoning effort is one row per external backend that has a control (providers.
@@ -1728,8 +1725,9 @@ async def hosted_save_model(request: Request):
             if not levels or f"reasoning_effort.{name}" not in form:
                 continue
             effort = str(form.get(f"reasoning_effort.{name}") or "")
-            key = f"llm.backends.{name}.hosted.reasoning_effort"
-            await _set(s, key, effort if effort in levels else None)
+            await consent.set_backend_option(
+                s, name, "reasoning_effort", effort if effort in levels else None
+            )
         await s.commit()
         settings = await load_settings_with_db(s)
         # The service by its own name (its host), never the backend key ("frontier").

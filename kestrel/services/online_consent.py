@@ -60,8 +60,8 @@ ONLINE_TASK_TYPES = frozenset({
     "org_summary", "org_research", "org_contacts", "follow_up", "bench", "resume_suggest",
 })
 LOCAL_TASK_TYPES = frozenset({
-    "embed", "scrape", "t0_recheck", "suggestion_check", "train_reranker", "ollama_pull",
-    "ollama_create",
+    "embed", "scrape", "t0_recheck", "t0_prescore", "suggestion_check", "train_reranker",
+    "ollama_pull", "ollama_create",
 })
 SCORING_TIERS = ("tier1", "tier2")
 RUN_TIERS = ("tier1", "tier2", "trigger")

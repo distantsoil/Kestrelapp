@@ -25,6 +25,7 @@ _CON = NS(consulting_terms=NS(day_rate_floor=1800, min_engagement_days=60,
 
 def _opp(**kw):
     base = dict(title="Director of IT Services", track="employment", comp_max=120000,
+                comp_currency="USD", comp_currency_known=True,
                 remote_type="hybrid", location_raw="Denver, CO", city="Denver", state="CO",
                 country="US", date_posted="2026-01-01", event_date="2026-01-01",
                 trigger_data={"engagement_days": 30})
@@ -58,7 +59,8 @@ CASES = [
     ("geo", {"remote_type": "remote", "country": "CA"}, _EMP,
      "Set aside by your location rule: it is remote in CA, outside the countries you listed.",
      "Change it in", "Profile > Location", "/profile?tab=location&track=employment"),
-    ("rate_floor", {"track": "consulting", "comp_max": 1200}, _CON,
+    ("rate_floor", {"track": "consulting", "comp_max": 1200, "comp_interval": "day",
+                    "comp_interval_known": True}, _CON,
      "Set aside by your rate rule: the top of the posted rate is $1,200, below your day rate "
      "floor of $1,800.", "Change it in", "Profile > Consulting",
      "/profile?tab=consulting&track=consulting"),

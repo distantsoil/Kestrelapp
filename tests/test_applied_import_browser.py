@@ -188,6 +188,8 @@ def test_a_press_that_fails_on_the_server_says_so(live):
     page.wait_for_selector('[data-testid="st-imp-sample"]')
     wait_for_layout(page)
     page.click('[data-testid="st-imp-sample"]')
+    page.wait_for_selector('[data-testid="st-imp-next"]')
+    wait_for_layout(page)  # D-TEST-3325: the step is swapped in by htmx, as in D-TEST-821
     page.click('[data-testid="st-imp-next"]')
     toast = page.wait_for_selector(".k-toast")
     assert "did not go through, so nothing changed" in toast.inner_text()

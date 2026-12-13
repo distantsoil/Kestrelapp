@@ -106,12 +106,22 @@ class HostedModelCaps(BaseModel):
 INPROCESS_ENGINE = "inprocess"
 
 
+def one_address(value: Any) -> Any:
+    """The one normalization of a model server address (D-VRAM-3 round 3): surrounding
+    whitespace dropped where settings are read, so the consent decision (kestrel.netloc) and
+    every request builder read the same text. Whitespace or a control character left INSIDE is
+    not removed here; netloc classifies such an address as the internet (fail closed)."""
+    return value.strip() if isinstance(value, str) else value
+
+
 class BackendConfig(BaseModel):
     # `external` is read as a property (below): the declared flag OR an address on the internet.
     model_config = ConfigDict(populate_by_name=True)
 
     # Empty for the in-process engine, which has no endpoint.
     base_url: str = ""
+
+    _base_url_one_address = field_validator("base_url", mode="before")(one_address)
     # "http" is every backend that answers over HTTP (Ollama, OpenRouter, the direct APIs).
     # "inprocess" is the bundled CPU embedding model (kestrel.llm.inprocess_embed, SPEC.md 8.1.1):
     # it serves the embed tier only, never sends anything anywhere, and needs no Ollama. The
@@ -334,7 +344,7 @@ def bind_disclosure(settings: Any) -> None:
 def sends_resume_lines(prompt_version: str) -> bool:
     """Whether a Tier 2 prompt version places the resume digest: the one rule the app's
     disclosure and `kestrel bench` both use (D-SCORE-30)."""
-    return str(prompt_version).rsplit("/", 1)[-1] == "v4"
+    return str(prompt_version).rsplit("/", 1)[-1] in ("v4", "v5")
 
 
 class HostedMode(BaseModel):
@@ -438,6 +448,7 @@ class LLMSettings(BaseModel):
     # tier2 assigned; otherwise the effective mode is local (hosted_mode_problem says why).
     mode: RunMode = "local"
     ollama_native_url: str = "http://127.0.0.1:11434"
+    _native_url_one_address = field_validator("ollama_native_url", mode="before")(one_address)
     hosted_mode: HostedMode = HostedMode()
     # Per hosted model id: how to ask it for JSON and its context window (HostedModelCaps).
     # One setting row holds the whole map (model ids contain dots, which a dotted key cannot).
@@ -461,6 +472,9 @@ class Concurrency(BaseModel):
     # value other than the shipped 2). Set by load_settings; a Concurrency built any other way
     # counts as chosen, so nothing is changed for it. Not a setting and never saved.
     _tier2_chosen: bool = PrivateAttr(default=True)
+    # Every count the person chose, by the same rule (D-VRAM-1); `_tier2_chosen` is
+    # "tier2" in it. A count not in it follows the hardware profile on a local model.
+    _chosen: frozenset[str] = PrivateAttr(default=frozenset({"tier1", "tier2", "embed"}))
 
     @field_validator("tier1", "tier2", "embed", mode="before")
     @classmethod
@@ -480,15 +494,115 @@ ONLINE_TIER2_CONCURRENCY = 4
 
 
 def _tier2_chosen(parsed: Settings, db_overrides: dict | None) -> bool:
-    """Whether the person set the Tier 2 parallel count: a saved setting, an environment variable
-    (KESTREL_CONCURRENCY__TIER2, or the whole KESTREL_CONCURRENCY), or any value other than the
-    shipped default. The shipped file itself says 2, so that value alone is not a choice."""
+    """Whether the person set the Tier 2 parallel count (`_chosen_counts`)."""
+    return "tier2" in _chosen_counts(parsed, db_overrides)
+
+
+def _chosen_counts(parsed: Settings, db_overrides: dict | None) -> frozenset[str]:
+    """The parallel counts the person set: a saved setting, an environment variable
+    (KESTREL_CONCURRENCY__<TIER>, or the whole KESTREL_CONCURRENCY), or any value other than the
+    shipped default. The shipped file itself says the defaults, so those values alone are not a
+    choice (D-VRAM-1)."""
     saved = (db_overrides or {}).get("concurrency")
-    if isinstance(saved, dict) and "tier2" in saved:
+    names = {k.upper() for k in os.environ}
+    chosen: set[str] = set()
+    for tier in ("tier1", "tier2", "embed"):
+        if isinstance(saved, dict) and tier in saved:
+            chosen.add(tier)
+        elif {f"KESTREL_CONCURRENCY__{tier.upper()}", "KESTREL_CONCURRENCY"} & names:
+            chosen.add(tier)
+        elif getattr(parsed.concurrency, tier) != Concurrency.model_fields[tier].default:
+            chosen.add(tier)
+    return frozenset(chosen)
+
+
+# The record of the hardware profile `kestrel setup` chose, in config_dir (kestrel.llm.profiles
+# writes it; this module only reads its name, so the settings layer needs nothing above it).
+ACTIVE_PROFILE_FILENAME = "hardware_profile.json"
+# The active profile's counts, kept while hardware_profile.json is unchanged: settings are loaded
+# on every request, and this saves two file reads and a parse each time (D-VRAM-1).
+_counts_cache: dict[str, Any] = {"key": None, "value": None}
+
+
+def profile_counts_for(name: str) -> tuple[int, int] | None:
+    """(tier1, tier2) of models.yml profile `name`, or None for a name that is not a profile, a
+    profile that runs nothing on this computer (kind hosted, or no local model) or counts that are
+    not whole numbers of at least 1. kestrel.llm.profiles parses the same file into its catalog;
+    tests/test_vram_safe.py holds the two to the same answer for every profile."""
+    import yaml
+
+    try:
+        raw = (paths.packaged_config() / "models.yml").read_text(encoding="utf-8")
+        prof = (yaml.safe_load(raw) or {}).get("profiles", {}).get(name)
+    except (OSError, yaml.YAMLError, AttributeError):
+        return None
+    if not isinstance(prof, dict) or prof.get("kind") == "hosted":
+        return None
+    models = prof.get("models")
+    if not isinstance(models, dict) or not any(models.values()):
+        return None
+    counts = prof.get("concurrency")
+    if not isinstance(counts, dict):
+        return None
+    t1, t2 = counts.get("tier1"), counts.get("tier2")
+    if type(t1) is not int or type(t2) is not int or t1 < 1 or t2 < 1:
+        return None
+    return t1, t2
+
+
+def profile_counts() -> tuple[int, int] | None:
+    """The active hardware profile's (tier1, tier2) counts (`profile_counts_for`), or None when no
+    profile is recorded or its record cannot be read."""
+    import json
+
+    p = paths.config_dir() / ACTIVE_PROFILE_FILENAME
+    try:
+        st = p.stat()
+        key: tuple | None = (str(p), st.st_mtime_ns, st.st_size)
+    except OSError:
+        key = None
+    if key is not None and _counts_cache["key"] == key:
+        return _counts_cache["value"]
+    value: tuple[int, int] | None = None
+    if key is not None:
+        try:
+            name = json.loads(p.read_text(encoding="utf-8")).get("profile")
+        except (OSError, ValueError, AttributeError):
+            name = None
+        if isinstance(name, str):
+            value = profile_counts_for(name)
+    _counts_cache.update(key=key, value=value)
+    return value
+
+
+def runs_on_ollama(backends: Any, tier_cfg: Any) -> bool:
+    """Whether one tier runs on Ollama: the `local` backend, or a local HTTP model server that is
+    Ollama or does not say what it is (kestrel.llm.profiles.ollama_needed asks this per tier)."""
+    if tier_cfg.backend == "local":
         return True
-    if any(k.upper() in ("KESTREL_CONCURRENCY__TIER2", "KESTREL_CONCURRENCY") for k in os.environ):
-        return True
-    return parsed.concurrency.tier2 != Concurrency.model_fields["tier2"].default
+    b = backends.get(tier_cfg.backend)
+    return bool(b is not None and not b.external and getattr(b, "engine", "http") == "http"
+                and getattr(b, "server_kind", None) in (None, "ollama")
+                and (b.base_url or "").lower().startswith("http"))
+
+
+def _apply_profile_concurrency(settings: Settings) -> None:
+    """D-VRAM-1: a tier on a local model whose count the person did not choose runs at most the
+    hardware profile's count (models.yml `concurrency`), so a smaller computer is not sent the
+    16 GB card's 4 and Kestrel offers an Ollama parallel setting its profile was sized for. The
+    embed tier, which the profile does not name, is held to the larger of the two, since Ollama's
+    parallel setting covers every model at once. Only ever lowers; an online tier, a chosen count
+    and an install with no local profile are unchanged."""
+    cap = profile_counts()
+    if cap is None:
+        return
+    c = settings.concurrency
+    limits = {"tier1": cap[0], "tier2": cap[1], "embed": max(cap)}
+    for tier, limit in limits.items():
+        cfg = settings.llm.tiers.get(tier)
+        if tier in c._chosen or cfg is None or not runs_on_ollama(settings.llm.backends, cfg):
+            continue
+        setattr(c, tier, min(getattr(c, tier), limit))
 
 
 class Pipeline(BaseModel):
@@ -528,7 +642,7 @@ class Scoring(BaseModel):
     # INTERNAL setting, not a user choice: no page or route writes it. It exists for the bench
     # (whose --prompt-version is separate) and for support, who may set it in the settings file;
     # it stays local only (settings_io.LOCAL_ONLY_EXACT) because it decides what goes online.
-    evaluate_version: Literal["v3", "v4"] = "v4"
+    evaluate_version: Literal["v3", "v4", "v5"] = "v5"
 
 
 class Thresholds(BaseModel):
@@ -1102,6 +1216,7 @@ def apply_mode(settings: Settings, mode: str | None = None) -> Settings:
     t2_backend = settings.llm.backends.get(t2.backend) if t2 is not None else None
     if t2_backend is not None and t2_backend.external and not settings.concurrency._tier2_chosen:
         settings.concurrency.tier2 = ONLINE_TIER2_CONCURRENCY  # #92: only when nothing was chosen
+    _apply_profile_concurrency(settings)
     return settings
 
 
@@ -1160,7 +1275,9 @@ def load_settings(*, db_overrides: dict | None = None, mode: str | None = None) 
     layer = dict(db_overrides or {})
     card = layer.pop(RUN_CARD_OVERRIDE, None)
     parsed = apply_other_service(Settings(**layer))
-    parsed.concurrency._tier2_chosen = _tier2_chosen(parsed, layer)
+    chosen = _chosen_counts(parsed, layer)
+    parsed.concurrency._chosen = chosen
+    parsed.concurrency._tier2_chosen = "tier2" in chosen
     parsed.llm.hosted_mode._run_card = dict(card) if isinstance(card, dict) else None
     _parsed["entry"] = (key, parsed.model_copy(deep=True))
     return apply_mode(parsed, mode)

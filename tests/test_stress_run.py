@@ -324,3 +324,96 @@ def test_clock_plugin_resolves_a_module_path_once(monkeypatch):
     assert boundary_clock._is_ours("plain_name", module) is False
     assert resolved.count(module.__file__) == 1
     boundary_clock._OURS_BY_FILE.clear()
+
+
+# ---- record tests that count files (D-GATE-2081) ----------------------------------------------
+# A merge that added a file under kestrel/ broke tests/test_layers.py, a record test that counts
+# the tree's files, and the stress run did not select it: nothing imported the new module yet.
+
+diff_gate = _load("diff_gate_under_test", "scripts/diff_gate.py")
+
+RECORD_TEXTS = {
+    "tests/test_layers.py": "RECORD = inv.load_toml('layers.toml')\n",
+    "tests/test_omicron.py": "OWNERS = (ROOT / 'tests/contracts/owners.toml').read_text()\n",
+    "tests/test_pi.py": 'GOLDEN = Path(__file__).parent / "contracts" / "pins.toml"\n',
+    "tests/test_rho.py": "GOLDEN = ROOT / 'tests/contracts/request_bytes.json'\n",
+    "tests/test_sigma.py": "from kestrel.web import retry_words\n",
+}
+
+
+def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+         "-c", "commit.gpgsign=false", *args],
+        cwd=repo, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+
+
+@pytest.fixture
+def tree(tmp_path):
+    """An invented repository: two kestrel modules and the record tests, committed."""
+    repo = tmp_path / "repo"
+    (repo / "kestrel" / "web").mkdir(parents=True)
+    (repo / "tests").mkdir()
+    (repo / "kestrel" / "web" / "retry_words.py").write_text("WORDS = 1\n", encoding="utf-8")
+    (repo / "kestrel" / "web" / "plain.py").write_text("PLAIN = 1\n", encoding="utf-8")
+    for name, text in RECORD_TEXTS.items():
+        (repo / name).write_text(text, encoding="utf-8")
+    assert _git(repo, "init", "-q").returncode == 0
+    _git(repo, "add", "-A")
+    assert _git(repo, "commit", "-q", "-m", "base").returncode == 0
+    return repo
+
+
+def _select(repo: Path, base: str) -> list[str]:
+    names = [n for n in _git(repo, "diff", "--name-only", base).stdout.splitlines() if n]
+    names += _git(repo, "ls-files", "--others", "--exclude-standard").stdout.split()
+    return stress.affected_test_files(names, stress.read_test_texts(repo),
+                                      stress.read_texts("kestrel", repo),
+                                      diff_gate.file_set_changes(base, root=repo))
+
+
+def test_adding_a_kestrel_file_selects_the_record_tests_that_count_files(tree):
+    base = _git(tree, "rev-parse", "HEAD").stdout.strip()
+    (tree / "kestrel" / "web" / "invented_new.py").write_text("NEW = 1\n", encoding="utf-8")
+    assert diff_gate.file_set_changes(base, root=tree) == ["kestrel/web/invented_new.py"]
+    got = _select(tree, base)
+    assert "tests/test_layers.py" in got
+    # Every reader of a tests/contracts/*.toml record, and nothing else: no test names the file.
+    assert got == ["tests/test_layers.py", "tests/test_omicron.py", "tests/test_pi.py"]
+    _git(tree, "add", "-A")
+    assert _git(tree, "commit", "-q", "-m", "add").returncode == 0  # committed: the same
+    assert _select(tree, base) == ["tests/test_layers.py", "tests/test_omicron.py",
+                                   "tests/test_pi.py"]
+
+
+def test_removing_or_renaming_a_kestrel_file_selects_them_too(tree):
+    base = _git(tree, "rev-parse", "HEAD").stdout.strip()
+    assert _git(tree, "rm", "-q", "kestrel/web/plain.py").returncode == 0
+    assert diff_gate.file_set_changes(base, root=tree) == ["kestrel/web/plain.py"]
+    assert "tests/test_layers.py" in _select(tree, base)
+    assert _git(tree, "reset", "-q", "--hard").returncode == 0
+    assert _git(tree, "mv", "kestrel/web/retry_words.py", "kestrel/web/renamed.py").returncode == 0
+    # Both names of a rename (--no-renames), so a guard never sees only the new one (KF-069).
+    assert diff_gate.file_set_changes(base, root=tree) == ["kestrel/web/renamed.py",
+                                                           "kestrel/web/retry_words.py"]
+    assert "tests/test_layers.py" in _select(tree, base)
+
+
+def test_editing_a_kestrel_file_keeps_the_old_selection(tree):
+    base = _git(tree, "rev-parse", "HEAD").stdout.strip()
+    (tree / "kestrel" / "web" / "retry_words.py").write_text("WORDS = 2\n", encoding="utf-8")
+    assert diff_gate.file_set_changes(base, root=tree) == []
+    assert _select(tree, base) == ["tests/test_sigma.py"]
+    # A new file outside kestrel/ does not reach the record tests either.
+    (tree / "notes.txt").write_text("a note\n", encoding="utf-8")
+    assert _select(tree, base) == ["tests/test_sigma.py"]
+
+
+def test_the_real_suite_names_its_file_counting_record_tests():
+    texts = stress.read_test_texts(ROOT)
+    got = stress.affected_test_files(["kestrel/invented_module_x.py"], texts, {},
+                                      ["kestrel/invented_module_x.py"])
+    assert "tests/test_layers.py" in got
+    assert {"tests/test_client_ratchet.py", "tests/test_consent_ratchets.py",
+            "tests/test_switch_read_ratchet.py"} <= set(got)
+    assert stress.file_count_tests(texts) <= set(got)

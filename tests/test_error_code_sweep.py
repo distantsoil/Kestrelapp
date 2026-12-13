@@ -51,13 +51,11 @@ GUIDE = ROOT / "docs" / "guide"
 # Names whose call puts a registered code beside the sentence.
 CODED_CALLS = frozenset({"coded", "json_error"})
 
-# The ten user-facing error classes that still show no code (plan slice 20 codes them, with
-# owner-approved wording). Reasons live in tests/test_user_facing_codes.py UNCODED; this pins the
-# set so a new uncoded class cannot hide behind an old entry.
+# The three user-facing error classes that still show no code: slice 20 coded the other seven
+# (item 115); these wait for #230 step 9. Reasons live in tests/test_user_facing_codes.py
+# UNCODED; this pins the set so a new uncoded class cannot hide behind an old entry.
 KNOWN_UNCODED_CLASSES = frozenset({
-    "HostedModeError", "OutOfCredit", "ModelListError", "SecretWriteError",
-    "EmbedModelMissing", "RobotsDisallowed", "SourceConfigError", "LanAccessError",
-    "ActionBusy", "DatabaseUnchecked",
+    "HostedModeError", "OutOfCredit", "SecretWriteError",
 })
 
 _LEARNING = (
@@ -449,9 +447,9 @@ def test_every_uncoded_user_facing_class_is_in_the_known_list_of_ten():
     }
     assert {q.rsplit(":", 1)[1] for q in uncoded} == KNOWN_UNCODED_CLASSES
     assert uncoded == set(UNCODED_CLASSES)
-    assert len(KNOWN_UNCODED_CLASSES) == 10
+    assert len(KNOWN_UNCODED_CLASSES) == 3
     for qualified, reason in UNCODED_CLASSES.items():
-        assert reason.strip(), qualified  # each of the ten says why it has no code yet
+        assert reason.strip(), qualified  # each of the three says why it has no code yet
 
 
 def test_no_code_raises_the_bare_base_class():

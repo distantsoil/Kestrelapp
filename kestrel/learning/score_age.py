@@ -58,6 +58,7 @@ from kestrel.learning.corrections import (
     for_role,
 )
 from kestrel.pipeline.context import operator_correction_lines
+from kestrel.rules.margin import posted_pay_without_read
 
 log = structlog.get_logger(__name__)
 
@@ -67,6 +68,34 @@ SAME_WHEN_EMPTY: dict[str, frozenset[str]] = {
     "employment": frozenset({"evaluate/v2"}),
     "consulting": frozenset({"evaluate_consulting/v2"}),
 }
+
+
+# The version before the current one whose prompt is the current one's byte for byte for a role
+# whose posted pay has a read or that has no posted figure: evaluate/v5 adds only the lines for a
+# posted pay with no read (D-SCORE-921). Keyed by the current version, so it applies only while
+# that version is the one in use.
+SAME_WHEN_PAY_READ: dict[str, str] = {
+    "evaluate/v5": "evaluate/v4",
+    "evaluate_consulting/v5": "evaluate_consulting/v4",
+}
+
+
+def _as_current(opp: Any, version: str | None, current: str | None) -> bool:
+    """Whether a read under `version` is a read under the current version for this role."""
+    if not current or not version:
+        return False
+    if version == current:
+        return True
+    return SAME_WHEN_PAY_READ.get(current) == version and not posted_pay_without_read(opp)
+
+
+def _same_when_empty(opp: Any, version: str | None, track: str, current: str | None) -> bool:
+    """`SAME_WHEN_EMPTY` for this role. While evaluate/v5 is current, a role whose posted pay has
+    no read is never one: its v2 read was made with the floor beside that pay, which v5 leaves
+    out (D-SCORE-921)."""
+    if version not in SAME_WHEN_EMPTY.get(track, ()):
+        return False
+    return not (current in SAME_WHEN_PAY_READ and posted_pay_without_read(opp))
 
 
 # The versions an async entry point read from the effective settings for this call (D-SCORE-31):
@@ -175,7 +204,8 @@ def needs_corrections(opp: Any, ev: Any, newest: Any = None) -> bool:
     current = current_versions().get(track)
     if not current:
         return False
-    return ev.prompt_version == current or ev.prompt_version in SAME_WHEN_EMPTY.get(track, ())
+    return (_as_current(opp, ev.prompt_version, current)
+            or _same_when_empty(opp, ev.prompt_version, track, current))
 
 
 def _block(opp: Any, ev: Any, corrections: Iterable[Any]) -> list[Any]:
@@ -203,7 +233,8 @@ def changed_things(
     rows = list(corrections)
     block = _block(opp, ev, rows)
     since = _since(ev, newest)
-    if since.prompt_version != current_versions()[getattr(opp, "track", "") or ""]:
+    current = current_versions()[getattr(opp, "track", "") or ""]
+    if not _as_current(opp, since.prompt_version, current):
         return len(operator_correction_lines(block))
     scored_at = getattr(since, "created_at", None) or ""
     changed = {c.id for c in block if _ts(c) > scored_at}
@@ -228,7 +259,9 @@ def is_older(opp: Any, ev: Any, corrections: Iterable[Any] = (), newest: Any = N
         return False
     track = getattr(opp, "track", "") or ""
     version = _since(ev, newest).prompt_version
-    if version != current_versions()[track] and version not in SAME_WHEN_EMPTY.get(track, ()):
+    current = current_versions()[track]
+    if (not _as_current(opp, version, current)
+            and not _same_when_empty(opp, version, track, current)):
         return True
     return changed_things(opp, ev, corrections, newest) > 0
 

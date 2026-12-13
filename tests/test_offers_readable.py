@@ -42,6 +42,7 @@ async def _seed() -> None:
             opp = Opportunity(
                 track="employment", opp_type="job_posting", source_id=src.id, org_id=org.id,
                 title=title, stage="t3_pass", comp_min=lo, comp_max=hi,
+                comp_currency="USD", comp_currency_known=True,
             )
             s.add(opp)
             await s.flush()

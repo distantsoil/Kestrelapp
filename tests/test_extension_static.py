@@ -198,3 +198,30 @@ def test_the_javascript_parses(name):
         timeout=30,
     )
     assert proc.returncode == 0, proc.stderr
+
+
+def test_the_package_version_is_0_8_1_in_every_manifest_and_zip(tmp_path):
+    import importlib.util
+    import zipfile
+
+    spec = importlib.util.spec_from_file_location("build_extension", "scripts/build_extension.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod.DIST = tmp_path
+    for name, manifest in _built():
+        assert manifest["version"] == "0.8.1", name
+    base = _manifest()
+    for target, manifest in (
+        ("chrome", mod.chrome_manifest(base)),
+        ("firefox", mod.firefox_manifest(base)),
+    ):
+        archive = mod.build(target, manifest)
+        assert archive.name == f"kestrel-capture-0.8.1-{target}.zip"
+        with zipfile.ZipFile(archive) as z:
+            assert json.loads(z.read("manifest.json"))["version"] == "0.8.1"
+
+
+def test_the_chrome_package_pins_no_key_and_firefox_keeps_its_add_on_id():
+    built = dict(_built())
+    assert "key" not in built["chrome"]  # the Chrome id stays the one the store assigned
+    assert built["firefox"]["browser_specific_settings"]["gecko"]["id"] == "capture@kestrelapp.co"

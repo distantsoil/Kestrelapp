@@ -21,8 +21,9 @@ owner = "none: each site builds its own (LLMClient._new_client in kestrel/llm/cl
 planned = "kestrel/llm/egress.py, step 5 (5a under LLMClient.complete and embed, 5b the other request sites)"
 
 [clients.sites]
-# 48 sites in 27 files
+# 49 sites in 28 files
 "kestrel/cli.py" = 8
+"kestrel/desktop/mac_menu.py" = 1
 "kestrel/desktop/shell.py" = 5
 "kestrel/ingest/http.py" = 2
 "kestrel/llm/client.py" = 1
@@ -34,7 +35,7 @@ planned = "kestrel/llm/egress.py, step 5 (5a under LLMClient.complete and embed,
 "kestrel/services/delivery.py" = 1
 "kestrel/services/hosted_balance.py" = 1
 "kestrel/services/lan_servers.py" = 1
-"kestrel/services/model_tasks.py" = 2
+"kestrel/services/model_tasks.py" = 1
 "kestrel/services/org_research.py" = 1
 "kestrel/services/resume_suggest.py" = 1
 "kestrel/services/updater.py" = 1
@@ -69,6 +70,7 @@ planned = "kestrel/llm/egress.py owns kind model, step 5b (then a hard test, mem
 "kestrel/cli.py::_render" = "model"
 "kestrel/cli.py::_run" = "model"
 "kestrel/cli.py::_worker" = "model"
+"kestrel/desktop/mac_menu.py::_post_save" = "local-self"
 "kestrel/desktop/shell.py::_poll_update_status" = "local-self"
 "kestrel/desktop/shell.py::_post" = "local-self"
 "kestrel/desktop/shell.py::_server_answers" = "local-self"
@@ -86,8 +88,7 @@ planned = "kestrel/llm/egress.py owns kind model, step 5b (then a hard test, mem
 "kestrel/services/delivery.py::_dispatch" = "other"
 "kestrel/services/hosted_balance.py::_fetch" = "model"
 "kestrel/services/lan_servers.py::test_connection" = "local"
-"kestrel/services/model_tasks.py::drain_once" = "local"
-"kestrel/services/model_tasks.py::run_loop" = "local"
+"kestrel/services/model_tasks.py::_local_client" = "local"
 "kestrel/services/org_research.py::run_org_research" = "model"
 "kestrel/services/resume_suggest.py::drain" = "model"
 "kestrel/services/updater.py::fetch_feed" = "other"
@@ -105,11 +106,11 @@ planned = "kestrel/llm/egress.py owns kind model, step 5b (then a hard test, mem
 "kestrel/web/pages/role.py::_make_draft" = "model"
 "kestrel/web/pages/role.py::deeper_send" = "model"
 "kestrel/web/routes_control.py::_probe_ollama" = "local"
-"kestrel/web/serve.py::wait_for_health" = "local-self"
+"kestrel/web/serve.py::_health_ok" = "local-self"
 
 [outbound.counts]
-"local" = 8
-"local-self" = 7
+"local" = 7
+"local-self" = 8
 "model" = 29
 "other" = 2
 "source" = 2
@@ -252,19 +253,18 @@ planned = "kestrel/llm/consent.py, step 4; call sites retargeted in step 9"
 
 [consent_writes.switch]
 what = """Writes of llm.hosted_mode.enabled, .acknowledged_at and .acknowledged_terms: a setting
-writer (_set, _unset, _put, write, Setting, values) called with the key, a rows[key] = store, a
+writer (_set, _unset, _put, write, Setting, values, _write_row, _drop_row) called with the key, a
+rows[key] = store, a
 {key: value} dict (not one handed straight to a call that is not a writer: that is only read), a
 (key, value) pair, or delete(Setting).where(Setting.key == key) or .where(Setting.key.in_([...]))
 (each key). The key may be a constant, an f-string head, a module constant or a local name bound
 to one; a conditional key counts under each family its branches name."""
-owner = "none"
-planned = "kestrel/llm/consent.py turn_on, turn_off, clear_tick, step 8a"
+owner = "kestrel/llm/consent.py turn_on, turn_off, clear_tick and turn_on_rows (since #230 step 8a, D-ARCH-19)"
+planned = "kestrel/llm/consent.py turn_on, turn_off, clear_tick, step 8a (done)"
 
 [consent_writes.switch.sites]
-# 8 sites in 3 files
-"kestrel/services/other_service.py" = 1
-"kestrel/setup.py" = 3
-"kestrel/web/pages/settings.py" = 4
+# 5 sites in 1 files
+"kestrel/llm/consent.py" = 5
 
 [consent_writes.run_card]
 what = "Writes of setup.run_choice and llm.mode, found as for the switch."
@@ -276,32 +276,23 @@ planned = "kestrel/llm/consent.py set_run_choice, step 4"
 "kestrel/services/setup_state.py" = 4
 
 [consent_writes.steps]
-what = "Writes of llm.tiers.*, llm.hosted_tiers.* and llm.backends.*, found as for the switch (also through hosted_models._prefix)."
-owner = "none"
-planned = "kestrel/llm/consent.py assign_step, unassign_step, step 8b"
+what = "Writes of llm.tiers.*, llm.hosted_tiers.* and llm.backends.*, found as for the switch (also through a _prefix(...) call at the head of the key)."
+owner = "kestrel/llm/consent.py assign_step, unassign_step, set_local_model, save_backend, remove_backend, set_backend_option, assign_step_rows and backend_option_row (since #230 step 8b, D-ARCH-20)"
+planned = "kestrel/llm/consent.py assign_step, unassign_step, step 8b (done)"
 
 [consent_writes.steps.sites]
-# 37 sites in 7 files
-"kestrel/cli.py" = 2
-"kestrel/services/hosted_connect.py" = 2
-"kestrel/services/hosted_models.py" = 8
-"kestrel/services/lan_servers.py" = 6
-"kestrel/setup.py" = 5
-"kestrel/web/pages/models_ui.py" = 2
-"kestrel/web/pages/settings.py" = 12
+# 9 sites in 1 files
+"kestrel/llm/consent.py" = 9
 
 [consent_writes.key]
 what = """Every write_secret(...) call. The four job-source keys in kestrel/web/pages/sources.py
-are counted too; they are a different kind and stay on write_secret (memo 1.3)."""
-owner = "kestrel/llm/providers.py write_secret (one function, its callers spread)"
-planned = "kestrel/llm/consent.py save_key for model keys, step 8c"
+are counted too; they are a different kind and stay on write_secret (memo 1.3), as does the Other
+service's private address in kestrel/services/other_service.py key_action, which is not a key."""
+owner = "kestrel/llm/consent.py save_key and remove_key for model keys (since #230 step 8c, D-ARCH-21); kestrel/llm/providers.py write_secret for the job-source keys and the Other service's address"
+planned = "kestrel/llm/consent.py save_key for model keys, step 8c (done)"
 
 [consent_writes.key.sites]
-# 14 sites in 7 files
-"kestrel/cli.py" = 1
-"kestrel/services/hosted_connect.py" = 1
-"kestrel/services/lan_servers.py" = 2
-"kestrel/services/other_service.py" = 2
-"kestrel/setup.py" = 1
-"kestrel/web/pages/settings.py" = 3
+# 6 sites in 3 files
+"kestrel/llm/consent.py" = 1
+"kestrel/services/other_service.py" = 1
 "kestrel/web/pages/sources.py" = 4

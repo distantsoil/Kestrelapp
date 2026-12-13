@@ -22,7 +22,7 @@ If setup is incomplete, **Finish setup** opens the remaining setup steps. On the
 
 ## Review today's matches
 
-**Top matches today** shows new roles ranked by fit. Its subtitle reports new roles found today, **All caught up** when today's results have already been actioned, or **Nothing found yet today** when there are no results. A card that is still being scored says **Being scored**; its full review and details appear when scoring finishes.
+**Top matches today** shows new roles ranked by fit. Its subtitle reports new roles found today, or **All caught up** when today's results have already been actioned. **Nothing new since the last run** appears when the last run finished without a problem and found no new roles. **No new roles today yet** appears whenever else today has no new roles: before any run, while a run is active or paused, and after a run that stopped early, did not finish, had a problem, or found roles on an earlier day. A card that is still being scored says **Being scored**; its full review and details appear when scoring finishes.
 
 Each scored card can show the fit label and score, location, pay, matching skills, and a short AI-written explanation. Estimated pay is marked **est.** Select **Review role** to open a read-only role summary. Choose **Save for later** to bookmark a role without deciding on it, or **Shortlist** to add it to Applications. In Consulting, these buttons are **Review**, **Save for later**, and **Add to leads**. The confirmation toast offers **Undo** for supported actions.
 

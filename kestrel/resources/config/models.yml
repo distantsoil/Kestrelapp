@@ -47,6 +47,19 @@ model_sizes_gb:
   qwen3:30b-a3b-instruct-2507-q4_K_M: 19.0
   nomic-embed-text: 0.3
 
+# KV cache bytes per token of context for each base tag, at Ollama's default f16 cache type:
+# 2 (key and value) x layers x KV heads x head size x 2 bytes. Ollama allocates the context baked
+# into a derived model times OLLAMA_NUM_PARALLEL ("Parallel request processing for a given model
+# results in increasing the context size by the number of parallel requests", docs.ollama.com/faq,
+# read 2026-12-04). Layer, head and head-size counts are from each model's published
+# configuration, not measured here (D-VRAM-2): scripts/vram_live_check.py reads what Ollama
+# really holds. Used by doctor's fit check only.
+kv_bytes_per_token:
+  qwen3:4b-instruct-2507-q4_K_M: 147456 # 36 layers x 8 KV heads x 128
+  qwen3:8b: 147456 # 36 layers x 8 KV heads x 128
+  qwen3:14b: 163840 # 40 layers x 8 KV heads x 128
+  qwen3:30b-a3b-instruct-2507-q4_K_M: 98304 # 48 layers x 4 KV heads x 128
+
 profiles:
   cpu_8gb:
     description: "CPU only, or a GPU with 8 GB of VRAM or less"

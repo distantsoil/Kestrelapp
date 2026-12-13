@@ -65,10 +65,10 @@ def test_the_outbound_totals_are_what_a_fresh_count_prints():
 @pytest.mark.parametrize("kind, owner", [
     ("llm_clients", "none"),
     ("consent_checks", "kestrel/services/setup_state.py"),
-    ("consent_writes.switch", "none"),
+    ("consent_writes.switch", "kestrel/llm/consent.py turn_on"),
     ("consent_writes.run_card", "kestrel/services/setup_state.py set_run_mode"),
-    ("consent_writes.steps", "none"),
-    ("consent_writes.key", "kestrel/llm/providers.py write_secret"),
+    ("consent_writes.steps", "kestrel/llm/consent.py assign_step"),
+    ("consent_writes.key", "kestrel/llm/consent.py save_key"),
     ("outbound", "none"),
 ])
 def test_each_record_names_todays_owner_and_a_planned_step(kind, owner):
@@ -211,16 +211,22 @@ def _line_of(path: str, needle: str) -> int:
     return found[0]
 
 
-def test_the_real_trial_dict_and_tier_reset_are_counted_exactly():
+def test_the_real_trial_dict_and_tier_reset_are_counted_exactly(tmp_path):
     sites = inv.consent_write_sites(ROOT)
     trial = _line_of("kestrel/web/pages/settings_computer.py",
                      "choice_refusal(settings, {**rows, ss.CHOICE_KEY: choice})")
     assert [s for s in sites if (s.path, s.line) == (
         "kestrel/web/pages/settings_computer.py", trial)] == []
-    reset = _line_of("kestrel/services/lan_servers.py",
-                     "await session.execute(delete(Setting).where(Setting.key.in_(")
-    assert [s.detail for s in sites if (s.path, s.line) == (
-        "kestrel/services/lan_servers.py", reset)] == ["steps: delete()"] * 2
+    # The tier reset as lan_servers.reset_tier wrote it until #230 step 8b moved it to the owner
+    # (D-ARCH-20): the statement is kept here word for word, on an invented tree.
+    old_reset = (
+        "async def reset_tier(session, tier):\n"
+        "    await session.execute(delete(Setting).where(Setting.key.in_(\n"
+        '        [f"llm.tiers.{tier}.backend", f"llm.tiers.{tier}.model"])))\n')
+    root = _tree(tmp_path, {"kestrel/services/__init__.py": "",
+                            "kestrel/services/lan_servers.py": old_reset})
+    assert [(s.path, s.line, s.detail) for s in inv.consent_write_sites(root)] == [
+        ("kestrel/services/lan_servers.py", 2, "steps: delete()")] * 2
 
 
 # ---- LLMClient builds, on an invented tree ---------------------------------------------------
@@ -291,4 +297,4 @@ def test_model_requests_are_the_kind_the_doorway_will_own():
     assert kinds["kestrel/llm/egress.py::send_sync"] == "local"  # OllamaClient.chat (5b)
     assert kinds["kestrel/services/lan_servers.py::test_connection"] == "local"
     assert kinds["kestrel/ingest/http.py::HttpClient.__init__"] == "source"
-    assert kinds["kestrel/web/serve.py::wait_for_health"] == "local-self"
+    assert kinds["kestrel/web/serve.py::_health_ok"] == "local-self"

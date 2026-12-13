@@ -209,10 +209,17 @@ def band_view(
 def bench_lines(
     *, track: str, value: float | None, floor: float | None, target: float | None,
     similar: tuple[float, float] | None, similar_n: int, posted: tuple[float | None, float | None]
-    | None, inside_posted: bool | None,
+    | None, inside_posted: bool | None, posted_currency: str | None = None,
+    similar_in_dollars: bool = True,
 ) -> dict[str, Any]:
     """The words under the band. Under five similar roles the range is not shown and the count is
-    said (hard rule 6); the corpus's own sentence stays behind Show details."""
+    said (hard rule 6); the corpus's own sentence stays behind Show details. The posted range is
+    printed in the posting's own currency (D-SCORE-920); `inside_posted` is None unless the
+    posting stated US dollars (negotiation.benchmark), and the card then shows the range itself.
+    When `similar_in_dollars` is False the similar-roles pool is not in the offer's dollars, so
+    neither its range nor its count is said."""
+    from kestrel.web.pipeline_view import _money as in_currency
+
     con = track == "consulting"
     what = "Day rate" if con else "Base"
     noun, nouns = ("work", "engagements") if con else ("roles", "roles")
@@ -228,10 +235,11 @@ def bench_lines(
     posted_text = posted_exact = ""
     if posted and any(p is not None for p in posted):
         lo, hi = posted
-        posted_exact = (
-            f"Posted range {money(lo)} to {money(hi)}" if lo is not None and hi is not None
-            else f"Posted range {money(lo if lo is not None else hi)}"
-        )
+        cur = posted_currency
+        if lo is not None and hi is not None:
+            posted_exact = f"Posted range {in_currency(lo, cur)} to {in_currency(hi, cur)}"
+        elif (one := lo if lo is not None else hi) is not None:
+            posted_exact = f"Posted range {in_currency(one, cur)}"
         # One short clause on the card ("inside the posted range"); the figures sit behind
         # Show details so the sentence stays on one line.
         posted_text = (
@@ -247,9 +255,9 @@ def bench_lines(
         sim = f"Similar {noun} pay {spans} ({similar_n} {nouns})"
     return {
         "first": first, "posted": posted_text, "posted_exact": posted_exact, "similar": sim,
-        "too_few": None if similar is not None else
+        "too_few": None if similar is not None or not similar_in_dollars else
         f"Too few similar {nouns} ({similar_n})",
-        "too_few_note": None if similar is not None else
+        "too_few_note": None if similar is not None or not similar_in_dollars else
         f"Under {MIN_OBSERVATIONS}, so Kestrel shows no range.",
     }
 

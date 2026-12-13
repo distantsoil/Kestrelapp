@@ -94,9 +94,16 @@ def launch_args(platform: str | None = None) -> list[str]:
     view transition (components.css @view-transition), so every full page load in a test froze
     with requestAnimationFrame never firing. Chrome as people run it keeps RenderDocument and
     does not freeze (checked by hand on Chrome for Testing 149). A later --disable-features
-    replaces Playwright's, so this passes its list again without RenderDocument. Other platforms
-    launch as Playwright does."""
-    if (platform or sys.platform) != "darwin":
+    replaces Playwright's, so this passes its list again without RenderDocument.
+
+    On Windows the launch turns the GPU off (D-VRAM-4): eight to twelve parallel headless
+    browsers each started a hardware GPU process on the card a local model was using, and the
+    desktop froze (2026-12-04). Tests only; the app's PDF render is unchanged. Linux launches as
+    Playwright does."""
+    plat = platform or sys.platform
+    if plat == "win32":
+        return ["--disable-gpu"]
+    if plat != "darwin":
         return []
     keep = [f for f in PLAYWRIGHT_DISABLED_FEATURES if f != "RenderDocument"]
     return ["--disable-features=" + ",".join(keep)]
@@ -132,6 +139,20 @@ def default_timeout_ms() -> int:
         return max(1000, int(os.environ.get(TIMEOUT_ENV, DEFAULT_TIMEOUT_MS)))
     except ValueError:
         return DEFAULT_TIMEOUT_MS
+
+
+def set_expect_timeout(ms: int | None = None) -> None:
+    """Give expect() the same default as every page and context (D-TEST-3322). Playwright's
+    expect() keeps its own 5 s default, which ctx.set_default_timeout does not touch, so a bare
+    expect(...).to_be_visible() on a server answer failed when a loaded gate machine took 11 s
+    to answer a POST. The wait still ends the moment the condition holds. Both the sync and the
+    async expect are set (each keeps its own default; both are process-wide)."""
+    from playwright.async_api import expect as async_expect
+    from playwright.sync_api import expect as sync_expect
+
+    ms = default_timeout_ms() if ms is None else ms
+    sync_expect.set_options(timeout=ms)
+    async_expect.set_options(timeout=ms)
 
 
 class ArtifactTracker:
@@ -276,6 +297,7 @@ def _prepare_context(ctx: Any) -> Any:
     ms = default_timeout_ms()
     ctx.set_default_timeout(ms)
     ctx.set_default_navigation_timeout(ms)
+    set_expect_timeout(ms)
     _watch_csp(ctx)
     tracker = _TRACKER
     original_close = ctx.close
@@ -442,12 +464,25 @@ def wait_for_layout(page: Page) -> None:
         '.htmx-request, .htmx-swapping, .htmx-settling')""")
     for frame in page.frames:
         frame.evaluate("document.fonts.ready")
-        frame.wait_for_function("""() => {
-            void document.documentElement.offsetWidth;
-            return document.fonts.status === 'loaded' && document.getAnimations().every(
-                animation => animation.effect.getComputedTiming().iterations === Infinity ||
-                    ['finished', 'idle'].includes(animation.playState));
-        }""")
+        frame.wait_for_function(_LAYOUT_SETTLED)
+
+
+# The animations document.getAnimations() returns, gathered without calling it: after an in-page
+# move away from Profile, that call crashed WebKit's page process every time (a null owning
+# element in its tree-order sort, from the root's ::view-transition pseudo-elements; the page
+# closed, D-TEST-3321). The same set is the root's own animations, the subtrees of <head> and
+# <body> (their elements and pseudo-elements), and the root's pseudo-elements, which are only
+# the ::view-transition ones and exist only while document.activeViewTransition is set. Every
+# finite one must be finished or idle, as before.
+_LAYOUT_SETTLED = """() => {
+    void document.documentElement.offsetWidth;
+    if (document.fonts.status !== 'loaded' || document.activeViewTransition) return false;
+    const settled = animation => animation.effect.getComputedTiming().iterations === Infinity ||
+        ['finished', 'idle'].includes(animation.playState);
+    const parts = [document.head, document.body].filter(Boolean);
+    return document.documentElement.getAnimations().every(settled) &&
+        parts.every(part => part.getAnimations({subtree: true}).every(settled));
+}"""
 
 
 # Shared by the *_browser.py tests: the left edge of what the scene art visibly draws, or None

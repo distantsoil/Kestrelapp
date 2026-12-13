@@ -18,6 +18,7 @@ from tests.browser import (
     LINES_JS,
     TIMER_PROBE_JS,
     assert_page_remounts_clean,
+    default_timeout_ms,
     launch_sync,
     wait_for_layout,
 )
@@ -173,10 +174,15 @@ def test_tabs_swap_in_place_push_the_url_and_the_underline_glides(live):
         page.locator("#rl-histtab").wait_for()
         assert page.evaluate("window.__same") == 1
         assert page.url.endswith("/history")
-        ink = page.evaluate("""() => Math.abs(document.querySelector('.rl-tabs__ink')
+        # The click starts the underline's glide (role.js placeInk(false)) and htmx:load, after
+        # the settle delay, places it exactly (placeInk(true)). The new pane exists before that
+        # event, so a read the moment it appears could catch the glide mid-way (228 px off in
+        # the #319 merge run on 2026-12-09). Wait for it to land; it must still land within 3 px.
+        off = """() => Math.abs(document.querySelector('.rl-tabs__ink')
             .getBoundingClientRect().left - document.querySelector('.rl-tabs a.is-on')
-            .getBoundingClientRect().left)""")
-        assert ink < 3
+            .getBoundingClientRect().left)"""
+        page.wait_for_function(f"({off})() < 3")
+        assert page.evaluate(off) < 3
         page.get_by_test_id("tab-evaluation").click()
         page.locator("#rl-tab-evaluation").wait_for()
         assert page.url.endswith(f"/opportunities/{live[2]['strong']}")
@@ -830,7 +836,8 @@ def test_corrections_save_moves_the_row_and_undo_restores_it(live):
         # the toast's Undo puts the row back
         toast.get_by_role("button", name="Undo").click()
         page.wait_for_function(
-            "() => !document.querySelector('[data-testid=match-pill]')", timeout=8000
+            "() => !document.querySelector('[data-testid=match-pill]')",
+            timeout=default_timeout_ms(),
         )
         back = _row(page, _PROCESS)
         assert "rl-card--good" in back.locator("xpath=ancestor::section").get_attribute("class")
@@ -1182,6 +1189,24 @@ def test_the_posting_tab_shows_formatted_text_that_fits(live, theme, width):
         if out:
             desc.scroll_into_view_if_needed()
             page.screenshot(path=f"{out}/posting-format-{theme}-{width}.png", full_page=True)
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+def test_the_role_side_column_scrolls_away_with_the_page_in_a_wide_short_window(live):
+    """The role page was not meant to gain a sticky side column: a shared page-wrapper change
+    must not turn on the `position: sticky` that the stylesheet declares for it."""
+    ctx, page, errors = _page(live, "light", 1680)
+    try:
+        page.set_viewport_size({"width": 1680, "height": 600})
+        wait_for_layout(page)
+        room = page.evaluate("document.documentElement.scrollHeight - innerHeight")
+        assert room > 900, room
+        page.evaluate("window.scrollTo(0, 700)")
+        page.wait_for_function("window.scrollY >= 700")
+        top = page.evaluate("document.querySelector('.rl-side').getBoundingClientRect().top")
+        assert top < 0, top
         assert not errors, errors
     finally:
         ctx.close()

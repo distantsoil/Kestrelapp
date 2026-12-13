@@ -174,6 +174,15 @@ _ALL: tuple[ErrorCode, ...] = (
         "Make the change yourself on the Profile page.",
         "0.7.8",
     ),
+    _code(
+        "DAT-008",
+        "Data file could not be checked",
+        "Kestrel could not read the details of its data file, so the backup did not copy it.",
+        "Check that the computer has free disk space and that Kestrel's data folder is where "
+        "Kestrel made it, then try again. If it fails again, save diagnostics from Settings "
+        "and report it.",
+        "0.7.8",
+    ),
     # ---- MDL, AI models.
     _code(
         "MDL-001",
@@ -226,6 +235,22 @@ _ALL: tuple[ErrorCode, ...] = (
         "Read the message beside the code, check the model name and the free disk space, then "
         "choose Try again.",
     ),
+    _code(
+        "MDL-008",
+        "The built-in search model is missing or damaged",
+        "The small model Kestrel uses on this computer to compare your text is missing or "
+        "damaged. It always runs on this computer, even when you use an online model.",
+        "Reinstall Kestrel, then try again.",
+        "0.7.8",
+    ),
+    _code(
+        "MDL-009",
+        "Another setup step is still running",
+        "Kestrel runs one setup step at a time, and another was still running, so this one "
+        "did not start.",
+        "Wait for the running step to finish, then try again.",
+        "0.7.8",
+    ),
     # ---- ONL, Online models and consent.
     _code(
         "ONL-001",
@@ -267,6 +292,30 @@ _ALL: tuple[ErrorCode, ...] = (
         "Nothing was sent: online models are off",
         "Kestrel sent nothing online because online models are off.",
         "Turn on online models under Settings, Online models, or pick a model on this computer.",
+    ),
+    _code(
+        "ONL-007",
+        "Online models cannot run yet",
+        "You asked for a run on an online model, but online models are not ready to run, so "
+        "Kestrel sent nothing.",
+        "Read the reason beside the code, finish that step under Settings, Online models, "
+        "then try again.",
+        "0.7.8",
+    ),
+    _code(
+        "ONL-008",
+        "The online model list could not be shown",
+        "Kestrel could not show the list of models for this online service.",
+        "Check that a key is saved for the service under Settings, This computer, and that "
+        "this computer is online. Then try again.",
+        "0.7.8",
+    ),
+    _code(
+        "ONL-009",
+        "The key was not saved",
+        "Kestrel refused to save what you entered as a key, so nothing was stored.",
+        "Paste the key again on one line, with no extra characters, and save it again.",
+        "0.7.8",
     ),
     # ---- SRC, Job sources and searches.
     _code(
@@ -579,6 +628,14 @@ _ALL: tuple[ErrorCode, ...] = (
         "The change was not recorded",
         "Kestrel could not save the change.",
         "Try again in Kestrel itself.",
+        "0.7.8",
+    ),
+    _code(
+        "NET-017",
+        "Your settings file was not changed",
+        "Kestrel could not change your settings file safely, so it left the file as it was.",
+        "Close and reopen Kestrel, then try again. If it keeps happening, save diagnostics "
+        "from Settings and report it.",
         "0.7.8",
     ),
     # ---- MCP, The MCP server.

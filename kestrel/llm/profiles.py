@@ -13,26 +13,37 @@ each `kestrel-<tier>` model, and the concurrency the hardware sustains. This mod
     profile rendered to disk, and a test keeps them byte-identical);
   - records the chosen profile in <config_dir>/hardware_profile.json;
   - gives `kestrel doctor` a fit check that WARNS (never FAILs) when the configured models will not
-    fit the detected memory, naming the profile to switch to.
+    fit the detected memory, counting the KV cache at the parallel count Ollama reads (D-VRAM-2),
+    naming the profile to switch to;
+  - gives the settings the active profile's parallel counts for any local tier the person did not
+    set (D-VRAM-1), and frees Kestrel's own loaded models after a run and on quit (D-VRAM-3).
 
 It must not import kestrel.doctor (doctor imports this module); the report is duck-typed.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import platform
 import re
 import subprocess
+import threading
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
+import httpx
+import structlog
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
 from kestrel import paths
+from kestrel.config import ACTIVE_PROFILE_FILENAME, runs_on_ollama
+
+log = structlog.get_logger()
 
 TIERS: tuple[str, ...] = ("tier1", "tier2", "tier3", "docsel")
 # The derived models Kestrel builds for a profile. Document selection (docsel) has no model of its
@@ -51,7 +62,6 @@ MIN_APPLE_UNIFIED_GB = 14.0
 HOSTED_ADVICE = "use an online service"
 # The backend name of Ollama in settings.llm.backends.
 LOCAL_BACKEND = "local"
-ACTIVE_PROFILE_FILENAME = "hardware_profile.json"
 
 # Status strings matching kestrel.doctor's constants (not imported: doctor imports this module).
 _PASS, _WARN, _INFO = "PASS", "WARN", "INFO"
@@ -134,6 +144,9 @@ class ModelCatalog(BaseModel):
     num_ctx: TierCtx
     guardrails: Guardrails
     model_sizes_gb: dict[str, float] = Field(default_factory=dict)
+    # KV cache bytes per token of context, per base tag (D-VRAM-2). A tag with no entry gets the
+    # older weights-only estimate in the fit check.
+    kv_bytes_per_token: dict[str, int] = Field(default_factory=dict)
     profiles: dict[str, Profile]
 
     def profile(self, name: str) -> Profile:
@@ -432,16 +445,8 @@ def ollama_needed(settings: Any) -> bool:
     external and is reached over HTTP (an operator-added oMLX or vLLM server), so the num_ctx and
     needle checks are never skipped for a server that is not named `local`. An in-process engine
     (no BackendConfig, or a non-HTTP address) needs no server."""
-    backends = settings.llm.backends
-    for t in settings.llm.tiers.values():
-        if t.backend == LOCAL_BACKEND:
-            return True
-        b = backends.get(t.backend)
-        if (b is not None and not b.external and getattr(b, "engine", "http") == "http"
-                and getattr(b, "server_kind", None) in (None, "ollama")
-                and (b.base_url or "").lower().startswith("http")):
-            return True
-    return False
+    return any(runs_on_ollama(settings.llm.backends, t) for t in settings.llm.tiers.values())
+
 
 
 # ============================================================================ Modelfile rendering
@@ -604,6 +609,36 @@ def memory_budget_gb(hw: Hardware) -> tuple[float | None, str]:
     return None, "unknown"
 
 
+# Ollama's parallel count when OLLAMA_NUM_PARALLEL is unset or 0: "other backends default to 1",
+# and the MLX backend picks a count that fits the memory (docs.ollama.com/faq, read 2026-12-04).
+OLLAMA_DEFAULT_PARALLEL = 1
+# Room beside the weights and the KV cache for the compute buffers and the desktop (D-VRAM-2).
+FIT_HEADROOM_GB = 1.0
+_GIB = 1024**3
+
+
+def need_for(settings: Any) -> int:
+    """How many requests Kestrel sends one model at once: the largest configured count, and the
+    OLLAMA_NUM_PARALLEL value Settings > This computer offers (kestrel.services.ollama_env)."""
+    c = settings.concurrency
+    return max(int(c.tier1), int(c.tier2), int(c.embed))
+
+
+def kv_cache_gb(cat: ModelCatalog, base: str | None, num_ctx: int, parallel: int) -> float | None:
+    """GiB of KV cache Ollama allocates for `num_ctx` tokens times `parallel` slots of `base`, from
+    models.yml's kv_bytes_per_token; None for a tag with no entry."""
+    per = cat.kv_bytes_per_token.get(base or "")
+    if per is None:
+        return None
+    return round(per * num_ctx * parallel / _GIB, 2)
+
+
+def _derived_tier(model: str) -> str | None:
+    """The tier whose derived model `model` is (kestrel-tier2 or kestrel-tier2:latest), or None."""
+    name = model[:-7] if model.endswith(":latest") else model
+    return next((t for t in DERIVED_TIERS if derived_name(t) == name), None)
+
+
 def _tier_for_model(settings: Any, model: str) -> str | None:
     for tier in TIERS:
         if settings.llm.tiers[tier].model == model:
@@ -611,12 +646,16 @@ def _tier_for_model(settings: Any, model: str) -> str | None:
     return None
 
 
-def check_model_fit(rep: Any, settings: Any, client: Any) -> None:
+def check_model_fit(rep: Any, settings: Any, client: Any, parallel: int | None = None) -> None:
     """doctor check: do the configured local models fit the detected memory? WARN, never FAIL.
 
     Size comes from /api/show details.parameter_size when Ollama answers, else from models.yml's
-    size table for the active (or default) profile's base. Each derived model needs its weights
-    plus KV-cache headroom (~20% + 1 GB) inside the budget; the largest tier is what decides."""
+    size table (a derived model by its profile base, any other tag by itself). A derived model
+    needs its weights, plus the KV cache for its baked context times `parallel`, plus
+    FIT_HEADROOM_GB (D-VRAM-2). The doctor passes the count Ollama reads
+    (ollama_env.fit_parallel); with none given, Ollama's own default (OLLAMA_DEFAULT_PARALLEL).
+    A tag with no KV figure keeps the older estimate (weights + 20% + 1 GB). The model needing
+    the most decides."""
     cat = load_catalog()
     hw = detect_hardware()
     budget, what = memory_budget_gb(hw)
@@ -643,27 +682,31 @@ def check_model_fit(rep: Any, settings: Any, client: Any) -> None:
     if not models:
         rep.add("Model fit", _INFO, f"profile {profile_name}: every step is online; nothing to fit")
         return
-    worst: tuple[float, str] | None = None
+    parallel = OLLAMA_DEFAULT_PARALLEL if parallel is None else parallel
+    worst: tuple[float, float, str] | None = None
     unsized: list[str] = []
-    for model, tier in models.items():
+    for model in models:
+        derived = _derived_tier(model)
+        base = prof.models.for_tier(derived) if derived else model
         size: float | None = None
         try:
             size = estimate_size_gb(client.show(model).get("details") or {})
         except Exception:  # Ollama down or model not built: fall back to the profile table
             size = None
         if size is None:
-            base = prof.models.for_tier(tier)
             size = cat.model_sizes_gb.get(base) if base else None
         if size is None:
             unsized.append(model)
             continue
-        if worst is None or size > worst[0]:
-            worst = (size, model)
+        kv = kv_cache_gb(cat, base, prof.num_ctx.for_tier(derived), parallel) if derived else None
+        need = (round(size + kv + FIT_HEADROOM_GB, 1) if kv is not None
+                else round(size * 1.2 + 1.0, 1))
+        if worst is None or need > worst[0]:
+            worst = (need, size, model)
     if worst is None:
         rep.add("Model fit", _INFO, "no model sizes available; " + ", ".join(unsized))
         return
-    size, model = worst
-    need = round(size * 1.2 + 1.0, 1)
+    need, size, model = worst
     detail = f"{model} ~{size:g} GB weights, needs ~{need:g} GB; {budget:g} GB {what}"
     if need <= budget:
         rep.add("Model fit", _PASS, f"profile {profile_name}: {detail}")
@@ -680,3 +723,170 @@ def check_model_fit(rep: Any, settings: Any, client: Any) -> None:
         switch,
         code="CHK-026",
     )
+
+
+# ================================================================== freeing graphics memory
+# The longest one release may take in all (D-VRAM-3): the /api/ps list and every unload request
+# share it, so a stopped or stuck Ollama never holds up the end of a run.
+RELEASE_TIMEOUT_S = 10.0
+
+
+def owned_loaded_candidates(native_url: str) -> list[str]:
+    """The models that are this process's own to unload from the Ollama at `native_url`: one it
+    dispatched to that Ollama (client.used_models, D-VRAM-3) AND a Kestrel derived model
+    (kestrel-tier1, -tier2, -tier3).
+    A model resident in Ollama that this process never asked for may be another Kestrel window's
+    or tool's (review r2), and a public tag (the embed model, or a base tag a tier is pointed at)
+    may be another program's (review r1): neither is ever unloaded."""
+    from kestrel.llm.client import used_models
+
+    return sorted(m for m in used_models(native_url) if _derived_tier(m) is not None)
+
+
+def _unload_taken(r: httpx.Response) -> bool:
+    """Whether Ollama took an unload: a 2xx answer whose body is a JSON object with no `error`.
+    Any other status, a body that is not JSON, or an error body is a failure (review r1)."""
+    if not r.is_success:
+        return False
+    try:
+        body = r.json()
+    except ValueError:
+        return False
+    return isinstance(body, dict) and "error" not in body
+
+
+def _release_sync(settings: Any, limit_s: float) -> int:
+    """The release itself, blocking (run on its own daemon thread): /api/ps, then keep_alive 0
+    for each loaded model that is one of Kestrel's own, through egress.send_sync. Every request's
+    timeout is what is left of `limit_s`. Returns how many unloads Ollama took; a refused one is
+    logged with its status and the rest are still tried. Never raises for Ollama's answers."""
+    from kestrel.llm import egress
+    from kestrel.llm.client import (
+        in_flight,
+        loaded_model_names,
+        on_this_computer,
+        same_model,
+        unload_body,
+    )
+
+    url = settings.llm.ollama_native_url.rstrip("/")
+    if not on_this_computer(url):
+        return 0  # a LAN or online Ollama is never asked anything, recorded or not (D-VRAM-3)
+    mine = owned_loaded_candidates(url)
+    if not mine:
+        return 0  # this process sent this Ollama no Kestrel model: nothing is its to unload
+    deadline = time.monotonic() + limit_s
+    sent = 0
+    try:
+        r = egress.send_sync("GET", f"{url}/api/ps", purpose="local", timeout=limit_s)
+        r.raise_for_status()
+        names = loaded_model_names(r.json())
+    except (httpx.HTTPError, ValueError) as exc:
+        log.info("release_local_models_stopped", error_type=type(exc).__name__)
+        return 0
+    for name in names:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            break
+        if not any(same_model(name, m) for m in mine):
+            continue  # not a model this process loaded
+        if in_flight(name):
+            log.info("release_local_models_skipped_in_use", model=name)
+            continue
+        try:
+            r = egress.send_sync("POST", f"{url}/api/generate", purpose="local",
+                                 json=unload_body(name), timeout=left)
+        except httpx.HTTPError as exc:
+            log.info("release_local_models_stopped", error_type=type(exc).__name__)
+            break
+        if _unload_taken(r):
+            sent += 1
+        else:
+            log.info("release_local_models_refused", model=name, status=r.status_code)
+    return sent
+
+
+async def release_local_models(settings: Any, limit_s: float = RELEASE_TIMEOUT_S) -> int:
+    """Unload Kestrel's own local models that Ollama reports loaded (keep_alive 0 per model, the
+    documented unload: docs.ollama.com/faq, read 2026-12-04), so the graphics memory is free once
+    a run ends or Kestrel quits (D-VRAM-3). Only a Kestrel derived model THIS process has sent a
+    request to is touched (`owned_loaded_candidates`), and one it is calling right now is
+    skipped; a fresh process asks nothing. Returns how many unloads Ollama took.
+
+    Bounded end to end by `limit_s`: the requests run on a daemon thread that nothing waits for
+    past the bound, not on the loop's executor (whose shutdown would wait for a stuck request,
+    review r1). A request still stuck then finishes or fails on its own and changes nothing
+    Kestrel holds. Uses the doorway's one-shot requests, so it builds no HTTP client of its own
+    (tests/contracts/owners.toml)."""
+    loop = asyncio.get_running_loop()
+    done: asyncio.Future[int] = loop.create_future()
+
+    def _deliver(n: int) -> None:
+        if not done.done():
+            done.set_result(n)
+
+    def _run() -> None:
+        try:
+            n = _release_sync(settings, limit_s)
+        except Exception as exc:  # noqa: BLE001 - a thread's error would be lost; log, count 0
+            log.warning("release_local_models_failed", error_type=type(exc).__name__)
+            n = 0
+        try:
+            loop.call_soon_threadsafe(_deliver, n)
+        except RuntimeError:  # the loop has closed: nobody is waiting any more
+            pass
+
+    threading.Thread(target=_run, name="kestrel-release-models", daemon=True).start()
+    sent = 0
+    try:
+        sent = await asyncio.wait_for(asyncio.shield(done), timeout=limit_s)
+    except TimeoutError:
+        log.info("release_local_models_stopped", error_type="TimeoutError")
+    if sent:
+        log.info("released_local_models", count=sent)
+    return sent
+
+
+# The largest parallel count the fit check believes from /api/ps, and the largest context.
+_MAX_RUNNING_PARALLEL = 64
+_MAX_CONTEXT = 10_000_000
+
+
+def running_parallel(settings: Any, limit_s: float = 5.0) -> int | None:
+    """The parallel count the RUNNING Ollama uses, from /api/ps: a loaded Kestrel derived model's
+    `context_length` (docs.ollama.com/api/ps, read 2026-12-04) divided by the context baked into
+    it, since Ollama multiplies the context by the parallel count (docs.ollama.com/faq). None
+    when no Kestrel model is loaded, Ollama does not answer, or no figure divides exactly; an
+    environment value changed since Ollama started is only pending until then (review r1).
+    Another program's model is never read (only Kestrel derived names count; every Kestrel model
+    runs under Ollama's one parallel setting). Reads only."""
+    from kestrel.llm import egress
+
+    cat = load_catalog()
+    active = load_active_profile()
+    try:
+        prof = cat.profile(active.profile if active else cat.default_profile)
+    except KeyError:
+        prof = cat.profile(cat.default_profile)
+    url = settings.llm.ollama_native_url.rstrip("/")
+    try:
+        r = egress.send_sync("GET", f"{url}/api/ps", purpose="local", timeout=limit_s)
+        r.raise_for_status()
+        data = r.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        log.info("running_parallel_unread", error_type=type(exc).__name__)
+        return None
+    models = data.get("models") if isinstance(data, dict) else None
+    found: list[int] = []
+    for m in models if isinstance(models, list) else []:
+        if not isinstance(m, dict):
+            continue
+        name = m.get("model") or m.get("name")
+        ctx = m.get("context_length")
+        tier = _derived_tier(name) if isinstance(name, str) else None
+        if tier is None or type(ctx) is not int or not 0 < ctx <= _MAX_CONTEXT:
+            continue
+        baked = prof.num_ctx.for_tier(tier)
+        if ctx % baked == 0 and 1 <= ctx // baked <= _MAX_RUNNING_PARALLEL:
+            found.append(ctx // baked)
+    return max(found) if found else None

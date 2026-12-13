@@ -41,6 +41,9 @@ log = structlog.get_logger()
 
 
 _ROLE_PREFIX = re.compile(r"^r\d+_")
+# The event an accepted import sends the page (#310, D-UI-997): import-source.js drops the paste
+# box's local draft on it. A refused or failed accept sends nothing, so the draft is kept.
+IMPORT_ACCEPTED_EVENT = "kestrel-import-accepted"
 # What the import page says when the write boundary refuses a proposal (the reason is in the log).
 IMPORT_TRACK_REFUSED = (
     "Nothing was imported: the track on this form is not one Kestrel offers. Reload the page "
@@ -698,12 +701,13 @@ def refusal_words(error: str | None) -> str | None:
     """A refused online send in plain words. Only the missing-employer refusal names the
     employer; the others (hosted turned off, an unreadable privacy setting) say their own reason
     (D-TEST-19). Anything else passes through."""
-    if not (error or "").startswith("hosted send refused"):
-        return error
-    from kestrel.errors import REFUSED_OFF_AFTER_SEND, refused_send_words
+    from kestrel.errors import STOP_IN_FLIGHT_WORDS, refusal_of, refused_send_words
 
-    if refused_send_words(error) == REFUSED_OFF_AFTER_SEND:
-        return REFUSED_OFF_AFTER_SEND  # the first request went out: never "not sent" (round 3)
+    if refusal_of(error) is None:
+        return error
+    words = refused_send_words(error)
+    if words in STOP_IN_FLIGHT_WORDS:
+        return words  # a request went, or a stop's approved words: never inside "Not sent"
     if is_held(error):
         return ("Not sent: confidential mode is on and no current employer is chosen, "
                 "so your employer's name would leave this machine. Choose it under "
@@ -2129,10 +2133,13 @@ async def import_accept(request: Request):
             # The wizard's "Save resume and continue" (D-UI-65): saved, so the step moves on.
             from kestrel.web.pages.onboarding import advance_after
 
-            return await advance_after(request, "resume")
+            moved = await advance_after(request, "resume")
+            moved.headers["HX-Trigger"] = IMPORT_ACCEPTED_EVENT  # htmx fires it before the redirect
+            return moved
         return HTMLResponse(
             '<div class="panel u-p-1"><p class="covered">Created.</p>'
-            f'<a class="btn" href="/documents?master_id={master_id}">Open it</a></div>'
+            f'<a class="btn" href="/documents?master_id={master_id}">Open it</a></div>',
+            headers={"HX-Trigger": IMPORT_ACCEPTED_EVENT},
         )
     except ImportRejected as exc:
         # The rejection quotes lines of the person's resume, so neither the page nor the log gets
@@ -2154,7 +2161,9 @@ async def import_accept(request: Request):
             f"its proof points could not be added to your profile: {escape(exc.reason)}. "
             "Add them from the Documents tab once that is fixed."
             f"{code_html(error_code(exc))}"
-            f' <a class="btn" href="/documents?master_id={exc.master_id}">Open the resume</a></div>'
+            f' <a class="btn" href="/documents?master_id={exc.master_id}">Open the resume</a>'
+            "</div>",
+            headers={"HX-Trigger": IMPORT_ACCEPTED_EVENT},  # the resume itself was saved
         )
     except Exception as exc:  # bad/absent proposal JSON, or a DB error
         log.warning("import_accept_failed", error_type=type(exc).__name__, error=str(exc))

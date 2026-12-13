@@ -2,6 +2,7 @@
    on the shared design system. LinkedIn is not offered; the footer line points at the reasons.
    Loaded into #src-sheet-slot; sources.js opens it. A refusal comes back as this same sheet. #}
 {% import "ui/macros.html" as ui %}
+{% import "partials/sources_macros.html" as sm %}
 {% set values = values or {} %}
 {% set titles = {'boards': 'Add a job board search', 'ats': 'Add a company', 'name': 'Add a company by name', 'feeds': ('Add a company news feed' if track == 'consulting' else 'Add a job feed'), 'gov': 'Add a bid search', 'sig': 'Watch a company'} %}
 <div class="k-modal src-sheet" id="src-sheet" role="dialog" aria-modal="true" aria-labelledby="src-sheet-t" aria-hidden="true" data-testid="add-sheet" data-kind="{{ kind }}">
@@ -33,7 +34,9 @@
       <p class="src-intro">Kestrel runs this search on every check and adds new matches to Pipeline. Tip: one job title per search.</p>
       <ol class="src-steps"><li>Type one job title.</li><li>Type a place, or Remote.</li><li>Pick one or more boards. Indeed and Glassdoor work best.</li></ol>
       <div class="k-field"><label for="sh-title">Job title or keywords</label><input id="sh-title" class="k-input" name="title" value="{{ values.get('title', '') }}" required></div>
-      <div class="k-field"><label for="sh-place">Place</label><input id="sh-place" class="k-input" name="place" value="{{ values.get('place', '') }}"><small>A city and state, or Remote.</small></div>
+      <div class="k-field"><label for="sh-place">Place</label><input id="sh-place" class="k-input" name="place" value="{{ values.get('place', '') }}" aria-describedby="sh-place-help sh-place-note" hx-get="/sources/place-note" hx-trigger="change, blur" hx-target="#sh-place-note" hx-swap="outerHTML" hx-include="#sh-place-note-t"><small id="sh-place-help">Enter a city, a ZIP code or a metro area such as Dallas-Fort Worth. Kestrel also searches up to four of the biggest towns nearby.</small></div>
+      {{ sm.nearby_toggle(values.get('expand_places_shown') is none or values.get('expand_places'), 'sh-place-note', '#sh-place') }}
+      {{ sm.place_note(place_note, 'sh-place-note') }}
       <fieldset class="src-boards" data-testid="board-pick"><legend>Boards</legend>
         <div class="src-bdg"><div class="src-bdgl">Work well</div><div class="src-bdrow">
         {%- for site, label, why in boards if not why %}

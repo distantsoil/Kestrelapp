@@ -16,6 +16,18 @@ from kestrel import error_codes
 from kestrel.error_codes import CODES, RETIRED, RetiredCode
 from kestrel.web.errors import code_href, code_html, code_tag
 
+
+@pytest.fixture
+def keep_codes_order(monkeypatch):
+    """Put CODES back in its own order after a test deletes an entry. monkeypatch restores a
+    deleted key at the end of the dict, and tests/test_check_runner.py compares the registry's
+    order, so a random order failed (#322, D-TEST-3310). Depends on monkeypatch so this runs
+    first at teardown, and monkeypatch's re-insert then keeps the restored position."""
+    order = dict(CODES)
+    yield
+    CODES.clear()
+    CODES.update(order)
+
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATES = ROOT / "kestrel/web/templates"
 
@@ -46,7 +58,7 @@ def test_a_block_tag_keeps_the_link_on_its_own_line_and_an_inline_tag_stays_inli
     assert "k-code-link--block" not in str(code_tag(code, "x", "y"))
 
 
-def test_a_retired_code_stays_a_plain_span(monkeypatch):
+def test_a_retired_code_stays_a_plain_span(monkeypatch, keep_codes_order):
     live = next(iter(CODES.values()))
     monkeypatch.delitem(CODES, live.code)
     monkeypatch.setitem(RETIRED, live.code, RetiredCode(entry=live, retired="2026-12-01"))

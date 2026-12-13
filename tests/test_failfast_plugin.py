@@ -9,9 +9,13 @@ the tests count the bodies that really ran, not only pytest's exit code.
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -75,6 +79,59 @@ def test_2_must_not_run():
 '''
 
 
+def _suite_timeout() -> float:
+    """The suite's per-test limit (pyproject's pytest `timeout`), which also bounds this test."""
+    data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    return float(data["tool"]["pytest"]["ini_options"]["timeout"])
+
+
+def _run_child(
+    args: list[str], cwd: Path, env: dict[str, str], limit: float | None = None
+) -> subprocess.CompletedProcess:
+    """Run a child pytest and stop it before the suite's own limit ends this test, so a stalled
+    child fails this test with its output and every thread's stack instead of a bare timeout
+    (D-TEST-3324). On POSIX the child and its xdist workers share a new session; SIGABRT makes
+    each one's faulthandler print every thread before the session is killed."""
+    limit = _suite_timeout() * 0.75 if limit is None else limit
+    env = {**env, "PYTHONFAULTHANDLER": "1"}
+    posix = os.name == "posix"
+    # The child's temp folders live in this test's own folder. With the shared default, the
+    # child (xdist makes one even when no test asks) pruned the numbered folders of other
+    # pytest runs as it finished: under a full gate that took longer than the suite's limit,
+    # and it could delete a folder another run was using (D-TEST-3324).
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "pytest", "--basetemp", str(cwd / "child-basetemp"), *args],
+        cwd=cwd, env=env,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+        errors="replace", start_new_session=posix,
+    )
+    try:
+        out, _ = proc.communicate(timeout=limit)
+    except subprocess.TimeoutExpired:
+        if posix:
+            os.killpg(proc.pid, signal.SIGABRT)
+        try:
+            out, _ = proc.communicate(timeout=_suite_timeout() * 0.1)
+        except subprocess.TimeoutExpired:
+            out = ""
+        if posix:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        else:
+            proc.kill()
+        rest, _ = proc.communicate()
+        pytest.fail(f"the child pytest did not finish in {limit:.0f} s; its output and the "
+                    f"stack of every thread follow:\n{out}{rest}")
+    if posix:  # a worker left behind by a child that did finish
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    return subprocess.CompletedProcess(proc.args, proc.returncode, out, "")
+
+
 def _toy_folder(tmp_path: Path, source: str) -> Path:
     """The invented suite with a pytest.ini of its own. The ini pins the toy's root: with
     `-c os.devnull` pytest lists every folder up to the drive root, so a folder another process
@@ -98,12 +155,11 @@ def _toy(tmp_path: Path, source: str, *extra: str) -> tuple[int, list[str], Path
     first = stage / "first-failure"
     env = {**os.environ, "TOY_LOG": str(log), "TOY_FILE": str(first),
            "PYTHONPATH": os.pathsep.join([str(ROOT), os.environ.get("PYTHONPATH", "")])}
-    proc = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-c", str(ini),
+    proc = _run_child(
+        ["-q", "-p", "no:cacheprovider", "-c", str(ini),
          "-p", "tests.failfast_plugin", "--kestrel-failfast-file", str(first), *extra,
          str(tmp_path / "toy")],
-        cwd=tmp_path, env=env, capture_output=True, text=True, encoding="utf-8",
-        errors="replace", check=False, timeout=300,
+        tmp_path, env,
     )
     bodies = sorted((p.name for p in log.iterdir()), key=lambda n: (len(n), n))
     return proc.returncode, bodies, first, proc.stdout + proc.stderr
@@ -158,12 +214,11 @@ def test_without_the_option_the_plugin_does_nothing(tmp_path):
     log.mkdir()
     env = {**os.environ, "TOY_LOG": str(log), "TOY_FILE": str(tmp_path / "no-file-here"),
            "PYTHONPATH": os.pathsep.join([str(ROOT), os.environ.get("PYTHONPATH", "")])}
-    proc = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-c", str(ini),
+    proc = _run_child(
+        ["-q", "-p", "no:cacheprovider", "-c", str(ini),
          "-p", "tests.failfast_plugin", "-p", "no:xdist",
          str(tmp_path / "toy")],
-        cwd=tmp_path, env=env, capture_output=True, text=True, encoding="utf-8",
-        errors="replace", check=False, timeout=300,
+        tmp_path, env,
     )
     assert proc.returncode == 1, proc.stdout
     assert len(list(log.iterdir())) == 40
@@ -177,3 +232,42 @@ def test_a_pytest_run_inside_a_test_keeps_its_own_state(tmp_path):
     assert code != 0, out
     assert bodies == ["0", "1"]
     assert first.read_text(encoding="utf-8") == "test_toy.py::test_1_fails"
+
+
+
+def _stalled_child_message(tmp_path: Path) -> str:
+    """Run an invented child test that never finishes; return the failure the helper raised."""
+    (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    (tmp_path / "test_stall.py").write_text(
+        "import time\n\ndef test_stall():\n    print('the invented stall began', flush=True)\n"
+        "    time.sleep(3600)\n", encoding="utf-8")
+    with pytest.raises(pytest.fail.Exception) as failed:
+        _run_child(["-q", "-s", "-p", "no:cacheprovider", "-p", "no:xdist", "-c",
+                    str(tmp_path / "pytest.ini"), str(tmp_path / "test_stall.py")],
+                   tmp_path, dict(os.environ), limit=_suite_timeout() * 0.1)
+    return str(failed.value)
+
+
+def test_a_stalled_child_fails_with_its_output(tmp_path):
+    """D-TEST-3324: a child that never finishes is stopped inside the suite's limit and this
+    test fails with what the child printed."""
+    message = _stalled_child_message(tmp_path)
+    assert "did not finish" in message
+    assert "the invented stall began" in message
+
+
+def test_a_stalled_child_prints_every_thread_stack_where_posix_allows(tmp_path):
+    """D-TEST-3324: on POSIX the stopped child's faulthandler prints its threads' stacks; on
+    Windows the child is only killed, so no stack can appear."""
+    message = _stalled_child_message(tmp_path)
+    stacks = "Fatal Python error: Aborted" in message and "test_stall.py" in message
+    assert stacks == (os.name == "posix"), message
+
+
+def test_a_child_run_keeps_its_temp_folders_in_its_own_test_folder(tmp_path):
+    """D-TEST-3324: an xdist child makes its temp folders under this test's folder, never in
+    the shared default where its cleanup prunes other runs' folders."""
+    code, bodies, first, out = _toy(tmp_path, PASSING, "-n", "2", "--max-worker-restart", "0")
+    assert code == 0, out
+    assert (tmp_path / "child-basetemp").is_dir(), out
+    assert len(bodies) == 40

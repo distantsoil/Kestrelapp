@@ -68,6 +68,10 @@ LOCAL_ONLY_EXACT = frozenset({
     # support is this computer's choice; a key holder may not turn it on or off, and a backup
     # never carries it (kestrel.services.backup.THIS_COMPUTER_ONLY).
     "ui.support_details",
+    # The run card's choice (On this computer, Online model, Both) is one of the rows
+    # `consent.may_send` reads (config.RUN_CARD_KEYS; `llm.mode`, the other, is inside `llm.`):
+    # this computer's, so a restore without the opt-in never replaces it (D-PRIV-990).
+    "setup.run_choice",
 })
 LOCAL_ONLY_PREFIX = ("llm.", "mcp.", "server.", "hosted", "models.", "profile.")
 
@@ -124,7 +128,7 @@ def plausible(key: str, value: Any) -> bool:
     if value is ABSENT:
         return True
     if key == "scoring.evaluate_version":
-        return value in ("v3", "v4")
+        return value in ("v3", "v4", "v5")
     if key.startswith(_NUMERIC) or key in _NUMERIC_EXACT:
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             return False

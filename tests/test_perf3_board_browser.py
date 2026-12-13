@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.browser import launch_sync, wait_for_layout
+from tests.browser import default_timeout_ms, launch_sync, wait_for_layout
 from tests.browser_plugin import browser_artifacts  # noqa: F401
 from tests.test_perf3_board import _fresh, _seed_many
 
@@ -314,7 +314,7 @@ def test_a_filter_runs_on_the_server_too(live):
         count = page.locator('[data-testid="filter-count"]')
         page.wait_for_function(
             "document.querySelector('[data-testid=\"filter-count\"]').innerText.trim()"
-            " === 'Showing 1 of 1'", timeout=15_000)
+            " === 'Showing 1 of 1'", timeout=default_timeout_ms())
         assert count.inner_text() == "Showing 1 of 1"
     finally:
         ctx.close()

@@ -137,9 +137,49 @@ def retry_note(panel: dict, *, first_run: bool) -> dict | None:
     return {"n": n}
 
 
+def run_state(run: dict) -> str:
+    """Which face the status strip shows: a run paused, a run active, the last run, or none yet.
+    The strip and the line beside "Top matches today" both read it here, so the header and the
+    line cannot disagree about whether a run has ended."""
+    return ("paused" if run["paused"] else "active" if run["active"]
+            else "last" if run["has_run"] else "none")
+
+
+def run_outcome(run: dict, *, first_run: bool = False) -> str:
+    """How the run on the strip's Last run face ended, which is the pill it shows: "problem",
+    "early" (stopped early), "failed", "running", "finished" or "hidden". The first-run Today
+    hides an older run's problems; a run whose problem it hid is "hidden" (no pill), never
+    "finished", so the tour does not claim a clean run over a problem (#316). Chosen here once,
+    for the pill and for what the line beside "Top matches today" may say about that run."""
+    had_problem = bool(run["problem_count"] or run["failed"])
+    if had_problem and not first_run:
+        return "problem"
+    status = run["status"]
+    if status in ("failed", "running"):
+        return status if not run["searches_cut_off"] else "early"
+    # Finished is one named status. Every other one, known ("interrupted", "stopping": a run
+    # you stopped) or not yet invented, reads as stopped early, never as finished.
+    if status == "done" and not run["searches_cut_off"]:
+        return "hidden" if had_problem else "finished"
+    return "early"
+
+
+def panel_pill(run: dict) -> str:
+    """The status word of the older run panel (partials/today_run.html, /today/run): "problem"
+    (finished, with a source that had a problem), "early", "failed", "running", "finished" or
+    "none". It reads run_outcome, so "finished" is claimed only by a run that finished (#316);
+    failed roles with no source problem, or an ending it does not name, get no word."""
+    ending = run_outcome({**run, "problem_count": 0, "failed": 0})
+    if ending == "finished":
+        if run["problem_count"]:
+            return "problem"
+        return "none" if run["failed"] else "finished"
+    return ending if ending in ("early", "failed", "running") else "none"
+
+
 def found_line(matches: dict, consulting: bool, panel: dict) -> str:
     """The line beside "Top matches today": how many roles were found today, or why there are
-    none (all done, or the next run)."""
+    none (all done, the last run found nothing, or nothing yet)."""
     found = int(matches["found"])
     noun = ("opportunity" if found == 1 else "opportunities") if consulting else (
         "role" if found == 1 else "roles")
@@ -147,7 +187,16 @@ def found_line(matches: dict, consulting: bool, panel: dict) -> str:
         return f"{found} new {noun} found today"
     if found:
         return "All caught up"
-    return "Nothing found yet today"
+    # Under a header that shows a run that has ended, "nothing found" read as a failure. The
+    # line speaks for that run only when the run can back it: it finished cleanly and found
+    # nothing itself. A run that stopped early, failed or had a problem did not look everywhere,
+    # and one that found roles found them on an earlier day; then, and with a run in flight,
+    # paused or never made, the line says only that today has nothing yet.
+    run = panel["run"]
+    if (run_state(run) == "last" and run_outcome(run) == "finished"
+            and not int(run["found_new"])):
+        return "Nothing new since the last run"
+    return f"No new {noun} today yet"
 
 
 async def strip_context(s, track: str, settings, panel: dict | None = None, *,
@@ -168,13 +217,13 @@ async def strip_context(s, track: str, settings, panel: dict | None = None, *,
     card = await _model_card(s, using, None, mode in ("hosted", "both"))
     problem = bool(not first_run and (run["problem_count"] or run["failed"]))
     n_problems = int(run["problem_count"]) + (1 if run["failed"] else 0)
-    state = ("paused" if run["paused"] else "active" if run["active"]
-             else "last" if run["has_run"] else "none")
+    state = run_state(run)
     pending = int(run["waiting"]) + int(run["rating_now"])
     return {
         "state": state,
         "run": run,
         "problem": problem,
+        "outcome": run_outcome(run, first_run=first_run),
         "n_problems": n_problems,
         "failed": int(run["failed"]) if not first_run else 0,
         "next": sched["next"],
@@ -298,7 +347,8 @@ async def today_run(request: Request):
     a run is active, every 30 s idle or paused. The Review card arrives out of band."""
     track = _track_param(request)
     async with sessionmaker()() as s:
-        ctx = {**(await run_panel(s, track)), "track": track, "oob": True}
+        panel = await run_panel(s, track)
+        ctx = {**panel, "track": track, "oob": True, "pill": panel_pill(panel["run"])}
     return templates().TemplateResponse(request, "partials/today_run.html", ctx)
 
 

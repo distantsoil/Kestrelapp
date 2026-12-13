@@ -93,6 +93,11 @@ THROUGH_SEND: dict[tuple[str, str], dict[str, int]] = {
     ("kestrel/llm/client.py", "OllamaClient.chat_with_usage"): {"local": 1},
     ("kestrel/llm/client.py", "unload_model"): {"local": 1},
     ("kestrel/llm/client.py", "unload_loaded_models"): {"local": 1},
+    # D-VRAM-3: /api/ps, then keep_alive 0 for each of Kestrel's own loaded models, after a run
+    # and on quit.
+    ("kestrel/llm/profiles.py", "_release_sync"): {"local": 2},
+    # Review r1: /api/ps for the parallel count the running Ollama uses (the doctor's fit check).
+    ("kestrel/llm/profiles.py", "running_parallel"): {"local": 1},
     ("kestrel/llm/providers.py", "verify_key"): {"<purpose>": 2},  # /key, or the model list
     ("kestrel/llm/providers.py", "list_models"): {"<purpose>": 1},
     ("kestrel/services/hosted_balance.py", "_fetch"): {"provider_read": 1},

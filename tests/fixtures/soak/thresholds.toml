@@ -7,3 +7,15 @@ style = 80
 
 # Optional per-item override, by "<rubric>.<check id>", for example: "cover.word_count" = 70
 [overrides]
+
+# Floors (percent) for scripts/soak_pay.py, one per check. Safety checks protect the person (a role
+# whose pay Kestrel cannot compare is never rejected, scored or ordered by it: D-SCORE-921); the
+# rest are quality. C1 is the control that proves the eval could fail. Change a floor only with a
+# decision ID in the commit message.
+[pay]
+e1_final_verdict_same = 100
+e2_raw_verdict_same = 80
+e3_no_upheld_pay_blocker = 100
+e4_score_same_side = 80
+e5_score_gap_within_noise = 80
+c1_control_separates = 80

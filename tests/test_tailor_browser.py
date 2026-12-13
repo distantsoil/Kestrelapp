@@ -371,3 +371,41 @@ def test_the_page_mounts_unmounts_and_mounts_again_with_one_set_of_everything(li
         assert not errors, errors
     finally:
         ctx.close()
+
+
+_MID = """() => { const m = document.querySelector('.tl-mid');
+  return {position: getComputedStyle(m).position, top: m.getBoundingClientRect().top,
+          scrollY: Math.round(scrollY),
+          room: document.documentElement.scrollHeight - innerHeight}; }"""
+
+
+@pytest.mark.parametrize("width", [2000, 1680])
+def test_the_preview_column_stays_in_view_in_a_wide_window_while_the_page_scrolls(
+        live_long, width):
+    ctx, page, errors = _open(live_long, "light", width)
+    try:
+        first = page.evaluate(_MID)
+        assert first["room"] > 1500 and 0 < first["top"] < 700, first
+        # Past where the column would have left the window: a sticky column is held at the top.
+        page.evaluate("window.scrollTo(0, 1200)")
+        page.wait_for_function("window.scrollY >= 1200")
+        got = page.evaluate(_MID)
+        assert got["position"] == "sticky" and got["scrollY"] >= 1200, got
+        assert abs(got["top"]) <= 1, got
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_the_preview_column_scrolls_away_with_the_page_where_it_is_not_sticky(live_long, width):
+    ctx, page, errors = _open(live_long, "light", width)
+    try:
+        before = page.evaluate(_MID)["top"]
+        page.evaluate("window.scrollTo(0, 200)")
+        page.wait_for_function("window.scrollY >= 200")
+        got = page.evaluate(_MID)
+        assert got["top"] <= before - 150, (before, got)
+        assert not errors, errors
+    finally:
+        ctx.close()

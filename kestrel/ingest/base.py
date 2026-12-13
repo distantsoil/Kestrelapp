@@ -21,6 +21,8 @@ class SourceConfigError(UserFacingError, ValueError):
     """A source config is structurally invalid. Raised at config load / source creation, never at
     scan time, so a dead config never silently produces an empty run."""
 
+    code = "SRC-001"
+
 
 # A board id that is spliced into a URL path (after a fixed host). One path segment: no slash, no
 # query or fragment mark, no userinfo or port, no whitespace, not a dot segment (D-SEC-10).

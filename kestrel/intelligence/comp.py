@@ -16,6 +16,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kestrel.db.models import CompObservation
+from kestrel.pipeline.context import period_counts
 
 MIN_OBSERVATIONS = 5  # hard rule 6: fewer than five is "insufficient", never rendered as solid
 
@@ -36,10 +37,14 @@ class CompRange:
     def summary(self) -> str:
         if not self.sufficient:
             return f"not enough data yet ({self.n} of the {MIN_OBSERVATIONS} needed)"
-        band = f"${self.p25:,.0f}-${self.p75:,.0f}" if self.p25 is not None else ""
+        # The range's own currency, as the Pay box prints it; "$" only for US dollars, so a
+        # pound range is never shown as dollars (D-SCORE-920). A USD summary is unchanged.
+        cur = (self.currency or "USD").upper()
+        s = {"USD": "$", "GBP": "£", "EUR": "€"}.get(cur, f"{cur} ")
+        band = f"{s}{self.p25:,.0f}-{s}{self.p75:,.0f}" if self.p25 is not None else ""
         return (
-            f"median ${self.median:,.0f} per {self.interval} (n={self.n}, {self.scope}; "
-            f"range ${self.low:,.0f}-${self.high:,.0f}{'; IQR ' + band if band else ''}), "
+            f"median {s}{self.median:,.0f} per {self.interval} (n={self.n}, {self.scope}; "
+            f"range {s}{self.low:,.0f}-{s}{self.high:,.0f}{'; IQR ' + band if band else ''}), "
             "from the operator's own observed corpus"
         )
 
@@ -114,8 +119,12 @@ async def comp_range(
     """The comp corpus range for a title, narrowed as tightly as MIN_OBSERVATIONS allows. Tries
     title+geo+size, then title+geo, then title alone; the first cut with enough observations wins,
     and the scope names which cut it was. Fewer than five at every level returns insufficient.
-    Never pools across currencies: only the requested currency is kept (a null-currency legacy row
-    is assumed to match), since a median over mixed currencies would look solid but mean nothing.
+    Never pools across currencies: only observations whose posting stated the requested currency
+    are kept (`currency_known` True); an assumed currency, a row with no record (before migration
+    0045) and a null currency are left out, since a median over guessed currencies would look solid
+    but mean nothing (owner, 2026-12-07, D-SCORE-920). A day rate whose posting did not state the
+    day (`interval_known` not True) is left out the same way, and so is a lead's pay whose
+    posting stated no period (`period_counts`).
     Never pools across intervals either: a mixed corpus is reduced to its annual subset, and the
     returned n is that subset's (hard rule 6: under five stays insufficient). Job-board estimates
     (source "inferred") are excluded: they are not market pay."""
@@ -129,6 +138,7 @@ async def comp_range(
                     CompObservation.normalized_title == title,
                     # A job-board estimate (source "inferred") is not market pay.
                     or_(CompObservation.source.is_(None), CompObservation.source != "inferred"),
+                    period_counts(),
                 )
             )
         )
@@ -136,7 +146,11 @@ async def comp_range(
         .all()
     )
     want = (currency or "").casefold()
-    rows = [r for r in rows if (r.currency or currency or "").casefold() == want]
+    # A day rate counts only when its posting stated the day (`interval_known` True): a day the
+    # board did not state is a guess (D-SCORE-920).
+    rows = [r for r in rows
+            if r.currency_known is True and (r.currency or "").casefold() == want
+            and (r.interval != "day" or r.interval_known is True)]
     rows, interval, mixed = _same_interval(rows)
     suffix = ", annual only" if mixed else ""
 

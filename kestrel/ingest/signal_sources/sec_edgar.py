@@ -84,8 +84,8 @@ class SecEdgarSignalSource:
             try:
                 data = await client.get_json(url, rate_per_sec=rate, headers=headers)
             except Exception as exc:  # one bad query never sinks the whole source
-                log.warning("sec_edgar_query_error", query=query, error=str(exc))
-                errors.append(f"query {query!r}: {exc}")
+                log.warning("sec_edgar_query_error", query=query, error_type=type(exc).__name__)
+                errors.append(f"query {query!r}: {type(exc).__name__}")
                 continue
             for hit in _hits(data)[:max_results]:
                 signal = self._to_signal(hit, query, forms)

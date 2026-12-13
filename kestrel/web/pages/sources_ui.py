@@ -40,6 +40,7 @@ from fastapi.responses import HTMLResponse
 from sqlalchemy import select
 
 from kestrel.db.models import Setting, Source
+from kestrel.ingest import places
 from kestrel.ingest.adapters import careers_page, get_adapter
 from kestrel.ingest.adapters.adzuna import KEY_SIGNUP_URL as ADZUNA_SIGNUP_URL
 from kestrel.ingest.adapters.usajobs import KEY_SIGNUP_URL
@@ -125,7 +126,17 @@ def _text(form, key: str) -> str:
     return str(form.get(key) or "").strip()[:MAX_FIELD]
 
 
+def _nearby_on(values: dict) -> bool:
+    """Whether the Include nearby towns box is ticked in a posted form: on unless the field was on
+    the screen (its marker came back) and the box was left empty."""
+    return not values.get("expand_places_shown") or bool(values.get("expand_places"))
+
+
 def _sheet(request: Request, kind: str, ctx: dict, status: int = 200) -> HTMLResponse:
+    values = ctx.get("values") or {}
+    if kind == "boards" and "place_note" not in ctx:
+        ctx = {**ctx, "place_note": (places.place_note(values.get("place"))
+                                     if _nearby_on(values) else None)}
     return templates().TemplateResponse(
         request, "partials/source_sheet.html", {"kind": kind, **ctx}, status_code=status
     )
@@ -178,6 +189,19 @@ async def add_choose(request: Request):
     return _sheet(request, "", _sheet_base(track))
 
 
+@router.get("/sources/place-note", response_class=HTMLResponse)
+async def place_note(request: Request, place: str = "", expand_places: str = ""):
+    """The sentence under a place field, swapped in when the place or the nearby-towns box
+    changes (issue 287). A closed answer: one of three fixed sentences with the typed text
+    (escaped by the template, cut at 200 characters), or an empty element. Nothing is logged and
+    nothing is stored."""
+    note = places.place_note(place.strip()[: places.MAX_NOTE_TEXT]) if expand_places else None
+    target = request.headers.get("HX-Target") or ""
+    ident = target if target in ("sh-place-note", "ed-place-note") else "sh-place-note"
+    return templates().TemplateResponse(
+        request, "partials/source_place_note.html", {"note": note, "ident": ident})
+
+
 @router.get("/sources/add/{kind}", response_class=HTMLResponse)
 async def add_form(request: Request, kind: str):
     async with sessionmaker()() as s:
@@ -225,6 +249,8 @@ def _boards_config(form) -> tuple[dict, str | None]:
         config["google_search_term"] = f"{title} jobs near {place}" if place else f"{title} jobs"
     if "indeed" in sites:
         config.update(_indeed_config(form))
+    if form.get("expand_places_shown") and not form.get("expand_places"):
+        config["expand_places"] = False  # on is the default and is saved as no setting
     return config, None
 
 
@@ -667,11 +693,27 @@ async def _drawer_ctx(request: Request, session, source_id: int, **extra) -> dic
     ctx.update(
         view=view, rows=_facts(src, view), cadences=sorted(options), cadence=cad,
         details=_details(src, view), robots=_robots(src), miles=_miles(src),
+        nearby=_nearby(src, extra.get("edit_error")),
         profile_href="/profile?tab=" + ("consulting" if src.track == "consulting"
                                         else "employment"),
         **extra,
     )
     return ctx
+
+
+def _nearby(src: Source, edit_error: dict | None) -> dict:
+    """The drawer's Include nearby towns switch and the note under it. Only a search has it. The
+    note is for the saved place; a refused save shows the box as it was left."""
+    cfg = src.config or {}
+    on = cfg.get("expand_places") is not False
+    if edit_error and edit_error.get("id") == src.id:
+        on = bool((edit_error.get("values") or {}).get("expand_places"))
+    place = cfg.get("location")
+    place = place if isinstance(place, str) else ""
+    return {"show": src.kind == "jobspy" and not cfg.get("is_remote"), "on": on,
+            "was": cfg.get("expand_places") is not False,
+            "place": place[: places.MAX_NOTE_TEXT],
+            "note": places.place_note(place) if on else None}
 
 
 def _miles(src: Source) -> dict:

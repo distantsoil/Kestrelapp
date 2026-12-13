@@ -103,6 +103,13 @@ class GoldEntry(BaseModel):
     location: str = ""
     comp_min: float | None = None
     comp_max: float | None = None
+    # The pay record of the role the line came from (D-SCORE-920). A line without these keys (an
+    # older regenerated file) has none: unknown, never stated dollars.
+    comp_currency: str | None = None
+    comp_currency_known: bool | None = None
+    comp_interval: str | None = None
+    comp_interval_known: bool | None = None
+    comp_source: str | None = None
     remote_type: str = "unknown"
     gold_verdict: str
     gold_score: float
@@ -383,12 +390,14 @@ def _synthetic_opportunity(entry: GoldEntry) -> SimpleNamespace:
         description_md=entry.description_md,
         comp_min=entry.comp_min,
         comp_max=entry.comp_max,
-        comp_currency="USD",
-        comp_currency_known=entry.comp_min is not None or entry.comp_max is not None,
-        comp_interval_known=entry.comp_min is not None or entry.comp_max is not None,
-        comp_source="structured",
+        comp_currency=entry.comp_currency,
+        comp_currency_known=entry.comp_currency_known,
+        comp_interval_known=entry.comp_interval_known,
+        comp_source=entry.comp_source,
         **_location_shape(entry),
-        comp_interval=_COMP_INTERVAL.get(entry.track, "year"),
+        # The period's value keeps its old fallback so an older line prints the period it always
+        # did; whether the period was stated is never defaulted (`comp_interval_known` above).
+        comp_interval=entry.comp_interval or _COMP_INTERVAL.get(entry.track, "year"),
         date_posted=None,
         event_date=None,
         trigger_data=None,
@@ -514,9 +523,10 @@ async def _run_item(
             settings=client.settings,
             opp=_synthetic_opportunity(entry),
             profile=profile,
-            # The blocker and legitimacy checks belong to v4 runs; a v3 run post-processes as
-            # before #208.
-            check=spec.version.endswith("/v4"),
+            # The blocker and legitimacy checks belong to v4 and v5 runs (v5 renders a role with
+            # pay Kestrel cannot compare without the floor, and the check still refuses a pay
+            # blocker there, D-SCORE-921); a v3 run post-processes as before #208.
+            check=spec.version.rsplit("/", 1)[-1] in ("v4", "v5"),
             legitimacy=value.model_dump().get("legitimacy"),
         )
         verdict = post.verdict

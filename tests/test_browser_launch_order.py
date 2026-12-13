@@ -67,9 +67,14 @@ def test_on_macos_the_launch_keeps_render_document_and_every_other_playwright_di
         f for f in browser.PLAYWRIGHT_DISABLED_FEATURES if f != "RenderDocument")
 
 
-@pytest.mark.parametrize("platform", ["win32", "linux"])
-def test_elsewhere_the_launch_is_playwrights_own(platform):
-    assert browser.launch_args(platform) == []
+def test_on_linux_the_launch_is_playwrights_own():
+    assert browser.launch_args("linux") == []
+
+
+def test_on_windows_the_launch_only_turns_the_gpu_off():
+    """D-VRAM-4: parallel headless browsers on Windows each started a hardware GPU process on
+    the card a local model uses; tests run without it."""
+    assert browser.launch_args("win32") == ["--disable-gpu"]
 
 
 def test_the_copied_list_is_the_installed_playwrights_list():

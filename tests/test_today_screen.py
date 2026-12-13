@@ -342,7 +342,524 @@ def test_top_matches_empty_and_done_states():
     track = empty.split('id="td-track"')[1].split("</div>")[0]
     assert "No matches yet" in track and "Run a scan" in track
     assert "appear here after today" in track
-    assert "Nothing found yet today" in empty
+    # No run has happened, so the line makes no claim about one (item 126).
+    assert _sub(empty) == "No new roles today yet"
+    assert "Nothing found" not in empty
+
+
+# ------------------------------------------------- the empty line and the strip agree (item 126)
+def _sub(html: str) -> str:
+    """The line beside "Top matches today", as rendered."""
+    return html.split('data-testid="td-sub">')[1].split("</span>")[0]
+
+
+def _nothing_today(s_fn=None):
+    """Every seeded role becomes an earlier day's, so today has found nothing."""
+
+    async def wipe(s):
+        for o in (await s.execute(select(Opportunity))).scalars():
+            o.first_seen_at = "2020-01-01T00:00:00+00:00"
+        if s_fn:
+            await s_fn(s)
+
+    _db(wipe)
+
+
+def _run_dict(**kw) -> dict:
+    """A run as the panel gives it: by default none yet; with has_run, one that finished cleanly
+    and found nothing."""
+    run = {"paused": False, "active": False, "has_run": False, "status": "done",
+           "problem_count": 0, "failed": 0, "searches_cut_off": 0, "found_new": 0}
+    run.update(kw)
+    return {"run": run}
+
+
+_EMPTY = {"found": 0, "cards": [], "pending": 0}
+_LAST = "Nothing new since the last run"
+_ROLES = "No new roles today yet"
+_LEADS = "No new opportunities today yet"
+
+
+@pytest.mark.parametrize("run,state", [
+    ({}, "none"),
+    ({"has_run": True}, "last"),
+    ({"has_run": True, "active": True}, "active"),
+    ({"has_run": True, "paused": True}, "paused"),
+    ({"has_run": True, "active": True, "paused": True}, "paused"),
+    ({"active": True}, "active"),
+])
+def test_the_strip_state_is_one_function_of_the_run(run, state):
+    from kestrel.web.pages.today import run_state
+
+    assert run_state(_run_dict(**run)["run"]) == state
+
+
+@pytest.mark.parametrize("run,first_run,outcome", [
+    ({}, False, "finished"),
+    ({"problem_count": 1}, False, "problem"),
+    ({"failed": 2}, False, "problem"),
+    ({"problem_count": 1, "status": "interrupted"}, False, "problem"),
+    # The first-run Today hides an old run's problems, so its pill is the run's own ending,
+    # except that a run with a hidden problem never reads as finished (#316 round 1).
+    ({"problem_count": 1}, True, "hidden"),
+    ({"failed": 2}, True, "hidden"),
+    ({"problem_count": 1, "status": "interrupted"}, True, "early"),
+    ({"failed": 2, "status": "failed"}, True, "failed"),
+    ({"status": "interrupted"}, False, "early"),
+    ({"searches_cut_off": 1}, False, "early"),
+    ({"status": "failed"}, False, "failed"),
+    ({"status": "running"}, False, "running"),
+])
+def test_the_last_run_pill_is_one_function_of_the_run(run, first_run, outcome):
+    from kestrel.web.pages.today import run_outcome
+
+    assert run_outcome(_run_dict(has_run=True, **run)["run"], first_run=first_run) == outcome
+
+
+@pytest.mark.parametrize("change,pill", [
+    ({}, "Finished"),
+    ({"problem_count": 1}, "1 problem"),
+    ({"status": "interrupted"}, "Stopped early"),
+    ({"searches_cut_off": 1}, "Stopped early"),
+    ({"status": "failed"}, "Did not finish"),
+    ({"status": "running"}, "Still running"),
+])
+def test_the_strip_shows_the_pill_the_function_chose(change, pill):
+    _seed()
+    html = _strip_ctx(lambda panel: panel["run"].update(change))
+    shown = html.split('data-testid="run-status">')[1].split("</span>")[0]
+    assert shown.split(">")[-1].strip() == pill
+    assert html.count('data-testid="run-status"') == 1
+
+
+# The detail line under the pill (#316, D-UI-994): only a finished run claims every source.
+_NOT_ALL = "Not every source was checked"
+
+
+def _detail(html: str) -> str:
+    """The text of the strip's detail line, the problem or failed-role span included."""
+    seg = html.split('data-testid="run-detail">')[1].split("</span>\n")[0]
+    return re.sub(r"<[^>]+>", "", seg).strip()
+
+
+def _pill(html: str) -> str | None:
+    if 'data-testid="run-status"' not in html:
+        return None
+    return html.split('data-testid="run-status">')[1].split("</span>")[0].split(">")[-1].strip()
+
+
+@pytest.mark.parametrize("change,first_run,pill,detail", [
+    ({}, False, "Finished", "All sources checked"),
+    ({"status": "interrupted"}, False, "Stopped early", _NOT_ALL),
+    ({"status": "stopping"}, False, "Stopped early", _NOT_ALL),
+    ({"searches_cut_off": 1}, False, "Stopped early", _NOT_ALL),
+    ({"status": "failed"}, False, "Did not finish", _NOT_ALL),
+    ({"status": "running"}, False, "Still running", _NOT_ALL),
+    # A problem: its own note, or the fallback sentence when the run has none.
+    ({"problem_count": 1, "problem_note": "Board had a problem."}, False, "1 problem",
+     "Board had a problem."),
+    ({"problem_count": 1, "problem_note": None}, False, "1 problem",
+     "A source had a problem. It is tried again next run."),
+    # A failed role leads the line, singular and plural.
+    ({"failed": 1}, False, "1 problem", "1 role needs another try"),
+    ({"failed": 2}, False, "1 problem", "2 roles need another try"),
+    # The tour (first-run) view hides the problem but never claims the run finished cleanly.
+    ({"problem_count": 1}, True, None, _NOT_ALL),
+    ({"failed": 2}, True, None, _NOT_ALL),
+    ({}, True, "Finished", "All sources checked"),
+])
+def test_the_detail_line_under_the_pill_agrees_with_it(change, first_run, pill, detail):
+    """#316: under Stopped early (and Did not finish, Still running) the line read "All sources
+    checked", which the pill contradicts."""
+    _seed()
+    html = _strip_ctx(lambda panel: panel["run"].update(change), first_run=first_run)
+    assert _pill(html) == pill
+    assert _detail(html) == detail
+    assert html.count('data-testid="run-detail"') == 1
+
+
+def test_an_outcome_the_strip_does_not_know_claims_nothing(monkeypatch):
+    """#316 round 1: an outcome token with no pill of its own shows no pill, never Finished, and
+    the cautious detail line."""
+    from kestrel.web.pages import today as page
+
+    _seed()
+    monkeypatch.setattr(page, "run_outcome", lambda run, *, first_run=False: "unheard-of")
+    html = _strip_ctx()
+    assert _pill(html) is None
+    assert "Finished" not in html.split('id="td-face-last"')[1].split("run-detail")[0]
+    assert _detail(html) == _NOT_ALL
+
+
+# The badge left of the pill (#316 round 2, KF-038): its icon is chosen from the same outcome
+# as the pill. The check is a completion claim, so only a finished run gets it.
+_CHECK, _ALERT, _CLOCK = "M5 12l5 5 9-10", "M12 7v6M12 16.5v.5", "M12 7v5l3 2"
+_STATUSES = ("done", "running", "stopping", "failed", "interrupted", "cancelled")
+
+
+def _badge(html: str) -> str:
+    return html.split('id="td-strip-icon">')[1].split('<span class="td-fader"')[0]
+
+
+def _expected_badge(status: str, problems: int, failed: int, cut: int, first_run: bool) -> str:
+    """The badge from the inputs alone, never from run_outcome: the check only for a run that
+    really finished (done, nothing cut off) with no problem and no failed role; the alert for a
+    problem or failed role the view shows, a search cut off, or a run that stopped or failed;
+    the clock for a run still running or a finished run whose problem the tour view hides."""
+    shown_problem = bool(problems or failed) and not first_run
+    if shown_problem or cut:
+        return "alert"
+    if status == "done":
+        return "clock" if (problems or failed) else "check"
+    if status == "running":
+        return "clock"
+    return "alert"  # failed, stopping, interrupted, cancelled
+
+
+def test_the_run_badge_shows_a_check_only_for_a_finished_run(monkeypatch):
+    """Every run status, with and without a problem, a failed role, a cut-off search, the
+    first-run (tour) view and a next scheduled run: the check shows only when the pill is
+    Finished; a problem, an early stop or a failure shows the alert; anything else the clock."""
+    import itertools
+
+    from kestrel.web.pages import today as page
+
+    _seed()
+    real_sched = page.schedule_card
+    seen: dict[str, int] = {}
+    for status, problems, failed, cut, first_run, nxt in itertools.product(
+            _STATUSES, (0, 1), (0, 2), (0, 1), (False, True), (None, "Mon 9:00 AM")):
+        change = {"status": status, "problem_count": problems, "failed": failed,
+                  "searches_cut_off": cut}
+
+        async def sched(s, settings, nxt=nxt):
+            return {**(await real_sched(s, settings)), "next": nxt}
+
+        monkeypatch.setattr(page, "schedule_card", sched)
+        html = _strip_ctx(lambda panel, change=change: panel["run"].update(change),
+                          first_run=first_run)
+        want = _expected_badge(status, problems, failed, cut, first_run)
+        seen[want] = seen.get(want, 0) + 1
+        badge = _badge(html)
+        case = (change, first_run, nxt, want)
+        assert 'data-state="last"' in html, case
+        assert (_CHECK in badge) == (want == "check"), case
+        assert (_ALERT in badge) == (want == "alert"), case
+        # A finished run with a next run cross-fades its check to the clock.
+        assert (_CLOCK in badge) == (want == "clock" or (want == "check" and nxt is not None)), case
+        assert ("k-badge--warn" in html.split('id="td-strip-icon"')[0][-80:]) == (
+            want == "alert"), case
+    assert seen == {"check": 4, "alert": 172, "clock": 16}
+
+
+def test_an_outcome_the_badge_does_not_know_shows_the_clock_not_the_check(monkeypatch):
+    from kestrel.web.pages import today as page
+
+    _seed()
+    monkeypatch.setattr(page, "run_outcome", lambda run, *, first_run=False: "unheard-of")
+    badge = _badge(_strip_ctx())
+    assert _CHECK not in badge and _ALERT not in badge and _CLOCK in badge
+
+
+def _legacy_pill(status: str, problems: int, failed: int, cut: int) -> str | None:
+    """What the older run panel (/today/run) should say: "finished" only for a run that ended
+    done with nothing cut off, and the problem wording only over such a run."""
+    if status == "done" and not cut:
+        if problems:
+            return "finished, 1 source had a problem"
+        return None if failed else "finished"
+    if status in ("running", "failed") and not cut:
+        return {"running": "still running", "failed": "did not finish"}[status]
+    return "stopped early"
+
+
+def test_the_older_run_panel_says_finished_only_for_a_finished_run(monkeypatch):
+    """#316 round 2: /today/run (partials/today_run.html) fell through to "finished" for a run
+    you stopped, a cancelled run, and failed roles with no source problem."""
+    import itertools
+
+    from kestrel.web.pages import today as page
+
+    _seed()
+    real_panel = page.run_panel
+    asked = 0
+    with _client() as c:
+        for status, problems, failed, cut in itertools.product(
+                _STATUSES, (0, 1), (0, 2), (0, 1)):
+            change = {"status": status, "problem_count": problems, "failed": failed,
+                      "searches_cut_off": cut, "active": False, "paused": False,
+                      "has_run": True}
+
+            async def panel(s, track, settings=None, change=change):
+                got = copy.deepcopy(await real_panel(s, track, settings))
+                got["run"].update(change)
+                return got
+
+            monkeypatch.setattr(page, "run_panel", panel)
+            want = _legacy_pill(status, problems, failed, cut)
+            # The panel has no tour view of its own: both query forms say the same.
+            for url in ("/today/run", "/today/run?tour=1"):
+                html = c.get(url).text
+                shown = re.findall(r'data-testid="run-status">([^<]*)<', html)
+                assert [w.strip() for w in shown] == ([] if want is None else [want]), (
+                    url, change, shown)
+                asked += 1
+    assert asked == 96
+
+
+def test_a_failed_greenhouse_search_is_a_problem_on_the_strip_and_the_tour_claims_nothing():
+    """#316 round 1, the review's request pair: a done run whose Greenhouse search failed. The
+    strip says 1 problem; the tour's strip hides it but says neither Finished nor All sources
+    checked."""
+    from kestrel.db.models import ScrapeRun
+
+    _seed()
+
+    async def fail_scrape(s):
+        for sr in (await s.execute(select(ScrapeRun))).scalars():
+            sr.status, sr.error = "failed", "HTTP 500"
+
+    _db(fail_scrape)
+    with _client() as c:
+        plain = c.get("/today/strip").text
+        tour = c.get("/today/strip?tour=1").text
+    assert _pill(plain) == "1 problem"
+    assert _pill(tour) is None
+    assert "Finished" not in tour and "All sources checked" not in tour
+    assert _detail(tour) == _NOT_ALL
+
+
+@pytest.mark.parametrize("run,consulting,line", [
+    # Only a run that finished cleanly and itself found nothing supports the last-run claim.
+    ({"has_run": True}, False, _LAST),
+    ({"has_run": True}, True, _LAST),
+    # The last run found roles (an earlier day's by now): the line makes no claim about it.
+    ({"has_run": True, "found_new": 7}, False, _ROLES),
+    ({"has_run": True, "found_new": 1}, True, _LEADS),
+    # A run that did not finish cleanly cannot speak for what there was to find.
+    ({"has_run": True, "status": "interrupted"}, False, _ROLES),
+    ({"has_run": True, "searches_cut_off": 1}, False, _ROLES),
+    ({"has_run": True, "status": "failed"}, False, _ROLES),
+    ({"has_run": True, "status": "running"}, False, _ROLES),
+    ({"has_run": True, "problem_count": 1}, False, _ROLES),
+    ({"has_run": True, "failed": 2}, True, _LEADS),
+    ({}, False, _ROLES),
+    ({}, True, _LEADS),
+    ({"has_run": True, "active": True}, False, _ROLES),
+    ({"has_run": True, "active": True}, True, _LEADS),
+    ({"has_run": True, "paused": True}, False, _ROLES),
+    ({"has_run": True, "paused": True}, True, _LEADS),
+])
+def test_the_empty_line_claims_only_what_the_last_run_supports(run, consulting, line):
+    """A day with no new roles under a header showing the previous run read "Nothing found yet
+    today" beside a green Finished pill (item 126). The line names the last run only when that
+    run finished cleanly and found nothing itself; for a run that stopped early, failed, had a
+    problem or found roles, and while one runs, is paused or has never happened, it says only
+    that today has nothing yet."""
+    from kestrel.web.pages.today import found_line
+
+    assert found_line(dict(_EMPTY), consulting, _run_dict(**run)) == line
+
+
+def test_the_other_lines_do_not_change_with_the_run():
+    from kestrel.web.pages.today import found_line
+
+    for run in ({}, {"has_run": True}, {"has_run": True, "active": True}):
+        panel = _run_dict(**run)
+        assert found_line({"found": 3, "cards": [], "pending": 0}, False, panel) == "All caught up"
+        assert found_line({"found": 1, "cards": [1], "pending": 0}, False, panel) \
+            == "1 new role found today"
+        assert found_line({"found": 0, "cards": [], "pending": 2}, True, panel) \
+            == "0 new opportunities found today"
+
+
+def _last_run(*, status: str = "done", found: int = 0):
+    """Change the seeded run: how it ended and how many new roles its search reported."""
+    from kestrel.db.models import Run, ScrapeRun
+
+    async def change(s):
+        for r in (await s.execute(select(Run))).scalars():
+            r.status = status
+        for sr in (await s.execute(select(ScrapeRun))).scalars():
+            sr.counts = {"fetched": found, "new": found, "reseen": 0}
+
+    return change
+
+
+def _last_face(page: str) -> str:
+    return page.split('id="td-face-last"')[1].split('id="td-face-next"')[0]
+
+
+def test_after_a_finished_run_that_found_nothing_the_line_and_the_header_agree():
+    _seed()
+    _nothing_today(_last_run(found=0))
+    with _client() as c:
+        page = c.get("/").text
+        again = c.get("/today/matches").text
+        live = c.get("/today/matches/new?have=").json()
+    strip = _last_face(page)
+    assert "Finished" in strip and "All sources checked" in strip
+    assert 'data-testid="found-title">0 new roles found' in page
+    assert _sub(page) == _LAST
+    # The section asked again, and the live update, say the same as the page.
+    assert _sub(again) == _LAST
+    assert live["found_line"] == _LAST
+    assert "Nothing found" not in page
+
+
+def test_a_finished_run_that_found_roles_on_an_earlier_day_gets_no_last_run_claim():
+    """The review's first repro: yesterday's run finished and found 7; after midnight today has
+    none of them. "Nothing new since the last run" beside "7 new roles found" was false."""
+    _seed()
+    _nothing_today()
+    with _client() as c:
+        page = c.get("/").text
+        live = c.get("/today/matches/new?have=").json()
+    assert "Finished" in _last_face(page)
+    assert 'data-testid="found-title">7 new roles found' in page
+    assert _sub(page) == _ROLES
+    assert live["found_line"] == _ROLES
+
+
+@pytest.mark.parametrize("status,pill", [
+    ("interrupted", "Stopped early"), ("failed", "Did not finish"),
+])
+def test_a_last_run_that_did_not_finish_gets_no_last_run_claim(status, pill):
+    """The review's second repro: a run that stopped early or failed found nothing because it
+    did not look everywhere, so the line does not speak for it."""
+    _seed()
+    _nothing_today(_last_run(status=status, found=0))
+    with _client() as c:
+        page = c.get("/").text
+    strip = _last_face(page).split('data-testid="run-detail"')[0]
+    assert pill in strip and "Finished" not in strip
+    assert _sub(page) == _ROLES
+
+
+# One entry per Run.status in the model. "done" is the only status that means the run finished;
+# a status with no entry here fails the test below, so a new one gets a decision, not a default.
+_OUTCOME_OF_STATUS = {
+    "done": ("finished", "Finished", _LAST),
+    "running": ("running", "Still running", _ROLES),
+    "stopping": ("early", "Stopped early", _ROLES),
+    "failed": ("failed", "Did not finish", _ROLES),
+    "interrupted": ("early", "Stopped early", _ROLES),
+}
+
+
+def test_every_run_status_in_the_model_has_a_decided_outcome():
+    from kestrel.db.enums import RUN_STATUS
+
+    assert sorted(_OUTCOME_OF_STATUS) == sorted(RUN_STATUS)
+    assert [s for s, o in _OUTCOME_OF_STATUS.items() if o[0] == "finished"] == ["done"]
+
+
+@pytest.mark.parametrize("status", sorted(_OUTCOME_OF_STATUS))
+def test_each_run_status_gives_its_pill_and_only_done_gets_the_last_run_line(status):
+    """The second review's repro: a run you stopped is stored as "stopping", fell through to
+    Finished, and Today read "Nothing new since the last run" while Runs said "Stopped by
+    you". Finished is one named status; every other status reads as not finished."""
+    from kestrel.web.pages.today import found_line, run_outcome
+
+    outcome, pill, line = _OUTCOME_OF_STATUS[status]
+    panel = _run_dict(has_run=True, status=status)
+    assert run_outcome(panel["run"]) == outcome
+    assert found_line(dict(_EMPTY), False, panel) == line
+    _seed()
+    _nothing_today(_last_run(status=status, found=0))
+    with _client() as c:
+        page = c.get("/").text
+    shown = _last_face(page).split('data-testid="run-status">')[1].split("</span>")[0]
+    assert shown.split(">")[-1].strip() == pill
+    assert _sub(page) == line
+
+
+@pytest.mark.parametrize("status", ["", "paused", "DONE", "done ", "finished", "cancelled"])
+def test_a_status_that_is_not_the_finished_one_never_reads_as_finished(status):
+    from kestrel.web.pages.today import found_line, run_outcome
+
+    panel = _run_dict(has_run=True, status=status)
+    assert run_outcome(panel["run"]) == "early"
+    assert found_line(dict(_EMPTY), False, panel) == _ROLES
+
+
+def test_a_run_you_stopped_does_not_read_as_finished_on_today():
+    """POST /runs/stop on a run in flight, then Today as the next start of the app shows it (the
+    in-memory pause is gone): the pill says the run stopped early and the line makes no claim
+    about it."""
+    from kestrel.db.models import Run, ScrapeRun
+    from kestrel.pipeline.runlog import APP_RUN_NAME
+    from kestrel.web.app import set_paused
+
+    _seed()
+
+    async def in_flight(s):
+        for r in (await s.execute(select(Run))).scalars():
+            r.name, r.status, r.finished_at = APP_RUN_NAME, "running", None
+        for sr in (await s.execute(select(ScrapeRun))).scalars():
+            sr.counts = {"fetched": 0, "new": 0, "reseen": 0}
+
+    _nothing_today(in_flight)
+    try:
+        with _client() as c:
+            assert 'data-state="active"' in c.get("/").text
+            assert c.post("/runs/stop").status_code < 400
+
+            async def stored(s):
+                return [r.status for r in (await s.execute(select(Run))).scalars()]
+
+            assert _db(stored) == ["stopping"]
+            set_paused(False)
+            page = c.get("/").text
+    finally:
+        set_paused(False)
+    assert 'data-state="last"' in page
+    shown = _last_face(page).split('data-testid="run-status">')[1].split("</span>")[0]
+    assert shown.split(">")[-1].strip() == "Stopped early"
+    assert _sub(page) == _ROLES
+
+
+def test_with_no_run_yet_the_line_claims_no_run_on_either_track():
+    _seed(with_run=False)
+    _nothing_today()
+    with _client() as c:
+        jobs = c.get("/").text
+        consulting = c.get("/today/matches?track=consulting").text
+    assert 'data-state="none"' in jobs
+    assert _sub(jobs) == _ROLES
+    assert _sub(consulting) == _LEADS
+
+
+@pytest.mark.parametrize("side,found,line", [
+    (timedelta(seconds=-10), 1, "1 new role found today"),
+    # After midnight the role is an earlier day's. The run that found it claims nothing...
+    (timedelta(seconds=10), 1, _ROLES),
+    # ...and a clean run that found nothing reads the same on both sides.
+    (timedelta(seconds=-10), 0, _LAST),
+    (timedelta(seconds=10), 0, _LAST),
+])
+def test_the_line_on_both_sides_of_local_midnight(monkeypatch, side, found, line):
+    """Ten seconds before and after local midnight, with the last run ended on both sides: a
+    role found one minute before midnight is today's, then an earlier day's."""
+    from kestrel.web import queries
+
+    ids = _seed()
+    midnight = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+
+    async def late(s):
+        await _last_run(found=found)(s)
+        if found:
+            (await s.get(Opportunity, ids["strong"])).first_seen_at = iso(
+                midnight - timedelta(minutes=1))
+
+    _nothing_today(late)
+    real = queries.local_day_start_iso
+    monkeypatch.setattr(queries, "local_day_start_iso",
+                        lambda now=None: real(now or midnight + side))
+    with _client() as c:
+        page = c.get("/").text
+    assert 'id="td-face-last"' in page
+    assert _sub(page) == line
 
 
 def test_every_card_actioned_leaves_one_done_card_with_both_actions():

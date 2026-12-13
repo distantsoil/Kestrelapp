@@ -93,6 +93,9 @@ async def seed_async(*, third: bool = False, consulting: bool = True, past: bool
                 opp_type="job_posting" if track == "employment" else "contract_posting",
                 source_id=srcs[track].id, org_id=org.id, org_name=company, title=role,
                 stage="t3_pass", comp_min=lo, comp_max=hi,
+                # A posted range is a stated dollar range, so the offer card can judge it.
+                comp_currency="USD" if lo is not None else None,
+                comp_currency_known=True if lo is not None else None,
             )
             s.add(opp)
             await s.flush()
@@ -137,13 +140,14 @@ async def seed_async(*, third: bool = False, consulting: bool = True, past: bool
             for i in range(12):  # twelve similar roles: enough for a range (five are needed)
                 s.add(CompObservation(
                     normalized_title="senior operations analyst", geo_bucket="TX",
-                    min=108000 + i * 2500, max=118000 + i * 3000, currency="USD", interval="year",
+                    min=108000 + i * 2500, max=118000 + i * 3000, currency="USD",
+                    currency_known=True, interval="year",
                 ))
             for i in range(3):  # three: too few
                 s.add(CompObservation(
                     normalized_title="process improvement lead", geo_bucket="US",
                     min=140000 + i * 1000, max=170000 + i * 1000, currency="USD",
-                    interval="year",
+                    currency_known=True, interval="year",
                 ))
         await s.commit()
     await engine.dispose()

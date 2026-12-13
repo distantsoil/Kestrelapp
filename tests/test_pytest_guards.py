@@ -126,6 +126,9 @@ def test_a_timeout_under_xdist_fails_that_test_and_the_worker_lives_on(tmp_path)
         sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
         "-c", str(ROOT / "pyproject.toml"), "--rootdir", str(tmp_path),
         "--confcutdir", str(tmp_path),
+        # Its own temp folders: the shared default makes the child prune other runs'
+        # (D-TEST-3324).
+        "--basetemp", str(tmp_path / "child-basetemp"),
         "-n", "1", "-o", "timeout=2", str(tmp_path / "test_slow.py"),
     ]
     proc = subprocess.run(

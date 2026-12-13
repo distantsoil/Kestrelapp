@@ -83,12 +83,11 @@
 /* The bar sits at the bottom of the window, centred on the page column, as in the mockup, where
    the column is the whole page. Here the form ends above the page's later cards, so a bar sticky
    to the form parked mid-page over them (owner report 2026-10-26). At phone width the bottom
-   bar owns the window's foot, so the bar stays sticky to the form there. */
+   navigation owns the window's foot, so the bar is fixed just above it (#318: a sticky bar never
+   stuck, because .k-main clips its overflow and so is the sticky box, and the bar scrolled
+   behind the navigation). A focused control is kept clear of it by profile.js (keepClear). */
 .pf-savebar { position: fixed; left: var(--side-w-now); right: 0; margin: 0 auto; width: max-content;
   max-width: calc(100% - var(--side-w-now) - 32px); }
-@media (max-width: 700px) {
-  .pf-savebar { position: sticky; left: auto; right: auto; margin: 0; width: auto; max-width: none; }
-}
 .pf-savebar { bottom: 14px; z-index: 30; align-self: center; display: flex;
   align-items: center; gap: 10px; padding: 9px 10px 9px 16px; background: var(--ink);
   color: var(--paper); border-radius: 14px; box-shadow: var(--shadow);
@@ -98,6 +97,14 @@
 .pf-form[data-dirty] .pf-savebar, .pf-savebar[data-shown] { transform: none; opacity: 1;
   visibility: visible; pointer-events: auto; transition: transform .35s cubic-bezier(.22, .8, .3, 1),
   opacity .25s, visibility 0s, left var(--dur-2) var(--ease), max-width var(--dur-2) var(--ease); }
+@media (max-width: 700px) {
+  /* The slide is short and fades, so even its first frame stays above the navigation: the gap
+     below the bar is --sp-2 and the hidden bar sits half of it lower (review of #318). An
+     on-screen keyboard is left to the browser: the bar keeps this place (D-UI-996). */
+  .pf-savebar { left: 16px; right: 16px; margin: 0; width: auto; max-width: none;
+    bottom: calc(72px + var(--sp-2) + env(safe-area-inset-bottom));
+    transform: translateY(calc(var(--sp-2) / 2)); }
+}
 .pf-savebar__msg { flex: 1; min-width: 0; font-weight: 700; padding-right: 8px; }
 .pf-savebar .k-btn { background: transparent; color: var(--paper); border-color: var(--line); }
 .pf-savebar .k-btn:hover { background: transparent; border-color: var(--paper); }
@@ -500,13 +507,24 @@ button.danger { background: var(--bad-tint); border: 1px solid transparent; bord
 .k-toasts { transition: bottom .3s var(--ease); }
 /* The fixed bar must never cover the last of the page: while it shows, the column gets room
    below its content equal to the bar's height plus its offset, eased in and out with it. At
-   phone width the bar is sticky in the flow and needs none. */
+   phone width the page already leaves 72 px for the navigation, so the room is the bar's own
+   height and gap above it. */
 .pf-wrap { transition: padding-bottom .3s var(--ease); }
 body:has([data-pf-savebar]):has(.pf-form[data-dirty], .pf-savebar[data-shown]) .pf-wrap {
   padding-bottom: calc(14px + var(--pf-savebar-h, 52px) + var(--sp-3)); }
 @media (max-width: 700px) {
   body:has([data-pf-savebar]):has(.pf-form[data-dirty], .pf-savebar[data-shown]) .pf-wrap {
-    padding-bottom: 0; }
+    padding-bottom: calc(var(--sp-2) + var(--pf-savebar-h, 52px) + var(--sp-3)); }
+}
+/* A control the browser scrolls to on focus comes to rest above the showing bar (and above the
+   phone navigation, whose 72 px components.css already insets), not behind it. profile.js
+   keepClear corrects any engine that scrolls to the edge regardless. */
+html:has([data-pf-savebar]):has(.pf-form[data-dirty], .pf-savebar[data-shown]) {
+  scroll-padding-bottom: calc(14px + var(--pf-savebar-h, 52px) + var(--sp-3)); }
+@media (max-width: 700px) {
+  html:has([data-pf-savebar]):has(.pf-form[data-dirty], .pf-savebar[data-shown]) {
+    scroll-padding-bottom: calc(72px + var(--sp-2) + var(--pf-savebar-h, 52px) + var(--sp-3)
+      + env(safe-area-inset-bottom)); }
 }
 @media (prefers-reduced-motion: reduce) { .pf-wrap { transition: none; } }
 html[data-reduce-motion="1"] .pf-wrap { transition: none; }
@@ -514,7 +532,8 @@ body:has([data-pf-savebar]):has(.pf-form[data-dirty], .pf-savebar[data-shown]) .
   bottom: calc(14px + var(--pf-savebar-h, 52px) + var(--sp-2)); }
 @media (max-width: 700px) {
   body:has([data-pf-savebar]):has(.pf-form[data-dirty], .pf-savebar[data-shown]) .k-toasts {
-    bottom: calc(72px + var(--pf-savebar-h, 52px) + var(--sp-2) + env(safe-area-inset-bottom)); }
+    bottom: calc(72px + var(--sp-2) + var(--pf-savebar-h, 52px) + var(--sp-2)
+      + env(safe-area-inset-bottom)); }
 }
 
 /* The title of the variants card wraps instead of running past the card on a narrow window. */

@@ -28,6 +28,7 @@ is not this page's to edit."""
 from __future__ import annotations
 
 import asyncio
+import errno
 import html
 import json
 import platform
@@ -66,6 +67,15 @@ router.include_router(about_install.router)
 # Only a file this page saved can be revealed: a bare name of this shape, in one of the folders
 # the save writes to.
 _SAVED_NAME = re.compile(r"^kestrel-diagnostics-[A-Za-z0-9.+_-]+\.zip$")
+# The save's response names the file it wrote here, bare, so the macOS menu's Save diagnostics
+# file can show it in Finder without reading the page text (#302, D-UI-988).
+SAVED_NAME_HEADER = "X-Kestrel-Saved-Name"
+# ...and which of the two save folders it went to, as a fixed code (downloads or exports), so the
+# menu shows that file and never an older one of the same name in the other folder (#302 r1).
+SAVED_DIR_HEADER = "X-Kestrel-Saved-Dir"
+# The longest file name the supported file systems allow; the saved shape is ASCII only, so
+# characters and bytes agree (#313).
+_SAVED_NAME_MAX = 255
 
 GITHUB_URL = "https://github.com/distantsoil/Kestrelapp"
 KOFI_URL = "https://ko-fi.com/distantsoil"
@@ -348,8 +358,7 @@ async def _unscored_counts() -> dict[str, int] | None:
         async with sessionmaker()() as s:
             return await reason_counts(s)
     except Exception as exc:  # noqa: BLE001 - optional counts: the bundle is the point (logged)
-        log.warning("diagnostics_unscored_counts_failed", error_type=type(exc).__name__,
-                    error=str(exc)[:300])
+        log.warning("diagnostics_unscored_counts_failed", error_type=type(exc).__name__)
         return None
 
 @router.get("/about/diagnostics", dependencies=[LOCAL_DOWNLOAD])
@@ -385,6 +394,28 @@ def _save_dirs() -> list[Path]:
     return [first] if first == paths.exports_dir() else [first, paths.exports_dir()]
 
 
+def _folder_code(folder: Path) -> str:
+    """The fixed code for a save folder: a log line or a header names it, never its path."""
+    return "exports" if folder == paths.exports_dir() else "downloads"
+
+
+def _find_saved(name: str) -> Path | None:
+    """The zip this page saved under `name`, or None. A name longer than any file system allows
+    cannot be one it saved, and a name too long for this file system (ENAMETOOLONG) is a refusal,
+    never a server error (#313). Any other OSError propagates as it did before."""
+    if len(name) > _SAVED_NAME_MAX or not _SAVED_NAME.match(name):
+        return None
+    for folder in _save_dirs():
+        try:
+            if (folder / name).is_file():
+                return folder / name
+        except OSError as exc:
+            if exc.errno != errno.ENAMETOOLONG:
+                raise
+            log.warning("diagnostics_reveal_name_too_long")
+    return None
+
+
 def _saved_partial(request: Request, **ctx) -> HTMLResponse:
     return templates().TemplateResponse(request, "partials/diagnostics_saved.html", ctx)
 
@@ -403,11 +434,12 @@ async def save_diagnostics(request: Request):
                 conservative=conservative, unscored_counts=counts,
             )
         except OSError as exc:
+            # Codes and numbers only: an OSError's text carries the folder's path (#302 r1).
             log.warning(
                 "diagnostics_save_failed",
-                folder=str(folder),
+                folder=_folder_code(folder),
                 error_type=type(exc).__name__,
-                error=str(exc),
+                errno=exc.errno,
             )
             errors.append(f"{folder}: {plain_error(exc)}")
             continue
@@ -416,9 +448,8 @@ async def save_diagnostics(request: Request):
             # would fail the same way, so say so now rather than leave the button looking dead.
             log.warning(
                 "diagnostics_build_failed",
-                folder=str(folder),
+                folder=_folder_code(folder),
                 error_type=type(exc).__name__,
-                error=str(exc),
             )
             return _saved_partial(
                 request,
@@ -428,14 +459,17 @@ async def save_diagnostics(request: Request):
                     f"({fixed_reason(exc)})."
                 ),
             )
-        log.info("diagnostics_saved", path=str(archive))
-        return _saved_partial(
+        log.info("diagnostics_saved", folder=_folder_code(folder))
+        response = _saved_partial(
             request,
             ok=True,
             path=str(archive),
             name=archive.name,
             can_reveal=desktop_bridge.can_reveal(),
         )
+        response.headers[SAVED_NAME_HEADER] = archive.name
+        response.headers[SAVED_DIR_HEADER] = _folder_code(folder)
+        return response
     return _saved_partial(request, ok=False, error="; ".join(errors))
 
 
@@ -443,10 +477,7 @@ async def save_diagnostics(request: Request):
 async def reveal_diagnostics(request: Request, name: str = Form("")):
     """Ask the desktop shell to show a zip this page saved in Explorer. A local action on the
     operator's own file; anything that is not such a file is refused."""
-    target = None
-    if _SAVED_NAME.match(name):
-        target = await asyncio.to_thread(
-            lambda: next((d / name for d in _save_dirs() if (d / name).is_file()), None))
+    target = await asyncio.to_thread(_find_saved, name)
     if target is None:
         return HTMLResponse(
             '<div class="ab-saved is-warn" role="status" data-testid="diagnostics-reveal">'

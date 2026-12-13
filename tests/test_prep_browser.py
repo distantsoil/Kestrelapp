@@ -18,6 +18,7 @@ from tests.browser import (
     LINES_JS,
     TIMER_PROBE_JS,
     assert_page_remounts_clean,
+    default_timeout_ms,
     launch_sync,
     wait_for_layout,
 )
@@ -436,10 +437,12 @@ def test_the_story_bank_poll_changes_nothing_when_nothing_changed(live):
           document.addEventListener('htmx:afterSwap', e => {
             const t = e.detail.target;
             if (t && t.id === 'pp-tabbody') window.__swaps += 1; }); }""")
-        with page.expect_response(lambda r: "tab=bank&version=" in r.url, timeout=15000) as one:
+        with page.expect_response(lambda r: "tab=bank&version=" in r.url,
+                                  timeout=default_timeout_ms()) as one:
             pass
         assert one.value.status == 204
-        with page.expect_response(lambda r: "tab=bank&version=" in r.url, timeout=15000) as two:
+        with page.expect_response(lambda r: "tab=bank&version=" in r.url,
+                                  timeout=default_timeout_ms()) as two:
             pass
         assert two.value.status == 204
         got = page.evaluate("""() => ({swaps: window.__swaps,
@@ -450,12 +453,43 @@ def test_the_story_bank_poll_changes_nothing_when_nothing_changed(live):
         _add_story("A story that arrived during the build")
         page.wait_for_function(
             "document.body.innerText.includes('A story that arrived during the build')",
-            timeout=20000)
+            timeout=default_timeout_ms())
         assert page.evaluate("window.__swaps") == 1
-        with page.expect_response(lambda r: "tab=bank&version=" in r.url, timeout=15000) as three:
+        with page.expect_response(lambda r: "tab=bank&version=" in r.url,
+                                  timeout=default_timeout_ms()) as three:
             pass
         assert three.value.status == 204
         assert page.evaluate("window.__swaps") == 1
         assert not errors, errors
     finally:
         ctx.close()
+
+
+# The nearest ancestor that is a size container is the box the story list's @container rule asks
+# about; its content width is what the 760 px breakpoint is compared with.
+_SLIST = """() => {
+  const l = document.querySelector('.pp-slist');
+  let c = l.parentElement;
+  while (c && getComputedStyle(c).containerType === 'normal') c = c.parentElement;
+  const cs = getComputedStyle(c);
+  const room = c.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+  const cards = Array.from(l.children).filter(e => e.offsetParent !== null)
+    .map(e => Math.round(e.getBoundingClientRect().left));
+  return {room, tracks: getComputedStyle(l).gridTemplateColumns.split(' ').length,
+          lefts: new Set(cards).size, cards: cards.length}; }"""
+
+
+@pytest.mark.parametrize("width", [390, 800, 1000, 1100, 1280, 1680])
+def test_the_story_list_is_one_column_where_its_container_is_760_or_less(live, width):
+    base, browser, ids = live
+    opp = ids["Larkspur Logistics"]["opp"]
+    page = browser.new_page(viewport={"width": width, "height": 900})
+    page.goto(f"{base}/prep/{opp}?tab=bank")
+    page.wait_for_selector(".pp-slist")
+    wait_for_layout(page)
+    got = page.evaluate(_SLIST)
+    assert got["cards"] >= 2, got
+    narrow = got["room"] <= 760
+    assert got["tracks"] == (1 if narrow else 2), (width, got)
+    assert got["lefts"] == (1 if narrow else 2), (width, got)
+    page.close()

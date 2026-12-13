@@ -6,7 +6,7 @@ import os
 
 import pytest
 
-from tests.browser import default_timeout_ms, launch_sync, wait_for_layout
+from tests.browser import launch_sync, wait_for_layout
 from tests.browser_plugin import browser_artifacts  # noqa: F401
 from tests.test_other_service import KEY, MODELS, URL
 from tests.test_settings_browser import _KIDS, _LINES, _overlaps
@@ -38,17 +38,12 @@ def live(monkeypatch):
     monkeypatch.setattr(prov, "verify_key", verify)
     monkeypatch.setattr(prov, "list_models", models)
     migrate.run_migrations()
-    from playwright.sync_api import expect
-
-    # D-TEST-821: expect() waits 5 s by default; the save and the key test answer through the
-    # app's own server, which a loaded machine can take longer than that to answer. The wait
-    # still ends the moment the text appears. Restored after the test (it is process-wide).
-    expect.set_options(timeout=default_timeout_ms())
+    # D-TEST-821, D-TEST-3322: expect() waits default_timeout_ms(), set for every browser test
+    # by launch_sync's contexts (tests/browser.py set_expect_timeout), not 5 s.
     with running_server(worker=False) as base, sync_playwright() as p:
         browser = launch_sync(p)
         yield base, browser
         browser.close()
-    expect.set_options(timeout=5_000)
 
 
 def _layout(page, theme, width):

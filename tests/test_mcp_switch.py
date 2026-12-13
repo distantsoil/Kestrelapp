@@ -5,6 +5,8 @@ only; no external endpoint is called."""
 from __future__ import annotations
 
 import asyncio
+import errno
+import os
 import socket
 
 import httpx
@@ -17,6 +19,7 @@ from kestrel.db import migrate
 from kestrel.db.engine import forget_engine, make_async_engine, reset_engine
 from kestrel.db.models import Setting
 from kestrel.mcp import runtime
+from tests import port_block
 
 
 def _fresh() -> None:
@@ -80,9 +83,49 @@ def _not_live():
 
 
 def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    return port_block.free_port()  # the run's leased block under the gate (D-GATE-982)
+
+
+# A port this test picked can be taken by another process before runtime.start binds it (the
+# same race as the ladder tests in test_serve_discovery.py). A start refused with "in use" is a
+# collision, retried a bounded number of times; the count is printed, and the test FAILS when
+# every attempt collides. Any other refusal fails at once.
+_MCP_ATTEMPTS = 5
+
+
+IN_USE = {errno.EADDRINUSE, 10048}  # 10048 is WSAEADDRINUSE (D-GATE-992)
+
+
+def _refusal(port: int) -> int | None:
+    """None when the port binds right now (nobody holds it), else the bind's errno."""
+    with socket.socket() as probe:
+        try:
+            probe.bind(("127.0.0.1", port))
+        except OSError as exc:
+            return exc.errno if exc.errno is not None else -1
+    return None
+
+
+async def _start_on_a_free_port(pick=None) -> tuple[int, list[int]]:
+    pick = pick or _free_port
+    collisions: list[int] = []
+    for _ in range(_MCP_ATTEMPTS):
+        port = pick()
+        problem = await runtime.start(port)
+        if problem is None:
+            print(f"mcp port collisions retried: {len(collisions)}")
+            return port, collisions
+        if f"Port {port} is in use" not in problem:
+            pytest.fail(f"runtime.start refused port {port} for another reason: {problem}")
+        why = _refusal(port)
+        if why is None:  # D-GATE-991: "in use", yet nobody holds it
+            pytest.fail(f"runtime.start refused a free port {port} as in use (a product "
+                        f"failure, not a collision): {problem}")
+        if why not in IN_USE:  # D-GATE-992: EACCES and the rest are not another owner's hold
+            pytest.fail(f"port {port} errno {why}: refused for another reason than address in "
+                        f"use, so it is not a collision: {problem}")
+        collisions.append(port)
+    pytest.fail(f"all {_MCP_ATTEMPTS} attempts lost their port before the start: {collisions}")
 
 
 def test_switch_is_off_by_default_and_shows_the_port_and_address():
@@ -146,10 +189,11 @@ def test_bind_all_shows_the_shared_secret_note(monkeypatch):
 def test_runtime_serves_with_the_host_guard_and_stops():
     """The live start uses sse_app unchanged: a foreign Host is refused (DNS rebinding), and stop
     frees the port."""
-    port = _free_port()
+    box: dict = {}
 
     async def go():
-        assert await runtime.start(port) is None
+        port, box["collisions"] = await _start_on_a_free_port()
+        box["port"] = port
         assert runtime.running()
         assert await runtime.start(port) is None  # idempotent
         async with httpx.AsyncClient() as client:
@@ -169,7 +213,54 @@ def test_runtime_serves_with_the_host_guard_and_stops():
     # D-SEC-10: a loopback peer with a foreign Host is a remote visitor now, so the key check
     # refuses it (401) before the Host guard would (421); either way it is refused.
     assert asyncio.run(go()) in (401, 421)
-    assert not runtime.running() and runtime.port_free(port)
+    assert not runtime.running() and runtime.port_free(box["port"])
+
+
+def _stealing_picker(times: int):
+    """Force the race: the first `times` ports picked are bound by another owner (still held)
+    before runtime.start sees them."""
+    held: list[socket.socket] = []
+
+    def pick() -> int:
+        port = _free_port()
+        if len(held) < times:
+            s = socket.socket()
+            s.bind(("127.0.0.1", port))
+            s.listen(1)
+            held.append(s)
+        return port
+
+    return pick, held
+
+
+def test_a_port_taken_before_the_start_is_retried_and_counted(capsys):
+    pick, held = _stealing_picker(1)
+
+    async def go():
+        port, collisions = await _start_on_a_free_port(pick)
+        await runtime.stop()
+        return port, collisions
+
+    try:
+        port, collisions = asyncio.run(go())
+        stolen = [s.getsockname()[1] for s in held]
+    finally:
+        for s in held:
+            s.close()
+    assert len(stolen) == 1 and collisions == stolen and port != stolen[0]
+    assert "mcp port collisions retried: 1" in capsys.readouterr().out
+    assert not runtime.running()
+
+
+def test_a_port_lost_on_every_attempt_fails_instead_of_passing():
+    pick, held = _stealing_picker(10_000)
+    try:
+        with pytest.raises(pytest.fail.Exception, match="all 5 attempts lost their port"):
+            asyncio.run(_start_on_a_free_port(pick))
+    finally:
+        for s in held:
+            s.close()
+    assert len(held) == _MCP_ATTEMPTS and not runtime.running()
 
 
 def test_a_busy_port_is_refused_with_a_reason_not_an_exit():
@@ -355,3 +446,57 @@ def test_mcp_binds_loopback_unless_lan_access_is_on_and_a_lan_bind_keeps_the_key
     asyncio.run(go(False))
     asyncio.run(go(True))
     assert seen == [("127.0.0.1", True), ("0.0.0.0", True)]  # noqa: S104 (key guard always on)
+
+
+def test_a_start_refused_for_another_reason_fails_at_once(monkeypatch):
+    calls: list[int] = []
+
+    async def refuses(port, *, bind_all=False):
+        calls.append(port)
+        return "The MCP server could not start (planted)."
+
+    monkeypatch.setattr(runtime, "start", refuses)
+    with pytest.raises(pytest.fail.Exception, match="for another reason"):
+        asyncio.run(_start_on_a_free_port())
+    assert len(calls) == 1  # never retried away
+
+
+def test_an_in_use_refusal_of_a_free_port_fails_instead_of_being_retried(monkeypatch):
+    """Review round 1, finding 5 (D-GATE-991): "in use" is a collision only when another owner
+    really holds the port; a product that says so of a free port fails at once."""
+    real = runtime.start
+    calls: list[int] = []
+
+    async def says_in_use_once(port, *, bind_all=False):
+        calls.append(port)
+        if len(calls) == 1:
+            return f"Port {port} is in use by another program."  # but nobody holds it
+        return await real(port, bind_all=bind_all)
+
+    monkeypatch.setattr(runtime, "start", says_in_use_once)
+    with pytest.raises(pytest.fail.Exception, match="refused a free port"):
+        asyncio.run(_start_on_a_free_port())
+    assert len(calls) == 1 and not runtime.running()
+
+
+@pytest.mark.parametrize("code", [errno.EACCES, errno.EPERM])
+def test_an_in_use_report_the_os_explains_otherwise_fails_the_test(monkeypatch, code):
+    """Review round 2, blocker 4 (D-GATE-992): the picked port is refused by the OS for another
+    reason than address in use (EACCES on an excluded port): not a collision, the test fails."""
+    real_socket = socket.socket
+    refusing: set[int] = set()
+
+    class Refusing(real_socket):
+        def bind(self, address):
+            if address[1] in refusing:
+                raise OSError(code, os.strerror(code))
+            return super().bind(address)
+
+    async def says_in_use(port, *, bind_all=False):
+        refusing.add(port)
+        return f"Port {port} is in use by another program."
+
+    monkeypatch.setattr(socket, "socket", Refusing)
+    monkeypatch.setattr(runtime, "start", says_in_use)
+    with pytest.raises(pytest.fail.Exception, match=f"errno {code}"):
+        asyncio.run(_start_on_a_free_port())

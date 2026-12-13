@@ -76,6 +76,12 @@
 @container kwin (max-width: 1150px) {
   .tl-grid { grid-template-columns: minmax(0, 1fr); }
 }
+/* The Tailor page only: .k-main clips sideways with overflow-x: clip, not hidden. A hidden box is a
+   scroll container, and a sticky column inside one never sticks (the preview column below). Scoped
+   to this page with :has(), because the same wrapper holds every page and a sticky rail on
+   Settings or Role, or the Profile Save bar under the phone navigation, is not meant. The first
+   line is the fallback for a browser without clip. */
+.k-main:has(.tl-page) { overflow-x: hidden; overflow-x: clip; }
 @container kwin (min-width: 1551px) {
   .tl-mid { position: sticky; top: 0; }
 }

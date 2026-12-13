@@ -518,9 +518,12 @@ def test_a_finished_review_arrives_at_its_ranked_position_without_page_jumps(
     ctx, page, errors = _page(live, theme, width)
     try:
         assert page.locator(f'.td-card[data-id="{ids["quick"]}"]').count() == 0
+        # With every role an earlier day's, and only then, today has nothing yet. The seeded run
+        # found seven roles itself, so the line makes no claim about it (item 126).
+        nothing_new = page.locator("#td-sub").inner_text() == "No new roles today yet"
+        assert nothing_new is only_pending
         if only_pending:
             assert page.get_by_test_id("td-pending").inner_text() == ""
-            assert page.locator("#td-sub").inner_text() == "Nothing found yet today"
 
             async def found():
                 engine = make_async_engine(paths.db_path())
@@ -774,6 +777,184 @@ def test_tour_footer_buttons_stay_inside_the_popover(live, theme, size):
                 assert tc["l"] - 1 <= b["l"] and b["r"] <= tc["r"] + 1, (step, b, tc)
                 assert tc["tp"] - 1 <= b["tp"] and b["bt"] <= tc["bt"] + 1, (step, b, tc)
             assert tc["l"] >= 0 and tc["r"] <= size[0] and tc["tp"] >= 0 and tc["bt"] <= size[1]
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+_IDLE_POLL_MS = 30_000  # today.js startPoll: the period between polls when no run is active
+
+
+def _empty_run(status: str) -> None:
+    """Every seeded role becomes an earlier day's, and the seeded run becomes the app's own run
+    in `status`, with a search that found nothing."""
+    from kestrel.db.base import utcnow_iso
+    from kestrel.db.models import Run, ScrapeRun
+    from kestrel.pipeline.runlog import APP_RUN_NAME
+
+    async def change():
+        engine = make_async_engine(paths.db_path())
+        sm = async_sessionmaker(engine, expire_on_commit=False)
+        async with sm() as s:
+            for opp in (await s.execute(select(Opportunity))).scalars():
+                opp.first_seen_at = "2020-01-01T00:00:00+00:00"
+            for run in (await s.execute(select(Run))).scalars():
+                run.name = APP_RUN_NAME
+                run.status = status
+                run.finished_at = utcnow_iso() if status == "done" else None
+            for scrape in (await s.execute(select(ScrapeRun))).scalars():
+                scrape.counts = {"fetched": 0, "new": 0, "reseen": 0}
+            await s.commit()
+        await engine.dispose()
+        forget_engine()
+
+    with ThreadPoolExecutor(1) as pool:
+        pool.submit(asyncio.run, change()).result()
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("width", [390, 1280])
+def test_a_day_with_nothing_new_reads_as_the_last_run_not_as_a_failure(live, theme, width):
+    """Item 126: under a header showing the previous run (a green Finished pill, "All sources
+    checked"), the line beside "Top matches today" said "Nothing found yet today". After a run
+    that finished and found nothing it now says so, on one line, inside the window, clear of
+    the arrows."""
+    _empty_run("done")
+    ctx, page, errors = _page(live, theme, width)
+    try:
+        _shot(page, f"today-nothing-new-{theme}-{width}")
+        assert page.get_by_test_id("run-status").first.inner_text().strip() == "Finished"
+        assert page.get_by_test_id("run-detail").first.inner_text().strip() == "All sources checked"
+        assert page.get_by_test_id("found-title").inner_text().strip() == "0 new roles found"
+        assert page.locator("#td-sub").inner_text() == "Nothing new since the last run"
+        assert page.get_by_test_id("td-none").count() == 1
+        sub = page.evaluate(_BOX1, "#td-sub")
+        assert sub["l"] >= 0 and sub["r"] <= width, sub
+        assert page.evaluate(_LINES, page.query_selector("#td-sub")) == 1
+        for arrows in page.evaluate(_BOXES, ".td-arrows"):
+            assert not _overlaps(sub, arrows), (sub, arrows)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth") is True
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize("theme,width", [("light", 1280), ("dark", 1280), ("light", 390),
+                                         ("dark", 390)])
+def test_a_run_that_stopped_early_does_not_claim_every_source(live, theme, width):
+    """#316: under a Stopped early pill the detail line read "All sources checked". It now
+    agrees with the pill, on one line, unclipped and clear of the pill and the scan button."""
+    _empty_run("interrupted")
+    ctx, page, errors = _page(live, theme, width)
+    try:
+        _shot(page, f"today-stopped-early-{theme}-{width}")
+        assert page.get_by_test_id("run-status").first.inner_text().strip() == "Stopped early"
+        detail = page.get_by_test_id("run-detail").first
+        assert detail.inner_text().strip() == "Not every source was checked"
+        assert page.evaluate(_LINES, detail.element_handle()) == 1
+        assert detail.evaluate("e => e.scrollWidth <= e.clientWidth + 1") is True
+        box = page.evaluate(_BOX1, '[data-testid="run-detail"]')
+        assert box["l"] >= 0 and box["r"] <= width, box
+        for other in ('[data-testid="run-status"]', "#scan-btn"):
+            assert not _overlaps(box, page.evaluate(_BOX1, other)), (other, box)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth") is True
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+def _fail_scrapes() -> None:
+    """Every seeded search failed (the seed's source is a Greenhouse board)."""
+    from kestrel.db.models import ScrapeRun
+
+    async def change():
+        engine = make_async_engine(paths.db_path())
+        sm = async_sessionmaker(engine, expire_on_commit=False)
+        async with sm() as s:
+            for scrape in (await s.execute(select(ScrapeRun))).scalars():
+                scrape.status, scrape.error = "failed", "HTTP 500"
+            await s.commit()
+        await engine.dispose()
+        forget_engine()
+
+    with ThreadPoolExecutor(1) as pool:
+        pool.submit(asyncio.run, change()).result()
+
+
+@pytest.mark.parametrize("theme,width", [("light", 1280), ("dark", 1280), ("light", 390),
+                                         ("dark", 390)])
+def test_the_tour_hides_a_problem_without_claiming_a_finished_run(live, theme, width):
+    """#316 round 1: with a done run whose Greenhouse search failed, the tour's strip hid the
+    problem and said Finished and All sources checked. It now shows no pill and the cautious
+    line, on one line, unclipped, with nothing overlapping."""
+    _empty_run("done")
+    _fail_scrapes()
+    ctx, page, errors = _page(live, theme, width, "/?tour=1")
+    try:
+        _shot(page, f"today-tour-hidden-problem-{theme}-{width}")
+        assert page.get_by_test_id("run-status").count() == 0
+        detail = page.get_by_test_id("run-detail").first
+        assert detail.inner_text().strip() == "Not every source was checked"
+        assert page.evaluate(_LINES, detail.element_handle()) == 1
+        assert detail.evaluate("e => e.scrollWidth <= e.clientWidth + 1") is True
+        box = page.evaluate(_BOX1, '[data-testid="run-detail"]')
+        assert box["l"] >= 0 and box["r"] <= width, box
+        head = page.evaluate(_BOX1, '[data-testid="run-headline"]')
+        assert not _overlaps(box, head), (box, head)
+        assert not _overlaps(box, page.evaluate(_BOX1, "#scan-btn")), box
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth") is True
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize("theme,width", [("light", 1280), ("dark", 390)])
+def test_the_line_follows_the_run_when_it_ends_with_the_page_open(live, theme, width):
+    """The review's live repro (item 126): a run ends with nothing new while Today is open. The
+    strip turned to Finished and the line beside "Top matches today" kept "No new roles today
+    yet" until the next load. The line now changes with the strip, with no reload and no card."""
+    _empty_run("running")
+    ctx, page, errors = _page(live, theme, width)
+    try:
+        assert page.locator("#td-top").get_attribute("data-state") == "active"
+        assert page.locator("#td-sub").inner_text() == "No new roles today yet"
+        _empty_run("done")
+        page.evaluate("document.body.dispatchEvent(new CustomEvent('run-refresh'))")
+        page.wait_for_selector('#td-top[data-state="last"]')
+        assert page.get_by_test_id("run-status").first.inner_text().strip() == "Finished"
+        # Well inside the page's 30 s idle poll: the change of strip state asks, not the timer.
+        page.wait_for_function(
+            "document.querySelector('#td-sub').textContent === 'Nothing new since the last run'",
+            timeout=_IDLE_POLL_MS * 2 // 3)
+        _shot(page, f"today-run-ended-{theme}-{width}")
+        assert page.get_by_test_id("td-none").count() == 1
+        assert page.locator(".td-card").count() == 0
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+def test_the_done_card_keeps_all_caught_up_when_the_run_state_changes(live):
+    """The page's own "All caught up" (the last card was just actioned) is not replaced by a
+    line from a poll that a change of run state starts: only the "No matches yet" card takes
+    the server's line. Here the server has no card to send and would say "Nothing new since the
+    last run"."""
+    _empty_run("done")
+    ctx, page, errors = _page(live, "light", 1280)
+    try:
+        assert page.get_by_test_id("td-none").count() == 1
+        page.evaluate("""() => {
+          document.querySelector('#td-track').innerHTML =
+            document.querySelector('#td-done-tpl').innerHTML;
+          document.querySelector('#td-sub').textContent = 'All caught up';
+        }""")
+        assert page.get_by_test_id("td-done").count() == 1
+        with page.expect_response(lambda r: "/today/matches/new?" in r.url) as reply:
+            page.evaluate("window.TodayPage.pollNew()")
+        assert reply.value.json()["found_line"] == "Nothing new since the last run"
+        page.evaluate(
+            "() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        assert page.locator("#td-sub").inner_text() == "All caught up"
         assert not errors, errors
     finally:
         ctx.close()

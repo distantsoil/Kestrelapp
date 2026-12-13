@@ -59,6 +59,7 @@ from kestrel.negotiation.scripts import ScriptResult, _pp, draft_scripts
 from kestrel.pipeline._shared import tier_is_hosted
 from kestrel.pipeline.profile import load_profile
 from kestrel.privacy import EmployerMap
+from kestrel.rules.margin import floor_comparable
 from kestrel.services import offer_outcome
 from kestrel.services.pursuit_board import move_to_status, parse_day, today
 from kestrel.services.setting_overrides import load_settings_with_db
@@ -307,6 +308,16 @@ async def _risk_fact(session: AsyncSession, opp: Opportunity | None) -> str | No
     return None
 
 
+def _similar_in_dollars(opp: Opportunity | None) -> bool:
+    """Whether the similar-roles range may sit beside the person's dollar offer, floor and target.
+    A posting with pay recorded must state US dollars; the range is pooled in the posting's own
+    currency, so for any other posting it is not drawn or printed (D-SCORE-920). With no pay
+    recorded the range is the dollar pool the benchmark asks for by default."""
+    if opp is None or (opp.comp_min is None and opp.comp_max is None and not opp.comp_currency):
+        return True
+    return floor_comparable(opp)
+
+
 async def _build_cards(session: AsyncSession, track: str, fmt: str) -> list[dict]:
     """Every shown offer on this track as a card the templates draw."""
     rows = await _offer_rows(session, track)
@@ -329,7 +340,9 @@ async def _build_cards(session: AsyncSession, track: str, fmt: str) -> list[dict
         value = ov.num(getattr(offer, "day_rate" if con else "base", None))
         comp = bench.comp if bench else None
         similar = None
-        if comp is not None and comp.sufficient and comp.p25 is not None and comp.p75 is not None:
+        in_dollars = _similar_in_dollars(opp)
+        if (in_dollars and comp is not None and comp.sufficient and comp.p25 is not None
+                and comp.p75 is not None):
             similar = (comp.p25, comp.p75)
         similar_n = comp.n if comp is not None else 0
         closed = offer.status if offer.status in _CLOSED_STATUSES else None
@@ -360,6 +373,8 @@ async def _build_cards(session: AsyncSession, track: str, fmt: str) -> list[dict
                     track=track, value=value, floor=floor, target=target, similar=similar,
                     similar_n=similar_n, posted=bench.stated_band if bench else None,
                     inside_posted=bench.inside_stated_band if bench else None,
+                    posted_currency=opp.comp_currency if opp else None,
+                    similar_in_dollars=in_dollars,
                 ),
                 "corpus_line": comp.summary() if comp is not None else "",
                 "exact": ov.exact_line(offer, track),

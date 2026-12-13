@@ -18,12 +18,13 @@ from statistics import median
 from types import SimpleNamespace
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kestrel.db.models import CompObservation, Opportunity, Org
 from kestrel.ingest.tokens import count_tokens, truncate_head, truncate_middle
 from kestrel.llm.fewshot import FewShotExample
+from kestrel.rules.margin import posted_pay_without_read
 
 _INTERVAL_LABEL = {"year": "year", "hour": "hour", "day": "day", "week": "week", "month": "month"}
 _MIN_COMP_CORPUS = 5  # hard rule 6: fewer than five observations is "insufficient", never rendered
@@ -95,7 +96,7 @@ def _money(value: Any, unit: str = "") -> str:
         return f"{value}{unit}"
 
 
-def profile_compact(profile: Any) -> str:
+def profile_compact(profile: Any, *, pay_read: bool = True) -> str:
     """PROFILE_COMPACT (PROMPTS.md), under ~400 tokens, used by Tier 1 and as the head of
     PROFILE_FULL. Built per track from whichever `*_terms` block the loaded profile carries: the
     employment block renders level, target titles, anti-titles and a base-salary floor; the
@@ -116,7 +117,8 @@ def profile_compact(profile: Any) -> str:
             f"Targets: {_joined(_get(terms, 'target_titles'))}",
             f"Hard no: {_joined(_get(terms, 'anti_titles'))}",
             f"Comp floor: {_money(_get(terms, 'comp_floor_usd'))} base. "
-            f"Target: {_money(_get(terms, 'comp_target_usd'))}.",
+            f"Target: {_money(_get(terms, 'comp_target_usd'))}." if pay_read else
+            NO_READ_PROFILE["compact_employment"],
         ]
         lines += _work_modes_line(terms)
     else:
@@ -128,7 +130,8 @@ def profile_compact(profile: Any) -> str:
             f"sectors {_joined(_get(con, 'target_sectors'))}",
             f"Excluded sectors: {_joined(_get(con, 'excluded_sectors'))}",
             f"Day rate floor: {_money(_get(con, 'day_rate_floor'), '/day')}. "
-            f"Target: {_money(_get(con, 'day_rate_target'), '/day')}.",
+            f"Target: {_money(_get(con, 'day_rate_target'), '/day')}." if pay_read else
+            NO_READ_PROFILE["compact_consulting"],
         ]
         lines += _work_modes_line(con)
     lines += [
@@ -140,6 +143,49 @@ def profile_compact(profile: Any) -> str:
         f"Must avoid: {_joined(_get(profile, 'must_avoid'), 4)}",
     ]
     return "\n".join(lines)
+
+
+# Model-facing text for a role whose posted pay has no read (D-SCORE-921, owner approval of the
+# exact words pending). Used only by triage/v3, triage_consulting/v3, evaluate/v5 and
+# evaluate_consulting/v5; for every other role those versions render byte for byte as the one
+# before (triage/v2, evaluate/v4).
+NO_READ_PROFILE = {
+    "compact_employment": "Comp floor and target: left out for this posting, because its pay "
+    "cannot be compared with them.",
+    "compact_consulting": "Day rate floor and target: left out for this item, because its rate "
+    "cannot be compared with them.",
+    "full_employment": "Pay floor and target: left out for this posting, because its pay cannot "
+    "be compared with them.",
+    "full_consulting": "Day rate floor and target: left out for this opportunity, because its "
+    "rate cannot be compared with them.",
+}
+NO_READ_NOTE = {
+    ("tier1", "employment"): " (This pay cannot be compared with the candidate's floor or "
+    "target, so both are left out. Do not use this pay as a reason to kill.)",
+    ("tier1", "consulting"): " (This rate cannot be compared with the practitioner's day rate "
+    "floor or target, so both are left out. Do not use this rate as a reason to kill.)",
+    ("tier2", "employment"): " (This pay cannot be compared with the candidate's pay floor or "
+    "target, so both are left out. Do not judge the pay against them, do not name pay as a "
+    "blocker, and score comp_logistics on location, remote policy, travel and work "
+    "authorization only. Do not let pay raise or lower the holistic score.)",
+    ("tier2", "consulting"): " (This rate cannot be compared with the practitioner's day rate "
+    "floor or target, so both are left out. Do not judge the rate against them, do not name the "
+    "rate as a blocker, and score economics 3.0, since the rate cannot be judged. Do not let the "
+    "rate raise or lower the holistic score.)",
+}
+
+
+def pay_values(opp: Any, profile: Any, tier: str) -> dict[str, str]:
+    """The v3 and v5 pay placeholders: the profile block and the note after the posted pay. Empty
+    note and the usual floor lines unless the posted pay has no read (`posted_pay_without_read`)."""
+    no_read = posted_pay_without_read(opp)
+    track = "consulting" if _get(opp, "track") == "consulting" else "employment"
+    note = NO_READ_NOTE[(tier, track)] if no_read else ""
+    if tier == "tier1":
+        return {"PROFILE_COMPACT_V3": profile_compact(profile, pay_read=not no_read),
+                "pay_no_read": note}
+    return {"PROFILE_FULL_V5": profile_full_v4(profile, pay_read=not no_read),
+            "pay_no_read": note}
 
 
 def _work_modes_line(terms: Any) -> list[str]:
@@ -217,7 +263,7 @@ def _relocation_line(geo: Any) -> str:
         f"Relocation: {'yes' if value else 'no'}.")
 
 
-def profile_full_v4(profile: Any) -> str:
+def profile_full_v4(profile: Any, *, pay_read: bool = True) -> str:
     """PROFILE_FULL_V4 (PROMPTS.md): the v4 terms and location lines, then narrative and proof
     points as PROFILE_FULL has them. Proof points and resume lines are the only achievements the
     model may cite (hard rule 2)."""
@@ -235,10 +281,10 @@ def profile_full_v4(profile: Any) -> str:
             f"Currently operating at {headline}.",
             f"Targets: {_joined(_get(terms, 'target_titles'))}",
             f"Hard no: {_joined(_get(terms, 'anti_titles'))}",
-            f"Pay floor: {_money(_get(terms, 'comp_floor_usd'))} base. The least you would "
-            "accept; a stated band that tops out below it is a dealbreaker.",
-            f"Pay target: {_money(_get(terms, 'comp_target_usd'))}. What you would like; never "
-            "a dealbreaker.",
+            *([f"Pay floor: {_money(_get(terms, 'comp_floor_usd'))} base. The least you would "
+               "accept; a stated band that tops out below it is a dealbreaker.",
+               f"Pay target: {_money(_get(terms, 'comp_target_usd'))}. What you would like; "
+               "never a dealbreaker."] if pay_read else [NO_READ_PROFILE["full_employment"]]),
         ]
     else:
         terms = con
@@ -249,10 +295,11 @@ def profile_full_v4(profile: Any) -> str:
             f"Target orgs: size {_joined(_get(con, 'target_org_size'))}; "
             f"sectors {_joined(_get(con, 'target_sectors'))}",
             f"Excluded sectors: {_joined(_get(con, 'excluded_sectors'))}",
-            f"Day rate floor: {_money(_get(con, 'day_rate_floor'), '/day')}. The least you would "
-            "accept; a stated rate that tops out below it is a dealbreaker.",
-            f"Day rate target: {_money(_get(con, 'day_rate_target'), '/day')}. What you would "
-            "like; never a dealbreaker.",
+            *([f"Day rate floor: {_money(_get(con, 'day_rate_floor'), '/day')}. The least you "
+               "would accept; a stated rate that tops out below it is a dealbreaker.",
+               f"Day rate target: {_money(_get(con, 'day_rate_target'), '/day')}. What you "
+               "would like; never a dealbreaker."] if pay_read else
+              [NO_READ_PROFILE["full_consulting"]]),
         ]
     lines += _work_modes_line(terms)
     lines += [
@@ -482,21 +529,60 @@ def _date_only(value: str | None) -> str:
 
 
 # ------------------------------------------------------------------------- comp corpus intel
-async def comp_intel_stats(session: AsyncSession, opp: Opportunity) -> dict[str, Any] | None:
-    """The numbers behind comp_intel_summary: {"n", "lo", "hi", "median", "p25", "p75", "scope"}
-    for the observed midpoints of this title (same geography when it has five, else all), or None
-    when fewer than five observations exist (hard rule 6: the caller then says "too few" and
-    draws no bracket). `n_seen` is how many same-title observations were looked at either way."""
+def period_counts():
+    """The condition every pay pool adds: a lead's pay counts only when its posting stated the
+    period (`interval_known` True). Ingest annualizes only employment pay, so a lead's pay with no
+    stated period is stored as "year"; pooled as a salary, an engagement budget would read as one.
+    A salary keeps its assumed year (owner, 2026-12-07: "Consulting leads only; salaries still
+    assumed yearly"). The track is the linked posting's (NOT EXISTS, so a row with no linked
+    posting is never NULL here; such a row has no `currency_known` record and is left out of every
+    pool by that) (D-SCORE-920)."""
+    return or_(
+        CompObservation.interval_known.is_(True),
+        ~exists().where(
+            Opportunity.id == CompObservation.opportunity_id, Opportunity.track == "consulting"
+        ),
+    )
+
+
+def _same_unit(opp: Any) -> tuple:
+    """The observations that share the floor's unit: US dollars the posting stated (assumed
+    dollars, a row with no currency and a row with no record of either are left out) a year for a
+    role, a day the posting stated for a lead. Pay in other currencies or periods is never pooled
+    with it, so the Role page bracket's "$" figures mean what they say (D-SCORE-920, issue 319). A
+    null interval is a legacy yearly row. A lead's pay whose posting stated no period is stored as
+    a year and is never a salary (`period_counts`)."""
+    if _get(opp, "track") == "consulting":
+        unit = (CompObservation.interval == "day", CompObservation.interval_known.is_(True))
+    else:
+        unit = (func.coalesce(CompObservation.interval, "year") == "year",)
+    return (
+        CompObservation.source != "inferred",
+        func.upper(CompObservation.currency) == "USD",
+        CompObservation.currency_known.is_(True),
+        period_counts(),
+        *unit,
+    )
+
+
+async def comp_intel_stats(
+    session: AsyncSession, opp: Opportunity, *, same_unit: bool = True
+) -> dict[str, Any] | None:
+    """The numbers behind the Role page bracket and comp_intel_summary: {"n", "lo", "hi",
+    "median", "p25", "p75", "scope"} for the observed midpoints of this title (same geography when
+    it has five, else all), or None when fewer than five observations exist (hard rule 6: the
+    caller then says "too few" and draws no bracket). `same_unit` pools only the floor's unit
+    (`_same_unit`); only the scoring prompt's summary passes False, because the scoring prompt's
+    inputs are changed in their own change, not this one (D-SCORE-920)."""
     title = (opp.title or "").lower().strip()
     if not title:
         return None
     geo_bucket = opp.state or opp.country or opp.city or "unknown"
+    pool = _same_unit(opp) if same_unit else (CompObservation.source != "inferred",)
     rows = (
         (
             await session.execute(
-                select(CompObservation).where(
-                    CompObservation.normalized_title == title, CompObservation.source != "inferred"
-                )
+                select(CompObservation).where(CompObservation.normalized_title == title, *pool)
             )
         )
         .scalars()
@@ -535,7 +621,8 @@ async def comp_intel_stats(session: AsyncSession, opp: Opportunity) -> dict[str,
 
 
 async def comp_intel_count(session: AsyncSession, opp: Opportunity) -> int:
-    """How many same-title observations exist at all, for the "Too few (n)" line."""
+    """How many same-title observations in the floor's unit exist (`_same_unit`), for the Role
+    page's "Too few (n)" line (D-SCORE-920)."""
     title = (opp.title or "").lower().strip()
     if not title:
         return 0
@@ -544,10 +631,7 @@ async def comp_intel_count(session: AsyncSession, opp: Opportunity) -> int:
             await session.execute(
                 select(func.count())
                 .select_from(CompObservation)
-                .where(
-                    CompObservation.normalized_title == title,
-                    CompObservation.source != "inferred",
-                )
+                .where(CompObservation.normalized_title == title, *_same_unit(opp))
             )
         ).scalar_one()
     )
@@ -556,8 +640,9 @@ async def comp_intel_count(session: AsyncSession, opp: Opportunity) -> int:
 async def comp_intel_summary(session: AsyncSession, opp: Opportunity) -> str | None:
     """The operator's own accumulated comp corpus for this title and geography (SPEC-MODULES 6.1),
     or None when fewer than five observations exist (hard rule 6). Prefers same-geo observations,
-    falling back to title-only if same-geo is too thin; states the sample size either way."""
-    stats = await comp_intel_stats(session, opp)
+    falling back to title-only if same-geo is too thin; states the sample size either way. Its pool
+    is unchanged by D-SCORE-920: the scoring prompt's inputs are changed in their own change."""
+    stats = await comp_intel_stats(session, opp, same_unit=False)
     if stats is None:
         return None
     return (
@@ -688,6 +773,7 @@ def build_tier1_values(
         }
     )
     values.update(_dual("comp_display", comp_display(opp), "not stated"))
+    values.update(pay_values(opp, profile, "tier1"))
     values.update(_dual("job.date_posted", opp.date_posted or "", "unknown"))
     values.update(_dual("opp.date_posted", opp.date_posted or "", "unknown"))
     values.update(_dual("org.sector", (org.sector if org else "") or "", "unknown"))
@@ -753,6 +839,7 @@ def build_tier2_values(
         }
     )
     values.update(_dual("comp_display", comp_display(opp), "not stated"))
+    values.update(pay_values(opp, profile, "tier2"))
     values.update(_dual("job.date_posted", opp.date_posted or "", "unknown"))
     values.update(_dual("opp.date_posted", opp.date_posted or "", "unknown"))
     # Two spellings appear across P2 / P2C.

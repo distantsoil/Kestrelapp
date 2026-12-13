@@ -136,12 +136,12 @@ def _splash_server(target=None):
     return SplashServer(target).start()
 
 
-def _get(url, headers=None):
+def _get(url, headers=None, timeout=5):
     import urllib.request
 
     req = urllib.request.Request(url, headers=headers or {})  # noqa: S310 (loopback test server)
     try:
-        with urllib.request.urlopen(req, timeout=5) as r:  # noqa: S310 (loopback test server)
+        with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 (loopback test server)
             return r.status, dict(r.headers), r.read()
     except urllib.error.HTTPError as err:
         return err.code, dict(err.headers), err.read()
@@ -223,11 +223,26 @@ def test_the_loading_page_server_runs_only_allowed_calls_from_the_page_itself():
         srv.stop()
 
 
-def test_the_loading_page_gets_every_update_in_order_and_waits_for_the_next():
+def test_the_loading_page_gets_every_update_in_order_and_waits_for_the_next(monkeypatch):
     import json
     import threading
     import time
 
+    from kestrel.desktop import channel as channel_mod
+    from kestrel.desktop.splash_server import POLL_WAIT_S
+
+    order: list[object] = []
+
+    class _ChannelTime:
+        """channel.time only. A sleep in after() is recorded and not waited out."""
+
+        def __getattr__(self, name: str):
+            return getattr(time, name)
+
+        def sleep(self, seconds: float) -> None:
+            order.append(("sleep", seconds))
+
+    monkeypatch.setattr(channel_mod, "time", _ChannelTime())
     srv = _splash_server(_Shell())
     try:
         srv.channel.post("say", "Opening your data", 30)
@@ -236,11 +251,48 @@ def test_the_loading_page_gets_every_update_in_order_and_waits_for_the_next():
         got = json.loads(body)
         assert got["seq"] == 2 and [e[0] for e in got["events"]] == ["say", "fail"]
         assert got["events"][1][1] == ["Stopped.", "Step: x", "migrations_failed", "STA-004"]
-        threading.Timer(0.3, lambda: srv.channel.post("ready")).start()
-        started = time.monotonic()
-        _, _, body = _get(srv.url + "events?after=2")
-        assert json.loads(body)["events"] == [["ready", []]]
-        assert 0.2 < time.monotonic() - started < 5
+        channel = srv.channel
+        blocked = threading.Event()
+        real_wait_for = channel._cond.wait_for
+        real_notify = channel._cond.notify_all
+
+        def wait_for(predicate, timeout=None):
+            order.append("wait")
+            blocked.set()
+            real_wait_for(predicate, timeout)
+            order.append("released" if predicate() else "timeout")
+
+        def notify_all():
+            order.append("notify")
+            real_notify()
+
+        channel._cond.wait_for = wait_for
+        channel._cond.notify_all = notify_all
+        order.clear()
+        box: dict = {}
+
+        def fetch() -> None:
+            import urllib.error
+
+            try:
+                # Past the poll cap, so a full wait returns here instead of as a client error.
+                # Every other call in this file keeps the 5 s client timeout.
+                box["got"] = _get(srv.url + "events?after=2", timeout=POLL_WAIT_S + 2)
+            except urllib.error.URLError as exc:
+                box["error"] = type(exc).__name__
+            finally:
+                order.append("response")
+
+        thread = threading.Thread(target=fetch)
+        thread.start()
+        assert blocked.wait(2)
+        srv.channel.post("ready")
+        thread.join(2)
+        assert "got" in box, box
+        assert json.loads(box["got"][2])["events"] == [["ready", []]]
+        # The post notifies, the waiter leaves because the condition is true, then the
+        # response is written. A sleep between the release and the response is a tuple.
+        assert order == ["wait", "notify", "released", "response"]
         with pytest.raises(ValueError):
             srv.channel.post("eval", "anything")  # only the page's own names
     finally:

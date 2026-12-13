@@ -27,8 +27,8 @@ SQL = "SQL and forecasting"  # on the strong role (and the second one where a te
 OLDER = "older scoring instructions"
 SCORED_AT = "2026-11-01T09:00:00.000000+00:00"
 _V2 = {"employment": "evaluate/v2", "consulting": "evaluate_consulting/v2"}
-# The current versions: v4 is the default (owner, D-SCORE-32).
-_NOW = {"employment": "evaluate/v4", "consulting": "evaluate_consulting/v4"}
+# The current versions: v5 is the default (D-SCORE-921).
+_NOW = {"employment": "evaluate/v5", "consulting": "evaluate_consulting/v5"}
 
 
 @pytest.fixture
@@ -130,16 +130,18 @@ def _assert_all(c, ids, expected: set[int]) -> None:
 
 # --------------------------------------------------------------------------- the invariants
 def test_an_upgraded_database_with_no_corrections_shows_no_older_marks_anywhere(ids):
+    # the lead is a no-read role: its v2 read is older under v5 (D-SCORE-921)
     _set_versions(_V2)
     with _client() as c:
-        _assert_all(c, ids, set())
+        _assert_all(c, ids, {ids["lead"]})
 
 
 def test_one_correction_on_role_a_marks_a_and_not_b(ids):
+    # the lead is a no-read role: its v2 read is older under v5 (D-SCORE-921)
     _set_versions(_V2)
     _correct(ids["strong"], PROCESS)
     with _client() as c:
-        _assert_all(c, ids, {ids["strong"]})
+        _assert_all(c, ids, {ids["strong"], ids["lead"]})
 
 
 def test_adding_a_correction_marks_exactly_the_roles_it_applies_to(ids):
@@ -152,23 +154,25 @@ def test_adding_a_correction_marks_exactly_the_roles_it_applies_to(ids):
 
 
 def test_a_posting_note_marks_only_its_own_role(ids):
+    # the lead is a no-read role: its v2 read is older under v5 (D-SCORE-921)
     _set_versions(_V2)
     _add_sql_to_second(ids)
     _correct(ids["strong"], SQL, reason="misread", note="They mean the weekly reports.")
     with _client() as c:
-        _assert_all(c, ids, {ids["strong"]})
+        _assert_all(c, ids, {ids["strong"], ids["lead"]})
 
 
 def test_removing_it_clears_the_mark_when_nothing_else_applies(ids):
+    # the lead is a no-read role: its v2 read is older under v5 (D-SCORE-921)
     _set_versions(_V2)
     first = _correct(ids["strong"], PROCESS)
     second = _correct(ids["strong"], SQL)
     with _client() as c:
-        _assert_all(c, ids, {ids["strong"]})
+        _assert_all(c, ids, {ids["strong"], ids["lead"]})
         _remove(first)
-        _assert_all(c, ids, {ids["strong"]})  # SQL still applies
+        _assert_all(c, ids, {ids["strong"], ids["lead"]})  # SQL still applies
         _remove(second)
-        _assert_all(c, ids, set())
+        _assert_all(c, ids, {ids["lead"]})
 
 
 def test_a_score_from_after_the_correction_is_current_and_an_old_version_is_always_older(ids):
@@ -208,6 +212,7 @@ def test_score_again_counts_match_the_marks(ids):
 
 def test_a_whole_list_is_one_correction_query(ids):
     """The Pipeline list reads the corrections for every row at once, never one query a role."""
+    # the lead is a no-read role: its v2 read is older under v5 (D-SCORE-921)
     _set_versions(_V2)
     _correct(ids["strong"], PROCESS)
     statements: list[str] = []
@@ -230,7 +235,7 @@ def test_a_whole_list_is_one_correction_query(ids):
         finally:
             event.remove(engine, "before_cursor_execute", count)
 
-    assert _db(fn) == {ids["strong"]}
+    assert _db(fn) == {ids["strong"], ids["lead"]}
     hits = [st for st in statements if RequirementCorrection.__tablename__ in st]
     assert len(hits) == 1, statements
 

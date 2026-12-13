@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 import structlog
 from pydantic import BaseModel, ValidationError
 
-from kestrel.errors import classify_model_failure
+from kestrel.errors import SendStop, classify_model_failure
 from kestrel.llm import engine_cycle
 from kestrel.llm.client import (
     LLMClient,
@@ -90,6 +90,10 @@ class GuardResult:
     # turned off, or confidential mode with no employer chosen). `error` is the reason; there is
     # no model reply, and the Quarantine row it leaves holds the prompt that was not sent.
     refused: bool = False
+    # The seal's last look stopped this send (a privacy change after the plan): which change and
+    # whether an earlier request of the call had gone (kestrel.errors.SendStop). Pages read this,
+    # or its exact stored line, never words inside `error` (D-UI-993 amendment 5).
+    stop: SendStop | None = None
 
 
 def length_retry_budget(client: Any, tier: str, exc: Any) -> int | None:
@@ -268,12 +272,18 @@ def loop_repair_text(site: LoopSite | None, schema_name: str | None) -> str:
     return f"{rule} {stop}"
 
 
+def _kept_raw(res: Any) -> str:
+    """The reply as a quarantine row keeps it: the provider's own content as JSON when it was not
+    text (the text to parse is then empty), else the text (D-LLM-990 amendment 1)."""
+    return getattr(res, "raw_content", "") or res.content
+
+
 def parse_and_validate(
     content: str, model_cls: type[BaseModel], *, lenient: bool = True
 ) -> tuple[BaseModel | None, str | None]:
     try:
         data = json.loads(extract_json(content, lenient=lenient))
-    except (json.JSONDecodeError, ValueError) as exc:
+    except (json.JSONDecodeError, ValueError, RecursionError) as exc:
         hint = "" if lenient else " (the reply must be the JSON object alone, no prose)"
         return None, f"invalid JSON{hint}: {exc}"
     try:
@@ -438,8 +448,10 @@ async def run_guarded(
     into the guard from kestrel/ passes it. A refused plan's seal, or one that does not cover
     `messages`, returns a refusal before the client is called; each request made here (the first
     attempt, a retry, the repair) is covered again by the seal, which the door checks against
-    what is sent. Its code book is the reply filter; `reply_filter` is the old name for a caller
-    with no seal, kept until #230 step 9."""
+    what is sent. As its last step before each request, the first included, the door has the plan
+    read Confidential mode again, and a changed decision sends nothing (issue #295, D-ARCH-18). Its
+    code book is the reply filter; `reply_filter` is the old name for a caller with no seal,
+    kept until #230 step 9."""
     if seal is not None:
         reply_filter = seal.book
 
@@ -600,18 +612,28 @@ async def run_guarded(
             if isinstance(exc, SealRefused):
                 # The door refused a request its seal does not cover: nothing left on this
                 # attempt, and the refusal reads as the send plan's, never a failed connection.
+                # A retry of a cut-off reply is refused after its first request went out
+                # (Confidential mode turned on meanwhile, issue #295), as the re-ask is; a
+                # first request refused this way never left.
                 log.warning("llm_request_refused", reason="seal", why=exc.why)
                 return GuardResult(
-                    ok=False, error=exc.refusal, egressed=exhausted, refused=True,
+                    ok=False, error=exc.stored(exhausted or length_retried),
+                    egressed=exhausted or length_retried, refused=True,
+                    stop=exc.stop(exhausted or length_retried),
                     prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
                     latency_ms=latency, cost_usd=cost,
                 )
             if isinstance(exc, OnlineSendHeld) and exc.refusal is not None:
                 # Online went off for now before this request (#282): a refusal in the send
-                # plan's words, never a failed connection. Nothing left on this attempt.
+                # plan's words, never a failed connection. Nothing left on this attempt; an
+                # earlier request of this call did when this is the retry of a cut-off reply.
                 log.warning("llm_request_refused", reason="online_off")
+                # After a request of this call went (the retry of a cut-off reply), the refusal
+                # is the repair's, which says the first request went; never "nothing was sent".
+                went = exhausted or length_retried
                 return GuardResult(
-                    ok=False, error=exc.refusal, egressed=exhausted, refused=True,
+                    ok=False, error=(exc.repair_refusal or exc.refusal) if went else exc.refusal,
+                    egressed=went, refused=True,
                     prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
                     latency_ms=latency, cost_usd=cost,
                 )
@@ -642,7 +664,7 @@ async def run_guarded(
         break
     if first_content is None:
         spend(res)
-        first_content = res.content
+        first_content = _kept_raw(res)
         value, err = check(res.content, first_lenient)
         if value is not None:
             return GuardResult(
@@ -737,7 +759,8 @@ async def run_guarded(
             # holds, messages changed since they were sealed): it is not sent.
             log.warning("llm_repair_refused", reason="seal", why=exc.why)
             return GuardResult(
-                ok=False, raw=first_content, error=exc.refusal, egressed=True, refused=True,
+                ok=False, raw=first_content, error=exc.stored(True), egressed=True,
+                refused=True, stop=exc.stop(True),
                 prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
                 latency_ms=latency, cost_usd=cost,
             )
@@ -787,14 +810,14 @@ async def run_guarded(
     err2 = looped or err2
     if on_quarantine is not None:
         await on_quarantine(
-            messages, combined(res2.content),
+            messages, combined(_kept_raw(res2)),
             KindedReason(err2 or "unknown", REPEATED if looped else UNREADABLE),
             client.settings.llm.tiers[tier].model,
         )
     return GuardResult(
         ok=False,
         value=None,
-        raw=combined(res2.content),
+        raw=combined(_kept_raw(res2)),
         repaired=True,
         quarantined=True,
         error=err2,

@@ -57,7 +57,7 @@
   <div class="of-bench" data-testid="of-bench">
     {%- if b.first or b.posted %}<span>{{ b.first|safe }}{% if b.first and b.posted %} · {% endif %}{{ b.posted }}</span>{% endif %}
     {%- if b.similar %}<span>{{ b.similar }}</span>
-    {%- else %}<span class="of-insuf">{{ icon('alert', 'k-ic--sm') }}{{ b.too_few }}</span><span class="of-foot">{{ b.too_few_note }}</span>{% endif %}
+    {%- elif b.too_few %}<span class="of-insuf">{{ icon('alert', 'k-ic--sm') }}{{ b.too_few }}</span><span class="of-foot">{{ b.too_few_note }}</span>{% endif %}
   </div>
   <div class="of-facts">
     {%- for label, value in c.facts %}<div><span>{{ label }}</span><b title="{{ value }}">{{ value }}</b></div>{% endfor %}
