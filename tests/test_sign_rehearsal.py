@@ -81,8 +81,9 @@ def _fake_az(
 
 def _fake_signtool(directory: Path, record: Path) -> Path:
     # Two calls run at once (the cap only serializes the count), and a second cmd.exe appending
-    # to the open record fails with a sharing error and loses its line: retry that append
-    # (D-TEST-3330). The pause is a counted loop, not a command that PATH might not hold.
+    # to the open record is INFERRED to fail with a sharing error and lose its line (never
+    # captured): retry that append (D-TEST-3330). The pause is a counted loop, not a command
+    # that PATH might not hold.
     return _write_cmd(
         directory / "signtool.cmd",
         [
