@@ -409,6 +409,24 @@ def test_slow_requests_are_logged_with_their_path(monkeypatch):
     assert "ms" in slow[0]
 
 
+def test_a_slow_request_logs_its_route_pattern_never_the_text_in_its_path(monkeypatch):
+    """A path can carry a token or whatever was typed into the address bar; the slow-request line
+    names the app's own route pattern, and an unknown path only as unmatched (D-DIAG-705)."""
+    from kestrel.web import app as app_mod
+
+    monkeypatch.setattr(app_mod, "_SLOW_REQUEST_MS", 0)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    client = _fresh_app()
+    with structlog.testing.capture_logs() as logs:
+        client.get("/settings/data/applied/copy/InventedToken7Q")
+        client.get("/InventedName/synthetic-key?k=InventedKey")
+    slow = [e for e in logs if e.get("event") == "slow_request"]
+    assert [e["path"] for e in slow] == ["/settings/data/applied/copy/{token}", "unmatched"]
+    text = repr(logs)
+    for leak in ("InventedToken7Q", "InventedName", "InventedKey", "synthetic-key"):
+        assert leak not in text, leak
+
+
 # ------------------------------------------------------------------ review-driven pick rules
 def test_fast_markers_match_whole_tokens_not_substrings():
     """ "mini" inside "gemini" made every Gemini id a fast variant, so gemini-2.5-pro took
@@ -457,3 +475,37 @@ def test_busy_cursor_skips_polled_partials(monkeypatch):
     page = as_written(_fresh_app().get("/runs").text)
     # Polled and self-loading partials (every, load, revealed, intersect) never show it (D-UI-203).
     assert "(every|load|revealed|intersect)" in page and 'hx-trigger="every 5s' in page
+
+
+@pytest.mark.parametrize(
+    ("exc", "event"),
+    [
+        (lambda: __import__("sqlite3").OperationalError("database is locked"), "database_busy"),
+        (lambda: OverflowError("Python int too large to convert to SQLite INTEGER"),
+         "id_out_of_range"),
+        (lambda: RuntimeError("invented failure"), "unhandled_error"),
+    ],
+)
+def test_error_log_lines_name_the_route_pattern_never_the_text_in_the_path(monkeypatch, exc,
+                                                                           event):
+    """The database-busy, id-out-of-range and unhandled-error lines go to the log a person may
+    share; like slow_request they name the route pattern, never the path (D-DIAG-705)."""
+    from starlette.testclient import TestClient
+
+    from kestrel.web import app as app_mod
+
+    monkeypatch.setattr(app_mod, "_SLOW_REQUEST_MS", float("inf"))
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    app = _fresh_app().app
+
+    async def boom(secret: str) -> None:
+        raise exc()
+
+    app.add_api_route("/invented-probe/{secret}", boom, methods=["GET"])
+    client = TestClient(app, raise_server_exceptions=False)
+    with structlog.testing.capture_logs() as logs:
+        client.get("/invented-probe/InventedSecret9Z?k=InventedKey")
+    lines = [e for e in logs if e.get("event") == event]
+    assert [e["path"] for e in lines] == ["/invented-probe/{secret}"]
+    for leak in ("InventedSecret9Z", "InventedKey"):
+        assert leak not in repr(lines), leak

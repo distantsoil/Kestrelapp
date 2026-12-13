@@ -733,7 +733,7 @@ def _comp_line(opp) -> str | None:
     lo, hi = opp.comp_min, opp.comp_max
     if lo is None and hi is None:
         return None
-    units = {"day": " a day", "hour": " an hour", "month": " a month"}
+    units = {"day": " a day", "hour": " an hour", "week": " a week", "month": " a month"}
     unit = units.get(opp.comp_interval or "", "")
     if lo is not None and hi is not None and lo != hi:
         return f"{_money(lo, opp.comp_currency)} to {_money(hi, opp.comp_currency)}{unit}"

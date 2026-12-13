@@ -285,3 +285,98 @@ def test_the_doctor_probes_when_no_run_is_active(monkeypatch):
         monkeypatch.setattr(doctor, name, lambda *a, _n=name, **k: called.append(_n))
     doctor._run_probes(DoctorReport(), object(), get_settings(), set())
     assert called == ["_check_needle", "_check_thinking", "_check_schema"]
+
+
+# ---------------------------------------- no recovery request to an internet native address
+# INVARIANT (D-VRAM-3 round 4): the native recovery requests (/api/ps and keep_alive 0, after a
+# load crash, on a tier switch, and in the doctor's probes) are never sent to an Ollama address
+# that classifies as the internet; this computer and the local network are unchanged.
+INTERNET_NATIVE = ["http://localhost ", "https://ollama.example.com",
+                   "http://127.0.0.1%2e.evil.example:11434", "http://localhost\t:11434"]
+NOT_INTERNET_NATIVE = [BASE, "http://localhost:11434", "http://192.168.1.50:11434"]
+
+
+def _every_request(mock) -> list[httpx.Request]:
+    """Answer every request at any address: the chat crashes once then succeeds; /api/ps lists
+    two models; an unload is taken. Every request is recorded."""
+    seen: list[httpx.Request] = []
+    chats = iter([CRASH, OK])
+
+    def answer(request: httpx.Request) -> Response:
+        seen.append(request)
+        if request.url.path.endswith("/chat/completions"):
+            return next(chats)
+        if request.url.path == "/api/ps":
+            return Response(200, json={"models": [{"name": "qwen3:8b", "model": "qwen3:8b"}]})
+        return Response(200, json={})
+
+    mock.route().mock(side_effect=answer)
+    return seen
+
+
+def _with_native(native: str):
+    s = get_settings().model_copy(deep=True)
+    s.llm.ollama_native_url = native  # written after load: no settings validator runs
+    return s
+
+
+@pytest.mark.parametrize("native", INTERNET_NATIVE)
+async def test_a_load_crash_sends_no_recovery_request_to_an_internet_native_address(native):
+    """Codex round 2: a loopback inference with a simulated load crash sent GET
+    http://localhost%20/api/ps under purpose=local while the native address classifies as the
+    internet. The retry still runs on loopback; nothing goes to the native address."""
+    from kestrel import netloc
+
+    assert netloc.classify_url(native) == netloc.INTERNET
+    with respx.mock(assert_all_called=False) as mock:
+        seen = _every_request(mock)
+        await LLMClient(_with_native(native)).complete(tier="tier1", messages=MSGS)
+    assert [r.url.path for r in seen] == ["/v1/chat/completions", "/v1/chat/completions"]
+    assert {r.url.host for r in seen} == {"127.0.0.1"}
+
+
+@pytest.mark.parametrize("native", NOT_INTERNET_NATIVE)
+async def test_a_load_crash_still_recovers_on_this_computer_and_the_local_network(native):
+    """Unchanged: whether a LAN Ollama keeps crash recovery is the owner's open decision."""
+    with respx.mock(assert_all_called=False) as mock:
+        seen = _every_request(mock)
+        await LLMClient(_with_native(native)).complete(tier="tier1", messages=MSGS)
+    recovery = [r for r in seen if r.url.path in ("/api/ps", "/api/generate")]
+    assert [r.url.path for r in recovery] == ["/api/ps", "/api/generate"]
+    assert {r.url.host for r in recovery} == {httpx.URL(native).host}
+
+
+@pytest.mark.parametrize("native", INTERNET_NATIVE)
+async def test_a_tier_switch_sends_no_unload_to_an_internet_native_address(native):
+    from kestrel.pipeline.worker import Worker
+
+    with respx.mock(assert_all_called=False) as mock:
+        seen = _every_request(mock)
+        w = Worker.__new__(Worker)
+        w._settings = _with_native(native)
+        pending = {"t1": 3, "t2": 2}
+
+        async def count(task_type):
+            return pending[task_type]
+
+        w._pending_count = count
+        await w._unload_previous_tier("t1")
+        await w._unload_previous_tier("t2")  # t1 -> t2 would unload the tier1 model
+    assert seen == []
+
+
+@pytest.mark.parametrize("native", INTERNET_NATIVE)
+def test_the_doctors_unload_sends_nothing_to_an_internet_native_address(native, monkeypatch):
+    from kestrel.llm.client import OllamaClient
+
+    seen: list[str] = []
+
+    def record(url, **kw):
+        seen.append(url)
+        return Response(200, json={"models": [{"name": "qwen3:8b", "model": "qwen3:8b"}]},
+                        request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx, "get", record)
+    monkeypatch.setattr(httpx, "post", record)
+    assert OllamaClient(f"{BASE}/v1", native).unload_others(keep="kestrel-tier1") == 0
+    assert seen == []

@@ -29,14 +29,14 @@ import structlog
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse
 from pydantic import ValidationError
-from sqlalchemy import delete, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kestrel import netloc
 from kestrel.config import Concurrency, Settings
 from kestrel.date_display import format_display
 from kestrel.db.models import Run, Setting
-from kestrel.llm import egress, profiles
+from kestrel.llm import consent, egress, profiles
 from kestrel.llm import providers as prov
 from kestrel.services import hosted_models as hm
 from kestrel.services import lan_servers
@@ -523,6 +523,10 @@ async def network_remove(request: Request):
         ok, message = await lan.remove_server(s, settings, str(form.get("server") or ""))
         if ok:
             await s.commit()
+        else:
+            # A key that could not be cleared: undo the row's DELETE and the step resets before
+            # the drawer is drawn again, so it still lists the server and its Remove button.
+            await s.rollback()
         settings = await load_settings_with_db(s)
     return _net(request, await network_ctx(settings, message, ok), oob=ok)
 
@@ -786,7 +790,7 @@ async def _create_derived(
     body["stream"] = False
     url = settings.llm.ollama_native_url.rstrip("/") + "/api/create"
     try:
-        async with httpx.AsyncClient(timeout=180.0) as client:
+        async with httpx.AsyncClient(timeout=180.0, trust_env=False) as client:
             (await egress.send(client, url, purpose="local", json=body)).raise_for_status()
     except httpx.HTTPError as exc:
         log.warning("model_tune_failed", tier=tier, base=base, error_type=type(exc).__name__)
@@ -846,15 +850,8 @@ async def switch_local(
                 return False, err
         custom = model
     before = await snapshot(s, tier, settings)
-    key = f"llm.tiers.{tier}.model"
-    row = await s.get(Setting, key)
-    if target is None:
-        if row is not None:
-            await s.delete(row)
-    elif row is None:
-        s.add(Setting(key=key, value=target))
-    else:
-        row.value = target
+    # The one writer of the step rows is kestrel.llm.consent (#230 step 8b).
+    await consent.set_local_model(s, tier, target)
     if custom is not None and target is not None:
         base_row = await s.get(Setting, BASE_PREFIX + target)
         if base_row is None:
@@ -943,7 +940,7 @@ async def change_reset(request: Request, tier: str):
         settings = await load_settings_with_db(s)
         before = await snapshot(s, tier, settings)
         msg, ok = "Back to the default.", True
-        await s.execute(delete(Setting).where(Setting.key == f"llm.tiers.{tier}.model"))
+        await consent.set_local_model(s, tier, None, at_once=True)
         await s.commit()
         if tier in hm.ASSIGNABLE_TIERS:
             ok_h, msg_h = await hm.reset_override(s, tier)
@@ -1033,12 +1030,13 @@ async def speed(request: Request):
         if values is not None:
             before = await load_settings_with_db(s)
             for key in ("tier1", "tier2"):
-                # The fit rating count shown is the automatic one (4 while Tier 2 is online, the
-                # shipped 2 otherwise) until the person sets it. Saving the form unchanged keeps
-                # it automatic, so a later switch back to local models runs the local default,
-                # not the online 4 (#92, fable review).
-                automatic = key == "tier2" and not before.concurrency._tier2_chosen
-                if automatic and values.tier2 == before.concurrency.tier2:
+                # The count shown is the automatic one (4 while Tier 2 is online, the hardware
+                # profile's on a local model, the shipped default otherwise) until the person
+                # sets it. Saving the form unchanged keeps it automatic, so a later switch back
+                # to local models or to another profile runs that count, not the one shown here
+                # (#92, fable review; D-VRAM-1).
+                automatic = key not in before.concurrency._chosen
+                if automatic and getattr(values, key) == getattr(before.concurrency, key):
                     continue
                 await _set(s, f"concurrency.{key}", getattr(values, key))
             await s.commit()

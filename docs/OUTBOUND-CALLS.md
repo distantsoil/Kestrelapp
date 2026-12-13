@@ -201,6 +201,7 @@ installer). `{*}` stands for a part that comes from the person, a posting or a s
 - `www.remoterocketship.com`: call. RemoteRocketship, the person's paid key.
 - `www.sec.gov`: call. SEC EDGAR filings.
 - `www.w3.org`: reference. An SVG namespace.
+- `www2.census.gov`: reference. Text only, in the source note of the bundled places list: the public Census files that list was built from by a developer script. Kestrel never contacts it.
 - `{*}`: call. A site the person or a posting supplies: a pasted careers page or feed, a role's posting page, a company's own site, another AI service the person sets up, a Teamtailor career site, or a LAN address Kestrel shows for its own server.
 - `{*}.breezy.hr`: call. Breezy HR company boards.
 - `{*}.jobs.personio.com`: call. Personio company boards.

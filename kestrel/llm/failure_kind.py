@@ -10,7 +10,7 @@ section 8a.2); a row written before this existed has no kind and is never groupe
 
 from __future__ import annotations
 
-KIND_MARK = "\n[kind] "
+from kestrel.errors import KIND_MARK
 
 UNREADABLE = "unreadable"  # the answer did not fit the schema, even after the repair
 REPEATED = "looping"  # a generation loop

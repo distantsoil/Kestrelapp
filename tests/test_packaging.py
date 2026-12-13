@@ -17,6 +17,7 @@ import pytest
 import yaml
 
 from kestrel import __version__
+from tests.git_bash import git_bash as _git_bash
 
 ROOT = Path(__file__).resolve().parent.parent
 PACKAGING = ROOT / "packaging"
@@ -541,7 +542,7 @@ def _run_preflight(ref: str, event: str, scenario: str) -> tuple[int, dict[str, 
 
     step = _step(_jobs()["preflight"], "Windows signing is configured")
     assert step["shell"] == "bash"  # so GitHub runs it with exactly the flags used below
-    bash = shutil.which("bash")
+    bash = _git_bash()
     assert bash, "bash is needed to run the preflight script (Git for Windows provides it)"
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "output"
@@ -843,25 +844,591 @@ def test_the_unsigned_job_installs_inno_only_on_the_unsigned_path():
         assert "choco install" not in str(_jobs()[name]), name
 
 
+# The signing kit's identities, exactly as observed on the real pinned kit (2026-11-23). Only
+# Microsoft Corporation and Pyrsys B.V. sign a whole folder; every other identity is tied to the
+# one file it signed. Nothing is a pattern (D-REL-633, D-REL-635).
+_KIT_PUBLISHERS = {
+    "signtool": {"Microsoft Corporation"},
+    "dlib": {"Microsoft Corporation"},
+    "inno": {"Pyrsys B.V."},
+}
+_KIT_FILE_PUBLISHERS = {
+    "signtool\\appxsip.dll": {"Microsoft Windows Kits Publisher"},
+    "signtool\\Microsoft.Diagnostics.Tracing.EventSource.dll": {"Microsoft Windows"},
+    "dlib\\concrt140.dll": {"Microsoft Windows"},
+    "dlib\\msvcp140.dll": {"Microsoft Windows"},
+    "dlib\\msvcp140_codecvt_ids.dll": {"Microsoft Windows"},
+    "dlib\\vccorlib140.dll": {"Microsoft Windows"},
+    "dlib\\vcruntime140.dll": {"Microsoft Windows"},
+    "dlib\\vcruntime140_1.dll": {"Microsoft Windows"},
+    "inno\\isbunzip.dll": {"Open Source Developer, Martijn Laan"},
+    "inno\\isbzip.dll": {"Open Source Developer, Martijn Laan"},
+    "inno\\isunzlib.dll": {"Open Source Developer, Martijn Laan"},
+    "inno\\iszlib.dll": {"Open Source Developer, Martijn Laan"},
+    "inno\\Examples\\MyDll.dll": {"Open Source Developer, Martijn Laan"},
+}
+# Inno Setup 6.7.1 ships these four compiler stubs without Authenticode. The pinned installer
+# fixes their bytes, so each SHA-256 is pinned by exact relative path. This is a content pin, not
+# a signature check (D-REL-635). Values read from the real kit built from the workflow's pins.
+_KIT_STUB_DIGESTS = {
+    "inno\\Setup.e32": (
+        "34105d458e138b5af63a1bea82b6519856f309904e1e2b0ed7cebed52c7a374b"
+    ),
+    "inno\\SetupCustomStyle.e32": (
+        "681ebdcf6864bd647b28b3abcedd31730b4471e69224f0eeb0cdf738ce6c0bbd"
+    ),
+    "inno\\SetupLdr.e32": (
+        "eb95b6ea1abb86dfb53023c2c8ce3c2e8d51cfc52f7a8efa61cc33e198feff23"
+    ),
+    "inno\\SetupLdr.e64": (
+        "e8502209965f4c93997996dd2c6acedab4d71054a3b20bd34984808ffac0e184"
+    ),
+}
+
+# Get-AuthenticodeSignature, the thing this check is about, exists only on Windows. A deliberate
+# platform skip under a reserved decision (D-TEST-1023): it runs on Windows, the gate that executes
+# these tests natively, and never skips there.
+_NEEDS_WINDOWS_AUTHENTICODE = pytest.mark.skipif(
+    os.name != "nt",
+    reason="the kit check calls Get-AuthenticodeSignature, which is Windows only "
+    "(D-TEST-1023)",
+)
+
+
+def _kit_check(name: str = "windows-sign") -> str:
+    return _step(_sign_job(name), "Verify every binary in the signing kit before the login")["run"]
+
+
+def _ps_array_map(check: str, name: str) -> dict[str, set[str]]:
+    body = re.search(rf"\${name} = @\{{(?P<body>.+?)\n\s*\}}", check, re.S)["body"]
+    folders = re.findall(r'"([^"]+)"\s*=\s*@\((.+?)\)', body)
+    # Parse quoted entry by entry: a publisher name itself holds a comma.
+    return {folder: set(re.findall(r'"([^"]+)"', entries)) for folder, entries in folders}
+
+
+def _ps_string_map(check: str, name: str) -> dict[str, str]:
+    body = re.search(rf"\${name} = @\{{(?P<body>.+?)\n\s*\}}", check, re.S)["body"]
+    return dict(re.findall(r'"([^"]+)"\s*=\s*"([^"]+)"', body))
+
+
 @pytest.mark.parametrize("name", _SIGN_JOBS)
 def test_every_binary_handed_to_the_token_job_is_checked_against_an_expected_publisher(name):
     """A list the same job wrote proves nothing, so the kit is checked by Authenticode: every
-    executable file in it, including the compiler's own .e32 and .dll files."""
-    check = _step(_sign_job(name), "Verify every binary in the signing kit before the login")["run"]
-    for extension in (".exe", ".dll", ".e32", ".pyd"):
+    executable file in it, including the compiler's own .e32 and .e64 stubs and .dll files, must
+    carry a valid signature whose CN is allowed for that exact file."""
+    check = _kit_check(name)
+    for extension in (".exe", ".dll", ".e32", ".e64", ".pyd"):
         assert f'"{extension}"' in check, extension
     assert "-Recurse" in check and "Get-AuthenticodeSignature" in check
     assert '$sig.Status -ne "Valid"' in check  # nothing but a valid signature passes
     assert "MANIFEST" not in check  # not a list this pipeline wrote itself
-    publishers = re.search(r"\$publishers = @\{(?P<body>.+?)\n\s*\}", check, re.S)["body"]
-    folders = dict(re.findall(r'"(\w+)"\s*=\s*@\((.+?)\)', publishers))
-    assert set(folders) == {"signtool", "dlib", "inno"}
-    assert "Microsoft Corporation" in folders["signtool"] and "Microsoft" in folders["dlib"]
-    assert folders["inno"].strip() != "" and "Microsoft" not in folders["inno"]
-    assert "$expected -notcontains $cn" in check and "unexpected folder" in check
+    assert _ps_array_map(check, "publishers") == _KIT_PUBLISHERS
+    assert _ps_array_map(check, "filePublishers") == _KIT_FILE_PUBLISHERS
+    assert _ps_string_map(check, "stubDigests") == _KIT_STUB_DIGESTS
+    assert "*" not in check.split("$binaries =")[0]  # exact names, never a wildcard
+    assert "GetNameInfo(" not in check  # no fallback to another subject attribute
+    assert "2.5.4.3" in check and "ReadCharacterString" in check and "PeekTag" in check
+    assert "Get-CertificateCommonNameFromSubject" in check
+    assert "multi-valued RDN with a CN" in check
+    assert "more than one CN" in check and "CN cannot be decoded" in check
+    assert "$identity.Problem" in check and "its signer's subject has no CN" in check
+    assert "$expected -notcontains $identity.Name" in check and "unexpected folder" in check
+    assert "${relative}: signed by $($identity.Name)" in check
     assert check.count("throw") >= 3
     assert '$binaries.Count -lt 4' in check  # an empty or stripped kit is not a pass
-    assert 'ProductVersion.StartsWith("6.7.1")' in check
+    # ISCC.exe carries no useful version resource (0.0.0.0); the installed Inno version is read
+    # from the uninstaller the pinned installer wrote into the kit, trimmed and compared exactly.
+    assert '(Join-Path $kit "inno\\unins000.exe")' in check
+    assert '$installedInno = "$($uninstaller.VersionInfo.ProductVersion)".Trim()' in check
+    assert '$pinnedInno = "6.7.1"' in check and "$installedInno -ne $pinnedInno" in check
+
+
+@pytest.mark.parametrize("name", _SIGN_JOBS)
+def test_only_the_four_named_inno_stubs_may_be_unsigned(name):
+    """The four stubs are the only kit files without Authenticode. An unsigned file may pass only
+    at one of their exact paths with the pinned SHA-256; a stray .issig record adds nothing,
+    because it sits in the same artifact as the stub it describes."""
+    check = _kit_check(name)
+    assert ".issig" not in check
+    assert "-Recurse -File -Force" in check  # hidden and system files are scanned too
+    assert '$sig.Status -eq "NotSigned"' in check
+    assert '$pinnedStub = $stubDigests.ContainsKey($relative)' in check
+    assert "Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256" in check
+    assert "is not the pinned stub digest" in check
+    # The digest is checked before signature status, so a Valid-signed stub must still match.
+    assert check.index("$pinnedStub = $stubDigests.ContainsKey") < check.index(
+        "$sig = Get-AuthenticodeSignature"
+    )
+    assert "$hashedStubs[$relative] = $true" in check
+    assert "pinned stub is missing" in check
+    assert "pinned stub path is not an ordinary file that was scanned" in check
+
+
+def test_both_signing_jobs_run_the_same_kit_check():
+    """Two copies of the allowlist drift apart; every later tag then fails on the copy nobody
+    updated. The production and test-profile jobs run byte-identical checks."""
+    runs = {name: _kit_check(name) for name in _SIGN_JOBS}
+    assert runs["windows-sign"] == runs["windows-sign-test"]
+
+
+# ---- the executed check, against small synthetic kits (no signature needed) ------------------
+def _minimal_pe(stamp: int) -> bytes:
+    """A tiny valid PE with no signature: Get-AuthenticodeSignature reports NotSigned for it."""
+    import struct
+
+    data = bytearray(0x400)
+    data[0:2] = b"MZ"
+    struct.pack_into("<I", data, 0x3C, 0x40)
+    offset = 0x40
+    data[offset : offset + 4] = b"PE\0\0"
+    offset += 4
+    struct.pack_into("<HHIIIHH", data, offset, 0x14C, 1, stamp, 0, 0, 0xE0, 0x0102)
+    optional = offset + 20
+    struct.pack_into("<H", data, optional, 0x10B)
+    struct.pack_into("<I", data, optional + 16, 0x1000)  # AddressOfEntryPoint
+    struct.pack_into("<I", data, optional + 20, 0x1000)  # BaseOfCode
+    struct.pack_into("<I", data, optional + 24, 0x1000)  # BaseOfData
+    struct.pack_into("<I", data, optional + 28, 0x400000)  # ImageBase
+    struct.pack_into("<I", data, optional + 32, 0x1000)  # SectionAlignment
+    struct.pack_into("<I", data, optional + 36, 0x200)  # FileAlignment
+    struct.pack_into("<H", data, optional + 40, 6)  # MajorOperatingSystemVersion
+    struct.pack_into("<H", data, optional + 48, 6)  # MajorSubsystemVersion
+    struct.pack_into("<I", data, optional + 56, 0x2000)  # SizeOfImage
+    struct.pack_into("<I", data, optional + 60, 0x200)  # SizeOfHeaders
+    struct.pack_into("<H", data, optional + 68, 3)  # Subsystem
+    struct.pack_into("<I", data, optional + 92, 16)  # NumberOfRvaAndSizes
+    section = optional + 0xE0
+    data[section : section + 8] = b".text\0\0\0"
+    struct.pack_into("<IIII", data, section + 8, 0x200, 0x1000, 0x200, 0x200)
+    struct.pack_into("<I", data, section + 36, 0x60000020)  # executable, readable
+    data[0x200:0x204] = b"\x90\x90\xc3\x00"
+    return bytes(data)
+
+
+# PowerShell 7 wraps long error lines at about 120 characters, indenting the continuation with
+# spaces and a "|". The wrap point depends on the temporary path, so flatten it before matching.
+_PWSH_WRAP = re.compile(r"\r?\n[ \t]*\|?[ \t]*")
+
+
+def _flatten_pwsh(text: str) -> str:
+    return _PWSH_WRAP.sub(" ", text)
+
+
+def _run_ps(script: str, env: dict[str, str] | None = None) -> tuple[int, str]:
+    import subprocess
+    import tempfile
+
+    pwsh = shutil.which("pwsh")
+    assert pwsh, "pwsh is required to execute the signing-kit check"
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "script.ps1"
+        path.write_text(script, encoding="utf-8")
+        environment = dict(os.environ)
+        if env:
+            environment.update(env)
+        done = subprocess.run(  # noqa: S603
+            [
+                pwsh,
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(path),
+            ],
+            env=environment,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+    return done.returncode, _flatten_pwsh(done.stdout + done.stderr)
+
+
+def _run_kit_check(
+    check: str,
+    files: dict[str, bytes],
+    prefix: str = "",
+    hidden: set[str] | None = None,
+    directories: set[str] | None = None,
+) -> tuple[int, str]:
+    import ctypes
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for relative in directories or set():
+            (root / "kit" / relative).mkdir(parents=True, exist_ok=True)
+        for relative, data in files.items():
+            target = root / "kit" / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            if hidden and relative in hidden:
+                # FILE_ATTRIBUTE_HIDDEN; a plain Get-ChildItem omits it, -Force includes it.
+                if not ctypes.windll.kernel32.SetFileAttributesW(str(target), 0x2):
+                    raise OSError(f"could not mark {target} hidden")
+        script = f"{prefix}\n{check}" if prefix else check
+        return _run_ps(script, {"RUNNER_TEMP": str(root)})
+
+
+def _stub_files() -> dict[str, bytes]:
+    return {relative: _minimal_pe(index + 1) for index, relative in enumerate(_KIT_STUB_DIGESTS)}
+
+
+def _check_with_stub_digests(check: str, stubs: dict[str, bytes]) -> str:
+    import hashlib
+
+    digests = {relative: hashlib.sha256(data).hexdigest() for relative, data in stubs.items()}
+    body = "$stubDigests = @{\n" + "".join(
+        f'  "{relative}" = "{digest}"\n' for relative, digest in digests.items()
+    ) + "}"
+    replaced, count = re.subn(
+        r"\$stubDigests = @\{.*?\n\s*\}", lambda _match: body, check, count=1, flags=re.S
+    )
+    assert count == 1, "the stub digest map was not found in the check"
+    return replaced
+
+
+# A status shim for tests that need Valid or a non-NotSigned status: Get-AuthenticodeSignature
+# only returns Valid for a trusted chain, which a test must not build by touching the machine
+# trust store. The shim replaces the status lookup only; the whole check still runs, and the
+# certificates are generated in memory. It is NOT proof of the trusted-chain branch.
+_FAKE_SIGNATURE_SHIM = """$script:fakeSignatures = @{
+__ENTRIES__
+}
+function New-FakeCertificate([string] $Subject) {
+  $rsa = [System.Security.Cryptography.RSA]::Create(2048)
+  $request = [System.Security.Cryptography.X509Certificates.CertificateRequest]::new(
+    $Subject, $rsa, [System.Security.Cryptography.HashAlgorithmName]::SHA256,
+    [System.Security.Cryptography.RsaSignaturePadding]::Pkcs1)
+  $now = [DateTimeOffset]::UtcNow
+  return $request.CreateSelfSigned($now.AddDays(-1), $now.AddDays(1))
+}
+function Get-AuthenticodeSignature {
+  param([string] $FilePath)
+  $kit = Join-Path $env:RUNNER_TEMP "kit"
+  $relative = $FilePath.Substring($kit.Length + 1)
+  $entry = $script:fakeSignatures[$relative]
+  if (-not $entry) { return [pscustomobject]@{ Status = "NotSigned"; SignerCertificate = $null } }
+  $certificate = $null
+  if ($entry.Subject) { $certificate = New-FakeCertificate $entry.Subject }
+  return [pscustomobject]@{ Status = $entry.Status; SignerCertificate = $certificate }
+}
+"""
+
+
+def _fake_signature_prefix(entries: dict[str, tuple[str, str | None]]) -> str:
+    rows = "\n".join(
+        f'  "{relative}" = @{{ Status = "{status}"; Subject = "{subject or ""}" }}'
+        for relative, (status, subject) in entries.items()
+    )
+    return _FAKE_SIGNATURE_SHIM.replace("__ENTRIES__", rows)
+
+
+@_NEEDS_WINDOWS_AUTHENTICODE
+def test_the_executed_check_rejects_a_file_in_an_unexpected_folder():
+    stubs = _stub_files()
+    code, output = _run_kit_check(
+        _check_with_stub_digests(_kit_check(), stubs),
+        {**stubs, "other\\tool.dll": _minimal_pe(9)},
+    )
+    assert code != 0
+    assert "other\\tool.dll: unexpected folder other" in output
+
+
+@_NEEDS_WINDOWS_AUTHENTICODE
+def test_the_executed_check_rejects_an_unsigned_file_that_is_not_a_stub():
+    stubs = _stub_files()
+    code, output = _run_kit_check(
+        _check_with_stub_digests(_kit_check(), stubs),
+        {**stubs, "signtool\\evil.dll": _minimal_pe(9)},
+    )
+    assert code != 0
+    assert "signtool\\evil.dll: NotSigned" in output
+
+
+@_NEEDS_WINDOWS_AUTHENTICODE
+def test_the_executed_check_rejects_a_named_stub_with_the_wrong_digest():
+    stubs = _stub_files()
+    code, output = _run_kit_check(
+        _check_with_stub_digests(_kit_check(), stubs),
+        {**stubs, "inno\\Setup.e32": _minimal_pe(99)},
+    )
+    assert code != 0
+    assert "inno\\Setup.e32: SHA-256" in output
+    assert "is not the pinned stub digest" in output
+
+
+@_NEEDS_WINDOWS_AUTHENTICODE
+def test_the_executed_check_rejects_a_stub_in_the_wrong_folder_or_path():
+    stubs = _stub_files()
+    check = _check_with_stub_digests(_kit_check(), stubs)
+    for relative in ("signtool\\Setup.e32", "inno\\sub\\Setup.e32"):
+        code, output = _run_kit_check(check, {**stubs, relative: stubs["inno\\Setup.e32"]})
+        assert code != 0, relative
+        assert f"{relative}: NotSigned" in output, relative
+
+
+@_NEEDS_WINDOWS_AUTHENTICODE
+def test_the_four_named_stubs_pass_the_stub_rule():
+    """No stub is reported bad, so all four paths and digests were accepted; the check then
+    reaches the version gate, which cannot be satisfied by a synthetic kit."""
+    stubs = _stub_files()
+    code, output = _run_kit_check(_check_with_stub_digests(_kit_check(), stubs), stubs)
+    assert "signing kit binaries checked: 4" in output
+    assert "NotSigned" not in output and "SHA-256" not in output
+    assert "Cannot find path" in output  # the version gate looks for the uninstaller
+    assert code != 0
+
+
+@_NEEDS_WINDOWS_AUTHENTICODE
+def test_the_executed_check_checks_a_signed_stubs_digest_before_its_signature():
+    """A pinned path is content-pinned even when its file reports Valid."""
+    stubs = _stub_files()
+    files = {**stubs, "inno\\Setup.e32": _minimal_pe(99)}
+    prefix = _fake_signature_prefix({"inno\\Setup.e32": ("Valid", "CN=Microsoft Corporation")})
+    code, output = _run_kit_check(_check_with_stub_digests(_kit_check(), stubs), files, prefix)
+    assert code != 0
+    assert "inno\\Setup.e32: SHA-256" in output
+    assert "is not the pinned stub digest" in output
+    assert "signed by Microsoft" not in output  # the publisher branch was never reached
+
+
+@_NEEDS_WINDOWS_AUTHENTICODE
+def test_the_executed_check_rejects_a_non_NotSigned_status_on_a_stub_path():
+    stubs = _stub_files()
+    prefix = _fake_signature_prefix({"inno\\Setup.e32": ("UnknownError", None)})
+    code, output = _run_kit_check(_check_with_stub_digests(_kit_check(), stubs), stubs, prefix)
+    assert code != 0
+    assert "inno\\Setup.e32: UnknownError" in output
+
+
+@_NEEDS_WINDOWS_AUTHENTICODE
+def test_the_executed_check_requires_all_four_pinned_stub_paths():
+    stubs = _stub_files()
+    files = {
+        relative: data for relative, data in stubs.items() if relative != "inno\\SetupLdr.e64"
+    }
+    files["signtool\\tool.dll"] = _minimal_pe(9)
+    code, output = _run_kit_check(_check_with_stub_digests(_kit_check(), stubs), files)
+    assert code != 0
+    assert "inno\\SetupLdr.e64: pinned stub is missing" in output
+    assert "signing kit binaries checked: 4" in output
+
+
+@_NEEDS_WINDOWS_AUTHENTICODE
+def test_the_executed_check_rejects_a_kit_below_the_minimum_count():
+    stubs = _stub_files()
+    code, output = _run_kit_check(_kit_check(), dict(list(stubs.items())[:3]))
+    assert code != 0
+    assert "the signing kit holds 3 executable files" in output
+
+
+@_NEEDS_WINDOWS_AUTHENTICODE
+def test_the_executed_check_passes_a_synthetic_kit():
+    """Whole check succeeds with the status shim (one Valid uninstaller) and the version constant
+    set to the synthetic file's empty ProductVersion. Not proof of a trusted chain."""
+    stubs = _stub_files()
+    check = _check_with_stub_digests(_kit_check(), stubs)
+    check = check.replace('$pinnedInno = "6.7.1"', '$pinnedInno = ""')
+    files = {**stubs, "inno\\unins000.exe": _minimal_pe(50)}
+    prefix = _fake_signature_prefix({"inno\\unins000.exe": ("Valid", "CN=Pyrsys B.V.")})
+    code, output = _run_kit_check(check, files, prefix)
+    assert code == 0, output
+    assert "signing kit binaries checked: 5" in output
+
+
+@_NEEDS_WINDOWS_AUTHENTICODE
+def test_the_executed_check_rejects_a_signer_without_a_cn():
+    """The absent-CN branch runs through the whole check, not only the isolated reader."""
+    stubs = _stub_files()
+    files = {**stubs, "signtool\\evil.dll": _minimal_pe(9)}
+    prefix = _fake_signature_prefix({"signtool\\evil.dll": ("Valid", "O=Example Only, C=US")})
+    code, output = _run_kit_check(_check_with_stub_digests(_kit_check(), stubs), files, prefix)
+    assert code != 0
+    assert "signtool\\evil.dll: its signer's subject has no CN" in output
+
+
+@_NEEDS_WINDOWS_AUTHENTICODE
+def test_the_executed_check_scans_a_hidden_unsigned_binary():
+    """A hidden binary is still a binary the signing job could use: -Force must scan it."""
+    stubs = _stub_files()
+    files = {**stubs, "signtool\\hidden.dll": _minimal_pe(9)}
+    code, output = _run_kit_check(
+        _check_with_stub_digests(_kit_check(), stubs), files, hidden={"signtool\\hidden.dll"}
+    )
+    assert code != 0
+    assert "signtool\\hidden.dll: NotSigned" in output
+
+
+@_NEEDS_WINDOWS_AUTHENTICODE
+def test_the_executed_check_rejects_a_non_file_at_a_pinned_stub_path():
+    stubs = _stub_files()
+    files = {
+        relative: data for relative, data in stubs.items() if relative != "inno\\SetupLdr.e64"
+    }
+    files["signtool\\tool.dll"] = _minimal_pe(9)
+    code, output = _run_kit_check(
+        _check_with_stub_digests(_kit_check(), stubs),
+        files,
+        directories={"inno\\SetupLdr.e64"},
+    )
+    assert code != 0
+    assert (
+        "inno\\SetupLdr.e64: pinned stub path is not an ordinary file that was scanned" in output
+    )
+
+
+@_NEEDS_WINDOWS_AUTHENTICODE
+def test_the_executed_check_rejects_a_valid_signer_outside_its_file_list():
+    """Shim only: it replaces the status lookup and cannot show native trust or status behavior.
+    The real-kit run is the only proof of that branch."""
+    stubs = _stub_files()
+    check = _check_with_stub_digests(_kit_check(), stubs)
+    for relative in ("signtool\\wrong.dll", "dlib\\appxsip.dll"):
+        files = {**stubs, relative: _minimal_pe(9)}
+        prefix = _fake_signature_prefix(
+            {relative: ("Valid", "CN=Microsoft Windows Kits Publisher")}
+        )
+        code, output = _run_kit_check(check, files, prefix)
+        assert code != 0, relative
+        assert (
+            f"{relative}: signed by Microsoft Windows Kits Publisher" in output
+        ), relative
+
+
+def _version_check_script(check: str, version: str) -> str:
+    found = re.search(
+        r'\$pinnedInno = "6\.7\.1".*?if \(\$installedInno -ne \$pinnedInno\)[^\n]*\n',
+        check,
+        re.S,
+    )
+    assert found, "the version check was not found"
+    block = found.group(0)
+    fake = (
+        "$uninstaller = [pscustomobject]@{ VersionInfo = "
+        f'[pscustomobject]@{{ ProductVersion = "{version}" }} }}\n'
+    )
+    block = block.replace(
+        '$uninstaller = Get-Item (Join-Path $kit "inno\\unins000.exe")',
+        fake,
+    )
+    assert "Get-Item" not in block
+    return block
+
+
+@_NEEDS_WINDOWS_AUTHENTICODE
+def test_the_executed_version_check_requires_the_exact_pinned_version():
+    check = _kit_check()
+    code, output = _run_ps(_version_check_script(check, "6.7.10 "))
+    assert code != 0
+    assert "[6.7.10], not the pinned 6.7.1" in output
+    code, output = _run_ps(_version_check_script(check, " 6.7.1 "))
+    assert code == 0, output
+
+
+def _subject_reader(check: str) -> str:
+    lines = check.splitlines()
+    start = next(
+        index
+        for index, line in enumerate(lines)
+        if line.strip().startswith("function Get-CertificateCommonNameFromSubject")
+    )
+    for end in range(start + 1, len(lines)):
+        if lines[end] == "}":
+            return "\n".join(lines[start : end + 1])
+    raise AssertionError("the CN reader has no closing brace")
+
+
+_SUBJECT_BUILDER = """
+function New-Subject([scriptblock] $Build) {
+  $writer = [System.Formats.Asn1.AsnWriter]::new([System.Formats.Asn1.AsnEncodingRules]::DER)
+  $sequence = $writer.PushSequence()
+  & $Build $writer
+  $sequence.Dispose()
+  return $writer.Encode()
+}
+function Add-Attribute($Writer, [string] $Oid, [string] $Value, $Tag) {
+  $attribute = $Writer.PushSequence()
+  $Writer.WriteObjectIdentifier($Oid)
+  $Writer.WriteCharacterString($Tag, $Value)
+  $attribute.Dispose()
+}
+$t = [System.Formats.Asn1.UniversalTagNumber]
+"""
+
+
+def _subject_script(body: str) -> str:
+    return _subject_reader(_kit_check()) + "\n" + _SUBJECT_BUILDER + body
+
+
+@_NEEDS_WINDOWS_AUTHENTICODE
+def test_the_executed_cn_reader_rejects_a_duplicate_cn():
+    body = """
+$bytes = New-Subject { param($w)
+  $a = $w.PushSetOf(); Add-Attribute $w "2.5.4.3" "First" $t::UTF8String; $a.Dispose()
+  $b = $w.PushSetOf(); Add-Attribute $w "2.5.4.3" "Second" $t::UTF8String; $b.Dispose() }
+$result = Get-CertificateCommonNameFromSubject $bytes
+if ($result.Problem -ne "more than one CN") { throw "got [$($result.Problem)]" }
+Write-Host "ok"
+"""
+    code, output = _run_ps(_subject_script(body))
+    assert code == 0, output
+    assert "ok" in output
+
+
+@_NEEDS_WINDOWS_AUTHENTICODE
+def test_the_executed_cn_reader_rejects_a_multi_valued_rdn_with_a_cn():
+    body = """
+$bytes = New-Subject { param($w)
+  $set = $w.PushSetOf()
+  Add-Attribute $w "2.5.4.3" "First" $t::UTF8String
+  Add-Attribute $w "2.5.4.10" "Org" $t::UTF8String
+  $set.Dispose() }
+$result = Get-CertificateCommonNameFromSubject $bytes
+if ($result.Problem -ne "multi-valued RDN with a CN") { throw "got [$($result.Problem)]" }
+Write-Host "ok"
+"""
+    code, output = _run_ps(_subject_script(body))
+    assert code == 0, output
+    assert "ok" in output
+
+
+@_NEEDS_WINDOWS_AUTHENTICODE
+def test_the_executed_cn_reader_rejects_a_cn_that_does_not_decode():
+    body = """
+$bytes = New-Subject { param($w)
+  $set = $w.PushSetOf()
+  $attribute = $w.PushSequence()
+  $w.WriteObjectIdentifier("2.5.4.3")
+  $w.WriteOctetString([byte[]](1, 2, 3))
+  $attribute.Dispose()
+  $set.Dispose() }
+$result = Get-CertificateCommonNameFromSubject $bytes
+if ($result.Problem -ne "CN cannot be decoded") { throw "got [$($result.Problem)]" }
+Write-Host "ok"
+"""
+    code, output = _run_ps(_subject_script(body))
+    assert code == 0, output
+    assert "ok" in output
+
+
+@_NEEDS_WINDOWS_AUTHENTICODE
+def test_the_executed_cn_reader_keeps_the_comma_for_both_string_encodings():
+    body = """
+foreach ($tag in @($t::PrintableString, $t::UTF8String)) {
+  $bytes = New-Subject { param($w)
+    $set = $w.PushSetOf()
+    Add-Attribute $w "2.5.4.3" "Open Source Developer, Martijn Laan" $tag
+    $set.Dispose() }
+  $result = Get-CertificateCommonNameFromSubject $bytes
+  if ($result.Name -ne "Open Source Developer, Martijn Laan") { throw "read [$($result.Name)]" }
+}
+Write-Host "ok"
+"""
+    code, output = _run_ps(_subject_script(body))
+    assert code == 0, output
+    assert "ok" in output
+
 
 
 def test_everything_downloaded_for_signing_is_pinned_by_hash_without_a_package_manager():
@@ -1354,6 +1921,8 @@ def test_inno_signs_the_installer_and_uninstaller_and_the_script_changes_nothing
     ps1 = (PACKAGING / "build_windows.ps1").read_text(encoding="utf-8")
     assert "if ($env:KESTREL_INNO_SIGNTOOL)" in ps1 and "/DKestrelSignTool=1" in ps1
     assert "[switch]$BuildOnly" in ps1
+    assert "[string]$IsccPath" in ps1
+    assert "Resolve-Path -LiteralPath $IsccPath" in ps1
     for name in _SIGN_JOBS:
         pack = _step(_sign_job(name), "Pack and sign the installer")["run"]
         assert "build_windows.ps1 -SkipBuild" in pack
@@ -1369,7 +1938,10 @@ def test_inno_signs_the_installer_and_uninstaller_and_the_script_changes_nothing
         "KESTREL_SIGN_DLIB",
         "KESTREL_SIGN_META",
         "KESTREL_SIGN_COUNTER",
+        "KESTREL_SIGN_CAP",  # optional; only the local rehearsal sets it
+        "KESTREL_REHEARSAL_UNINSTALLER_COPY",  # optional; only the local rehearsal sets it
     }
+    assert "if ($env:KESTREL_SIGN_CAP)" in call and "the signing budget" in call
 
 
 # The lowest major of each action that runs on Node 24. GitHub retires a Node runtime about
@@ -2140,3 +2712,20 @@ def test_the_phone_spec_check_cannot_be_fooled_by_a_comment():
     meta = 'datas += copy_metadata("phonenumbers")'
     assert not _spec_phone_calls(spec.replace(meta, "# " + meta))["metadata"]
     assert not _spec_phone_calls(spec.replace("+ _PHONE_LOOKUP_DATA,", ","))["excluded"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Git for Windows' own bash, Windows only")
+def test_the_preflight_finds_git_for_windows_bash_with_no_bash_on_path(monkeypatch):
+    """The preflight step is a `shell: bash` step (it runs on GitHub's Ubuntu runner); this test
+    runs it locally. Run from PowerShell, PATH holds only git's cmd folder, so Git for Windows'
+    bash is found through git itself, by full path, never through PATH or the WSL launcher
+    (D-TEST-3309)."""
+    git = shutil.which("git")
+    assert git, "git is needed"
+    system32 = os.path.join(os.environ.get("SYSTEMROOT", r"C:\Windows"), "System32")
+    monkeypatch.setenv("PATH", os.pathsep.join([os.path.dirname(git), system32]))
+    bash = _git_bash()
+    assert bash is not None and Path(bash).is_file()
+    assert Path(bash).name.lower() == "bash.exe"
+    assert Path(system32).resolve() not in Path(bash).resolve().parents
+    assert (Path(bash).resolve().parent.parent / "usr" / "bin").is_dir()  # Git for Windows' root

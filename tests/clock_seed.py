@@ -15,6 +15,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+_REAL_DATETIME = datetime  # the clock plugin rebinds `datetime`, not this alias
+
 
 def local_day_start(now: datetime) -> datetime:
     """Midnight today on this machine's clock, in UTC: the app's own "today" (D-UI-9)."""
@@ -57,7 +59,7 @@ JUST_AFTER_MIDNIGHT_ON_THE_1ST = (
 def frozen_datetime(at: datetime) -> type[datetime]:
     """A `datetime` whose `now()` is always `at`; patch it over a module's `datetime` name."""
 
-    class _Frozen(datetime):
+    class _Frozen(_REAL_DATETIME):
         @classmethod
         def now(cls, tz=None):  # noqa: ANN001, ANN206 - mirrors datetime.now
             return at.astimezone(tz) if tz else at.astimezone().replace(tzinfo=None)

@@ -79,6 +79,11 @@ def _try_bind(port: int, host: str = "127.0.0.1") -> socket.socket | None:
     return sock
 
 
+# Chromium and Edge refuse to open this port (net::ERR_UNSAFE_PORT). It is the only one of their
+# refused ports above 10000, where a PC with a custom dynamic range can hand it out (D-TEST-3331).
+_BROWSER_REFUSED_PORTS = frozenset({10080})
+
+
 def bind_free_port(*, ladder: bool = True, host: str | None = None) -> tuple[socket.socket, int]:
     """Bind and return a listening socket plus its port.
 
@@ -95,10 +100,14 @@ def bind_free_port(*, ladder: bool = True, host: str | None = None) -> tuple[soc
             sock = _try_bind(port, target)
             if sock is not None:
                 return sock, port
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    sock.bind((target, 0))
-    return sock, sock.getsockname()[1]
+    while True:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind((target, 0))
+        port = sock.getsockname()[1]
+        if port not in _BROWSER_REFUSED_PORTS:
+            return sock, port
+        sock.close()
 
 
 def write_runtime(port: int, pid: int) -> None:
@@ -235,11 +244,8 @@ def serve(
 def wait_for_health(port: int, timeout: float = 30.0) -> bool:
     deadline = time.monotonic() + timeout  # a clock change cannot cut the wait short
     while time.monotonic() < deadline:
-        try:
-            if httpx.get(f"http://127.0.0.1:{port}/health", timeout=2.0).status_code == 200:
-                return True
-        except httpx.HTTPError:
-            pass
+        if _health_ok(port):
+            return True
         time.sleep(0.2)
     return False
 
@@ -317,6 +323,73 @@ def record_stuck_startup(port: int, waited_s: float) -> Path | None:
         return None
 
 
+# D-TEST-1022: the longest a test server may take to finish starting (migrations and lifespan on a
+# loaded machine have taken tens of seconds). A ceiling for a start that never happens, not a claim
+# about speed: the wait ends the moment the server reports it is up, or its thread is dead.
+SERVER_START_CEILING_S = 120.0
+
+
+def _health_ok(port: int) -> bool:
+    """One /health probe, no waiting of its own."""
+    try:
+        return httpx.get(f"http://127.0.0.1:{port}/health", timeout=2.0).status_code == 200
+    except httpx.HTTPError:
+        return False
+
+
+def _server_poll_sleep(seconds: float) -> None:
+    time.sleep(seconds)
+
+
+def _await_server_ready(
+    server: uvicorn.Server,
+    thread: threading.Thread,
+    port: int,
+    startup_error: list[BaseException],
+    *,
+    ceiling: float | None = None,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] | None = None,
+    probe: Callable[[int], bool] | None = None,
+) -> None:
+    """Wait on conditions, polling: the thread is alive (checked on every poll, before and after the
+    server reports started), the server reports started (lifespan done, socket listening), then one
+    /health probe answers 200. Every failure names what was waited for; a recorded exception is
+    chained so its traceback stays visible. The clock, sleep and probe are injectable so the
+    waiter is proven without real time."""
+    limit = SERVER_START_CEILING_S if ceiling is None else ceiling
+    nap = _server_poll_sleep if sleep is None else sleep
+    check = _health_ok if probe is None else probe
+    deadline = clock() + limit
+    while True:
+        started = getattr(server, "started", False)
+        if not thread.is_alive():
+            phase = "answered /health" if started else "finished starting"
+            if startup_error:
+                raise RuntimeError(
+                    f"the test server on port {port} exited before it {phase} "
+                    f"({startup_error[0]!r})"
+                ) from startup_error[0]
+            raise RuntimeError(
+                f"the test server on port {port} exited before it {phase}: server.run "
+                "returned without an exception (a lifespan failure is logged by uvicorn, "
+                "see the captured log)"
+            )
+        if started and check(port):
+            return
+        if clock() >= deadline:
+            if not started:
+                raise RuntimeError(
+                    f"the test server on port {port} did not finish starting within {limit} s "
+                    "(waited for the server to report started: lifespan startup and listening)"
+                )
+            raise RuntimeError(
+                f"the test server on port {port} reported started but /health did not answer "
+                f"200 within {limit} s"
+            )
+        nap(0.05)
+
+
 @contextlib.contextmanager
 def running_server(*, worker: bool = False, log_level: str = "warning"):
     """Start the server on a background thread, yield its base URL, and stop it on exit. Used by the
@@ -327,11 +400,18 @@ def running_server(*, worker: bool = False, log_level: str = "warning"):
     # open a LAN-visible socket just because the operator has bind_all on.
     sock, port = bind_free_port(ladder=False, host="127.0.0.1")
     server = _make_server(build_app(worker=worker), log_level=log_level)
-    thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+    startup_error: list[BaseException] = []
+
+    def _run() -> None:
+        try:
+            server.run(sockets=[sock])
+        except BaseException as exc:  # noqa: BLE001 - reported to the waiter, which names it
+            startup_error.append(exc)
+
+    thread = threading.Thread(target=_run, daemon=True)
     thread.start()
     try:
-        if not wait_for_health(port):
-            raise RuntimeError("server health never came up")
+        _await_server_ready(server, thread, port, startup_error)
         yield f"http://127.0.0.1:{port}"
     finally:
         server.should_exit = True

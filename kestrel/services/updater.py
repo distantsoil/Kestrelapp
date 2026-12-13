@@ -32,6 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from kestrel.db.base import utcnow_iso
 from kestrel.db.engine import get_sessionmaker
 from kestrel.db.models import Setting
+from kestrel.netloc import log_host
 from kestrel.services.notifications import NotificationService
 
 log = structlog.get_logger()
@@ -414,7 +415,7 @@ async def fetch_feed(
         log.warning(
             "update_feed_failed",
             error_code=UPDATE_CHECK_CODE,
-            url=feed_url,
+            host=log_host(feed_url),
             error_type=type(exc).__name__,
         )
         return None, etag, False
@@ -424,7 +425,7 @@ async def fetch_feed(
         log.warning(
             "update_feed_status",
             error_code=UPDATE_CHECK_CODE,
-            url=feed_url,
+            host=log_host(feed_url),
             status=resp.status_code,
         )
         return None, etag, False
@@ -434,7 +435,7 @@ async def fetch_feed(
             log.warning(
                 "update_feed_schema",
                 error_code=UPDATE_CHECK_CODE,
-                url=feed_url,
+                host=log_host(feed_url),
                 error_type="SchemaMismatch",
             )
             return None, etag, False
@@ -443,7 +444,7 @@ async def fetch_feed(
         log.warning(
             "update_feed_invalid",
             error_code=UPDATE_CHECK_CODE,
-            url=feed_url,
+            host=log_host(feed_url),
             error_type=type(exc).__name__,
         )
         return None, etag, False

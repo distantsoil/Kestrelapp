@@ -43,6 +43,7 @@ from kestrel.ingest.base import (
     rate_limited_problem,
     server_error_problem,
 )
+from kestrel.netloc import log_host
 
 log = structlog.get_logger(__name__)
 
@@ -79,7 +80,7 @@ class RemotiveAdapter:
         self.validate_config(config)
         limit = config.get("limit", _DEFAULT_LIMIT)
         url = f"{_BASE}?limit={limit}"
-        log.info("remotive_fetch", url=url, limit=limit)
+        log.info("remotive_fetch", host=log_host(url), limit=limit)
 
         try:
             # D-SRC-15: no robots check; it would refuse this documented API (see the docstring).

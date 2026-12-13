@@ -22,6 +22,15 @@
 > prompt is the v2 one and the score stays current. A v3 score shows it exactly when its role's
 > block changed since: a correction in it added or changed after the score, or one the score was
 > given (`evaluation.correction_ids`) removed, changed or without its story (D-SCORE-4, D-SCORE-5).
+>
+> `triage/v3`, `triage_consulting/v3`, `evaluate/v5` and `evaluate_consulting/v5` (2026-12-08,
+> D-SCORE-921, issue #319): when a role's posted pay cannot be compared with the person's floor
+> (pay in another currency, a currency that was assumed, or a lead's rate not stated per day), the
+> profile block leaves the floor and target out (`PROFILE_COMPACT_V3`, `PROFILE_FULL_V5`) and the
+> posted pay carries a note (`{pay_no_read}`). For every other role each version renders byte for
+> byte as the one before, and the system prompts and schemas are the predecessors'. A read stored
+> under `/v4` (or an `/v2` read with no corrections) of such a role shows the older-scoring line;
+> any other role's `/v4` read stays current.
 
 | ID | Prompt | Track | Tier |
 |---|---|---|---|
@@ -251,6 +260,35 @@ ${day_rate_target:,}/day. What you would like; never a dealbreaker.` in place of
 (Practice, Service lines, Target orgs and Excluded sectors as in `PROFILE_COMPACT`). An unset
 floor or target reads `unspecified` and keeps its sentence.
 
+### `PROFILE_COMPACT_V3` and `PROFILE_FULL_V5` (P1 and P1C from `triage/v3`, `triage_consulting/v3`; P2 and P2C from `evaluate/v5`, `evaluate_consulting/v5`; D-SCORE-921)
+
+`PROFILE_COMPACT_V3` is `PROFILE_COMPACT` and `PROFILE_FULL_V5` is `PROFILE_FULL_V4`, line for line
+and byte for byte, except for a role whose posted pay cannot be compared with the floor: a posted
+figure (`comp_min` or `comp_max`) that `kestrel.rules.margin.floor_comparable` refuses
+(`margin.posted_pay_without_read`). For that role only, the floor and target line or lines are
+replaced by one line:
+
+```
+Tier 1, employment:        Comp floor and target: left out for this posting, because its pay cannot be compared with them.
+Tier 1, consulting:        Day rate floor and target: left out for this item, because its rate cannot be compared with them.
+Tier 2 and 3, employment:  Pay floor and target: left out for this posting, because its pay cannot be compared with them.
+Tier 2 and 3, consulting:  Day rate floor and target: left out for this opportunity, because its rate cannot be compared with them.
+```
+
+and `{pay_no_read}` (empty for every other role) is appended to the posted-pay line of the user
+template: a space, then
+
+```
+Tier 1, employment:        (This pay cannot be compared with the candidate's floor or target, so both are left out. Do not use this pay as a reason to kill.)
+Tier 1, consulting:        (This rate cannot be compared with the practitioner's day rate floor or target, so both are left out. Do not use this rate as a reason to kill.)
+Tier 2 and 3, employment:  (This pay cannot be compared with the candidate's pay floor or target, so both are left out. Do not judge the pay against them, do not name pay as a blocker, and score comp_logistics on location, remote policy, travel and work authorization only. Do not let pay raise or lower the holistic score.)
+Tier 2 and 3, consulting:  (This rate cannot be compared with the practitioner's day rate floor or target, so both are left out. Do not judge the rate against them, do not name the rate as a blocker, and score economics 3.0, since the rate cannot be judged. Do not let the rate raise or lower the holistic score.)
+```
+
+A role with no posted figure, and a trigger event, keep the floor and target lines and an empty
+`{pay_no_read}`: no pay is posted for them to be mixed with the floor. Each string is one line in
+the rendered prompt.
+
 ### `RESUME_DIGEST` (P2 and P2C from v4; owner's option C, D-REL-27, D-SCORE-25)
 
 The operator's own resume lines, so Tier 2 sees the current resume and not only the proof points.
@@ -323,7 +361,7 @@ SLOTS
 
 ## P1 — Tier 1 Triage
 
-**Version:** `triage/v2`
+**Version:** `triage/v3` (D-SCORE-921; `triage/v2` stays for stored rows)
 **Model tier:** `tier1`
 **Temperature:** 0.0
 **Max tokens:** 300
@@ -351,14 +389,14 @@ Set confidence honestly. Confidence below 0.6 will be overridden to "keep" by th
 ### User
 
 ```
-{PROFILE_COMPACT}
+{PROFILE_COMPACT_V3}
 
 POSTING
 Title: {job.title}
 Company: {job.company}
 Location: {job.location_raw} (remote: {job.remote_type})
 Employment type: {job.employment_type}
-Compensation: {comp_display or "not stated"}
+Compensation: {comp_display or "not stated"}{pay_no_read}
 Posted: {job.date_posted or "unknown"}
 
 DESCRIPTION (first {n} tokens)
@@ -395,6 +433,16 @@ DESCRIPTION (first {n} tokens)
 }
 ```
 
+### Pay keep (system side, D-SCORE-921)
+
+A confident `kill` whose `signals` include `comp_below_floor` (P1) or `rate_below_floor` (P1C) on a
+role `floor_comparable` refuses (pay in another currency or an assumed one, a lead's rate not
+stated per day, a role or lead with no posted figure, a trigger event) is kept: verdict `keep`,
+`verdict_model` `kill`, `forced_by` `t1_pay_no_read`, and the role goes to Tier 2. A kill that
+names no pay signal stands, and a low-confidence kill keeps its own forced keep. The role page
+says: "The quick screen tried to turn it down based on pay Kestrel cannot compare with your
+floor, so Kestrel sent it to a full read."
+
 ### Failure handling
 
 Invalid JSON → one repair call → quarantine. **A quarantined Tier 1 job is promoted to Tier 2,
@@ -412,7 +460,7 @@ limits are per tier (D-LLM-1); on the reasoning-off retry the error names
 
 ## P2 — Tier 2 Six-Block Evaluation
 
-**Version:** `evaluate/v4` by default (owner, D-SCORE-32); `evaluate/v3` only when the internal setting `scoring.evaluate_version` is `v3` (D-SCORE-24, D-SCORE-29; support and the bench)
+**Version:** `evaluate/v5` by default (D-SCORE-921); `evaluate/v4` and `evaluate/v3` only when the internal setting `scoring.evaluate_version` is `v4` or `v3` (D-SCORE-24, D-SCORE-29, D-SCORE-32; support and the bench). `evaluate/v5` is v4 with `{PROFILE_FULL_V5}` and `{pay_no_read}` (above); its system prompt and schema are v4's
 **Model tier:** `tier2`
 **Temperature:** 0.2
 **Max tokens:** 4000
@@ -557,7 +605,7 @@ Title: {job.title}
 Company: {job.company}
 Location: {job.location_raw} (remote type: {job.remote_type})
 Employment type: {job.employment_type}
-Compensation as posted: {comp_display or "not stated"}
+Compensation as posted: {comp_display or "not stated"}{pay_no_read}
 Posted: {job.date_posted or "unknown"}
 Source: {source.name}
 URL: {job.url}
@@ -1283,7 +1331,7 @@ never add a claim. [...] Return at most two variants.
 
 ## P1C — Tier 1 Triage, consulting track
 
-**Version:** `triage_consulting/v2` · **Tier:** `tier1` · **Temp:** 0.0 · **Max tokens:** 350
+**Version:** `triage_consulting/v3` (D-SCORE-921; `/v2` stays for stored rows) · **Tier:** `tier1` · **Temp:** 0.0 · **Max tokens:** 350
 
 Same asymmetry rule as P1: uncertainty escalates, it never rejects. But the shape of the
 judgment differs. A consulting item may have no posting at all, only a trigger event, and the
@@ -1323,7 +1371,7 @@ Confidence below 0.6 will be overridden to "keep" by the system.
 ### User
 
 ```
-{PROFILE_COMPACT}
+{PROFILE_COMPACT_V3}
 
 ITEM TYPE: {opp.opp_type}
 
@@ -1343,7 +1391,7 @@ Implied need: {trigger_data.implied_need}
 POSTING
 Title: {opp.title}
 Location: {opp.location_raw}   Remote: {opp.remote_type}
-Rate as posted: {comp_display or "not stated"}
+Rate as posted: {comp_display or "not stated"}{pay_no_read}
 Posted: {opp.date_posted or "unknown"}
 
 DESCRIPTION (first {n} tokens)
@@ -1385,7 +1433,7 @@ DESCRIPTION (first {n} tokens)
 
 ## P2C — Tier 2 Evaluation, consulting track
 
-**Version:** `evaluate_consulting/v4` by default (D-SCORE-32), `evaluate_consulting/v3` with the internal `scoring.evaluate_version: v3` · **Tier:** `tier2` · **Temp:** 0.2 · **Max tokens:** 4000
+**Version:** `evaluate_consulting/v5` by default (D-SCORE-921), `evaluate_consulting/v4` and `/v3` with the internal `scoring.evaluate_version: v4` or `v3` (v5 is v4 with `{PROFILE_FULL_V5}` and `{pay_no_read}`; system prompt and schema are v4's) · **Tier:** `tier2` · **Temp:** 0.2 · **Max tokens:** 4000
 
 ### System
 
@@ -1474,7 +1522,7 @@ read, or by whole-word text in its description before the first read, D-SCORE-7)
 Type: {opp.opp_type}
 Organization: {org.name} | sector {org.sector} | size {org.size_band} | ownership {org.ownership}
 Location: {opp.location_raw}
-Rate as posted: {comp_display or "not stated"}
+Rate as posted: {comp_display or "not stated"}{pay_no_read}
 
 ACCUMULATED SIGNALS ON THIS ORGANIZATION
 {for each org signal: "- [{category}] {statement} ({date}) — source {url}"}

@@ -179,26 +179,27 @@ def test_status_probe_uses_a_short_connect_timeout_and_remembers_down(monkeypatc
     from kestrel.web import routes_control
 
     seen: list = []
+    asked: list[str] = []
+    real = httpx.AsyncClient
 
-    class _Client:
-        def __init__(self, timeout=None, **_):
-            seen.append(timeout)
+    def refused(request):
+        asked.append(str(request.url))
+        raise httpx.ConnectError("refused", request=request)
 
-        async def __aenter__(self):
-            return self
+    def client(**kw):
+        """httpx's own client on an in-memory transport (a stand-in client is refused by the
+        door before any request, D-VRAM-3 round 7), recording the timeout it was built with."""
+        seen.append(kw.get("timeout"))
+        return real(transport=httpx.MockTransport(refused),
+                    **{k: v for k, v in kw.items() if k != "transport"})
 
-        async def __aexit__(self, *a):
-            return False
-
-        async def get(self, url):
-            raise httpx.ConnectError("refused")
-
-    monkeypatch.setattr(routes_control.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(routes_control.httpx, "AsyncClient", client)
     routes_control.reset_status_caches()
     for _ in range(3):
         assert asyncio.run(routes_control._probe_ollama("http://127.0.0.1:11434")) == {
             "up": False, "loaded": []}
     assert len(seen) == 1 and seen[0].connect <= 0.5
+    assert asked == ["http://127.0.0.1:11434/api/ps"]  # the probe reached the transport once
     assert routes_control._PS_TTL_DOWN_S > routes_control._PS_TTL_S
 
 

@@ -1,0 +1,42 @@
+{
+  "employment": {
+    "headline": "Operations analyst who builds reporting small teams use",
+    "narrative": "Invented person.",
+    "proof_points": [],
+    "geo_rules": null,
+    "must_have": [],
+    "must_avoid": [],
+    "requires_sponsorship": false,
+    "employment_terms": {
+      "comp_floor_usd": 65000,
+      "comp_target_usd": 80000,
+      "comp_floor_margin_pct": 5,
+      "seniority_floor": "senior",
+      "target_titles": [
+        "Operations Analyst"
+      ],
+      "anti_titles": []
+    }
+  },
+  "consulting": {
+    "headline": "Independent operations practice",
+    "narrative": "Invented person.",
+    "proof_points": [],
+    "geo_rules": null,
+    "must_have": [],
+    "must_avoid": [],
+    "requires_sponsorship": false,
+    "consulting_terms": {
+      "day_rate_floor": 600,
+      "day_rate_target": 900,
+      "day_rate_floor_margin_pct": 5,
+      "min_engagement_days": 5,
+      "service_lines": [
+        "operations"
+      ],
+      "target_org_size": [],
+      "target_sectors": [],
+      "excluded_sectors": []
+    }
+  }
+}

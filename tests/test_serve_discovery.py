@@ -8,12 +8,16 @@ the app must actually claim a ladder port, and /health must carry the identity m
 
 from __future__ import annotations
 
+import errno
+import os
 import socket
+import sys
 
 import pytest
 from fastapi.testclient import TestClient
 
 from kestrel.web import serve
+from tests import port_block
 
 # _isolate_data_home is autouse in conftest.py, so it is not restated here.
 
@@ -63,12 +67,11 @@ def _synthetic_ladder(n: int) -> tuple[list[int], list[socket.socket]]:
     """
     holders: list[socket.socket] = []
     ports: list[int] = []
-    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    probe.bind(("127.0.0.1", 0))
-    base = probe.getsockname()[1]
-    probe.close()
-    # Stay inside the valid port range: bind() raises OverflowError (NOT an OSError) above 65535.
-    for candidate in range(base, min(base + 60, 65536)):
+    # Under the gate launcher the rungs come from this worker's slice of the run's leased block,
+    # which no other process is handed, so a freed rung stays free (D-GATE-982). Without a lease
+    # they start at the OS's next ephemeral port, as before, and stay below 65536 (bind() raises
+    # OverflowError, NOT an OSError, above it).
+    for candidate in port_block.candidates():
         held = _occupy(candidate)
         if held is not None:
             holders.append(held)
@@ -78,37 +81,173 @@ def _synthetic_ladder(n: int) -> tuple[list[int], list[socket.socket]]:
     return ports, holders
 
 
-def test_app_claims_a_ladder_port_so_the_extension_can_find_it(monkeypatch):
+# A rung this test frees can be taken by another process before bind_free_port reaches it (seen
+# on Windows with three full runs on one PC: the OS hands out ephemeral ports in sequence, right
+# next to the synthetic ladder). That is a collision, not a product result, so the arrangement is
+# retried a bounded number of times and the test FAILS if every attempt collides. Nothing is
+# weakened: the spy below calls the real _try_bind, and a successful attempt asserts the exact
+# rungs it asked for.
+_LADDER_ATTEMPTS = 5
+
+
+# "Address in use": the only refusal that means another owner holds the port (D-GATE-992).
+IN_USE = {errno.EADDRINUSE, 10048}  # 10048 is WSAEADDRINUSE
+
+
+def _refusal(port: int, host: str = "127.0.0.1") -> int | None:
+    """None when the port binds right now (nobody holds it), else the bind's errno."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        try:
+            probe.bind((host, port))
+        except OSError as exc:
+            return exc.errno if exc.errno is not None else -1
+    return None
+
+
+def _bind_on_synthetic_ladder(
+    monkeypatch, *, keep_held: int, record=None
+) -> tuple[list[int], int, list]:
+    """Run bind_free_port over a 2-rung synthetic ladder whose first `keep_held` rungs stay held.
+
+    Returns (ladder, port, asked) from the first attempt where no rung this test freed was refused,
+    where asked is every (port, bound) pair the binder tried, in order. The number of retried
+    collisions is printed and, given `record` (pytest's record_property), written to the junit
+    report as ladder_collisions, so a product that intermittently refuses a free rung shows up
+    as a rising count instead of being retried away unseen (D-GATE-982).
+    """
+    collisions: list[list] = []
+    for _ in range(_LADDER_ATTEMPTS):
+        ladder, holders = _synthetic_ladder(2)
+        if len(ladder) < 2:
+            for h in holders:
+                h.close()
+            pytest.skip("could not reserve a synthetic ladder")
+        for h in holders[keep_held:]:
+            h.close()  # free these so the binder can take one
+        real = serve._try_bind
+        asked: list[tuple[int, bool]] = []
+        why_refused: dict[int, int | None] = {}
+
+        def _spy(port, host="127.0.0.1", _real=real, _asked=asked, _why=why_refused):
+            sock = _real(port, host)
+            _asked.append((port, sock is not None))
+            if sock is None:
+                _why[port] = _refusal(port, host)  # None: free; else the OS's reason
+            return sock
+
+        monkeypatch.setattr(serve, "PORT_LADDER", tuple(ladder))
+        monkeypatch.setattr(serve, "_try_bind", _spy)
+        try:
+            sock, port = serve.bind_free_port()
+            sock.close()
+        finally:
+            monkeypatch.setattr(serve, "_try_bind", real)
+            for h in holders[:keep_held]:
+                h.close()
+        freed = set(ladder[keep_held:])
+        product = sorted(p for p in freed if p in why_refused and why_refused[p] is None)
+        if product:  # D-GATE-991: only another owner's hold is retried
+            pytest.fail(f"bind_free_port refused a free rung {product} (a product failure, not "
+                        f"a collision: the port bound right after the refusal): {asked}")
+        other = {p: why_refused[p] for p in sorted(freed)
+                 if why_refused.get(p) is not None and why_refused[p] not in IN_USE}
+        if other:  # D-GATE-992: EACCES and the rest are not another owner's hold
+            pytest.fail("a freed rung was refused for another reason than address in use, so "
+                        "it is not a collision: " + ", ".join(
+                            f"port {p} errno {code}" for p, code in other.items()))
+        if any(p in freed and not bound for p, bound in asked):
+            collisions.append(asked)  # another process took a rung we freed: retry
+            continue
+        print(f"ladder collisions retried: {len(collisions)}")
+        if record is not None:
+            record("ladder_collisions", len(collisions))
+        return ladder, port, asked
+    if record is not None:
+        record("ladder_collisions", len(collisions))
+    pytest.fail(
+        f"all {_LADDER_ATTEMPTS} attempts were refused a rung this test had freed (another process "
+        f"took it, or _try_bind cannot bind a free port): {collisions}"
+    )
+
+
+def test_app_claims_a_ladder_port_so_the_extension_can_find_it(monkeypatch, record_property):
     # Asserted against a ladder the test owns, so a regression to ephemeral-only FAILS here instead
     # of skipping because the machine happened to be busy.
-    ladder, holders = _synthetic_ladder(2)
-    if len(ladder) < 2:
-        pytest.skip("could not reserve a synthetic ladder")
-    for h in holders:
-        h.close()  # free them so the binder can take one
-    monkeypatch.setattr(serve, "PORT_LADDER", tuple(ladder))
-    sock, port = serve.bind_free_port()
-    try:
-        assert port == ladder[0], "must claim the first free rung, not an ephemeral port"
-    finally:
-        sock.close()
+    ladder, port, asked = _bind_on_synthetic_ladder(
+        monkeypatch, keep_held=0, record=record_property
+    )
+    assert asked == [(ladder[0], True)]
+    assert port == ladder[0], "must claim the first free rung, not an ephemeral port"
 
 
-def test_ladder_steps_over_a_taken_rung(monkeypatch):
-    ladder, holders = _synthetic_ladder(2)
-    if len(ladder) < 2:
-        pytest.skip("could not reserve a synthetic ladder")
-    holders[1].close()  # rung 1 free, rung 0 still held by this test
+def test_ladder_steps_over_a_taken_rung(monkeypatch, record_property):
+    # Rung 0 stays held by this test, rung 1 is free.
+    ladder, port, asked = _bind_on_synthetic_ladder(
+        monkeypatch, keep_held=1, record=record_property
+    )
+    # It tried rung 0, was refused, then took exactly rung 1.
+    assert asked == [(ladder[0], False), (ladder[1], True)]
+    # Exactly the next rung: proves it stepped over, not fell through to ephemeral.
+    assert port == ladder[1]
+
+
+def _hijack_rungs(monkeypatch, times: int) -> tuple[list[socket.socket], list[int]]:
+    """Force the race: the first `times` rungs the binder WOULD have been granted are kept by
+    another owner instead, still bound, so the port really is taken and the binder sees a refusal.
+
+    Deterministic even with other processes on the machine: a real grant is turned into a refusal,
+    rather than a second bind that could itself lose the port to a third party.
+    """
+    real = serve._try_bind
+    kept: list[socket.socket] = []
+    refused: list[int] = []
+
+    def _racing(port, host="127.0.0.1"):
+        sock = real(port, host)
+        if sock is not None and len(kept) < times:
+            kept.append(sock)  # another owner now holds it
+            sock = None
+        if sock is None:
+            refused.append(port)
+        return sock
+
+    monkeypatch.setattr(serve, "_try_bind", _racing)
+    return kept, refused
+
+
+def test_a_freed_rung_taken_by_another_process_is_retried_not_misreported(monkeypatch, capsys):
+    # Red-first for the Windows flake: under the old test this race failed 'assert 63299 == 63298'
+    # (the binder fell through to the next ephemeral port).
+    kept, _ = _hijack_rungs(monkeypatch, times=1)
     try:
-        monkeypatch.setattr(serve, "PORT_LADDER", tuple(ladder))
-        sock, port = serve.bind_free_port()
-        try:
-            # Exactly the next rung: proves it stepped over, not fell through to ephemeral.
-            assert port == ladder[1]
-        finally:
-            sock.close()
+        recorded: list = []
+        ladder, port, asked = _bind_on_synthetic_ladder(
+            monkeypatch, keep_held=1, record=lambda *kv: recorded.append(kv)
+        )
     finally:
-        holders[0].close()
+        for s in kept:
+            s.close()
+    assert recorded == [("ladder_collisions", 1)]  # the retried collision is visible
+    assert "ladder collisions retried: 1" in capsys.readouterr().out
+    assert len(kept) == 1, "the forced race must actually have taken a rung"
+    assert asked == [(ladder[0], False), (ladder[1], True)]
+    assert port == ladder[1]
+
+
+def test_a_rung_lost_on_every_attempt_fails_instead_of_passing(monkeypatch):
+    kept, refused = _hijack_rungs(monkeypatch, times=10_000)
+    try:
+        recorded: list = []
+        with pytest.raises(pytest.fail.Exception, match="all 5 attempts were refused a rung"):
+            _bind_on_synthetic_ladder(
+                monkeypatch, keep_held=1, record=lambda *kv: recorded.append(kv)
+            )
+    finally:
+        for s in kept:
+            s.close()
+    # Two rungs refused per attempt (rung 0 held by the test, rung 1 taken), every attempt.
+    assert len(refused) == 2 * _LADDER_ATTEMPTS
+    assert recorded == [("ladder_collisions", _LADDER_ATTEMPTS)]
 
 
 def test_falls_back_to_ephemeral_when_every_rung_is_taken(monkeypatch):
@@ -386,3 +525,96 @@ class TestOutOfRangeIdsAreNotServerErrors:
         with self._c() as c:
             assert c.get(f"/api/opportunities?page={self._BIG}").status_code != 500
             assert c.get(f"/opportunities?page={self._BIG}").status_code != 500
+
+
+# Review round 1, finding 5 (D-GATE-991): a retry absorbs only a real collision, a freed rung that
+# another owner now holds. A product that refuses a rung that is free right then is a product
+# failure and fails at once, even if it would work the next time.
+def test_a_product_that_refuses_a_free_rung_once_fails_instead_of_being_retried(monkeypatch):
+    real = serve._try_bind
+    refused_once: list[int] = []
+
+    def flaky(port, host="127.0.0.1"):
+        sock = real(port, host)
+        if sock is not None and not refused_once:
+            sock.close()  # the port stays free: nobody else holds it
+            refused_once.append(port)
+            return None
+        return sock
+
+    monkeypatch.setattr(serve, "_try_bind", flaky)
+    with pytest.raises(pytest.fail.Exception, match="refused a free rung"):
+        _bind_on_synthetic_ladder(monkeypatch, keep_held=0)
+    assert len(refused_once) == 1
+
+
+# Review round 2, blocker 4 (D-GATE-992): only "address in use" (EADDRINUSE, WSAEADDRINUSE 10048
+# on Windows) is a collision. A rung the OS refuses for another reason, such as EACCES (a port in
+# an excluded range), is not another owner's hold: the test fails visibly, never retries it.
+class _RefusingSocket(socket.socket):
+    """A socket whose bind on a chosen port fails with a chosen errno, for every caller (the
+    product's _try_bind and the test's own probe), as the OS would."""
+
+    ports: set[int] = set()
+    error = errno.EACCES
+
+    def bind(self, address):
+        if address[1] in type(self).ports:
+            raise OSError(type(self).error, os.strerror(type(self).error))
+        return super().bind(address)
+
+
+@pytest.mark.parametrize("code", [errno.EACCES, errno.EPERM, errno.EADDRNOTAVAIL])
+def test_a_rung_refused_for_another_reason_than_in_use_fails_the_test(monkeypatch, code):
+    real_ladder = _synthetic_ladder
+
+    def ladder_whose_free_rung_refuses(n):
+        ports, holders = real_ladder(n)
+        if not _RefusingSocket.ports:
+            _RefusingSocket.ports = {ports[-1]}  # the rung the test frees
+        return ports, holders
+
+    monkeypatch.setattr(_RefusingSocket, "ports", set())
+    monkeypatch.setattr(_RefusingSocket, "error", code)
+    monkeypatch.setattr(sys.modules[__name__], "_synthetic_ladder", ladder_whose_free_rung_refuses)
+    monkeypatch.setattr(socket, "socket", _RefusingSocket)
+    with pytest.raises(pytest.fail.Exception, match=f"errno {code}"):
+        _bind_on_synthetic_ladder(monkeypatch, keep_held=1)
+
+
+def test_an_address_in_use_refusal_is_still_retried_as_a_collision(monkeypatch):
+    """The control: the forced race (another owner holds the rung) is EADDRINUSE and retried."""
+    kept, _ = _hijack_rungs(monkeypatch, times=1)
+    try:
+        recorded: list = []
+        _bind_on_synthetic_ladder(monkeypatch, keep_held=1,
+                                  record=lambda *kv: recorded.append(kv))
+    finally:
+        for s in kept:
+            s.close()
+    assert recorded == [("ladder_collisions", 1)]
+
+
+def test_an_ephemeral_bind_never_returns_a_port_the_browser_refuses(monkeypatch):
+    """Chromium and Edge refuse port 10080 (net::ERR_UNSAFE_PORT). A PC whose dynamic range starts
+    at 10000 can hand it out for a bind to port 0, which failed a browser test (D-TEST-3331)."""
+    real = socket.socket
+    made: list[socket.socket] = []
+
+    class Claims10080First(real):
+        def getsockname(self):
+            host, port = super().getsockname()
+            return (host, 10080) if self is made[0] else (host, port)
+
+    def build(*args, **kwargs):
+        sock = Claims10080First(*args, **kwargs)
+        made.append(sock)
+        return sock
+
+    monkeypatch.setattr(serve.socket, "socket", build)
+    sock, port = serve.bind_free_port(ladder=False, host="127.0.0.1")
+    try:
+        assert port != 10080
+        assert len(made) == 2 and made[0].fileno() == -1  # the refused port's socket was closed
+    finally:
+        sock.close()

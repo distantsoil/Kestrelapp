@@ -39,7 +39,11 @@ from kestrel.llm import providers as prov
 from kestrel.llm.consent import (  # noqa: F401  re-exported: the owner since #230 step 4
     _CTX_FALLBACK,
     _CTX_TIER,
+    assign_step,
+    assign_step_rows,
     context_budget,
+    step_keys,
+    unassign_step,
 )
 from kestrel.llm.service_name import service_name
 from kestrel.services import viewer
@@ -70,6 +74,8 @@ STATE_LOCK = asyncio.Lock()
 
 class ModelListError(UserFacingError, RuntimeError):
     """The provider's model list could not be fetched; the message is shown to the operator."""
+
+    code = "ONL-008"
 
 
 @dataclass
@@ -254,10 +260,6 @@ async def fetch_models(
 
 
 # ---------------------------------------------------------------------------------- the state
-def _prefix(tier: str) -> str:
-    return "llm.tiers" if tier == prov.FRONTIER_TIER else "llm.hosted_tiers"
-
-
 async def _get(session: AsyncSession, key: str) -> dict[str, Any]:
     row = await session.get(Setting, key)
     return dict(row.value) if row is not None and isinstance(row.value, dict) else {}
@@ -270,12 +272,6 @@ async def _put(session: AsyncSession, key: str, value: Any) -> None:
     else:
         row.value = value
         row.updated_at = utcnow_iso()
-
-
-async def _unset(session: AsyncSession, key: str) -> None:
-    row = await session.get(Setting, key)
-    if row is not None:
-        await session.delete(row)
 
 
 async def merged_caps(
@@ -414,8 +410,7 @@ async def _save_overrides(
             defaults[tier] = (
                 {"backend": st.backend, "model": st.model} if st and st.external else None
             )
-        await _put(session, f"{_prefix(tier)}.{tier}.backend", backend_name)
-        await _put(session, f"{_prefix(tier)}.{tier}.model", model_id)
+        await assign_step(session, tier, backend_name, model_id, online=True)
         free = is_free(info)
         overrides[tier] = {
             "backend": backend_name, "model": model_id, "at": utcnow_iso(), "free": free
@@ -450,12 +445,10 @@ async def _reset_override(session: AsyncSession, tier: str) -> tuple[bool, str]:
     overrides.pop(tier)
     dflt = defaults.get(tier)
     if isinstance(dflt, dict) and dflt.get("model"):
-        await _put(session, f"{_prefix(tier)}.{tier}.backend", dflt["backend"])
-        await _put(session, f"{_prefix(tier)}.{tier}.model", dflt["model"])
+        await assign_step(session, tier, dflt["backend"], dflt["model"], online=True)
         msg = f"{tier} is back on its default, {dflt['model']}."
     else:
-        await _unset(session, f"{_prefix(tier)}.{tier}.backend")
-        await _unset(session, f"{_prefix(tier)}.{tier}.model")
+        await unassign_step(session, tier, online=True)
         msg = f"{tier} is back on its default: no online model, so it stays local."
     await _put(session, OVERRIDES_KEY, overrides)
     await session.commit()
@@ -495,10 +488,9 @@ async def apply_connect(
     models only, and named as paid. The caller commits."""
     defaults, overrides = await read_state(session)
     for tier in ASSIGNABLE_TIERS:
-        key = f"{_prefix(tier)}.{tier}.model"
+        backend_key, key = step_keys(tier, online=True)
         if key in rows:
-            defaults[tier] = {"backend": rows[f"{_prefix(tier)}.{tier}.backend"],
-                              "model": rows[key]}
+            defaults[tier] = {"backend": rows[backend_key], "model": rows[key]}
     by_id = {m.id: m for m in fit}
     out = ConnectOverrides()
     for tier, ov in list(overrides.items()):
@@ -516,10 +508,9 @@ async def apply_connect(
             continue
         free = is_free(info)
         overrides[tier] = {**ov, "free": free}  # a new dict, so the JSON row is seen as changed
-        rows[f"{_prefix(tier)}.{tier}.backend"] = backend_name
-        rows[f"{_prefix(tier)}.{tier}.model"] = model
+        rows.update(assign_step_rows(tier, backend_name, model, online=True))
         out.kept.append((tier, str(model), not free))
-    assigned = {rows.get(f"{_prefix(t)}.{t}.model") for t in ASSIGNABLE_TIERS}
+    assigned = {rows.get(step_keys(t, online=True)[1]) for t in ASSIGNABLE_TIERS}
     picked = [by_id[i] for i in sorted(x for x in assigned if isinstance(x, str) and x in by_id)]
     if picked:
         # Written with the rest of Connect's rows: how each assigned model takes JSON and its

@@ -20,7 +20,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from changelog_section import date_problem, extract_section, list_sections  # noqa: E402
+from changelog_section import (  # noqa: E402
+    date_problem,
+    extract_section,
+    list_sections,
+    release_problems,
+    split_summary,
+    version_label,
+)
 
 from kestrel.services.updater import (  # noqa: E402
     FEED_SCHEMA,
@@ -63,6 +70,14 @@ def parse_signing(text: str) -> dict[str, bool]:
     return signed
 
 
+def _feed_notes(body: str) -> str:
+    """What the feed carries for one section: its `### In short` bullets when it has the block,
+    otherwise the whole body as before. The blocks were already checked by `release_problems`
+    in `build_feed`, the same function the release preflight runs (D-REL-1130)."""
+    summary, _full = split_summary(body)
+    return body if summary is None else summary
+
+
 def build_feed(
     *,
     version: str,
@@ -76,8 +91,12 @@ def build_feed(
     version = version.removeprefix("v")
     if "-" in version:
         raise FeedError(f"{version} is a prerelease; prereleases are never published to the feed")
-    if not extract_section(changelog, version):
-        raise FeedError(f"CHANGELOG has no non-empty section for {version}")
+    own = extract_section(changelog, version)
+    if not own:
+        raise FeedError(f"CHANGELOG has no non-empty section for {version_label(version)}")
+    problems = release_problems(changelog, version, own)
+    if problems:
+        raise FeedError("; ".join(f"[{name}] {problem}" for name, problem in problems))
     checksums, signed = parse_sums(sums), parse_signing(signing)
     base = assets_base.rstrip("/")
     downloads: dict[str, Download] = {}
@@ -95,7 +114,11 @@ def build_feed(
             signed=signed.get(platform, False),
         )
     releases = [
-        ReleaseNote(version=v, date=d, notes_md=body)
+        ReleaseNote(
+            version=v,
+            date=d,
+            notes_md=_feed_notes(body),
+        )
         for v, d, body in list_sections(changelog)
         if "-" not in v and body
     ][:MAX_RELEASES_IN_FEED]
@@ -133,6 +156,9 @@ def main(argv: list[str] | None = None) -> int:
             download_page=args.download_page,
             published_at=published,
         )
+    except UnicodeDecodeError:
+        print("cannot read input: a file is not valid UTF-8 text", file=sys.stderr)
+        return 1
     except OSError as exc:
         print(f"cannot read input: {exc}", file=sys.stderr)
         return 1

@@ -227,7 +227,8 @@ def test_an_estimate_never_triggers_a_pay_floor_rejection():
     from kestrel.rules import helpers as h
 
     est = SimpleNamespace(comp_max=100000, comp_source="inferred")
-    posted = SimpleNamespace(comp_max=100000, comp_source="structured")
+    posted = SimpleNamespace(comp_max=100000, comp_source="structured", comp_currency="USD",
+                             comp_currency_known=True)
     assert h.comp_max_below(est, 200000) is False and h.comp_max_below(posted, 200000) is True
     assert h.comp_max_at_least(est, 50000) is False and h.comp_max_at_least(posted, 50000) is True
     from kestrel.rules.margin import comp_max_near_floor
@@ -243,7 +244,8 @@ def test_the_floor_reason_never_calls_an_estimate_posted():
     est = SimpleNamespace(comp_max=100000, comp_source="inferred")
     text = _detail("comp_floor", est, profile, None, None)
     assert "estimate" in text and "posted pay is" not in text
-    posted = SimpleNamespace(comp_max=100000, comp_source="structured")
+    posted = SimpleNamespace(comp_max=100000, comp_source="structured", comp_currency="USD",
+                             comp_currency_known=True)
     assert "top of the posted pay" in _detail("comp_floor", posted, profile, None, None)
 
 

@@ -62,16 +62,17 @@
     <div class="run-head">
       <h3 data-testid="run-headline">Last run</h3>
       {% if rs.when %}<span class="run-when" data-testid="run-ended">{{ rs.when }}</span>{% endif %}
-      {% if rs.problem_count %}
+      {# The word is today.panel_pill: "finished" only for a run that finished (#316). #}
+      {% if pill == 'problem' %}
         <span><span class="pill warn" data-testid="run-status">finished, {{ rs.problem_count }} {{ 'source' if rs.problem_count == 1 else 'sources' }} had a problem</span>
           <span class="tip" tabindex="0" role="note" aria-label="{{ rs.problem_note }}" data-tip="{{ rs.problem_note }}" title="{{ rs.problem_note }}">i</span></span>
-      {% elif rs.status == 'interrupted' or rs.searches_cut_off %}
+      {% elif pill == 'early' %}
         <span class="pill warn" data-testid="run-status">stopped early</span>
-      {% elif rs.status == 'running' %}
+      {% elif pill == 'running' %}
         <span class="pill" data-testid="run-status">still running</span>
-      {% elif rs.status == 'failed' %}
+      {% elif pill == 'failed' %}
         <span class="pill bad" data-testid="run-status">did not finish</span>
-      {% else %}
+      {% elif pill == 'finished' %}
         <span class="pill good" data-testid="run-status">finished</span>
       {% endif %}
     </div>

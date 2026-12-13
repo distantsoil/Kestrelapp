@@ -125,7 +125,9 @@ def test_keep_going_gives_the_old_suite_command_exactly(monkeypatch, tmp_path):
 
 def _collect_args(args: list[str], first: Path) -> list[str]:
     """A stage's arguments for `pytest --collect-only`: serial and without coverage on both
-    sides alike; the plugin and its option stay, with a fresh file path."""
+    sides alike; the plugin and its option stay, with a fresh file path. Assertion rewriting is
+    off on both sides too: it changes no test ID, and without a rewrite cache it made one
+    collection outlast the 60 s per-test limit on Windows (#347, D-TEST-3320)."""
     keep: list[str] = []
     skip = 0
     for arg in args:
@@ -138,7 +140,7 @@ def _collect_args(args: list[str], first: Path) -> list[str]:
             skip = 1
         elif not (arg.startswith("--cov") or arg == "-rs"):
             keep.append(arg)
-    return [sys.executable, *keep[1:], "--collect-only", "-p", "no:xdist"]
+    return [sys.executable, *keep[1:], "--collect-only", "-p", "no:xdist", "--assert=plain"]
 
 
 def _collect(jobs: list[tuple[list[str], dict[str, str]]], tmp_path: Path) -> list[set[str]]:
@@ -161,6 +163,17 @@ def _collect(jobs: list[tuple[list[str], dict[str, str]]], tmp_path: Path) -> li
         assert ids, out[-2000:]
         results.append(ids)
     return results
+
+
+def test_the_collection_runs_without_assertion_rewriting_on_both_sides(tmp_path):
+    """Rewriting asserts selects nothing, but it is most of a cold collection: with no rewrite
+    cache (a fresh checkout, or PYTHONDONTWRITEBYTECODE=1) one whole-suite collection took 65 to
+    75 s on Windows, past the 60 s per-test limit (#347). Both sides drop it alike."""
+    for args in ([sys.executable, "-m", "pytest", "-p", "tests.failfast_plugin", OPTION, "f"],
+                 [sys.executable, *OLD_SUITE]):
+        cmd = _collect_args(args, tmp_path / "first")
+        assert cmd.count("--assert=plain") == 1, cmd
+        assert cmd[-4:] == ["--collect-only", "-p", "no:xdist", "--assert=plain"], cmd
 
 
 def test_the_suite_stage_collects_exactly_the_old_test_ids(monkeypatch, tmp_path):

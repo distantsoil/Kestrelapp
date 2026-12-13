@@ -11,6 +11,8 @@ Inputs (names as published by the Census Bureau):
   2024_Gaz_zcta_national.zip    2024 Gazetteer, ZIP Code Tabulation Areas (interior point)
   sub-est2023.csv               Vintage 2023 population estimates for incorporated places
   list2_2023.xlsx               OMB 2023 CBSA delineation, principal cities
+  pl94171/<xx>2020.pl.zip       OPTIONAL, one per state: the 2020 Census redistricting files, read
+                                only for the count of each designated place (CDP_URL_PATTERN)
 
 Where the Census Bureau publishes them (build time only; the app never visits these):
   https://www2.census.gov/geo/docs/maps-data/data/gazetteer/2024_Gazetteer/2024_Gaz_place_national.zip
@@ -37,6 +39,17 @@ from xml.etree import ElementTree
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUT = ROOT / "kestrel" / "resources" / "places"
 MIN_POPULATION = 1000  # keeps the file small; the smallest towns are rarely a useful search term
+
+# THE CDP SEAM (D-SRC-663). A Census designated place (CDP) is a named community with no town
+# government. The Gazetteer lists it with a point but no population, and the incorporated-place
+# estimates leave it out, so its count comes from the 2020 Census redistricting summary files
+# (PL 94-171), one zip per state. They sit in this folder inside the inputs folder. No folder
+# means no CDPs: the build then gives the same bytes as before (the incorporated places only).
+CDP_FOLDER = "pl94171"
+CDP_URL_PATTERN = (
+    "https://www2.census.gov/programs-surveys/decennial/2020/data/"
+    "01-Redistricting_File--PL_94-171/<State name>/<two-letter code>2020.pl.zip")
+_PLACE_LEVEL = "160"  # the summary level of a place in the Census geo files
 _NS = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
 _SUFFIXES = (" city and borough", " municipality", " urban county", " consolidated government",
              " metropolitan government", " unified government", " city", " town", " village",
@@ -151,6 +164,44 @@ def read_xlsx_rows(path: Path) -> list[list[str]]:
     return rows
 
 
+def cdp_population(inputs: Path) -> dict[str, int]:
+    """GEOID (state plus place code) to the 2020 Census count, for every place in the state files
+    under ``inputs/CDP_FOLDER``; an empty dict when the folder is absent. The one place the CDP
+    source is chosen: a different source changes this function and nothing else."""
+    folder = inputs / CDP_FOLDER
+    if not folder.is_dir():
+        return {}
+    counts: dict[str, int] = {}
+    for path in sorted(folder.glob("*2020.pl.zip")):
+        try:
+            counts.update(_state_counts(path))
+        except (KeyError, StopIteration, ValueError, IndexError, zipfile.BadZipFile):
+            raise SystemExit(
+                f"{path.name}: not a usable 2020 Census state file (it needs one geo member and "
+                "one first-table member); download it again") from None
+    return counts
+
+
+def _state_counts(path: Path) -> dict[str, int]:
+    with zipfile.ZipFile(path) as archive:
+        names = archive.namelist()
+        geo = next(n for n in names if n.lower().endswith("geo2020.pl"))
+        table = next(n for n in names if n.lower().endswith("000012020.pl"))
+        by_record: dict[str, str] = {}
+        for line in archive.read(geo).decode("latin-1").splitlines():
+            fields = line.split("|")
+            if fields[2] == _PLACE_LEVEL:
+                by_record[fields[7]] = fields[9]
+        found: dict[str, int] = {}
+        for line in archive.read(table).decode("latin-1").splitlines():
+            fields = line.split("|")
+            if fields[4] in by_record:
+                found[by_record[fields[4]]] = int(fields[5])
+    if not found:
+        raise ValueError("no place rows")
+    return found
+
+
 def build(inputs: Path, out: Path) -> dict[str, int]:
     pops: dict[str, int] = {}
     with (inputs / "sub-est2023.csv").open(encoding="latin-1", newline="") as handle:
@@ -158,9 +209,16 @@ def build(inputs: Path, out: Path) -> dict[str, int]:
             if row["SUMLEV"] == "162":  # incorporated place
                 pops[row["STATE"] + row["PLACE"]] = int(row["POPESTIMATE2023"])
 
-    places: list[tuple[str, str, str, str, int]] = []
-    seen: dict[tuple[str, str], int] = {}
+    for geoid, count in cdp_population(inputs).items():
+        pops.setdefault(geoid, count)  # an incorporated estimate is never replaced
+
+    # One row per (name, state): the lookup is by name and state. An incorporated place always
+    # keeps the name over a designated place (a CDP adds, never replaces), whatever their sizes and
+    # whichever the file lists first; between two of one kind the larger keeps it. Each CDP that
+    # loses is counted and reported, never dropped silently (item 117).
+    chosen: dict[tuple[str, str], tuple[tuple[int, int], tuple[str, str, str, str, int], str]] = {}
     geoid_to_key: dict[str, tuple[str, str]] = {}
+    dropped_cdps = 0
     for row in _tsv(_read_zip_text(inputs / "2024_Gaz_place_national.zip")):
         pop = pops.get(row["GEOID"])
         if pop is None or pop < MIN_POPULATION:
@@ -169,12 +227,17 @@ def build(inputs: Path, out: Path) -> dict[str, int]:
         lat, lon = float(row["INTPTLAT"]), float(row["INTPTLONG"])
         if (name, state) in POINT_OVERRIDES:
             lat, lon, _why = POINT_OVERRIDES[(name, state)]
-        if (name, state) in seen and seen[(name, state)] >= pop:
-            continue  # two places shortened to one name: the larger keeps it
-        seen[(name, state)] = pop
-        places = [p for p in places if (p[0], p[1]) != (name, state)]
-        places.append((name, state, f"{lat:.4f}", f"{lon:.4f}", pop))
-        geoid_to_key[row["GEOID"]] = (name, state)
+        rank = (0 if row["NAME"].lower().endswith(" cdp") else 1, pop)
+        key = (name, state)
+        if key in chosen:
+            held = chosen[key]
+            dropped_cdps += min(rank, held[0])[0] == 0
+            if rank <= held[0]:
+                continue
+            del geoid_to_key[held[2]]
+        chosen[key] = (rank, (name, state, f"{lat:.4f}", f"{lon:.4f}", pop), row["GEOID"])
+        geoid_to_key[row["GEOID"]] = key
+    places = [entry[1] for entry in chosen.values()]
     places.sort(key=lambda p: (p[1], p[0]))
 
     zips = sorted(
@@ -213,7 +276,8 @@ def build(inputs: Path, out: Path) -> dict[str, int]:
         (code, m["title"], m["kind"], "|".join(f"{n}, {s}" for n, s in m["principal"]))
         for code, m in sorted(metros.items())
     ])
-    return {"places": len(places), "zips": len(zips), "metros": len(metros)}
+    return {"places": len(places), "zips": len(zips), "metros": len(metros),
+            "cdp_dropped": dropped_cdps}
 
 
 def _write(path: Path, header: list[str], rows: list) -> None:
@@ -231,6 +295,10 @@ def main(argv: list[str] | None = None) -> int:
     counts = build(args.inputs, args.out)
     sys.stdout.write(f"Wrote {counts['places']} places, {counts['zips']} ZIPs and "
                      f"{counts['metros']} metro areas to {args.out}\n")
+    dropped = counts["cdp_dropped"]
+    sys.stdout.write(f"{dropped} designated place{'' if dropped == 1 else 's'} dropped because "
+                     "an incorporated place or a larger designated place has the same name and "
+                     "state\n")
     return 0
 
 

@@ -7,13 +7,16 @@ Nothing here contacts anyone: a verb records what the operator already did."""
 
 from __future__ import annotations
 
+import functools
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
 from kestrel.date_display import format_display
 from kestrel.db.base import utcnow_iso
 from kestrel.db.models import Pursuit
+from kestrel.rules.helpers import pinned_day, pinned_today
 from kestrel.services.pursuits import set_pursuit_status
 from kestrel.web.words import CONSULTING, EMPLOYMENT
 
@@ -228,7 +231,25 @@ def verbs_for_card(track: str, status: str) -> list[str]:
 
 
 def today() -> date:
-    return date.today()
+    """Today, or the day this request pinned (one_day_per_request), so a request that records a
+    date and then draws it never mixes two days across midnight (issue #299)."""
+    pinned = pinned_day()
+    return pinned if pinned is not None else date.today()
+
+
+def one_day_per_request[**P, R](
+    handler: Callable[P, Awaitable[R]],
+) -> Callable[P, Awaitable[R]]:
+    """Wrap a route so it takes one reading of today and every later reading in the request
+    (today() here, age_days in the rules) returns that day (rules.helpers.pinned_today, a
+    ContextVar: this request's task only). A nested pin keeps the outer day."""
+
+    @functools.wraps(handler)
+    async def pinned(*args: P.args, **kwargs: P.kwargs) -> R:
+        with pinned_today(today()):
+            return await handler(*args, **kwargs)
+
+    return pinned
 
 
 def parse_day(raw: object) -> date | None:

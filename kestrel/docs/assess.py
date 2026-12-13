@@ -160,10 +160,13 @@ def failure_error(res) -> str:
     this page's own refusal sentence whether or not it left a quarantine row (the guard refuses a
     repair whose tick went stale without one, #230 step 3 review round 2), never as "Could not
     reach the model" and never in its internal words."""
-    from kestrel.errors import REFUSED_OFF_AFTER_SEND, refused_send_words
+    from kestrel.errors import STOP_IN_FLIGHT_WORDS, refused_send_words, stop_of
 
+    stop = stop_of(res)  # the guard's typed stop, else the exact stored stop line
+    if stop is not None:
+        return stop.words
     words = refused_send_words(res.error)
-    if words == REFUSED_OFF_AFTER_SEND:
+    if words in STOP_IN_FLIGHT_WORDS:
         return words  # the first request went out: never "Not sent" (round 3)
     if words is not None:
         return refusal_error(res.error)

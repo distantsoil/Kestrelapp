@@ -29,14 +29,10 @@ from kestrel.db.models import Opportunity, ScrapeRun, Source, Task
 from kestrel.errors import failure_record
 from kestrel.llm import credit
 from kestrel.llm.client import LLMClient, tier_credit_hold
+from kestrel.llm.consent import ModelOverrideError, settings_with_override
 from kestrel.llm.engine_cycle import engine_unreachable
-from kestrel.pipeline import lane, recheck, runlog
-from kestrel.pipeline._shared import (
-    HandlerOutcome,
-    ModelOverrideError,
-    client_for,
-    settings_with_override,
-)
+from kestrel.pipeline import lane, prescore, recheck, runlog
+from kestrel.pipeline._shared import HandlerOutcome, client_for
 from kestrel.pipeline.embed import enqueue_stale_embeddings, handle_embed
 from kestrel.pipeline.profile import load_profile
 from kestrel.pipeline.tier0 import run_tier0_batch
@@ -135,7 +131,7 @@ _PROBED_TIERS = ("tier1", "tier2", "tier3", "embed")
 # Score again model, a one-run model pick, or the local-only lane. Such a task is never switched
 # to online models mid-run (#240, Codex round 1): it runs on the route it was queued for.
 def _carries_its_own(payload: dict) -> bool:
-    from kestrel.services.online_consent import APPROVAL_KEY, CONSENT_KEY
+    from kestrel.llm.consent import APPROVAL_KEY, CONSENT_KEY
 
     # A stamp counts when it is there at all: an EMPTY approval is what a Local run writes
     # ("approves no online destination"), so it ties the task to this computer; read by
@@ -534,6 +530,16 @@ class Worker:
             log.warning("embed_sweep_failed", error=str(exc))
         await self.drain_tier("embed", self._settings.concurrency.embed, handle_embed, stats)
 
+    async def _release_models(self) -> None:
+        """D-VRAM-3: a finished run frees the graphics memory Kestrel's local models hold (the
+        serve loop does the same after each run). Bounded; never fails the run."""
+        from kestrel.llm import profiles
+
+        try:
+            await profiles.release_local_models(self._settings, profiles.RELEASE_TIMEOUT_S)
+        except Exception as exc:  # noqa: BLE001 - freeing memory must never fail a finished run
+            log.warning("release_models_after_run_failed", error_type=type(exc).__name__)
+
     async def _unload_previous_tier(self, task_type: str) -> None:
         """When the drain moves to another tier, unload the previous tier's local model first
         (#112). Ollama can crash loading a second model while the first is resident; the drain
@@ -555,7 +561,7 @@ class Worker:
 
         from kestrel.llm.client import unload_model
 
-        async with httpx.AsyncClient() as http:
+        async with httpx.AsyncClient(trust_env=False) as http:
             await unload_model(http, self._settings.llm.ollama_native_url, previous)
         log.info("worker_tier_switch_unload", previous=previous, next=model)
 
@@ -682,7 +688,7 @@ class Worker:
             # A local-only role carries lane.LOCAL_ONLY on its payload by now (stamped above), so
             # _carries_its_own keeps it off the mid-run switch to online models (#240).
             settings, client = await self._task_settings(task_type, payload)
-            from kestrel.services.online_consent import held_for_approval
+            from kestrel.llm.consent import held_for_approval
 
             tier = "tier1" if task_type == "t1" else "tier2"
             client_settings = getattr(client, "settings", settings)
@@ -1048,7 +1054,7 @@ class Worker:
 
         `self._settings` is refreshed only between cycles, so a task that would reach an external
         backend first re-reads Hosted mode and the run card from the setting rows (_hosted_now,
-        one small read) and asks the one gate for online sends (setup_state.online_send_held,
+        one small read) and asks the one gate for online sends (consent.online_send_held,
         D-PRIV-798). Turned off, its disclosure no longer acknowledged, or On this computer
         chosen since the cycle began: an override
         falls back to the configured model, and a configured hosted tier gets the live Hosted
@@ -1070,7 +1076,7 @@ class Worker:
               and not _tier_external(settings, tier)):
             settings = await self._online_now(tier) or settings
         if _tier_external(settings, tier):
-            from kestrel.services.setup_state import online_send_held, switched_on, tick_current
+            from kestrel.llm.consent import online_send_held, switched_on, tick_current
 
             now = await self._settings_now(settings)
             live = now.llm.hosted_mode
@@ -1113,8 +1119,8 @@ class Worker:
             return self._switched if _tier_external(self._switched, tier) else None
         if not (await self._hosted_now()).active:
             return None
+        from kestrel.llm.consent import online_send_held
         from kestrel.services.setting_overrides import load_settings_with_db
-        from kestrel.services.setup_state import online_send_held
 
         try:
             async with self._sm() as s:
@@ -1148,7 +1154,7 @@ class Worker:
         A row that no longer validates reads as
         off: when unsure, nothing is sent. Limitation: a row DELETED mid-cycle keeps the cycle's
         value until the next cycle (the switch writes False, it does not delete)."""
-        from kestrel.services.setup_state import hosted_mode_from_rows, state_now
+        from kestrel.llm.consent import hosted_mode_from_rows, state_now
 
         try:
             async with self._sm() as s:
@@ -1226,7 +1232,7 @@ class Worker:
                     if kind is None:
                         raise ValueError(f"source {source_id!r} not found")
                     if kind in SIGNAL_SOURCE_KINDS:
-                        from kestrel.services.online_consent import held_for_approval
+                        from kestrel.llm.consent import held_for_approval
 
                         # The cycle's settings are from its start: a classifier on an online
                         # model is judged, and run, with Hosted mode and the run card as they
@@ -1357,6 +1363,7 @@ class Worker:
         # Roles the rules set aside under an older profile get another look first (rules only);
         # those that now pass go back to `new` and the sweep below carries them on.
         await recheck.drain(self._sm, settings=self._settings, stop=self._stop)
+        await prescore.drain(self._sm, settings=self._settings, stop=self._stop)
         stats.tier0 = await run_tier0_batch(
             self._sm, settings=self._settings, track=track, limit=limit
         )
@@ -1389,6 +1396,8 @@ class Worker:
             counts=runlog.stats_counts(stats),
             notes=self.run_note,
         )
+        if not self._stop.is_set():
+            await self._release_models()
         # Notify the operator that the run is done (#109, #110, #111, #125 to #127). A stopped
         # run says nothing. Building the notice never fails a finished run.
         if not self._stop.is_set():

@@ -174,7 +174,7 @@ async def _free(
     if on:
         sets += ["$.lane_released_on", on]
     if online_approval is not None:
-        from kestrel.services.online_consent import read_approval
+        from kestrel.llm.consent import read_approval
 
         approval = read_approval(online_approval)
         if approval:

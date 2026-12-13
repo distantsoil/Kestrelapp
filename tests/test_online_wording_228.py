@@ -46,6 +46,8 @@ ALLOWED_PHRASES = (
     '"hosted mode"',
     # The API's refusal names the values it takes (POST /api/run/now, mode=local|hosted).
     "use local or hosted",
+    # A read-only key for rows unreleased wave10 builds stored (#150); never written.
+    "hosted send stopped: ",
 )
 
 

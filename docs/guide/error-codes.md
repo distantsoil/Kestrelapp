@@ -28,6 +28,7 @@ This page is generated from Kestrel's list of codes by `scripts/error_codes_tabl
 | <a id="dat-005"></a>DAT-005 | **Learning key not usable.** Kestrel could not use the key that protects what it learned from your choices. It left the key as it was. | Restart Kestrel. If this comes back, save diagnostics from Settings and report it. |
 | <a id="dat-006"></a>DAT-006 | **Profile change not saved.** Kestrel could not save that change, so your profile stays as it was. | Check the fields the page points to, then save again. |
 | <a id="dat-007"></a>DAT-007 | **Nothing to undo.** There is no earlier version of your profile to go back to, or it could not be read. Nothing changed. | Make the change yourself on the Profile page. |
+| <a id="dat-008"></a>DAT-008 | **Data file could not be checked.** Kestrel could not read the details of its data file, so the backup did not copy it. | Check that the computer has free disk space and that Kestrel's data folder is where Kestrel made it, then try again. If it fails again, save diagnostics from Settings and report it. |
 
 ## AI models (MDL)
 
@@ -40,6 +41,8 @@ This page is generated from Kestrel's list of codes by `scripts/error_codes_tabl
 | <a id="mdl-005"></a>MDL-005 | **The AI service asked Kestrel to slow down.** The service that runs the model said it had too many requests and asked Kestrel to wait. | Wait a minute, then try again. |
 | <a id="mdl-006"></a>MDL-006 | **A model download or build stalled.** The AI engine on this computer sent no progress on a model download or build for a long time, so Kestrel stopped waiting. | Choose Try again. If it stalls again, check that this computer is online and that Ollama is still open. |
 | <a id="mdl-007"></a>MDL-007 | **The local AI engine reported an error.** The AI engine on this computer answered a model download or build with an error of its own. | Read the message beside the code, check the model name and the free disk space, then choose Try again. |
+| <a id="mdl-008"></a>MDL-008 | **The built-in search model is missing or damaged.** The small model Kestrel uses on this computer to compare your text is missing or damaged. It always runs on this computer, even when you use an online model. | Reinstall Kestrel, then try again. |
+| <a id="mdl-009"></a>MDL-009 | **Another setup step is still running.** Kestrel runs one setup step at a time, and another was still running, so this one did not start. | Wait for the running step to finish, then try again. |
 
 ## Online models and consent (ONL)
 
@@ -51,6 +54,9 @@ This page is generated from Kestrel's list of codes by `scripts/error_codes_tabl
 | <a id="onl-004"></a>ONL-004 | **Nothing was sent: the destination changed.** Kestrel sent nothing online because the model or online service changed after the dialog opened. | Press the button again to see what would be sent now, then confirm. |
 | <a id="onl-005"></a>ONL-005 | **Nothing was sent: confidential mode held it.** Kestrel sent nothing online because confidential mode is on and no current employer is chosen. | Choose your current employer in Settings, then try again. |
 | <a id="onl-006"></a>ONL-006 | **Nothing was sent: online models are off.** Kestrel sent nothing online because online models are off. | Turn on online models under Settings, Online models, or pick a model on this computer. |
+| <a id="onl-007"></a>ONL-007 | **Online models cannot run yet.** You asked for a run on an online model, but online models are not ready to run, so Kestrel sent nothing. | Read the reason beside the code, finish that step under Settings, Online models, then try again. |
+| <a id="onl-008"></a>ONL-008 | **The online model list could not be shown.** Kestrel could not show the list of models for this online service. | Check that a key is saved for the service under Settings, This computer, and that this computer is online. Then try again. |
+| <a id="onl-009"></a>ONL-009 | **The key was not saved.** Kestrel refused to save what you entered as a key, so nothing was stored. | Paste the key again on one line, with no extra characters, and save it again. |
 
 ## Job sources and searches (SRC)
 
@@ -115,6 +121,7 @@ This page is generated from Kestrel's list of codes by `scripts/error_codes_tabl
 | <a id="net-014"></a>NET-014 | **The role is hidden.** The extension tried to mark a role as applied while the role is hidden in Kestrel. | Put the role back in Kestrel, then try again. |
 | <a id="net-015"></a>NET-015 | **That change is not available.** Kestrel could not make that change to the role as it stands now, so nothing changed. | Read the message with the code, then make the change in Kestrel. |
 | <a id="net-016"></a>NET-016 | **The change was not recorded.** Kestrel could not save the change. | Try again in Kestrel itself. |
+| <a id="net-017"></a>NET-017 | **Your settings file was not changed.** Kestrel could not change your settings file safely, so it left the file as it was. | Close and reopen Kestrel, then try again. If it keeps happening, save diagnostics from Settings and report it. |
 
 ## The MCP server (MCP)
 

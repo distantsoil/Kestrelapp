@@ -23,6 +23,7 @@ from kestrel.db.base import iso, utcnow_iso
 from kestrel.db.models import Notification, Opportunity, Pursuit
 from kestrel.ingest.http import UnsafeURLError
 from kestrel.intelligence.ghost import recompute_ghost
+from kestrel.netloc import log_host
 
 log = structlog.get_logger()
 
@@ -90,10 +91,12 @@ async def check_liveness(
             expired = f"http_{status}"
         else:
             # A 5xx/429/403 is a transient failure, not a closed role: leave liveness unchanged.
-            log.debug("liveness_transient", url=opp.url, status=status)
+            log.debug("liveness_transient", host=log_host(opp.url), status=status)
             return previous
     except (httpx.HTTPError, httpx.InvalidURL, UnsafeURLError) as exc:
-        log.debug("liveness_fetch_failed", url=opp.url, error=str(exc))
+        log.debug(
+            "liveness_fetch_failed", host=log_host(opp.url), error_type=type(exc).__name__
+        )
         return previous
 
     opp.liveness_checked_at = now
@@ -226,5 +229,7 @@ async def run_liveness_cycle(
                 counts["closed"] += 1
         except Exception as exc:  # one bad URL/row never stops the cadence pass
             counts["errors"] += 1
-            log.warning("liveness_item_error", opportunity_id=opp_id, error=str(exc))
+            log.warning(
+                "liveness_item_error", opportunity_id=opp_id, error_type=type(exc).__name__
+            )
     return counts

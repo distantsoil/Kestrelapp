@@ -11,7 +11,8 @@ _TITLE = "vp of it"
 
 
 async def _obs(
-    sm, mids: list[float], *, geo="CA", size="mid", currency="USD", interval="year"
+    sm, mids: list[float], *, geo="CA", size="mid", currency="USD", interval="year",
+    interval_known=True,
 ) -> None:
     async with sm() as s:
         for m in mids:
@@ -19,6 +20,7 @@ async def _obs(
                 CompObservation(
                     normalized_title=_TITLE, geo_bucket=geo, org_size_band=size,
                     min=m, max=m, currency=currency, interval=interval, source="posting",
+                    currency_known=True, interval_known=interval_known,
                     observed_at=utcnow_iso(),
                 )
             )
@@ -87,7 +89,8 @@ async def _src_obs(sm, mids, source) -> None:
         for m in mids:
             s.add(CompObservation(
                 normalized_title=_TITLE, geo_bucket="CA", org_size_band="mid", min=m, max=m,
-                currency="USD", interval="year", source=source, observed_at=utcnow_iso(),
+                currency="USD", currency_known=True, interval="year", source=source,
+                observed_at=utcnow_iso(),
             ))
         await s.commit()
 

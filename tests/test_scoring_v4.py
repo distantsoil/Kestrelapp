@@ -380,10 +380,11 @@ def test_v4_is_the_default_and_the_internal_setting_turns_v3_on_everywhere(monke
     from kestrel.learning import score_age
     from kestrel.pipeline import tier3
 
-    assert Scoring().evaluate_version == get_settings().scoring.evaluate_version == "v4"
+    assert Scoring().evaluate_version == get_settings().scoring.evaluate_version == "v5"
     assert tier2.evaluate_versions(get_settings()) == tier3._versions(get_settings()) == {
-        "employment": "evaluate/v4", "consulting": "evaluate_consulting/v4"}
-    assert tier2.evaluate_versions(SimpleNamespace()) == tier2._VERSION_V4  # no scoring block
+        "employment": "evaluate/v5", "consulting": "evaluate_consulting/v5"}
+    assert tier2.evaluate_versions(_v4_settings()) == tier2._VERSION_V4  # still selectable
+    assert tier2.evaluate_versions(SimpleNamespace()) == tier2._VERSION_V5  # no scoring block
     assert tier3._versions(_v3_settings()) == tier2.evaluate_versions(_v3_settings()) == {
         "employment": "evaluate/v3", "consulting": "evaluate_consulting/v3"}
     # An unbound HostedMode describes the default install, so it never under-states what is
@@ -393,10 +394,10 @@ def test_v4_is_the_default_and_the_internal_setting_turns_v3_on_everywhere(monke
     # The staleness check follows the setting. It reads the effective settings (the
     # setting-table row over YAML), never get_settings() alone (round 5, D-SCORE-31).
     monkeypatch.setattr("kestrel.doctor._db_overrides_sync", lambda: None)
-    assert score_age.current_versions()["employment"] == "evaluate/v4"
+    assert score_age.current_versions()["employment"] == "evaluate/v5"
     monkeypatch.setattr("kestrel.doctor._db_overrides_sync",
                         lambda: {"scoring": {"evaluate_version": "v3"}})
-    assert get_settings().scoring.evaluate_version == "v4"
+    assert get_settings().scoring.evaluate_version == "v5"
     assert score_age.current_versions()["employment"] == "evaluate/v3"
 
 
@@ -415,13 +416,13 @@ async def test_the_older_score_check_reads_the_setting_row_the_settings_page_wri
     v3_read = SimpleNamespace(id=9, tier=2, prompt_version="evaluate/v3", created_at="2026-01-01",
                               correction_ids=[], updated_at=None)
     async with sm() as s:
-        assert await score_age.older_for(s, opp, v3_read) is True  # v4, the default, is in effect
+        assert await score_age.older_for(s, opp, v3_read) is True  # v5, the default, is in effect
         s.add(Setting(key="scoring.evaluate_version", value="v3"))
         await s.commit()
     async with sm() as s:
         assert (await score_age.effective_versions(s))["employment"] == "evaluate/v3"
         assert await score_age.older_for(s, opp, v3_read) is False  # v3 is in effect now
-    assert get_settings().scoring.evaluate_version == "v4"  # the file layer never changed
+    assert get_settings().scoring.evaluate_version == "v5"  # the file layer never changed
 
 
 

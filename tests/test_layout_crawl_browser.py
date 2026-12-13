@@ -16,7 +16,7 @@ import os
 
 import pytest
 
-from tests.browser import launch_sync, wait_for_app_ready, wait_for_layout
+from tests.browser import default_timeout_ms, launch_sync, wait_for_app_ready, wait_for_layout
 from tests.browser_plugin import browser_artifacts  # noqa: F401
 
 pytestmark = [
@@ -525,7 +525,7 @@ def _open_update_dialog(page) -> None:
     """#199: the release-notes dialog, open, with the direct download and Show details expanded."""
     page.get_by_test_id("update-details-toggle").click()
     page.get_by_test_id("update-whats-new").click()
-    page.wait_for_selector('[data-testid="update-dialog"][open]', timeout=15000)
+    page.wait_for_selector('[data-testid="update-dialog"][open]', timeout=default_timeout_ms())
     page.wait_for_function("""() => { const d = document.querySelector(
       '[data-testid="update-dialog"]'); return d.getAnimations().every(
       a => a.playState === 'finished'); }""")
@@ -646,7 +646,7 @@ def test_layout_crawl(group, monkeypatch):
                         page.goto(f"{base}{path}")
                         wait_for_app_ready(page)
                         if wait:
-                            page.wait_for_selector(wait, timeout=15000)
+                            page.wait_for_selector(wait, timeout=default_timeout_ms())
                         wait_for_layout(page)
                         if opener:
                             opener[0](page)

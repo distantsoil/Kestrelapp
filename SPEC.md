@@ -1191,6 +1191,17 @@ unrecoverable.
 **Ordering.** Survivors sort by `pre_score` descending, so the best opportunities get model time
 first and an interrupted run has already done the work that mattered.
 
+**Pay with no read (D-SCORE-920, D-SCORE-921).** Tier 0's pay rules read a posted figure only when
+`kestrel.rules.margin.floor_comparable` says it can be set against the floor (stated US dollars,
+and for a lead a stated day), so no pay soft signal fires on pay with no read. `pre_score`
+values stored before that change either carry the old pay share or do not, and migration 0045
+records which kept roles were scored before it (setting `tier0_pay_share.pre_score`). One
+`t0_prescore` task, drained before the sweep beside the re-check, takes the share off a recorded
+role that is still at its recorded value: Tier 0's own evaluator runs twice on the role on one
+pinned day, once as the rule reads its pay and once as before, and the difference is removed.
+The stored value and the t1 and t2 priorities derived from it change; a role the rules or the
+quick screen set aside, and a role still at `new`, are never touched.
+
 ### 6.2 Tier 1 — fast triage
 
 Small model. Input: structured fields plus the first 1200 tokens of description plus a compact
@@ -1204,6 +1215,13 @@ Target: 2-5 seconds per item, eliminating 50-70% of Tier 0 survivors.
 **Once the learned reranker meets its promotion criteria (`SPEC-MODULES.md` §5.4), it replaces
 this tier entirely** and Tier 1 becomes a millisecond operation. The LLM path remains as the
 cold-start behavior and as the fallback when the reranker's confidence is low.
+
+**Pay keep (D-SCORE-921).** A confident kill that names pay (`comp_below_floor`,
+`rate_below_floor`) on any role `floor_comparable` refuses is kept and sent to Tier 2, with
+`forced_by` `t1_pay_no_read`: another currency, an assumed one, a lead's rate not stated per day,
+no posted figure, a trigger event. For a role whose posted figure is not comparable, the Tier 1,
+2 and 3 prompts leave the floor and target out (PROMPTS.md `PROFILE_COMPACT_V3`,
+`PROFILE_FULL_V5`), and the reranker does not decide it (`SPEC-MODULES.md` 5.4).
 
 ### 6.3 Tier 2 — deep evaluation
 
@@ -1419,14 +1437,17 @@ scheduler), never from a one-shot CLI run.
   Each concurrency setting, including `embed` (default 4), is a whole number from 1 to 16,
   validated at load from every configuration source. Models saves Tier 1 and Tier 2 together
   only after both values pass validation. These limits bound requests, not a guarantee of
-  available memory; start low on smaller computers.
+  available memory; start low on smaller computers. On a local model, a count the person did not
+  set runs at most the hardware profile's `concurrency` in models.yml, and `embed` at most the
+  larger of the profile's two (D-VRAM-1); a chosen count and an online tier are unchanged.
   `OLLAMA_NUM_PARALLEL` must be at least the maximum, including `embed`, or requests queue.
   Set it in Ollama's environment and restart Ollama. Kestrel cannot verify another process's
   environment.
 - **Never interleave tiers that use different models.** With 16GB of VRAM, alternating a 14B and
   an 8B forces Ollama to unload and reload weights on every task. The worker **drains all pending
   tasks for one tier before starting another**, even when the models are identical. Set
-  `OLLAMA_KEEP_ALIVE` generously (2h).
+  `OLLAMA_KEEP_ALIVE` generously (2h). A finished run, and a quit, unload Kestrel's own local
+  models (never another program's), so the memory is not held for those 2 hours (D-VRAM-3).
 - A run reports live per-tier counts, throughput, elapsed, and an ETA extrapolated from the
   trailing 20 completions.
 - Graceful stop: setting a run to `stopping` lets in-flight tasks finish and leaves the rest

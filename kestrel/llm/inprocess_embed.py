@@ -106,6 +106,8 @@ class EmbedModelMissing(UserFacingError, RuntimeError):
     Kestrel's own sentence (file names, never the folder path), so a page or the Runs list can
     show it as written; the folder goes to the log."""
 
+    code = "MDL-008"
+
 
 class EmbedModelMismatch(RuntimeError):
     """llm.tiers.embed.model names a model other than the one this build bundles."""

@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import asyncio
 import os
+from typing import Any
 
 import pytest
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from tests import today_seed
@@ -351,7 +353,13 @@ def test_a_download_keeps_the_page_and_leaves_no_rejection(live):
 # and still unrevealed" means this browser did not reveal the page. __vtDone is the
 # transition's own finished promise settling.
 _REVEAL_JS = ("window.__vt = 'unrevealed'; window.__painted = false; window.__vtDone = false;"
+              " window.__vtFade = null;"
               " addEventListener('pagereveal', e => { window.__vt = !!e.viewTransition;"
+              " if (e.viewTransition) e.viewTransition.ready.then(() => {"
+              " window.__vtFade = document.getAnimations().some(a =>"
+              " a.effect.pseudoElement === '::view-transition-new(root)'"
+              " && a.effect.getComputedTiming().duration > 0); },"
+              " () => { window.__vtFade = false; });"
               " if (e.viewTransition) e.viewTransition.finished.then("
               "() => { window.__vtDone = true; }, () => { window.__vtDone = true; }); });"
               " requestAnimationFrame(() => requestAnimationFrame(() => {"
@@ -366,7 +374,10 @@ def _full_load_to_profile(page):
     the page painted without a reveal; "how": 'revealed', 'painted' or 'timeout' (neither
     happened within the bound: the browser stalled, which is a failure of the wait, never
     evidence that transitions are unsupported); "finished": whether a cross-fade ran to its
-    end, 'timeout' when it did not within the bound, None when there was none}."""
+    end, 'timeout' when it did not within the bound, None when there was none; "fade": True
+    when the transition's ready settled with a running animation of nonzero duration on
+    ::view-transition-new(root), False when it settled with none or was skipped, None when
+    there was no transition or ready had not settled}."""
     # A DOM click, not page.click: in a browser that never reveals the page it leaves for, the
     # next page may never paint, and Playwright's click waits for a painted, stable target.
     page.evaluate("""() => { const a = document.querySelector(
@@ -392,6 +403,7 @@ def _full_load_to_profile(page):
             page.wait_for_function("() => window.__vtDone", polling=50, timeout=_WAIT_MS)
         except PlaywrightTimeoutError:
             rec["finished"] = "timeout"
+    rec["fade"] = page.evaluate("() => window.__vtFade")
     return rec
 
 
@@ -419,6 +431,8 @@ def test_after_a_download_the_next_full_load_of_a_kestrel_page_still_fades(live)
         # A stalled wait is a failure of the test, never "this browser has no transitions".
         assert rec["how"] != "timeout", f"{what}: nothing was revealed or painted in 20 s: {rec}"
         assert rec["finished"] != "timeout", f"{what}: the cross-fade never finished: {rec}"
+        assert rec["fade"] is True or rec["vt"] is not True, (
+            f"{what}: a transition with no running fade: {rec}")
         return rec["vt"]
 
     try:
@@ -589,3 +603,161 @@ def test_an_aborted_page_transition_is_not_an_uncaught_rejection(live):
         assert not errors, errors
     finally:
         ctx.close()
+
+
+def test_a_slow_full_load_whose_transition_times_out_leaves_no_rejection(live):
+    """When an arriving page does not paint within Chromium's 4 s paint-holding timeout
+    (kNewContentRenderingDelay), Chromium skips the incoming cross-document transition before
+    pagereveal ("Page already revealed") and delivers pagereveal with viewTransition = null.
+    k-head.js must catch document.activeViewTransition at parse time without dropping the normal
+    cross-fade. Condition waits only."""
+    base, browser = live
+
+    # First verify a normal full load still runs the cross-fade (separate context so no sheet
+    # cache is shared with the slow load below).
+    ctx_ctrl = browser.new_context(viewport={"width": 1400, "height": 950})
+    ctx_ctrl.add_init_script(_REVEAL_JS)
+    ctrl_errors: list[str] = []
+    try:
+        ctrl_page = ctx_ctrl.new_page()
+        ctrl_page.on("pageerror", lambda e: ctrl_errors.append(str(e)))
+        seen = []
+        for _try in range(3):
+            ctrl_page.goto(f"{base}/analytics")
+            ctrl_page.wait_for_function("() => window.KUI && window.KUI.page.current()",
+                                        polling=100)
+            ctrl_page.evaluate("window.__doc = 'first'")
+            rec = _full_load_to_profile(ctrl_page)
+            assert rec["how"] != "timeout", f"control load timed out: {rec}"
+            assert rec["finished"] != "timeout", f"control cross-fade never finished: {rec}"
+            seen.append(rec["vt"])
+            if seen[-1] is True:
+                break
+        assert seen[-1] is True, f"control full load did not run a cross-fade: {seen!r}"
+        assert not ctrl_errors, ctrl_errors
+    finally:
+        ctx_ctrl.close()
+
+    # Now hold a render-blocking stylesheet unique to /profile until the incoming transition clears.
+    ctx = browser.new_context(viewport={"width": 1400, "height": 950})
+    ctx.add_init_script(_REVEAL_JS)
+    page = ctx.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    held: list[Any] = []
+    holding = [False]
+    saw_held = [0]
+
+    def hold_css(route: Any) -> None:
+        if holding[0]:
+            saw_held[0] += 1
+            held.append(route)
+        else:
+            route.continue_()
+
+    def release_css() -> None:
+        holding[0] = False
+        while held:
+            route = held.pop()
+            try:
+                route.continue_()
+            except PlaywrightError:
+                if not page.is_closed():
+                    raise
+
+    try:
+        page.goto(f"{base}/analytics")
+        page.wait_for_function("() => window.KUI && window.KUI.page.current()", polling=100)
+        page.evaluate("window.__doc = 'first'")
+        holding[0] = True
+        ctx.route("**/css/pages/profile.css*", hold_css)
+        try:
+            page.evaluate("""() => {
+              const a = document.querySelector('#sidebar .mainnav > a[href="/profile"]');
+              a.setAttribute('data-k-reload', '');
+              a.click();
+            }""")
+            page.wait_for_url("**/profile", wait_until="commit", timeout=_WAIT_MS)
+            page.wait_for_function(
+                "() => !!document.activeViewTransition", polling=20, timeout=_WAIT_MS)
+            page.wait_for_function(
+                "() => document.activeViewTransition === null", polling=50, timeout=_WAIT_MS)
+        finally:
+            release_css()
+        page.wait_for_function(
+            "() => !window.__doc && window.KUI && window.KUI.page.current() === 'profile'"
+            " && window.__vt !== 'unrevealed' && window.__painted",
+            polling=50, timeout=_WAIT_MS)
+        page.evaluate(
+            "() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        assert saw_held[0] >= 1, "the render-blocking stylesheet was not held"
+        assert page.evaluate("() => window.__vt") is False, (
+            "expected the incoming transition to be skipped before pagereveal")
+        assert not errors, errors
+    finally:
+        release_css()
+        ctx.close()
+
+
+def test_head_script_catches_active_view_transition_promises_at_parse_time(live):
+    """k-head.js attaches catch handlers to document.activeViewTransition's three promises while
+    parsing <head>, before pagereveal runs, and stays quiet when the browser does not expose
+    activeViewTransition (e.g. older WebKit)."""
+    base, browser = live
+    ctx = browser.new_context(viewport={"width": 1400, "height": 950})
+    errors: list[str] = []
+    try:
+        ctx.add_init_script("""(() => {
+          if (!location.protocol.startsWith('http')) return;
+          window.__caught = 0;
+          const rejecters = [];
+          const pending = () => {
+            const p = new Promise((_, rej) => { rejecters.push(rej); });
+            const attach = p.catch.bind(p);
+            p.catch = (handler) => { window.__caught += 1; return attach(handler); };
+            return p;
+          };
+          const vt = {
+            ready: pending(), finished: pending(), updateCallbackDone: pending(),
+          };
+          window.__rejectVt = () => {
+            const err = new DOMException(
+              'Transition was aborted because of invalid state. Page already revealed',
+              'InvalidStateError');
+            rejecters.splice(0).forEach((rej) => rej(err));
+          };
+          Object.defineProperty(document, 'activeViewTransition', {
+            configurable: true, get: () => vt,
+          });
+        })();""")
+        page = ctx.new_page()
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.goto(f"{base}/")
+        page.wait_for_function("() => window.KUI && window.KUI.page.current()")
+        page.evaluate("() => window.__rejectVt()")
+        page.evaluate(
+            "() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        assert page.evaluate("() => window.__caught") == 3, (
+            "k-head.js did not catch all three activeViewTransition promises at parse time")
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+    ctx_no_vt = browser.new_context(viewport={"width": 1400, "height": 950})
+    errors_no_vt: list[str] = []
+    try:
+        ctx_no_vt.add_init_script("""(() => {
+          Object.defineProperty(document, 'activeViewTransition', {
+            configurable: true, value: undefined,
+          });
+        })();""")
+        page = ctx_no_vt.new_page()
+        page.on("pageerror", lambda e: errors_no_vt.append(str(e)))
+        page.goto(f"{base}/")
+        page.wait_for_function("() => window.KUI && window.KUI.page.current()")
+        page.evaluate(
+            "() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        assert page.evaluate("() => window.KUI.page.current()") == "today"
+        assert not errors_no_vt, errors_no_vt
+    finally:
+        ctx_no_vt.close()

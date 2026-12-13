@@ -285,6 +285,9 @@ FETCH_SITES: dict[str, str] = {
     "it and refuses private addresses for an operator-supplied link",
     "kestrel/ingest/board_discovery.py": "one redirect read of a short link found in a posting "
     "from a board (third-party data), with redirects off",
+    "kestrel/ingest/careers_measure.py": "the careers-page measurement run by a script on a "
+    "copy of the data file: the address of an employer's newest stored role (the person's own "
+    "data), public addresses only, robots.txt checked; no model is in the path",
     "kestrel/ingest/employer_links.py": "an employer link found in a posting from a board "
     "(third-party data), public addresses only",
     "kestrel/research/excerpts.py": "company research: the organization's stored domain or url "
@@ -313,6 +316,11 @@ FETCH_SITES: dict[str, str] = {
     "kestrel/web/serve.py": "this computer's own health check",
     "kestrel/cli.py": "this computer's own health check",
     "kestrel/desktop/shell.py": "this computer's own app address",
+    "kestrel/desktop/mac_menu.py": "this computer's own app address (the diagnostics save)",
+    "kestrel/llm/profiles.py": "freeing Kestrel's models (D-VRAM-3): the saved Ollama address "
+    "(settings.llm.ollama_native_url) and the fixed paths /api/ps and /api/generate; the model "
+    "names come from Ollama's own /api/ps list, kept only when they equal a configured tier "
+    "model; no model reply is in the path",
     "kestrel/llm/client.py": "the model transport: the saved backend address and the fixed "
     "paths of each protocol; the one place a prompt leaves, and it sends no tool (guard 1)",
     "kestrel/llm/providers.py": "an online service's key check and model list at its saved "

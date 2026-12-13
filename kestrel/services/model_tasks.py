@@ -142,6 +142,9 @@ def apply_line(prog: Progress, obj: dict[str, Any]) -> None:
         prog.status = status
 
 
+# OWNER-ONLY DRAFT WORDING (the use, not the words): these Models page step words are now also
+# printed in the terminal by setup's pull and build (setup.STEP_LINE); the owner signs that use
+# off at the merge card (D-VRAM-3 round 10).
 def step_text(prog: Progress) -> str:
     """The current step in plain words for the page."""
     s = prog.status
@@ -567,11 +570,12 @@ async def _stream(
 
 
 async def _stream_lines(
-    http: httpx.AsyncClient, url: str, body: dict[str, Any], prog: Progress, task_id: int
+    http: httpx.AsyncClient, url: str, body: dict[str, Any], prog: Progress, task_id: int,
+    on_progress: Callable[[Progress], None] | None = None,
 ) -> None:
     async with egress.stream(http, "POST", url, purpose="local", json=body,
                              timeout=STREAM_TIMEOUT) as r:
-        if r.status_code >= 400:
+        if not r.is_success:  # only a 2xx stream is read as progress (D-VRAM-3 round 9)
             text = (await r.aread()).decode("utf-8", "replace")
             try:
                 msg = str(json.loads(text).get("error") or text)
@@ -591,12 +595,57 @@ async def _stream_lines(
                 log.debug("setup_stream_unparsed", task=task_id, line=line[:120])
                 continue
             apply_line(prog, obj)
+            if on_progress is not None:
+                on_progress(prog)
             if isinstance(obj, dict) and obj.get("status") == "success":
                 saw_success = True
         if task_id in _cancelled:
             raise _Stopped
         if not saw_success:
             raise OllamaApiError("Ollama closed the connection before it finished")
+
+
+# OWNER-ONLY DRAFT WORDING: the owner signs these off at the merge card (D-VRAM-3 round 10).
+# A pull or build that failed in the terminal (setup, `kestrel models build`): the Models page's
+# own sentences for these two cases say to press a Try again button the terminal does not have.
+TERMINAL_NOT_ANSWERING = ("Ollama is not answering at {address}. Start Ollama, then run the same "
+                          "command again.")
+TERMINAL_STALLED = ("The download stalled (no data for ten minutes). Run the same command again "
+                    "to continue it.")
+
+
+def _local_client() -> httpx.AsyncClient:
+    """The one HTTP client this module builds, for Ollama's own API at the checked address: no
+    proxy from the environment, no redirects (httpx's default), so the door accepts it as
+    sending straight there (D-VRAM-3 rounds 6 to 8)."""
+    return httpx.AsyncClient(trust_env=False)
+
+
+def run_native_stream(native_url: str, path: str, body: dict[str, Any], kind: str,
+                      target: str, on_progress: Callable[[Progress], None] | None = None,
+                      ) -> str | None:
+    """One pull or build sent to Ollama's HTTP API at `native_url` and read to its end,
+    blocking (setup and `kestrel models build`, which have no event loop): the same request and
+    the same door as the app's downloads (`_stream_lines`), on a client that uses no proxy and
+    follows no redirect. None when Ollama finished, else the reason (D-VRAM-3 round 8: the
+    Ollama command line's own client follows a redirect to another host)."""
+
+    async def go() -> None:
+        async with _local_client() as http:
+            await _stream_lines(http, f"{native_url.rstrip('/')}{path}", body,
+                                Progress(-1, kind, target), -1, on_progress)
+
+    try:
+        asyncio.run(go())
+    except (egress.NotLocal, egress.Redirected) as exc:
+        return str(exc)  # the door's own sentence: why nothing was sent, or the status answered
+    except (httpx.ConnectError, httpx.ConnectTimeout):
+        return TERMINAL_NOT_ANSWERING.format(address=native_url)
+    except httpx.TimeoutException:
+        return TERMINAL_STALLED
+    except (httpx.HTTPError, OllamaApiError, ValueError, OSError) as exc:
+        return _reason(exc, native_url)[0]  # Ollama's own message, or the shared task sentence
+    return None
 
 
 async def _renew(sm: async_sessionmaker[AsyncSession], task_id: int) -> None:
@@ -660,7 +709,7 @@ async def drain_once(
     _running.add(task.id)
     base = native_url.rstrip("/")
     own = http is None
-    client = http or httpx.AsyncClient()
+    client = http or _local_client()
     beat = asyncio.create_task(_renew(sm, task.id))
     try:
         if task.type == PULL_TYPE:
@@ -706,6 +755,9 @@ async def drain_once(
     return True
 
 
+# OWNER-ONLY DRAFT WORDING (the use, not the words): the sentences below that say nothing about a
+# button (Ollama's own message, the shared task sentence) are now also printed in the terminal by
+# setup and `kestrel models build`; the two that do have terminal drafts above (D-VRAM-3 r10).
 def _reason(exc: Exception, base: str) -> tuple[str, str | None]:
     """(sentence, registry code) for a failed pull or build, chosen together by the exception's
     type (D-ERR-511): a refused connection is MDL-004, a stalled stream MDL-006, an error Ollama
@@ -736,7 +788,7 @@ async def run_loop(
             log.info("setup_tasks_resumed", count=released)
     except Exception as exc:  # noqa: BLE001 - a locked database at launch: the leases expire
         log.warning("setup_tasks_release_failed", error=str(exc))
-    async with httpx.AsyncClient() as http:
+    async with _local_client() as http:
         while not stop.is_set():
             try:
                 did = await drain_once(sm, await native_url(), http=http)

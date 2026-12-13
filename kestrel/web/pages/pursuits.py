@@ -357,14 +357,15 @@ async def _board(
     session: AsyncSession, track: str, *, notice: dict | None = None, new_id: int | None = None,
     page: int = 1, closed_col: str | None = None,
     closed_after: tuple[str, int] | None = None,
-    flt: BoardFilter | None = None, sort: tuple[str, int] = ("", 1),
+    flt: BoardFilter | None = None, sort: tuple[str, int] = ("", 1), on: date | None = None,
 ) -> dict:
     """The board's context. Every open card is drawn; the cards folded into Closed are drawn
     FOLD_CAP per column (`closed_col` and `closed_after`, the cursor of the last card shown, ask
     for the rest of one column, for Show more); the table draws `page` of TABLE_PAGE_SIZE
     rows. `counts` and each column's `total` cover every pursuit, or with a filter every pursuit
     it matches (the cut is applied before anything is drawn, so Show more and the pages are of
-    the matches)."""
+    the matches). `on` is the render's one reading of today (issue #299); without it the board
+    takes its own."""
     flt = flt or BoardFilter()
     rows = (
         await session.execute(
@@ -375,7 +376,7 @@ async def _board(
             .where(Pursuit.track == track)
         )
     ).all()
-    on = date.today()
+    on = on or board_svc.today()
     conf, mapping = await confidential(session)
     ghost_days = (await load_settings_with_db(session)).pursuits.ghosting_days
     by_status: dict[str, list] = {}
@@ -660,13 +661,16 @@ def _rail(cards: list[dict], on: date) -> dict:
 
 
 async def _panel_ctx(
-    session: AsyncSession, pursuit_id: int, form: str | None = None
+    session: AsyncSession, pursuit_id: int, form: str | None = None, *, on: date | None = None
 ) -> dict | None:
-    """The slide-over panel for one card: the card's own data plus its history timeline."""
+    """The slide-over panel for one card: the card's own data plus its history timeline. `on`
+    is the render's one reading of today (issue #299), shared with the board drawn beside it;
+    without it the panel takes its own, once."""
     p = await session.get(Pursuit, pursuit_id)
     if p is None:
         return None
-    board = await _board(session, p.track)
+    on = on or board_svc.today()
+    board = await _board(session, p.track, on=on)
     card = next((c for c in board["cards"] if c["pursuit"].id == pursuit_id), None)
     if card is None:
         return None
@@ -713,8 +717,8 @@ async def _panel_ctx(
         "reason": reason, "reason_locked": reason != reason_raw,
         "buttons": board_svc.record_buttons(track, p.status),
         "results": results, "furthest": [(st, board_svc.stage_label(st)) for st in furthest],
-        "today": date.today().isoformat(),
-        "follow_up": (date.today() + timedelta(days=board_svc.FOLLOW_UP_DAYS)).isoformat(),
+        "today": on.isoformat(),
+        "follow_up": (on + timedelta(days=board_svc.FOLLOW_UP_DAYS)).isoformat(),
         "docs_used": [d for d in card["docs"] if d["id"] in (p.document_id, p.cover_letter_id)],
         "stage_groups": board["stage_groups"],
         "stage_label": board_svc.stage_label,
@@ -739,11 +743,12 @@ def _trigger(message: str, undo_token: str | None = None, *, close_panel: bool =
 async def _render_board(
     request: Request, track: str, *, notice: dict | None = None, new_id: int | None = None,
     toast: str | None = None, undo: str | None = None, close_panel: bool = False,
-    keep_panel: bool = False,
+    keep_panel: bool = False, on: date | None = None,
 ) -> HTMLResponse:
     """The board plus, out of band, the rail, the count line and (when one is open) the panel.
     Always 200: HTMX does not swap a 4xx body, so a failure is a notice. `keep_panel` leaves the
-    open panel alone, so a form that failed to save keeps what was typed."""
+    open panel alone, so a form that failed to save keeps what was typed. `on` is the request's
+    one reading of today when the action already took it (issue #299)."""
     raw = request.query_params.get("panel") or ""
     if not raw and request.method == "POST":
         raw = str((await request.form()).get("panel") or "")
@@ -753,15 +758,16 @@ async def _render_board(
         values = {**{k: v for k, v in (await request.form()).items() if isinstance(v, str)},
                   **values}
     page_raw = str(values.get("page") or "")
+    on = on or board_svc.today()  # one reading for the board and its panel (issue #299)
     async with sessionmaker()() as s:
         board = await _board(
             s, track, notice=notice, new_id=new_id, page=int(page_raw) if page_raw.isdigit() else 1,
             flt=board_filter(values, await _stored_choice(s, RANGE_KEY, RANGE_CHOICES)),
-            sort=board_sort(values, request.cookies),
+            sort=board_sort(values, request.cookies), on=on,
         )
         panel_ctx = None
         if panel_id is not None and not close_panel and not keep_panel:
-            panel_ctx = await _panel_ctx(s, panel_id, request.query_params.get("form"))
+            panel_ctx = await _panel_ctx(s, panel_id, request.query_params.get("form"), on=on)
     ctx = {
         "query": {}, "view": "table" if values.get("view") == "table" else "kanban", **board,
         "oob": True,
@@ -1012,6 +1018,7 @@ def _verb_message(track: str, verb: str, p: Pursuit) -> str:
 
 
 @router.post("/pursuits/{pursuit_id}/status", response_class=HTMLResponse)
+@board_svc.one_day_per_request
 async def move_status(request: Request, pursuit_id: int):
     """Move a pursuit to a new status and WRITE the status_event audit row (the stage menu and
     drag-and-drop both land here). Rejects a status that is not valid for the pursuit's track.
@@ -1119,6 +1126,7 @@ async def remove_card(request: Request, pursuit_id: int):
 
 
 @router.post("/pursuits/{pursuit_id}/act/{verb}", response_class=HTMLResponse)
+@board_svc.one_day_per_request
 async def act(request: Request, pursuit_id: int, verb: str):
     """A card button: record what the operator did and move the card. Returns the board."""
     form = {k: str(v) for k, v in (await request.form()).items()}
@@ -1278,13 +1286,16 @@ async def add_reminder(request: Request):
             )
         track = p.track
         snap = await undo.snapshot(s, p)
-        due = date.today() + timedelta(days=days)
+        on = board_svc.today()  # the reminder's day and the board drawn after it agree (issue #299)
+        due = on + timedelta(days=days)
         p.next_action, p.next_action_at = what, due.isoformat()
         p.last_activity_at = utcnow_iso()
         token = await undo.save(s, snap)
         await s.commit()
     when = "today" if days == 0 else "this week" if days == 3 else "next week"
-    return await _render_board(request, track, toast=f"Reminder set for {when}.", undo=token)
+    return await _render_board(
+        request, track, toast=f"Reminder set for {when}.", undo=token, on=on
+    )
 
 
 @router.post("/pursuits/undo/{token}", response_class=HTMLResponse)

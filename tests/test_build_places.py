@@ -72,7 +72,7 @@ def inputs(tmp_path):
 def test_the_build_keeps_big_places_and_real_zips_and_reads_the_metro(inputs, tmp_path):
     out = tmp_path / "out"
     counts = build_places.build(inputs, out)
-    assert counts == {"places": 1, "zips": 1, "metros": 1}
+    assert counts == {"places": 1, "zips": 1, "metros": 1, "cdp_dropped": 0}
     assert (out / "places.csv").read_text().splitlines() == [
         "name,state,lat,lon,pop", "Exampleville,ZZ,40.1235,-90.1235,5000"]
     assert (out / "zips.csv").read_text().splitlines() == ["zip,lat,lon", "99001,40.1000,-90.1000"]

@@ -1066,7 +1066,14 @@ class CompObservation(Base):
     min: Mapped[float | None] = mapped_column(Float, nullable=True)
     max: Mapped[float | None] = mapped_column(Float, nullable=True)
     currency: Mapped[str | None] = mapped_column(String, nullable=True)
+    # Whether the posting stated the currency (ingest Comp.currency_known): False when it was
+    # assumed, NULL for a row from before migration 0045 whose posting no longer shows the same
+    # pay. Only True is pooled with the floor's dollars (D-SCORE-920).
+    currency_known: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     interval: Mapped[str | None] = mapped_column(String, nullable=True)
+    # Whether the posting stated the period (ingest Comp.interval_known), NULL the same way. A
+    # day rate is pooled only when True (D-SCORE-920).
+    interval_known: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     source: Mapped[str | None] = mapped_column(String, nullable=True)
     observed_at: Mapped[str] = mapped_column(String, default=utcnow_iso)
 

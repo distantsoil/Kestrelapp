@@ -22,6 +22,7 @@ from kestrel.config import RUN_CARD_KEYS, Settings
 from kestrel.db.base import utcnow_iso
 from kestrel.db.models import Setting
 from kestrel.errors import classify_model_failure, is_model_failure
+from kestrel.llm import consent
 from kestrel.llm import providers as prov
 from kestrel.llm.service_name import service_name
 from kestrel.web.errors import fixed_reason
@@ -115,10 +116,7 @@ async def _set(session: AsyncSession, key: str, value: Any) -> None:
 
 
 # The rows that record the person's online consent: written only from a ticked disclosure form.
-CONSENT_ROWS = (
-    "llm.hosted_mode.enabled", "llm.hosted_mode.acknowledged_at",
-    "llm.hosted_mode.acknowledged_terms",
-)
+CONSENT_ROWS = consent.CONSENT_ROWS
 
 
 async def connect_provider(
@@ -229,7 +227,7 @@ async def _connect_provider(
         )
     if value:
         try:
-            prov.write_secret(env, value)
+            consent.save_key(env, value)
         except ValueError as exc:
             return _refused(provider, "key_not_saved", str(exc), label=label)
     saved = "Key saved. " if value else ""
@@ -263,12 +261,12 @@ async def _connect_provider(
     if backend.provider == "openrouter":
         # The privacy choice follows the model choice: free needs allow; paid goes back to the
         # private default unless the operator set allow on Settings > Hosted themselves.
-        hosted = f"llm.backends.{preset['backend']}.hosted.data_collection"
+        option = "data_collection"
         if free_only:
-            rows[hosted] = "allow"
+            rows.update(consent.backend_option_row(preset["backend"], option, "allow"))
         elif not allow_training and backend.hosted.data_collection == "allow" and \
                 settings.llm.hosted_mode.free_only:
-            rows[hosted] = "deny"
+            rows.update(consent.backend_option_row(preset["backend"], option, "deny"))
     # Record the automatic picks as the defaults and put every standing Models page override
     # back into the rows, so connecting again never clobbers one (D-UI-42).
     # Every kept override is re-checked against the backend as this Connect leaves it (its

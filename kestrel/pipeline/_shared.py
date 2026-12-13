@@ -6,17 +6,24 @@ redact with, exactly as Tier 3 escalation does."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import cache
 from typing import Any
 
 import structlog
 from pydantic import TypeAdapter, ValidationError
-from sqlalchemy import select
+from sqlalchemy import event, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
+from kestrel import errors
 from kestrel.config import Settings
+from kestrel.db.engine import make_sync_engine
 from kestrel.db.models import Quarantine, Setting
+from kestrel.errors import STOP_EMPLOYER_CHANGED, STOP_TURNED_ON, STOP_UNREADABLE
+from kestrel.llm import consent
 from kestrel.llm.consent import (  # noqa: F401  re-exported: the owner since #230 step 4
     LOCAL_DERIVED_PREFIX,
     ModelOverrideError,
@@ -27,9 +34,8 @@ from kestrel.llm.consent import (  # noqa: F401  re-exported: the owner since #2
 from kestrel.llm.failure_kind import kind_of, tag
 from kestrel.llm.guard import GuardResult, QuarantineHook, run_prompt
 from kestrel.llm.prompts import PromptSpec, load_prompt
-from kestrel.llm.seal import Seal, digest
+from kestrel.llm.seal import PrivacyStop, Seal, digest
 from kestrel.privacy import EmployerMap
-from kestrel.services import setup_state
 
 log = structlog.get_logger()
 
@@ -112,11 +118,7 @@ def make_quarantine_hook(
 
 
 # ------------------------------------------------------------------------------- hosted mode
-HOSTED_REFUSAL = (
-    "hosted send refused: confidential mode is on but no redaction map is configured (choose "
-    "your current employer under Settings > Privacy and access); refusing to send the "
-    "employer unredacted to a hosted model"
-)
+HOSTED_REFUSAL = errors.HOSTED_REFUSAL
 
 
 @dataclass
@@ -129,11 +131,16 @@ class SendPlan:
         external backend while Hosted mode is off (the client then refuses the call as today).
     mapping: the confidential employer map whose tokens replace the employer before the send.
     refuse: a reason to quarantine instead of sending. Hard rule 4: the item is kept, not rejected.
+    again: the privacy decision behind `mapping`, read again as the last step before every
+        request under this plan, the first included (issue #295, D-ARCH-18 and its amendment;
+        `_privacy_again`). Every seal the plan makes carries it. None for a plan that read no
+        privacy setting.
     """
 
     external: bool = False
     mapping: EmployerMap = field(default_factory=EmployerMap)
     refuse: str | None = None
+    again: Callable[[], str | None] | None = None
 
     def seal(
         self, messages: list[dict], *, book: Any = None, also: Any = None,
@@ -156,7 +163,7 @@ class SendPlan:
         else:
             sent, book = encode_send(messages, self.mapping or also)
         return sent, Seal(external=self.external, refuse=None, broken=UNREADABLE_REFUSAL,
-                          digest=digest(sent), book=book)
+                          digest=digest(sent), book=book, again=self.again)
 
     def as_written(self) -> SendPlan:
         """This plan after the person confirmed sending one text as written under Confidential
@@ -164,7 +171,7 @@ class SendPlan:
         one refusal is lifted, and nothing is hidden. Any other plan is returned unchanged."""
         if self.refuse != HOSTED_REFUSAL:
             return self
-        return SendPlan(external=self.external)
+        return SendPlan(external=self.external, again=self.again)
 
 
 # The old name, kept for the construction sites tests/test_reason_words_contract.py reads and
@@ -186,9 +193,9 @@ def _sender_settings(sender: object) -> Settings | None:
 # Confidential mode could not be read: the stored setting is not a yes or no, or the call has no
 # database session to read it from (D-PRIV-801). One refusal, which the pages already put into
 # plain words ("Kestrel could not read your privacy setting, so nothing was sent").
-UNREADABLE_REFUSAL = "hosted send refused: invalid confidential mode"
+UNREADABLE_REFUSAL = errors.UNREADABLE_REFUSAL
 # Online switched off, or its tick gone stale, since the client was built (#282).
-SWITCHED_OFF_REFUSAL = setup_state.SWITCHED_OFF_REFUSAL
+SWITCHED_OFF_REFUSAL = consent.SWITCHED_OFF_REFUSAL
 NO_SESSION_REFUSAL = UNREADABLE_REFUSAL
 
 
@@ -228,16 +235,164 @@ async def plan_hosted_send(
         await _hosted_switched_off(session) or await _tick_stale_now(session, both[0])
     ):
         # A stale tick is refused here in the same words as the switch turned off, as every
-        # route does (setup_state.send_refusal), never left to the client, whose refusal the
+        # route does (consent.send_refusal), never left to the client, whose refusal the
         # guard reported as a failed connection (#282).
         return HostedPlan(external=True, refuse=SWITCHED_OFF_REFUSAL)
     status, mapping = await employer_hiding(session, both[0], master_id=master_id,
                                             also=both[-1], always=escalation)
     if status == "invalid":
         return HostedPlan(external=True, refuse=UNREADABLE_REFUSAL)
+    # The decision just read is what the messages are coded by. Every request under the plan,
+    # the first included, reads it again as its last step and is not sent when it changed
+    # (issue #295, D-ARCH-18 and its amendment).
+    again = _privacy_again(session, both[0], (status, mapping), master_id=master_id,
+                           also=both[-1], always=escalation)
     if status == "no_employer":
-        return HostedPlan(external=True, refuse=HOSTED_REFUSAL)
-    return HostedPlan(external=True, mapping=mapping or EmployerMap())
+        # Refused; only the import's bound confirmation lifts it (`as_written`), and its later
+        # requests then hold only while there is still no employer to hide.
+        return HostedPlan(external=True, refuse=HOSTED_REFUSAL, again=again)
+    return HostedPlan(external=True, mapping=mapping or EmployerMap(), again=again)
+
+
+def privacy_refusal(
+    was: tuple[str | None, EmployerMap | None], now: tuple[str | None, EmployerMap | None],
+) -> str | None:
+    """Why a request under a plan that decided `was` is not sent now that the stored state
+    reads `now` (both as `employer_hiding` answers), or None while the plan still holds.
+
+    - The same decision: the plan holds.
+    - Confidential mode is off now: the plan holds. Whatever it hid stays hidden in the later
+      request, exactly as before; sending less than the setting allows is safe.
+    - Confidential mode is on with no employer marked, and the plan decided otherwise: refused
+      in the words of any send refused for that.
+    - Anything else, in the words of a send its seal does not cover: the setting cannot be
+      read, or Confidential mode is on and hides something the plan did not decide (it was
+      off, or another employer was marked). A new send plans afresh and goes coded."""
+    status, mapping = now
+    if (status, mapping or None) == (was[0], was[1] or None):
+        return None
+    if status is None and not mapping:
+        return None
+    if status == "no_employer":
+        return HOSTED_REFUSAL
+    return UNREADABLE_REFUSAL
+
+
+def privacy_stop(
+    was: tuple[str | None, EmployerMap | None], now: tuple[str | None, EmployerMap | None],
+) -> str | None:
+    """`privacy_refusal`, as a string that also says which change it is: Confidential mode turned
+    on (it was off), the marked employer changed (it was on), or the setting is unreadable. The
+    refusal text itself is unchanged; the seal raises the kind as a typed fact and the guard
+    keeps it on `GuardResult.stop` (D-UI-993 amendment 5)."""
+    refusal = privacy_refusal(was, now)
+    if refusal is None:
+        return None
+    if now[0] == "invalid":
+        kind = STOP_UNREADABLE
+    elif was[0] is None and not was[1]:
+        kind = STOP_TURNED_ON
+    else:
+        kind = STOP_EMPLOYER_CHANGED
+    return PrivacyStop(refusal, kind)
+
+
+# How long the privacy read may wait for a locked database, in milliseconds. The read runs on
+# the event loop (nothing may be awaited between it and the request), so it must not stall it:
+# measured at about 1 ms uncontended and under an ordinary writer, with single reads up to
+# about 25 ms, while the app's own 5 s wait held the loop for 5.3 s against a database another
+# connection held exclusively. 250 ms is ten times the slowest unlocked read seen and short
+# enough not to be felt; past it the setting counts as unreadable and nothing is sent
+# (D-ARCH-18, second addendum).
+PRIVACY_READ_WAIT_MS = 250
+
+
+def _wait_briefly(dbapi_conn: Any) -> None:
+    dbapi_conn.execute(f"PRAGMA busy_timeout={PRIVACY_READ_WAIT_MS}")
+
+
+def _wait_briefly_from_the_start(dbapi_conn: Any, _record: Any) -> None:
+    """Before the connection's first PRAGMA: that one already waits for a lock."""
+    _wait_briefly(dbapi_conn)
+
+
+def _wait_briefly_after_the_engines_own(dbapi_conn: Any, _record: Any) -> None:
+    """After the engine's own PRAGMAs, which end by setting the app's 5 s wait."""
+    _wait_briefly(dbapi_conn)
+
+
+class _ReadWaited(Exception):
+    """The privacy read tried to wait. It must not: it is the last step before a request."""
+
+
+class _Reads:
+    """A plain (blocking) database session behind the one method `employer_hiding` and the
+    employer map loader call on a session, so the same rule can be asked without waiting."""
+
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    async def execute(self, *args: Any, **kwargs: Any) -> Any:
+        return self._session.execute(*args, **kwargs)
+
+
+def _hiding_now(
+    database: str | None, settings: Settings, *, master_id: int | None,
+    also: Settings | None, always: bool,
+) -> tuple[str | None, EmployerMap | None]:
+    """`employer_hiding`'s answer at this instant, with nothing awaited: the same function (the
+    one place Confidential mode is read), run to its end in one step over a blocking read of
+    the database file the plan was read from. One SELECT of the setting, and the employer rows
+    when the mode is on. A read that would wait, or a plan whose database is not a file, has
+    no answer (`_ReadWaited`): the caller sends nothing. Its connection waits at most
+    PRIVACY_READ_WAIT_MS for a locked database before the read fails."""
+    if not database or database == ":memory:":
+        raise _ReadWaited("the plan's database is not a file that can be read again")
+    engine = make_sync_engine(database)
+    # A locked database is given up on quickly, never waited out and never tried again: the
+    # caller refuses the request (PRIVACY_READ_WAIT_MS).
+    event.listen(engine, "connect", _wait_briefly_from_the_start, insert=True)
+    event.listen(engine, "connect", _wait_briefly_after_the_engines_own)
+    try:
+        with Session(engine) as plain:
+            asking = employer_hiding(
+                _Reads(plain), settings,  # type: ignore[arg-type]
+                master_id=master_id, also=also, always=always)
+            try:
+                asking.send(None)
+            except StopIteration as done:
+                return done.value
+            asking.close()
+            raise _ReadWaited("the privacy read waited")
+    finally:
+        engine.dispose()
+
+
+def _privacy_again(
+    session: AsyncSession, settings: Settings, was: tuple[str | None, EmployerMap | None], *,
+    master_id: int | None, also: Settings | None, always: bool,
+) -> Callable[[], str | None]:
+    """The plan's `again`: the question `plan_hosted_send` asked, asked once more of the same
+    database at the instant a request is about to leave, and answered without waiting
+    (`_hiding_now`), so nothing can change between the answer and the request (issue #295).
+    None while the plan's decision holds, else the refusal (`privacy_refusal`). A read that
+    fails is an unreadable setting: nothing is sent (D-PRIV-801). It blocks for one short
+    read, bounded by PRIVACY_READ_WAIT_MS when the database is locked; that is the price of
+    leaving no gap."""
+    bind = getattr(session, "bind", None)
+    url = getattr(getattr(bind, "engine", bind), "url", None)
+    database = getattr(url, "database", None)
+
+    def changed() -> str | None:
+        try:
+            now = _hiding_now(database, settings, master_id=master_id, also=also,
+                              always=always)
+        except (SQLAlchemyError, OSError, _ReadWaited) as exc:
+            log.warning("privacy_reread_failed", error_type=type(exc).__name__)
+            return PrivacyStop(UNREADABLE_REFUSAL, STOP_UNREADABLE)
+        return privacy_stop(was, now)
+
+    return changed
 
 
 async def _hosted_switched_off(session: AsyncSession) -> bool:
@@ -245,26 +400,26 @@ async def _hosted_switched_off(session: AsyncSession) -> bool:
     client was built from settings read earlier (a cycle, or before a public fetch); Hosted mode
     turned off since then must stop the send, whatever the client still holds."""
     keys = ("llm.hosted_mode.enabled", "llm.hosted_mode.acknowledged_at")
-    rows = await session.run_sync(setup_state.state_now, keys)
+    rows = await session.run_sync(consent.state_now, keys)
     # A row that is not stored is not "off": only a stored falsy value is.
     return any(not value for value in rows.values())
 
 
 async def _tick_stale_now(session: AsyncSession, settings: Settings) -> bool:
     """A read, never a write: whether the stored tick is stale now (ticked under an older
-    disclosure), judged by the one rule (`setup_state.may_send`, inference). Only the switch and
+    disclosure), judged by the one rule (`consent.may_send`, inference). Only the switch and
     tick rows are read; a row the switch check already judged as off never reaches here. A tick
     row that no longer decodes is left to the client's own check before the request, which
     refuses it, exactly as before (#282)."""
     keys = ("llm.hosted_mode.enabled", "llm.hosted_mode.acknowledged_at",
             "llm.hosted_mode.acknowledged_terms")
     try:
-        rows = await session.run_sync(setup_state.state_now, keys)
+        rows = await session.run_sync(consent.state_now, keys)
     except ValueError:
         return False
-    live = setup_state.hosted_mode_from_rows(settings.llm.hosted_mode, rows)
+    live = consent.hosted_mode_from_rows(settings.llm.hosted_mode, rows)
     now = settings.model_copy(update={"llm": settings.llm.model_copy(update={"hosted_mode": live})})
-    decision = setup_state.may_send(setup_state.state_of(now), "inference")
+    decision = consent.may_send(consent.state_of(now), "inference")
     return decision.reason == "tick_stale"
 
 

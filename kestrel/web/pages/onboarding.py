@@ -1142,10 +1142,25 @@ async def onboarding_restart(request: Request):
         code = {ResetBusy: "reset_busy", ResetBackupFailed: "reset_backup_failed"}.get(
             type(exc), "reset_stopped"
         )
+        if code == "reset_stopped":
+            # Stopped midway: some data may already be cleared, so drafts typed against it are
+            # stale (D-UI-998 amendment 5). A busy or failed backup cleared nothing.
+            import sqlite3
+
+            from kestrel.web.import_draft import new_epoch
+
+            try:
+                await asyncio.to_thread(new_epoch)
+            except sqlite3.Error as epoch_exc:
+                log.warning("import_draft_epoch_not_renewed", error_type=type(epoch_exc).__name__)
         return flash_redirect("/settings", code, "system")
     async with sessionmaker()() as s:
         await ob.restart(s)
         await s.commit()
+    from kestrel.web.import_draft import new_epoch
+
+    # The data is cleared, so every import draft saved against it is stale (D-UI-998).
+    await asyncio.to_thread(new_epoch)
     if result.failed:
         log.warning("onboarding_reset_files_in_use", files=list(result.failed))
         return flash_redirect("/onboarding", "reset_files_in_use")

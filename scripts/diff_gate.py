@@ -297,6 +297,23 @@ def git_changes(base: str) -> tuple[list[str], dict[str, set[int]]]:
     return sorted(_norm(n) for n in names if (ROOT / n).exists()), lines
 
 
+def file_set_changes(base: str, root: Path = ROOT) -> list[str]:
+    """Paths added or deleted between `base` and the working tree, untracked files included. A
+    rename is both of its names (--no-renames; KF-069), and -z keeps unusual names unquoted
+    (KF-072). The stress run selects the record tests that count files from this (D-GATE-2081).
+    """
+    def run(*args: str) -> str:
+        return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", check=False).stdout
+
+    fields = run("diff", "--name-status", "--no-renames", "-z", base).split("\0")
+    found = {path for status, path in zip(fields[0::2], fields[1::2], strict=False)
+             if status[:1] in ("A", "D") and path}
+    found.update(n for n in run("ls-files", "--others", "--exclude-standard", "-z").split("\0")
+                 if n)
+    return sorted(_norm(n) for n in found)
+
+
 # ---- browser evidence ----------------------------------------------------------------------------
 
 

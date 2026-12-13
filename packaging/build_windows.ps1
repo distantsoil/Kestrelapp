@@ -34,7 +34,8 @@ param(
     [switch]$SkipBuild,
     [switch]$BuildOnly,
     [switch]$CleanData,
-    [switch]$KeepKeys
+    [switch]$KeepKeys,
+    [string]$IsccPath = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -138,7 +139,15 @@ function Find-Iscc {
     }
     return $null
 }
-$Iscc = Find-Iscc
+$Iscc = if ($IsccPath) {
+    # The signing rehearsal passes the compiler from the kit it checked. Resolve only that path:
+    # never fall back to PATH or a system install when it is given.
+    $resolved = (Resolve-Path -LiteralPath $IsccPath -ErrorAction Stop).Path
+    if (-not (Test-Path -LiteralPath $resolved -PathType Leaf)) { throw "ISCC not found at $IsccPath" }
+    $resolved
+} else {
+    Find-Iscc
+}
 if (-not $Iscc) { throw "ISCC.exe not found: install Inno Setup 6 (winget install JRSoftware.InnoSetup)" }
 
 Write-Host "==> Inno Setup -> $Setup"

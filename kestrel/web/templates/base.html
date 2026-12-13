@@ -1,6 +1,6 @@
 {# Settings > Preferences reach every page here, once: text size and Reduce motion as
    attributes on <html> (components.css reads them), the avatar in the top bar below. #}{% set prefs = ui_prefs() %}{% set side_c = request.cookies.get('kestrel-side') == '1' %}{% set side_p = request.cookies.get('kestrel-side-pin') == '1' and not side_c %}<!doctype html>
-<html lang="en"{% if side_c or side_p %} class="{% if side_c %}k-side-collapsed{% else %}k-side-pinned{% endif %}"{% endif %}{% if test_mode is defined and test_mode() %} data-test-mode="1"{% endif %}{% if desktop_window(request) %} data-k-desktop="1"{% endif %} data-scheme="{{ ui_scheme() }}" data-text-size="{{ prefs.text_size }}" data-reduce-motion="{{ '1' if prefs.reduce_motion else '0' }}" data-k-nav="{{ '0' if prefs.classic_nav else '1' }}" x-data="kChrome()">
+<html lang="en"{% if side_c or side_p %} class="{% if side_c %}k-side-collapsed{% else %}k-side-pinned{% endif %}"{% endif %}{% if test_mode is defined and test_mode() %} data-test-mode="1"{% endif %}{% if desktop_window(request) %} data-k-desktop="1"{% endif %} data-scheme="{{ ui_scheme() }}" data-text-size="{{ prefs.text_size }}" data-reduce-motion="{{ '1' if prefs.reduce_motion else '0' }}" data-k-nav="{{ '0' if prefs.classic_nav else '1' }}"{% if draft_epoch is defined %} data-k-epoch="{{ draft_epoch() }}"{% endif %} x-data="kChrome()">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">

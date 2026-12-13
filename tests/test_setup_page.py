@@ -505,7 +505,9 @@ def _mock_doctor_probes(monkeypatch) -> None:
 
     monkeypatch.setattr(doctor_mod, "_check_ollama", ollama_up)
     monkeypatch.setattr(doctor_mod, "_check_models_present", lambda rep, c, s: set(DERIVED))
-    monkeypatch.setattr(doctor_mod, "check_model_fit", lambda rep, s, c: None)
+    monkeypatch.setattr(doctor_mod, "check_model_fit", lambda rep, s, c, **_kw: None)
+    # The fit check's /api/ps read of the running parallel count asks Ollama: faked like the probes.
+    monkeypatch.setattr("kestrel.llm.profiles.running_parallel", lambda s, *a, **k: None)
     for fn, name in (
         ("_check_num_ctx", "num_ctx"),
         ("_check_needle", "needle"),

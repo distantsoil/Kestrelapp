@@ -291,7 +291,7 @@ VALIDATORS: dict[str, dict[str, Any]] = {
     "settings": {
         "run_mode": _one_of(lambda: frozenset({"local", "hosted", "both"})),
         "confidential_mode": lambda v: isinstance(v, bool),
-        "scoring_prompt": _one_of(lambda: frozenset({"v3", "v4"})),
+        "scoring_prompt": _one_of(lambda: frozenset({"v3", "v4", "v5"})),
         "tier1_model": _is_model, "tier2_model": _is_model, "tier3_model": _is_model,
     },
 }

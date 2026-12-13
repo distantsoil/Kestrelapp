@@ -38,6 +38,7 @@ HELD_REASON = "Waiting for you to choose your current employer"
 
 # Checked in this order: a loop's message also names the max_tokens it ran into, and the loop
 # is the truer reason; a refused key also says "http 4". Plain words, no jargon, no model names.
+_REFUSAL_NEEDLES = frozenset({"hosted mode was turned off", "invalid confidential mode"})
 _REASONS: tuple[tuple[tuple[str, ...], str], ...] = (
     (("leave no room for this posting",), "Too long for your local model"),  # D-SCORE-21
     (("hosted mode was turned off",), "Online sending was turned off before this was sent"),
@@ -75,25 +76,50 @@ def place_for(tier: int | None) -> tuple[str, str, str] | None:
 def is_held(error: str | None) -> bool:
     """True for a send Kestrel held back (nothing was sent): confidential mode is on, an online
     model was picked and no current employer is chosen to hide (pipeline._shared.HOSTED_REFUSAL).
-    That is a wait for the operator's choice, not a failed try."""
-    return "no redaction map is configured" in (error or "").lower()
+    That is a wait for the operator's choice, not a failed try. Decided from the whole stored
+    line (`errors.refusal_of`), never from words a model's reply or a stop happens to contain."""
+    from kestrel.errors import refusal_of
+    from kestrel.pipeline._shared import HOSTED_REFUSAL
+
+    return refusal_of(error) == HOSTED_REFUSAL
 
 
 def plain_reason(error: str | None) -> str:
     """The failure in a few plain words. Never empty, never the raw error text."""
+    from kestrel.errors import REPAIR_OFF_REFUSAL, refusal_of, refused_send_words, stop_of
+
+    stop = stop_of(error)
+    if stop is not None:
+        return stop.words.rstrip(".")
+    if refusal_of(error) == REPAIR_OFF_REFUSAL:  # the first request went: its approved words
+        return (refused_send_words(error) or REASON_FALLBACK).rstrip(".")
     if is_held(error):
         return HELD_REASON
+    # Kestrel's own refusal words are read only from a stored line that is a refusal, never from
+    # a model's reply or a provider's text quoted back by another error.
+    refusal = (refusal_of(error) or "").lower()
     low = (error or "").lower()
     for needles, words in _REASONS:
-        if any(re.search(n, low) for n in needles):
+        if any(re.search(n, refusal if n in _REFUSAL_NEEDLES else low) for n in needles):
             return words
     return REASON_FALLBACK
 
 
 def not_sent(error: str | None) -> bool:
     """True for every refused online send (held for the employer, hosted turned off, an
-    unreadable privacy setting): nothing left the machine, so the row counts no try (D-TEST-19)."""
-    return (error or "").lower().startswith("hosted send refused")
+    unreadable privacy setting): nothing left the machine, so the row counts no try (D-TEST-19).
+    A row that made a try is never one: a stop after a request of the call had gone, a repair
+    withheld after the first request went (REPAIR_OFF_REFUSAL), and a dead scoring task's row
+    (the worker writes it only for a task that used up its tries)."""
+    from kestrel.errors import REPAIR_OFF_REFUSAL, dead_task_error, refusal_of, stop_of
+
+    if dead_task_error(error) is not None:
+        return False
+    stop = stop_of(error)
+    if stop is not None:
+        return not stop.sent
+    refusal = refusal_of(error)
+    return refusal is not None and refusal != REPAIR_OFF_REFUSAL
 
 
 def recorded_words(error: str | None) -> str | None:

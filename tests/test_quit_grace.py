@@ -57,7 +57,35 @@ async def test_quit_finishes_in_grace_plus_bound_when_the_model_call_never_retur
     assert t.status == "pending" and t.attempts == 0
 
 
-async def test_quit_is_prompt_when_nothing_is_running(sm, _bounds):
+class _IdleClock:
+    """app.time and app.asyncio for the idle quit. A wait before the stop signal fails at once."""
+
+    def __init__(self, real: object, order: list[object]) -> None:
+        self._real = real
+        self._order = order
+
+    def __getattr__(self, name: str):
+        return getattr(self._real, name)
+
+    def sleep(self, delay: float = 0, result: object = None):
+        # Record the delay and return at once. A real six-second sleep would still
+        # set the stop afterwards, and the order below would hide it.
+        when = "sleep-before-stop" if "stop" not in self._order else "sleep"
+        self._order.append((when, delay))
+        real_sleep = self._real.sleep
+        if asyncio.iscoroutinefunction(real_sleep):
+            return real_sleep(0, result)
+        return None
+
+    def wait(self, fs, *, timeout=None, return_when=asyncio.ALL_COMPLETED):
+        if "stop" not in self._order:
+            self._order.append(("grace-wait-before-stop", timeout))
+            raise AssertionError("the grace wait started before the stop signal")
+        self._order.append(("grace-wait", timeout))
+        return self._real.wait(fs, timeout=timeout, return_when=return_when)
+
+
+async def test_quit_is_prompt_when_nothing_is_running(sm, _bounds, monkeypatch):
     await _leased_task(sm)
     stop = asyncio.Event()
 
@@ -65,13 +93,23 @@ async def test_quit_is_prompt_when_nothing_is_running(sm, _bounds):
         await stop.wait()
 
     worker = asyncio.create_task(idle_worker())
-    started = time.monotonic()
-    # The grace is a ceiling, not a delay: with a 30 s grace an idle worker must still be stopped
-    # in a few seconds. The bound is wide because the lease release after it is a database write
-    # that can take over a second when the stress run loads four workers at once; waiting out the
-    # grace would take 30 s and still fail it.
-    await app_mod._graceful_worker_shutdown(worker, stop, grace_s=30.0)
-    assert time.monotonic() - started < 5.0
+    await asyncio.sleep(0)
+    # D-QUEUE-5: idle work is signalled at once. The grace wait, if the task has not
+    # finished yet, is entered only after that signal, and nothing sleeps before it.
+    grace = 30.0
+    order: list[object] = []
+    real_set = stop.set
+
+    def recorded_set() -> None:
+        order.append("stop")
+        real_set()
+
+    monkeypatch.setattr(stop, "set", recorded_set)
+    monkeypatch.setattr(app_mod, "asyncio", _IdleClock(asyncio, order))
+    monkeypatch.setattr(app_mod, "time", _IdleClock(time, order))
+    await app_mod._graceful_worker_shutdown(worker, stop, grace_s=grace)
+    assert order == ["stop", ("grace-wait", grace)]
+    assert worker.done() and stop.is_set()
 
 
 def test_the_grace_is_a_setting_with_a_few_second_default_and_a_clamp():

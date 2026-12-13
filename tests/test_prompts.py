@@ -20,7 +20,9 @@ def test_prompts_registered():
     # their /v2. evaluate/v4 and evaluate_consulting/v4 (issue #208, D-SCORE-24) sit beside v3.
     # story_consolidate/v4 (a reflection only when a sketch or note states one, D-STORY-219)
     # sits beside v3. story_line/v1 (P18, story-drafted resume lines, #242) is new.
-    assert len(all_versions()) == 44
+    # triage/v3, triage_consulting/v3, evaluate/v5 and evaluate_consulting/v5 (pay with no read,
+    # D-SCORE-921) sit beside triage/v2 and evaluate/v4.
+    assert len(all_versions()) == 48
 
 
 def test_every_prompt_loads_and_substitutes_global_rules():

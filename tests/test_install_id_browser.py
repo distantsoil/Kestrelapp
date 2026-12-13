@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.browser import launch_sync, wait_for_layout
+from tests.browser import default_timeout_ms, launch_sync, wait_for_layout
 from tests.browser_plugin import browser_artifacts  # noqa: F401
 
 pytestmark = pytest.mark.skipif(
@@ -188,7 +188,8 @@ def test_the_real_reduce_motion_switch_survives_the_status_rail_poll(live):
         assert page.evaluate(
             "document.documentElement.getAttribute('data-reduce-motion')") == "1"
         # Past one whole status poll (it runs on its own cadence): the switch stays on.
-        with page.expect_response(lambda r: "/status/rail" in r.url, timeout=20000):
+        with page.expect_response(lambda r: "/status/rail" in r.url,
+                                  timeout=default_timeout_ms()):
             pass
         assert page.evaluate(
             "document.documentElement.getAttribute('data-reduce-motion')") == "1"

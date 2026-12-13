@@ -925,8 +925,35 @@ class Assessment:
 
 
 def need_for(settings: Any) -> int:
-    c = settings.concurrency
-    return max(int(c.tier1), int(c.tier2), int(c.embed))
+    """The count Kestrel sends one model at once (kestrel.llm.profiles.need_for, the one rule)."""
+    from kestrel.llm.profiles import need_for as _need_for
+
+    return _need_for(settings)
+
+
+# A value read from the person's environment counts only when it is this: 1 to 4 ASCII digits.
+_PARALLEL_VALUE = re.compile(r"[0-9]{1,4}")
+
+
+def fit_parallel(settings: Any) -> int:
+    """The parallel count Ollama runs each model with, read where Ollama reads it on this OS
+    (`backend()`), for the doctor's model fit check (D-VRAM-2). Not set, or 0: Ollama's own
+    default. A value that is not 1 to 4 ASCII digits, or a read that fails: the count Kestrel
+    offers to set (`need_for`). Reads only; never raises."""
+    from kestrel.llm.profiles import OLLAMA_DEFAULT_PARALLEL
+
+    need = need_for(settings)
+    try:
+        value = backend().read(PARALLEL)
+    except (*_READ_ERRORS, subprocess.SubprocessError, EnvChangeFailed) as exc:
+        log.info("fit_parallel_unreadable", error_type=type(exc).__name__)
+        return need
+    if value is None:
+        return OLLAMA_DEFAULT_PARALLEL
+    text = value.strip()
+    if _PARALLEL_VALUE.fullmatch(text) is None:
+        return need
+    return int(text) or OLLAMA_DEFAULT_PARALLEL
 
 
 def _guarded(fn):

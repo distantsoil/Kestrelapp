@@ -5,7 +5,6 @@ clear stubs until their phase lands."""
 from __future__ import annotations
 
 import asyncio
-import subprocess
 import sys
 
 import typer
@@ -173,30 +172,43 @@ def doctor(
     raise typer.Exit(code=1 if report.has_blocking_failure else 0)
 
 
-@models_app.command("build")
+# OWNER-ONLY DRAFT WORDING: the owner signs these off at the merge card (D-VRAM-3 round 11).
+# The help `kestrel models build --help` shows.
+MODELS_BUILD_HELP = ("Create the derived num_ctx models from each Modelfile, sent to Ollama "
+                     "directly.")
+
+
+@models_app.command("build", help=MODELS_BUILD_HELP)
 def models_build() -> None:
-    """Create the derived num_ctx models by running `ollama create` for each Modelfile."""
+    # Ollama's create, sent through Kestrel's door to the checked address (D-VRAM-3 round 8).
     models_dir = paths.packaged_models()
     modelfiles = sorted(p for p in models_dir.iterdir() if p.name.startswith("Modelfile."))
     if not modelfiles:
         typer.echo("No Modelfiles found.")
         raise typer.Exit(code=1)
+    from kestrel.config import get_settings
+    from kestrel.services import model_tasks
+
+    native = get_settings().llm.ollama_native_url
     failures = 0
     for mf in modelfiles:
         tier = mf.name.split(".", 1)[1]  # Modelfile.tier1 -> tier1
         name = f"kestrel-{tier}"
-        with paths.resource_path(mf) as real_path:
-            typer.echo(f"Building {name} from {mf.name} ...")
-            proc = subprocess.run(  # noqa: S603  fixed argv list, no shell
-                ["ollama", "create", name, "-f", str(real_path)],  # noqa: S607  tool found on PATH on purpose
-                capture_output=True,
-                text=True,
-            )
-        if proc.returncode == 0:
+        typer.echo(f"Building {name} from {mf.name} ...")
+        # Through Kestrel's door to the checked address, never the Ollama command line, whose
+        # own client follows a redirect to another host (D-VRAM-3 round 8).
+        try:
+            with paths.resource_path(mf) as real_path:
+                body = model_tasks.create_body(name, real_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            reason: str | None = str(exc)
+        else:
+            reason = model_tasks.run_native_stream(native, "/api/create", body, "build", name)
+        if reason is None:
             typer.echo(f"  ok: {name}")
         else:
             failures += 1
-            typer.echo(f"  FAILED: {name}\n{proc.stderr.strip()}")
+            typer.echo(f"  FAILED: {name}\n{reason}")
     if failures:
         typer.echo(f"{failures} model(s) failed to build.")
         raise typer.Exit(code=1)
@@ -588,13 +600,14 @@ def provider_set_key(
 ) -> None:
     """Store a provider key in the data-home .env (never in YAML, never committed)."""
     from kestrel.config import get_settings
+    from kestrel.llm import consent
     from kestrel.llm import providers as prov
 
     b = prov.external_backends(get_settings()).get(backend)
     if b is None or not b.api_key_env:
         typer.echo(f"no external backend named {backend!r}", err=True)
         raise typer.Exit(2)
-    prov.write_secret(b.api_key_env, key.strip())
+    consent.save_key(b.api_key_env, key.strip())
     typer.echo(f"{b.api_key_env} written to {paths.dotenv_path()}")
 
 
@@ -613,18 +626,11 @@ def provider_use(
 
     async def _go() -> None:
         from kestrel.db.engine import get_sessionmaker
-        from kestrel.db.models import Setting
+        from kestrel.llm.consent import assign_step
 
         async with get_sessionmaker()() as s:
-            for k, v in (
-                ("llm.tiers.frontier.backend", backend),
-                ("llm.tiers.frontier.model", model),
-            ):
-                row = await s.get(Setting, k)
-                if row is None:
-                    s.add(Setting(key=k, value=v))
-                else:
-                    row.value = v
+            # The one writer of the step rows is kestrel.llm.consent (#230 step 8b).
+            await assign_step(s, prov.FRONTIER_TIER, backend, model, online=True, stamp=False)
             await s.commit()
 
     asyncio.run(_go())

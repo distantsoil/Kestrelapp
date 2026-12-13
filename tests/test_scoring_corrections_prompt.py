@@ -327,9 +327,9 @@ async def test_a_rescore_sends_the_facts_stores_v3_and_the_v2_score_reads_older(
         opp = await s.get(Opportunity, a)
     assert [e.prompt_version for e in evs] == ["evaluate/v2",
                                                evaluate_versions(settings)["employment"]]
-    # The default since 0.7.7 (owner, D-SCORE-32); v4 carries the same corrections block.
-    assert evaluate_versions(settings) == {"employment": "evaluate/v4",
-                                           "consulting": "evaluate_consulting/v4"}
+    # The default since D-SCORE-921; v5 carries the same corrections block as v4.
+    assert evaluate_versions(settings) == {"employment": "evaluate/v5",
+                                           "consulting": "evaluate_consulting/v5"}
     # The read records the corrections it was given, so removing one later marks it (D-SCORE-4).
     async with sm() as s:
         badge = (await s.execute(select(RequirementCorrection))).scalars().one()

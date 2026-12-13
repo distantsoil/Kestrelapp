@@ -926,8 +926,6 @@ def test_a_key_holder_sees_disabled_controls_and_the_sentence_without_overlap(
         ctx.close()
 
 
-SHOTS = pathlib.Path(os.environ.get("KESTREL_SHOT_DIR") or tempfile.gettempdir())
-
 
 # ---- #174 batch D: a refused backup's toast carries its code (DAT-002)
 @pytest.mark.parametrize("theme", ["light", "dark"])
@@ -1085,6 +1083,24 @@ def test_the_resume_page_limit_row_fits_saves_and_refuses_without_overflow(live,
             b = page.evaluate("el => { const r = el.getBoundingClientRect(); "
                               "return [r.left, r.right]; }", el)
             assert b[0] >= 0 and b[1] <= width
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+def test_the_settings_list_scrolls_away_with_the_page_in_a_wide_short_window(live):
+    """Settings was not meant to gain a sticky list: a shared page-wrapper change must not turn
+    on the `position: sticky` that the stylesheet declares for it."""
+    ctx, page, errors = _page(live, "light", 1680)
+    try:
+        page.set_viewport_size({"width": 1680, "height": 600})
+        wait_for_layout(page)
+        room = page.evaluate("document.documentElement.scrollHeight - innerHeight")
+        assert room > 900, room
+        page.evaluate("window.scrollTo(0, 700)")
+        page.wait_for_function("window.scrollY >= 700")
+        top = page.evaluate("document.querySelector('.st-list').getBoundingClientRect().top")
+        assert top < 0, top
         assert not errors, errors
     finally:
         ctx.close()

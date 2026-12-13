@@ -1030,15 +1030,27 @@ def _apply_filters(stmt, f: OppFilters):
             if f.track == "consulting"
             else func.coalesce(Opportunity.comp_interval, "year") == "year"
         )
-        # An estimate is not posted pay, and another currency is not compared with this floor.
+        # An estimate is not posted pay, and pay with no read is never set against the floor or
+        # target: margin.floor_comparable's rule, written null-safe in SQL (stated US dollars,
+        # and for a lead a stated day). Pay in another currency, an assumed or unrecorded one,
+        # or a lead's assumed day is kept (owner, 2026-12-07, D-SCORE-920).
+        comparable = and_(
+            Opportunity.comp_currency_known.is_(True),
+            func.upper(func.coalesce(Opportunity.comp_currency, "")) == "USD",
+            or_(
+                func.coalesce(Opportunity.track, "") != "consulting",
+                and_(
+                    func.coalesce(Opportunity.comp_interval, "") == "day",
+                    Opportunity.comp_interval_known.is_(True),
+                ),
+            ),
+        )
         stmt = stmt.where(
             or_(
                 Opportunity.comp_max.is_(None),
                 Opportunity.comp_source == "inferred",
                 ~native,
-                and_(
-                    Opportunity.comp_currency.is_not(None), Opportunity.comp_currency != "USD"
-                ),
+                ~comparable,
                 Opportunity.comp_max >= f.pay_min,
             )
         )
@@ -1768,8 +1780,9 @@ async def org_context(session: AsyncSession, org_id: int | None) -> dict[str, An
     research_json = None
     if research is not None:
         research_json = {
-            "summary_md": (refusal_shown(research.summary_md) if research.summary_md
-                           else research.summary_md),
+            "summary_md": (refusal_shown(research.summary_md,
+                                         failed=bool(research.insufficient_sources))
+                           if research.summary_md else research.summary_md),
             "signals": research.signals or [],
             "unknowns": research.unknowns or [],
             "angle": research.angle,

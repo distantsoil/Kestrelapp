@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 
 from kestrel.db.models import ScrapeRun, Source
 from kestrel.ingest import failure_code
+from kestrel.services.source_runs import RECENT_RUNS, recent_runs_stmt  # noqa: F401  (re-exported)
 from kestrel.web.retry_words import when_words
 
 BOARDS, ATS, FEEDS, GOV, SIG = "boards", "ats", "feeds", "gov", "sig"
@@ -206,17 +207,18 @@ def clean_empty(run: ScrapeRun) -> bool:
     return type(fetched) is int and fetched == 0
 
 
-def quiet_note(src: Source, runs: list[ScrapeRun]) -> str:
-    """The Quiet sentence for a row, or "" (D-SRC-652). Counts the clean empty checks in a row,
-    newest first; any other finished check ends the count, so a failed or partial check starts it
-    again. Only a source that is on, and not a search of boards that always find nothing."""
+def quiet_streak(src: Source, runs: list[ScrapeRun]) -> int:
+    """How many clean empty checks in a row a source has, newest first, or 0 when it is not Quiet
+    (D-SRC-652). Any other finished check ends the count, so a failed or partial check starts it
+    again. Only a source that is on, and not a search of boards that always find nothing. The
+    Sources page and the health check both read this one function (D-SRC-665)."""
     if not src.enabled:
-        return ""
+        return 0
     if src.kind == "jobspy":
         from kestrel.ingest.adapters.jobspy import _sites
 
         if set(_sites(src.config or {})) <= ALWAYS_EMPTY_SITES:
-            return ""
+            return 0
     streak = 0
     for run in runs:
         if run.status == "running":
@@ -224,9 +226,13 @@ def quiet_note(src: Source, runs: list[ScrapeRun]) -> str:
         if not clean_empty(run):
             break
         streak += 1
-    if streak < QUIET_RUNS:
-        return ""
-    return f"Found nothing in the last {streak} checks."
+    return streak if streak >= QUIET_RUNS else 0
+
+
+def quiet_note(src: Source, runs: list[ScrapeRun]) -> str:
+    """The Quiet sentence for a row, or "" (D-SRC-652)."""
+    streak = quiet_streak(src, runs)
+    return f"Found nothing in the last {streak} checks." if streak else ""
 
 
 @dataclass

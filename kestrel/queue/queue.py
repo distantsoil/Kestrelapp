@@ -270,7 +270,7 @@ def _release_settings(settings: Settings, task_type: str, payload: dict) -> Sett
         override = None
     if not override:
         return settings
-    from kestrel.pipeline._shared import ModelOverrideError, settings_with_override
+    from kestrel.llm.consent import ModelOverrideError, settings_with_override
 
     try:
         return settings_with_override(settings, tier, override)
@@ -295,8 +295,8 @@ async def release_holds(sm: async_sessionmaker[AsyncSession], settings: Settings
     failure. Returns the count released."""
     from kestrel.llm import credit
     from kestrel.llm.client import tier_credit_hold
+    from kestrel.llm.consent import held_for_approval
     from kestrel.pipeline import lane
-    from kestrel.services.online_consent import held_for_approval
 
     now = utcnow()
 

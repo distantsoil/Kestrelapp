@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import io
 import json
 import os
 import re
@@ -29,7 +30,7 @@ import threading
 import time
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -59,6 +60,8 @@ PROTECTED_PATHS = (
     "scripts/check.py",
     "scripts/diff_gate.py",
     "scripts/test_floor.py",
+    "scripts/red_first_debt.py",  # the frozen inherited red-first debt (D-GATE-1001)
+    "scripts/redfirst_sign.py",  # decides whether a stored red-first record stands (D-GATE-997)
     "scripts/static_checks.py",
     "scripts/error_code_base.py",  # error codes stay permanent (D-ERR-9)
     "scripts/pyright_baseline.json",
@@ -536,6 +539,22 @@ class NotProven(str):
     the commit as not checked: a problem unless a waiver names it (D-GATE-960, D-GATE-962)."""
 
 
+class Conviction(str):
+    """A red-first reason that convicts the commit and may be a flake, so it is retried once
+    before it stands (D-GATE-998, the D-REL-64 follow-up). `kind` names which of the two it is;
+    two attempts agree only when their kinds are equal, never by comparing the text."""
+
+    kind = ""
+
+
+class PassesOnParent(Conviction):
+    kind = "passes_on_parent"
+
+
+class FailsOnFix(Conviction):
+    kind = "fails_on_fix"
+
+
 @dataclass(frozen=True)
 class RunOutcome:
     """Each test's outcome in one red-first pytest run, read from the record the run itself
@@ -558,8 +577,10 @@ class RunOutcome:
         return "; ".join(reasons[:3]) if reasons else "no skip reason recorded"
 
 
-# Loaded into each red-first pytest run with -p; writes every test's outcome to the JSON file
-# named by RED_FIRST_REPORT_ENV when the session ends.
+# Loaded into each red-first pytest run with -p; writes every test's outcome to outcome.json
+# beside itself as each test starts and ends, so a run its timeout ends still leaves a record
+# (D-GATE-1013). The path is not passed in the environment: the run's
+# environment carries nothing the signed record's digest leaves out (Grok round 2, D-GATE-997).
 RED_FIRST_REPORT_ENV = "KESTREL_RED_FIRST_REPORT"
 RED_FIRST_REPORT_PLUGIN = "kestrel_red_first_report"
 _REPORT_PLUGIN = """\
@@ -567,6 +588,24 @@ import json
 import os
 
 _TESTS = {}
+_EVENTS = []
+
+
+def _event(nodeid):
+    # One line per start and per report, appended and flushed, never a rewrite: a test whose
+    # timeout ends the whole process leaves its last line at "running", and that line is the
+    # evidence (D-GATE-1013 and amendment 1).
+    if not _EVENTS:
+        path = os.path.join(os.path.dirname(__file__), "events.jsonl")
+        _EVENTS.append(open(path, "a", encoding="utf-8"))
+    _EVENTS[0].write(json.dumps([nodeid, *_TESTS[nodeid]]) + "\\n")
+    _EVENTS[0].flush()
+
+
+def pytest_runtest_logstart(nodeid, location):
+    if nodeid not in _TESTS:
+        _TESTS[nodeid] = ["running", ""]
+        _event(nodeid)
 
 
 def _skip_reason(report):
@@ -582,18 +621,27 @@ def pytest_collectreport(report):
 
 def pytest_runtest_logreport(report):
     seen = _TESTS.get(report.nodeid)
+    if seen is not None and seen[0] == "running":
+        seen = None
     if report.failed:
         _TESTS[report.nodeid] = ["failed", ""]
     elif report.skipped and (seen is None or seen[0] != "failed"):
         _TESTS[report.nodeid] = ["skipped", _skip_reason(report)]
     elif report.when == "call" and report.passed and seen is None:
         _TESTS[report.nodeid] = ["passed", ""]
+    if report.nodeid in _TESTS:
+        _event(report.nodeid)
 
 
 def pytest_sessionfinish(session, exitstatus):
-    with open(os.environ["REPORT_ENV"], "w", encoding="utf-8") as f:
+    # The session ended in order, so a test still "running" was interrupted (Ctrl+C), which
+    # is neither a pass nor a failure (D-GATE-1013 amendment 1).
+    for row in _TESTS.values():
+        if row[0] == "running":
+            row[:] = ["interrupted", ""]
+    with open(os.path.join(os.path.dirname(__file__), "outcome.json"), "w", encoding="utf-8") as f:
         json.dump(_TESTS, f)
-""".replace("REPORT_ENV", RED_FIRST_REPORT_ENV)
+"""
 
 
 def read_outcome(path: Path) -> RunOutcome | None:
@@ -608,8 +656,56 @@ def read_outcome(path: Path) -> RunOutcome | None:
     for nodeid, row in data.items():
         if not (isinstance(row, list) and len(row) == 2 and all(isinstance(x, str) for x in row)):
             return None
+        if row[0] == "running":
+            # Written only at session end, without times: nothing shows a timeout, so this
+            # reads as an interruption, never a failure (D-GATE-1013 amendment 2).
+            row = ["interrupted", ""]
         tests[str(nodeid)] = (row[0], row[1])
     return RunOutcome(tests)
+
+
+ENDED_INSIDE = "the run ended while this test was running: its timeout ended it"
+
+# pytest-timeout's banner, which its thread method writes before and after the stacks it dumps,
+# then exits (D-GATE-1013 amendment 2, round 2).
+_TIMEOUT_BANNER = re.compile(r"^\+{3,} Timeout \+{3,}$")
+
+
+def ended_by_timeout(stdout: str) -> bool:
+    """True when the run's last line is pytest-timeout's closing banner: a timeout ended the run.
+    A kill or a crash writes no banner, and a test that prints one is followed by more output
+    (its captured output and the stacks come after the first banner)."""
+    lines = [line.strip() for line in stdout.splitlines() if line.strip()]
+    return bool(lines) and bool(_TIMEOUT_BANNER.match(lines[-1]))
+
+
+def read_events(path: Path, *, timed_out: bool) -> RunOutcome | None:
+    """The run's record rebuilt from its event lines, for a run that ended before writing
+    outcome.json (D-GATE-1013): each test's last line wins. A last line of "running" means the
+    run ended inside that test: a failure when pytest-timeout ended the run (timed_out, from
+    ended_by_timeout), otherwise an interruption, since a kill or a crash exits with the same
+    status on Windows (amendment 2). None when there is no usable line."""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    tests: dict[str, tuple[str, str]] = {}
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue  # a line cut short by the process ending
+        if not (isinstance(row, list) and len(row) == 3 and all(isinstance(x, str) for x in row)):
+            return None
+        tests[row[0]] = (row[1], row[2])
+    if not tests:
+        return None
+    out: dict[str, tuple[str, str]] = {}
+    for nodeid, (kind, reason) in tests.items():
+        if kind == "running":
+            kind, reason = ("failed", ENDED_INSIDE) if timed_out else ("interrupted", "")
+        out[nodeid] = (kind, reason)
+    return RunOutcome(out)
 
 
 def red_first_verdict(
@@ -633,7 +729,9 @@ def red_first_verdict(
                 f"and none failed, so the run shows nothing (skipped because: "
                 f"{parent.why_skipped()})"
             )
-        return "every new test PASSES on the parent commit, so none of them proves the fix"
+        return PassesOnParent(
+            "every new test PASSES on the parent commit, so none of them proves the fix"
+        )
     if parent_exit == 5:
         return NotProven("not proven: pytest collected no tests from the commit's test files")
     if parent_exit not in (1, 2):
@@ -644,6 +742,16 @@ def red_first_verdict(
         return NotProven(
             f"not proven: the parent run ended with status {parent_exit} but left no per-test "
             "record, so nothing shows which tests failed"
+        )
+    if parent.ids("interrupted"):
+        return NotProven("not proven: the parent run was interrupted inside a test")
+    ended = [n for n, (_k, reason) in parent.tests.items() if reason == ENDED_INSIDE]
+    if ended and parent_exit != 1:
+        # A timeout ends the run with status 1; any other ending inside a test shows nothing
+        # (D-GATE-1013 amendment 1).
+        return NotProven(
+            f"not proven: the parent run ended inside {ended[0]} with status {parent_exit}, "
+            "not as a timeout ends it"
         )
     failing = parent.ids("failed", "error")
     if not failing:
@@ -659,9 +767,11 @@ def red_first_verdict(
             f"nothing (pytest status {fix_exit})"
         )
     if fix_exit != 0:
-        return (
-            "the tests that fail on the parent also fail on the fix commit, so the failure "
-            "is not evidence the fix works (environment, order, or a broken test)"
+        return FailsOnFix(
+            "the tests that fail on the parent also fail on the fix commit"
+            + _failing_on_fix(fix)
+            + ", so the failure is not evidence the fix works (environment, order, or a broken "
+            "test)"
         )
     if fix is None:
         return NotProven("not proven: the re-run on the fix commit left no per-test record")
@@ -675,6 +785,17 @@ def red_first_verdict(
             + f", which fail on the parent (skipped, deselected or not run){skipped}"
         )
     return None
+
+
+def _failing_on_fix(fix: RunOutcome | None) -> str:
+    """Which tests failed on the fix commit (D-REL-64), for the problem text."""
+    if fix is None:
+        return " (the run on the fix commit left no per-test record)"
+    ids = fix.ids("failed", "error")
+    if not ids:
+        return " (the run on the fix commit recorded no failing test)"
+    more = f" and {len(ids) - 5} more" if len(ids) > 5 else ""
+    return f" (failing on the fix commit: {', '.join(ids[:5])}{more})"
 
 
 def _passes_on_fix(nodeid: str, fix: RunOutcome) -> bool:
@@ -698,52 +819,176 @@ def _git(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str
     )
 
 
+# The per-test timeout of every red-first run, in seconds (D-GATE-1013 amendment 2).
+RED_FIRST_TIMEOUT_S = 120
+
+# The arguments of every red-first pytest run (one source: the run and the signed record).
+RED_FIRST_PYTEST_ARGS = (
+    "-m",
+    "pytest",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "-p",
+    RED_FIRST_REPORT_PLUGIN,
+    "-rfEs",
+    "--tb=no",
+    "-n",
+    "0",
+    "--timeout",
+    str(RED_FIRST_TIMEOUT_S),
+)
+
+
+# The red-first run's environment (review round 3, D-GATE-997): built from an allowlist, never
+# inherited, and digested exactly as the run receives it. It follows item 131's gate launcher
+# (scripts/gate_launcher.py PASS_THROUGH, D-GATE-983), which this base does not have yet: the
+# same machine facts pass through; the locale is fixed, PATH is rebuilt, and HOME and the
+# temporary folders point into the run's own folder.
+RED_FIRST_PASS_THROUGH = (
+    # Windows
+    "PATHEXT",
+    "SYSTEMROOT",
+    "SYSTEMDRIVE",
+    "WINDIR",
+    "COMSPEC",
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "PROGRAMDATA",
+    "ALLUSERSPROFILE",
+    "PUBLIC",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "PROGRAMW6432",
+    "COMMONPROGRAMFILES",
+    "COMMONPROGRAMFILES(X86)",
+    "COMMONPROGRAMW6432",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+    "PROCESSOR_IDENTIFIER",
+    "OS",
+    "USERNAME",
+    "USERDOMAIN",
+    "COMPUTERNAME",
+    # Linux and macOS
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "TZ",
+    "TERM",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "__CF_USER_TEXT_ENCODING",
+    # certificates and the browsers Playwright installed
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "PLAYWRIGHT_BROWSERS_PATH",
+)
+# Set for every run. A -q or -p in PYTEST_ADDOPTS must not change how the run is read.
+RED_FIRST_FIXED_ENV = {"LANG": "C.UTF-8", "KESTREL_HEADLESS": "1", "PYTEST_ADDOPTS": ""}
+# Stand-ins for the run's own folders: the digest holds these, the run gets the real paths.
+RUN_WORKTREE = "<worktree>"
+RUN_WORK = "<work>"
+
+
+def _scrubbed_path(*, nt: bool | None = None) -> str:
+    """The interpreter's folder, git's and PowerShell 7's folders where the gate found them, and
+    the system essentials (Windows PowerShell 5.1 included), nothing else. Without PowerShell a
+    Windows test that runs it fails the same way on a fix's parent and on the fix, which
+    red-first reads as fails_on_fix (0a0fd341, D-GATE-1012)."""
+    nt = os.name == "nt" if nt is None else nt
+    dirs = [os.path.dirname(sys.executable)]
+    for tool in ("git", "pwsh"):
+        found = shutil.which(tool)
+        if found:
+            dirs.append(os.path.dirname(found))
+    if nt:
+        root = os.environ.get("SYSTEMROOT", r"C:\Windows")
+        dirs += [os.path.join(root, "System32"), root, os.path.join(root, "System32", "Wbem"),
+                 os.path.join(root, "System32", "WindowsPowerShell", "v1.0")]
+    else:
+        dirs += ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+    return os.pathsep.join(dict.fromkeys(dirs))
+
+
+def red_first_child_env(browser_path: str | None, *, live: bool) -> dict[str, str]:
+    """The whole environment of a red-first pytest run, with RUN_WORKTREE and RUN_WORK standing
+    in for that run's folders. The run receives exactly this mapping (_materialize), and the
+    signed record digests exactly this mapping (red_first_env), so nothing the run can see is
+    left out of the record. A browser run (live) gets a live browser and the browser path."""
+    env = {name: os.environ[name] for name in RED_FIRST_PASS_THROUGH if name in os.environ}
+    env.update(RED_FIRST_FIXED_ENV)
+    env["PATH"] = _scrubbed_path()
+    env["HOME"] = os.path.join(RUN_WORK, "home")
+    for name in ("TMPDIR", "TMP", "TEMP"):
+        env[name] = os.path.join(RUN_WORK, "tmp")
+    env["PYTHONPATH"] = os.pathsep.join([RUN_WORKTREE, RUN_WORK])
+    if live:
+        # A browser test skips unless KESTREL_LIVE_BROWSER=1, and a skip would read as a pass
+        # on the parent; the browser the gate found (or the one named for this machine) goes
+        # with it.
+        env["KESTREL_LIVE_BROWSER"] = "1"
+        path = os.environ.get(BROWSER_PATH_ENV) or browser_path
+        if path:
+            env[BROWSER_PATH_ENV] = path
+    return env
+
+
+def _materialize(template: dict[str, str], worktree: Path, work: Path) -> dict[str, str]:
+    return {
+        name: value.replace(RUN_WORKTREE, str(worktree)).replace(RUN_WORK, str(work))
+        for name, value in template.items()
+    }
+
+
+def normalized_child_env(env: dict[str, str], worktree: str) -> dict[str, str]:
+    """A run's real environment with its folders put back to the stand-ins (for checking)."""
+    work = os.path.dirname(env.get("TMPDIR", ""))
+    return {
+        name: value.replace(str(worktree), RUN_WORKTREE).replace(work, RUN_WORK)
+        for name, value in env.items()
+    }
+
+
+def red_first_env(browser_path: str | None, *, live: bool | None = None) -> dict[str, str]:
+    """What can change a red-first run's outcome, for the signed record (D-GATE-997): the
+    Python, every installed package, the platform, and a digest of the run's whole environment
+    (red_first_child_env, review round 3). `live` defaults to "a browser was found"."""
+    import platform  # noqa: PLC0415  (only the gate needs it)
+
+    live = browser_path is not None if live is None else live
+    return {
+        "python": f"{platform.python_implementation()} {platform.python_version()}",
+        "packages": _redfirst_sign().packages_digest(),
+        "platform": f"{sys.platform} {platform.machine()}",
+        "child": _redfirst_sign().child_digest(red_first_child_env(browser_path, live=live)),
+    }
+
+
 def _pytest(
     worktree: Path,
     files: list[str],
     *,
     ids: list[str] | None = None,
     browser_path: str | None = None,
+    plugin: str = _REPORT_PLUGIN,
 ) -> tuple[int, RunOutcome | None]:
     """One pytest run in a worktree: its exit code and its per-test record (D-GATE-963)."""
     work = Path(tempfile.mkdtemp(prefix="kestrel-redfirst-report-"))
     try:
-        (work / f"{RED_FIRST_REPORT_PLUGIN}.py").write_text(_REPORT_PLUGIN, encoding="utf-8")
+        (work / f"{RED_FIRST_REPORT_PLUGIN}.py").write_text(plugin, encoding="utf-8")
         report = work / "outcome.json"
-        env = {
-            **os.environ,
-            "KESTREL_HEADLESS": "1",
-            "PYTHONPATH": os.pathsep.join([str(worktree), str(work)]),
-            # Ambient options (a -q, a -p no:...) must not change how the run is read.
-            "PYTEST_ADDOPTS": "",
-            RED_FIRST_REPORT_ENV: str(report),
-        }
-        # A browser test skips unless KESTREL_LIVE_BROWSER=1, and a skipped test would read as
-        # a pass on the parent. So browser files get a live browser; every other file runs
-        # without one.
-        if any(PurePosixPath(f.split("::")[0]).name.endswith("_browser.py") for f in files):
-            env["KESTREL_LIVE_BROWSER"] = "1"
-            if browser_path and not env.get(BROWSER_PATH_ENV):
-                env[BROWSER_PATH_ENV] = browser_path
-        else:
-            env.pop("KESTREL_LIVE_BROWSER", None)
-        cmd = [
-            sys.executable,
-            "-m",
-            "pytest",
-            "-q",
-            "-p",
-            "no:cacheprovider",
-            "-p",
-            RED_FIRST_REPORT_PLUGIN,
-            "-rfEs",
-            "--tb=no",
-            "-n",
-            "0",
-            "--timeout",
-            "120",
-            *(ids or files),
-        ]
+        (work / "home").mkdir()
+        (work / "tmp").mkdir()
+        live = any(PurePosixPath(f.split("::")[0]).name.endswith("_browser.py") for f in files)
+        # Exactly the digested environment, with this run's folders filled in (D-GATE-997).
+        env = _materialize(red_first_child_env(browser_path, live=live), worktree, work)
+        cmd = [sys.executable, *RED_FIRST_PYTEST_ARGS, *(ids or files)]
         proc = subprocess.run(
             cmd,
             cwd=worktree,
@@ -754,7 +999,10 @@ def _pytest(
             encoding="utf-8",
             errors="replace",
         )
-        return proc.returncode, read_outcome(report)
+        timed_out = proc.returncode == 1 and ended_by_timeout(proc.stdout or "")
+        return proc.returncode, read_outcome(report) or read_events(
+            work / "events.jsonl", timed_out=timed_out
+        )
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -792,13 +1040,69 @@ def head_browser_path(repo: Path) -> str | None:
     return path if isinstance(path, str) and Path(path).is_file() else None
 
 
-def red_first_commit(
-    sha: str, test_files: list[str], scratch: Path, repo: Path | None = None
-) -> str | None:
-    """Run one fix commit's tests on its parent. Returns None (proved) or the reason; a
-    NotProven reason when the tests skipped, ran nothing or left no record (D-GATE-963)."""
-    repo = repo or ROOT
-    browser = head_browser_path(repo) if any(_is_browser_test(f) for f in test_files) else None
+def _outcomes(run: RunOutcome | None) -> dict[str, str] | None:
+    return None if run is None else {nodeid: kind for nodeid, (kind, _r) in run.tests.items()}
+
+
+def _verdict_word(reason: str | None) -> str:
+    if reason is None:
+        return "ok"
+    return "not_proven" if isinstance(reason, NotProven) else "failed"
+
+
+def _test_sources(source: str | None) -> dict[str, str]:
+    """name ("Class::test" or "test") -> its source with decorators, for every test function."""
+    if source is None:
+        return {}
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return {}
+    out: dict[str, str] = {}
+
+    def visit(body, prefix):
+        for node in body:
+            if isinstance(node, ast.ClassDef):
+                visit(node.body, prefix + node.name + "::")
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if node.name.startswith("test"):
+                    out[prefix + node.name] = ast.unparse(node)
+
+    visit(tree.body, "")
+    return out
+
+
+def own_tests(sha: str, files: list[str], repo: Path) -> set[str]:
+    """Node ids (without parameters) of the tests the commit adds or whose own source it changes
+    (#324): only these can prove it. A test that fails on the parent but which the commit did not
+    touch is an unrelated failure, never proof."""
+    own: set[str] = set()
+    for f in files:
+        if not (PurePosixPath(f).name.startswith("test_") and f.endswith(".py")):
+            continue
+        old = _git("show", f"{sha}^:{f}", cwd=repo)
+        new = _git("show", f"{sha}:{f}", cwd=repo)
+        before = _test_sources(old.stdout if old.returncode == 0 else None)
+        for name, src in _test_sources(new.stdout if new.returncode == 0 else None).items():
+            if before.get(name) != src:
+                own.add(f"{f}::{name}")
+    return own
+
+
+def only_own(parent: RunOutcome, own: set[str], files: list[str]) -> RunOutcome:
+    """The parent's record cut to the commit's own tests; a collection error of one of the
+    commit's modules stays (the new tests could not even load on the old code)."""
+    return RunOutcome({
+        n: v for n, v in parent.tests.items()
+        if n.split("[", 1)[0] in own or (v[0] == "error" and n in files)
+    })
+
+
+def _red_first_attempt(
+    sha: str, test_files: list[str], scratch: Path, repo: Path, browser: str | None
+) -> tuple[str | None, dict]:
+    """One parent run and, when tests fail there, one fix run, each in a fresh worktree:
+    (the verdict, the attempt's record: exit codes and per-test outcomes)."""
     wt = _make_worktree(f"{sha}^", scratch, repo)
     try:
         _git("checkout", sha, "--", *test_files, cwd=wt)
@@ -810,6 +1114,10 @@ def red_first_commit(
             if PurePosixPath(f).name.startswith("test_") and f.endswith(".py")
         ]
         code, parent = _pytest(wt, targets, browser_path=browser)
+        if parent is not None:
+            parent = only_own(parent, own_tests(sha, test_files, repo), test_files)
+            if code in (1, 2) and not parent.ids("failed", "error"):
+                code = 0  # only tests the commit did not touch failed: no proof (#324)
         failing = parent.ids("failed", "error") if parent else []
         fix_exit = None
         fix = None
@@ -819,9 +1127,50 @@ def red_first_commit(
                 fix_exit, fix = _pytest(fixed, test_files, ids=failing, browser_path=browser)
             finally:
                 _git("worktree", "remove", "--force", str(fixed), cwd=repo)
-        return red_first_verdict(code, fix_exit, parent, fix)
+        reason = red_first_verdict(code, fix_exit, parent, fix)
+        return reason, {
+            "verdict": _verdict_word(reason),
+            "kind": reason.kind if isinstance(reason, Conviction) else "",
+            "parent_exit": code,
+            "parent": _outcomes(parent),
+            "fix_exit": fix_exit,
+            "fix": _outcomes(fix),
+        }
     finally:
         _git("worktree", "remove", "--force", str(wt), cwd=repo)
+
+
+def red_first_commit(
+    sha: str,
+    test_files: list[str],
+    scratch: Path,
+    repo: Path | None = None,
+    attempts: list[dict] | None = None,
+) -> str | None:
+    """Run one fix commit's tests on its parent. Returns None (proved) or the reason; a
+    NotProven reason when the tests skipped, ran nothing or left no record (D-GATE-963).
+
+    A Conviction (the new tests pass on the parent, or still fail on the fix) may be a flake, so
+    the whole pair runs once more in fresh worktrees (D-GATE-998). It stands only when the second
+    attempt convicts the same way; when the two disagree the commit is NOT PROVEN (waivable,
+    never ok), so the retry can turn a false conviction into not proven and never a failure into
+    a pass. Each attempt's record is appended to `attempts` when it is given."""
+    repo = repo or ROOT
+    browser = head_browser_path(repo) if any(_is_browser_test(f) for f in test_files) else None
+    reason, first = _red_first_attempt(sha, test_files, scratch, repo, browser)
+    runs = [first]
+    if isinstance(reason, Conviction):
+        again, second = _red_first_attempt(sha, test_files, scratch / "retry", repo, browser)
+        runs.append(second)
+        if not (isinstance(again, Conviction) and again.kind == reason.kind):
+            reason = NotProven(
+                f"not proven: the first attempt convicted it ({reason}) but the second, in fresh "
+                f"worktrees, ended {second['verdict']}, so the two attempts disagree (a flaky "
+                "test or a loaded machine)"
+            )
+    if attempts is not None:
+        attempts.extend(runs)
+    return reason
 
 
 def _registered_worktrees(repo: Path) -> list[str]:
@@ -937,6 +1286,11 @@ class RedFirstResult:
     budget_s: float
     elapsed_s: float
     workers: int
+    # Signed records (D-GATE-997): commits a valid record proved without a run, commits run,
+    # and stored records refused (each refused one was run).
+    records: dict = field(default_factory=lambda: {"verified": 0, "recomputed": 0, "refused": 0})
+    # Set only while inherited debt is in range (D-GATE-1001); None leaves the record as it was.
+    debt: dict | None = None
 
     def record(self, commit: str) -> dict:
         """The red-first part of the gate record (.gate/red-first.json, copied into full.json)."""
@@ -949,6 +1303,8 @@ class RedFirstResult:
             "unchecked": self.unchecked,
             "waived": self.waived,
             "problems": self.problems,
+            "records": self.records,
+            **({} if self.debt is None else {"debt": self.debt}),
         }
 
 
@@ -1059,6 +1415,375 @@ def _fix_commits(revs: list[str], repo: Path, log) -> list[tuple[str, str, list[
     return out
 
 
+# ---- inherited red-first debt (D-GATE-1001) -----------------------------------------------------
+#
+# Each function takes the manifest as an argument; None means scripts/red_first_debt.py.
+
+
+def debt_manifest():
+    """scripts/red_first_debt.py, or None where this tree does not carry it (the public one)."""
+    here = Path(__file__).resolve().parent
+    if not (here / "red_first_debt.py").is_file():
+        return None
+    if str(here) not in sys.path:
+        sys.path.insert(0, str(here))
+    import red_first_debt  # noqa: PLC0415  (private; absent from the public tree)
+
+    return red_first_debt
+
+
+def _is_ancestor(older: str, newer: str, repo: Path) -> bool:
+    return _git("merge-base", "--is-ancestor", older, newer, cwd=repo).returncode == 0
+
+
+def _main_ref(repo: Path) -> str | None:
+    """origin/main, else main. KESTREL_DIFF_BASE is never read: a nearer stress base must not
+    switch the rule off."""
+    for ref in ("origin/main", "main"):
+        if _git("rev-parse", "--verify", "-q", f"{ref}^{{commit}}", cwd=repo).returncode == 0:
+            return ref
+    return None
+
+
+def debt_state(repo: Path | None = None, manifest=None) -> list[str]:
+    """The manifest commits that are on HEAD and not on main. Empty: the rule is inactive."""
+    repo = repo or ROOT
+    manifest = manifest or debt_manifest()
+    if manifest is None or public_export_note(repo):
+        return []
+    main_ref = _main_ref(repo)
+    return [
+        sha for sha, _kind in manifest.INHERITED
+        if _is_ancestor(sha, "HEAD", repo)
+        and not (main_ref and _is_ancestor(sha, main_ref, repo))
+    ]
+
+
+def debt_history_problems(repo: Path | None = None, manifest=None) -> list[str]:
+    """While the rule is active: the manifest is as frozen, HEAD contains the baseline, and
+    every commit after it descends from it. Runs no test."""
+    repo = repo or ROOT
+    manifest = manifest or debt_manifest()
+    active = debt_state(repo, manifest)
+    if not active:
+        return []
+    changed = manifest.manifest_problems()
+    if changed:
+        return changed
+    baseline = manifest.BASELINE
+    if not _is_ancestor(baseline, "HEAD", repo):
+        return [
+            f"RULE inherited debt: the baseline {baseline[:10]} is not an ancestor of HEAD "
+            f"({len(active)} manifest commit(s) are); rebase this branch onto "
+            "distantsoil/int/wave10."
+        ]
+    listed = merged_before_rule_problems(repo, manifest)
+    if listed:
+        return listed
+    main_ref = _main_ref(repo)
+    after = _git("rev-list", "HEAD", f"^{baseline}", *([f"^{main_ref}"] if main_ref else []),
+                 cwd=repo)
+    # No ^main here: with two bottom commits git keeps the descendants of EITHER, so a merged
+    # branch cut from main would pass unseen.
+    path = _git("rev-list", "--ancestry-path", f"{baseline}..HEAD", cwd=repo)
+    if after.returncode != 0 or path.returncode != 0:
+        return ["RULE inherited debt: git could not list the commits after the baseline"]
+    descendants = set(path.stdout.split())
+    stray = [sha for sha in after.stdout.split() if sha not in descendants]
+    if not stray:
+        return []
+    names = "; ".join(
+        _git("show", "-s", "--format=%h %s", sha, cwd=repo).stdout.strip()[:80]
+        for sha in stray[:5]
+    )
+    return [
+        f"RULE inherited debt: {len(stray)} commit(s) after the baseline do not descend from it "
+        f"(unrebased history merged in): {names}; rebase them onto distantsoil/int/wave10 "
+        "instead of merging."
+    ]
+
+
+def merged_before_rule(manifest) -> set[str]:
+    """The fix: commits after the baseline that were merged before the Red-test rule
+    (D-GATE-2086); an invented manifest without the list has none."""
+    return {sha for sha, _kind in getattr(manifest, "MERGED_BEFORE_RULE", ())}
+
+
+def merged_before_rule_problems(repo: Path, manifest) -> list[str]:
+    """Each listed commit merged before the rule is a fix: subject, after the baseline and on
+    HEAD; otherwise the list is refused before any test runs (D-GATE-2086)."""
+    out = []
+    for sha in sorted(merged_before_rule(manifest)):
+        full = _git("rev-parse", "--verify", "-q", f"{sha}^{{commit}}", cwd=repo).stdout.strip()
+        subject = _git("show", "-s", "--format=%s", full, cwd=repo).stdout.strip() if full else ""
+        if not (full and _is_ancestor(full, "HEAD", repo)):
+            why = "is not on HEAD"
+        elif not is_fix_subject(subject):
+            why = "is not a fix: commit"
+        elif _is_ancestor(full, manifest.BASELINE, repo):
+            why = "is not after the baseline"
+        else:
+            continue
+        out.append(f"RULE inherited debt: the merged-before-rule commit {sha[:10]} {why}; "
+                   "the list cannot excuse it (D-GATE-2086)")
+    return out
+
+
+def debt_platform_problems(platform: str = sys.platform, manifest=None) -> list[str]:
+    """The exact list was measured on one platform and is checked only there (D-GATE-1001)."""
+    manifest = manifest or debt_manifest()
+    if platform == manifest.PLATFORM:
+        return []
+    return [
+        "RULE inherited debt: the debt manifest is recorded for macOS; this full gate runs on "
+        f"{platform}, so the inherited list was not checked and this is not a pass. Run the full "
+        "gate on the Mac. The one Windows proof is: uv run --extra dev python "
+        f"scripts/test_floor.py --red-first-only {manifest.WINDOWS_PROOF}"
+    ]
+
+
+def red_first_class(entry: dict) -> str:
+    """One commit's class from what its run gave: `reason` (red_first_commit's) and `attempts`,
+    or `not_run`."""
+    if entry.get("not_run"):
+        return "not_run"
+    reason = entry.get("reason")
+    if reason is None:
+        return "ok"
+    if isinstance(reason, Conviction):
+        return reason.kind
+    if isinstance(reason, NotProven):
+        # A second attempt is made only after a conviction, so not proven after two means the
+        # attempts disagreed.
+        return "disagreed" if len(entry.get("attempts") or []) > 1 else "not_proven"
+    return "failed_other"
+
+
+# R5's report: the call phase only, so a setup or teardown error is never read as a failing test.
+_CALL_PLUGIN = """\
+import json
+import os
+
+_TESTS = {}
+
+
+def pytest_collectreport(report):
+    if report.failed:
+        _TESTS[report.nodeid] = ["error", ""]
+
+
+def pytest_runtest_logreport(report):
+    if report.when == "call":
+        if _TESTS.get(report.nodeid, [""])[0] != "error":
+            _TESTS[report.nodeid] = [report.outcome, ""]
+    elif report.failed:
+        _TESTS[report.nodeid] = ["error", ""]
+    elif report.skipped:
+        _TESTS[report.nodeid] = ["skipped", ""]
+
+
+def pytest_sessionfinish(session, exitstatus):
+    with open(os.path.join(os.path.dirname(__file__), "outcome.json"), "w", encoding="utf-8") as f:
+        json.dump(_TESTS, f)
+"""
+
+RED_TEST_LINE = re.compile(r"^Red-test: (tests/\S+\.py::\S+)$", re.MULTILINE)
+
+
+def _is_test_or_doc(path: str) -> bool:
+    # The timing log is under docs/.
+    return path.startswith(("tests/", "docs/")) or path.endswith(".md") or path == "working.log"
+
+
+def _not_as(run: RunOutcome | None, ids: list[str], wanted: str) -> list[str]:
+    """The named ids that were not all `wanted` in this run, each with what they were."""
+    wrong = []
+    for nodeid in ids:
+        got = {
+            kind for test, (kind, _r) in (run.tests if run else {}).items()
+            if test == nodeid or test.startswith((f"{nodeid}[", f"{nodeid}::"))
+        }
+        if got != {wanted}:
+            wrong.append(f"{nodeid} ({', '.join(sorted(got)) or 'not collected'})")
+    return wrong
+
+
+def _named_attempt(
+    sha: str, ids: list[str], files: list[str], scratch: Path, repo: Path, browser: str | None
+) -> str | None:
+    """The named tests on the parent (all failed) and on the fix (all passed), or why not."""
+    for rev, folder, wanted, where in (
+        (f"{sha}^", "parent", "failed", "the parent"),
+        (sha, "fix", "passed", "the fix"),
+    ):
+        worktree = _make_worktree(rev, scratch / folder, repo)
+        try:
+            _code, run = _pytest(
+                worktree, files, ids=ids, browser_path=browser, plugin=_CALL_PLUGIN
+            )
+        finally:
+            _git("worktree", "remove", "--force", str(worktree), cwd=repo)
+        wrong = _not_as(run, ids, wanted)
+        if wrong:
+            return f"on {where} not {wanted}: {'; '.join(wrong[:5])}"
+    return None
+
+
+RED_TEST_CORRECTION_LINE = re.compile(
+    r"^Red-test-correction: ([0-9a-f]{10,40}) (tests/\S+?\.py::.+?)[ \t]*$", re.MULTILINE
+)
+
+
+def red_test_corrections(sha: str, repo: Path | None = None) -> list[str]:
+    """The named tests that commits after `sha` (its descendants up to HEAD) put in place of its
+    Red-test: lines, or [] when none does. A pushed fix's message cannot change, so a later
+    commit may narrow what proves it: a parametrized test whose old guard cases already passed
+    before the fix is named by its new cases alone. The line is `Red-test-correction: <at least
+    10 hex characters of the fix> <node id>`; the node id runs to the end of the line, so a case
+    id with spaces fits. new_fix_problems refuses a correction that names anything the fix did
+    not name, and the corrected ids still fail on the parent and pass on the fix (D-GATE-1011)."""
+    repo = repo or ROOT
+    text = _git("log", "--ancestry-path", "--format=%B%x00", f"{sha}..HEAD", cwd=repo).stdout
+    found = [nodeid for prefix, nodeid in RED_TEST_CORRECTION_LINE.findall(text)
+             if sha.startswith(prefix)]
+    return list(dict.fromkeys(found))
+
+
+def new_fix_problems(sha: str, repo: Path | None = None, scratch: Path | None = None) -> list[str]:
+    """A fix: after the baseline is proven only by the tests its Red-test: lines name: they
+    precede it, fail on its parent as committed and pass on it, twice (D-GATE-1001)."""
+    repo = repo or ROOT
+    head = f"RULE inherited debt: {sha[:10]}"
+    message = _git("show", "-s", "--format=%B", sha, cwd=repo).stdout
+    ids = list(dict.fromkeys(RED_TEST_LINE.findall(message)))
+    if not ids:
+        return [f"{head} is a fix: with no `Red-test: tests/<file>.py::<test>` line"]
+    corrected = red_test_corrections(sha, repo)
+    if corrected:
+        wider = [c for c in corrected
+                 if not any(c == i or c.startswith(f"{i}[") for i in ids)]
+        if wider:
+            return [f"{head}: a Red-test-correction widens its named tests with "
+                    f"{', '.join(wider[:5])}; a correction only narrows them (D-GATE-1011)"]
+        ids = corrected
+    changed = _git("diff-tree", "--no-commit-id", "--name-only", "--no-renames", "-r", "-z", sha,
+                   cwd=repo).stdout.split("\0")
+    changed = [name for name in changed if name]
+    if all(_is_test_or_doc(name) for name in changed):
+        return [f"{head} is a fix: that changes only tests and docs; that cannot satisfy red-first"]
+    files = list(dict.fromkeys(nodeid.split("::")[0] for nodeid in ids))
+    for name in files:
+        if _git("cat-file", "-e", f"{sha}^:{name}", cwd=repo).returncode != 0:
+            return [f"{head}: the named test file {name} is not on the parent, so it does not "
+                    "precede the fix"]
+        if name in changed:
+            return [f"{head}: the fix changes its own named test file {name}; commit the red "
+                    "test first"]
+    own_scratch = scratch is None
+    if own_scratch:
+        scratch = Path(tempfile.mkdtemp(prefix=RED_FIRST_SCRATCH_PREFIX, dir=_scratch_parent()))
+        (scratch / RED_FIRST_OWNER).write_text(str(os.getpid()), encoding="utf-8")
+    browser = head_browser_path(repo) if any(_is_browser_test(f) for f in files) else None
+    try:
+        outcomes = [
+            _named_attempt(sha, ids, files, scratch / f"{sha[:12]}-{n}", repo, browser)
+            for n in (1, 2)
+        ]
+    finally:
+        if own_scratch:
+            remove_red_first_worktrees(repo, scratch)
+    failed = [why for why in outcomes if why]
+    if not failed:
+        return []
+    disagreed = " (the two attempts disagree)" if len(failed) == 1 else ""
+    return [f"{head}: not proven by its named tests{disagreed}: {failed[0]}"]
+
+
+def _debt_verdict(
+    manifest, repo: Path, base: str, entries: list[dict]
+) -> tuple[list[str], list[list[str]]]:
+    """(problems, the inherited pairs found): the classes of the commits before the baseline
+    against the manifest, exactly, and no waiver beside it."""
+    results = {e["sha"]: e["class"] for e in entries}
+    found = {sha: kind for sha, kind in results.items() if kind != "ok"}
+    expected = dict(manifest.INHERITED)
+    problems = []
+    for sha in sorted(set(found) | set(expected)):
+        if found.get(sha) == expected.get(sha):
+            continue
+        subject = _git("show", "-s", "--format=%s", sha, cwd=repo).stdout.strip()[:70]
+        problems.append(
+            f"RULE inherited debt: {sha[:10]} {subject}: expected {expected.get(sha, 'ok')}, "
+            f"got {results.get(sha, 'not in range')}"
+        )
+    in_range = _git("rev-list", f"{base}..HEAD", cwd=repo).stdout.split()
+    try:
+        data = tomllib.loads(_file_text(repo / RED_FIRST_WAIVERS) or "")
+    except tomllib.TOMLDecodeError:
+        data = {}  # read_waivers warns about it
+    entries_in_file = data.get("waiver", [])
+    for waiver in entries_in_file if isinstance(entries_in_file, list) else []:
+        named = str(waiver.get("commit", "")).strip().lower() if isinstance(waiver, dict) else ""
+        if re.fullmatch(r"[0-9a-f]{7,40}", named) and any(s.startswith(named) for s in in_range):
+            problems.append("RULE inherited debt: a waiver cannot stand beside the debt manifest")
+            break
+    return problems, sorted([sha, kind] for sha, kind in found.items())
+
+
+ONLY_RECORD = ".gate/red-first-windows.json"
+
+
+def red_first_only(sha: str, repo: Path | None = None, platform: str | None = None) -> int:
+    """Red-first for one fix: commit and nothing else: the one run that has to be made on
+    Windows (D-GATE-1001). Exit 0 only for `ok` on win32. Reads and writes no signed record."""
+    repo = repo or ROOT
+    platform = sys.platform if platform is None else platform
+    full = ""
+    if re.fullmatch(r"[0-9a-f]{7,40}", sha):
+        full = _git("rev-parse", "--verify", "-q", f"{sha}^{{commit}}", cwd=repo).stdout.strip()
+    subject = _git("show", "-s", "--format=%s", full, cwd=repo).stdout.strip() if full else ""
+    if not (full and is_fix_subject(subject) and _is_ancestor(full, "HEAD", repo)):
+        print("Red-first only: refused; name the sha of a fix: commit that is on HEAD.")
+        return 1
+    commits = _fix_commits([full], repo, print)
+    if not commits:
+        print(f"Red-first only: {full[:10]} not_run on {platform}; not proven.")
+        return 1
+    files = commits[0][2]
+    started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    attempts: list[dict] = []
+    scratch = Path(tempfile.mkdtemp(prefix=RED_FIRST_SCRATCH_PREFIX, dir=_scratch_parent()))
+    try:
+        (scratch / RED_FIRST_OWNER).write_text(str(os.getpid()), encoding="utf-8")
+        reason = red_first_commit(full, files, scratch, repo, attempts)
+    finally:
+        remove_red_first_worktrees(repo, scratch)
+    own = sorted(own_tests(full, files, repo))
+    kind = red_first_class({"reason": reason, "attempts": attempts})
+    record = {
+        "sha": full,
+        "head": _git("rev-parse", "HEAD", cwd=repo).stdout.strip(),
+        "platform": platform,
+        "logic": _redfirst_sign().logic_version(),
+        "own_tests": own,
+        "class": kind,
+        "attempts": attempts,
+        "started": started,
+        "ended": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    target = repo / ONLY_RECORD
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(record, indent=1) + "\n", encoding="utf-8")
+    if kind == "ok" and platform == "win32":
+        print(f"Red-first only: {full[:10]} ok on win32 ({len(own)} own tests); recorded in "
+              f"{ONLY_RECORD}.")
+        return 0
+    if reason is not None:
+        print(f"    {reason}")
+    print(f"Red-first only: {full[:10]} {kind} on {platform}; not proven.")
+    return 1
+
+
 def red_first_run(
     base: str,
     *,
@@ -1066,6 +1791,11 @@ def red_first_run(
     log=print,
     repo: Path | None = None,
     workers: int | None = None,
+    records=None,
+    only: set[str] | None = None,
+    check_browser: bool | None = None,
+    manifest=None,
+    platform: str | None = None,
 ) -> RedFirstResult:
     """Check every `fix:` commit on base..HEAD that adds or changes a test module (D-TEST-6).
 
@@ -1073,7 +1803,13 @@ def red_first_run(
     commits run one at a time after them. `budget` None scales it with the work
     (red_first_budget). A commit not checked within the budget, or a browser commit while
     RED_FIRST_CHECK_BROWSER is off, is a problem unless a recorded waiver names it (#280): the
-    stage can no longer end incomplete with only a warning."""
+    stage can no longer end incomplete with only a warning.
+
+    `records` (a redfirst_sign.Store) turns on signed records (D-GATE-997): a commit whose
+    stored record verifies against facts derived now, with verdict ok, counts as checked without
+    a run; every other commit runs as before and its result is signed and kept. `only` limits
+    the run to those full shas (the post-commit precheck). `check_browser` None follows
+    RED_FIRST_CHECK_BROWSER; a precheck passes its own choice instead of changing that global."""
     repo = repo or ROOT
     workers = workers or red_first_workers()
     note = public_export_note(repo)
@@ -1085,11 +1821,51 @@ def red_first_run(
     revs = _git("rev-list", "--no-merges", "--reverse", f"{base}..HEAD", cwd=repo).stdout.split()
     started = time.monotonic()
     commits = _fix_commits(revs, repo, log)
+    if only is not None:
+        commits = [c for c in commits if c[0] in only]
+    browser_on = RED_FIRST_CHECK_BROWSER if check_browser is None else check_browser
+    # Inherited debt (D-GATE-1001). `only` is the post-commit precheck, which gives no verdict.
+    debt: dict | None = None
+    inherited: set[str] = set()
+    new_commits: list[tuple[str, str]] = []
+    new_failures: list[str] = []
+    manifest = manifest or debt_manifest()
+    if only is None and debt_state(repo, manifest):
+        platform = sys.platform if platform is None else platform
+        debt = {
+            "baseline": manifest.BASELINE, "digest": manifest.DIGEST, "platform": platform,
+            "inherited": [], "new_commits": [], "new_failures": [], "history": "ok",
+            "merged_before_rule": [],
+        }
+        refused = debt_history_problems(repo, manifest)
+        if refused:
+            debt["history"] = "failed"
+        refused = refused or debt_platform_problems(platform, manifest)
+        if refused:  # no test runs: the list cannot be accepted here
+            return RedFirstResult(refused, [], [], [], [], 0.0, 0.0, workers, debt=debt)
+        inherited = {sha for sha, _kind in manifest.INHERITED}
+        commits = [c for c in commits if _is_ancestor(c[0], manifest.BASELINE, repo)]
+        # Every fix: after the baseline, with or without a test file of its own, except the
+        # ones the manifest lists as merged before the Red-test rule (D-GATE-2086).
+        excused = merged_before_rule(manifest)
+        for sha in revs:
+            subject = _git("show", "-s", "--format=%s", sha, cwd=repo).stdout.strip()
+            if is_fix_subject(subject) and not _is_ancestor(sha, manifest.BASELINE, repo):
+                if sha in excused:
+                    debt["merged_before_rule"].append(sha)
+                else:
+                    new_commits.append((sha, subject))
+    if records is not None:
+        records.key(create=False)
+        if records.key_note:
+            log(f"    red-first: {records.key_note}")
+    counts = {"verified": 0, "recomputed": 0, "refused": 0}
+    counts_lock = threading.Lock()
     plain = [c for c in commits if not c[3]]
     browser = [c for c in commits if c[3]]
     if budget is None:
         budget = red_first_budget(
-            len(plain), len(browser) if RED_FIRST_CHECK_BROWSER else 0, workers
+            len(plain), len(browser) if browser_on else 0, workers
         )
     problems: list[str] = []
     warnings: list[str] = []
@@ -1107,31 +1883,83 @@ def red_first_run(
             stop.set()  # a timeout or crash anywhere in one commit's step starts no other
             raise
 
+    def proved_by_record(sha: str, files: list[str], is_browser: bool):
+        """(the facts a record must match, whether a stored record already proves them)."""
+        if records is None:
+            return None, False
+        env = red_first_env(head_browser_path(repo) if is_browser else None, live=is_browser)
+        facts = records.facts(sha, files, list(RED_FIRST_PYTEST_ARGS), env)
+        record, refused = records.lookup(facts)
+        with counts_lock:
+            counts["refused"] += 1 if refused else 0
+            counts["verified" if record is not None else "recomputed"] += 1
+        if refused:
+            log(f"    red-first {sha[:10]}: stored record(s) refused "
+                f"({', '.join(dict.fromkeys(refused))}); running it")
+        return facts, record is not None
+
     def check(item: tuple[str, str, list[str], bool]) -> None:
         sha, subject, files, is_browser = item
         entry = {"sha": sha, "subject": subject, "kind": "browser" if is_browser else "plain"}
-        if is_browser and not RED_FIRST_CHECK_BROWSER:
-            unchecked.append({**entry, "why": "browser commits are switched off"})
+        facts, proved = (
+            (None, False) if sha in inherited else proved_by_record(sha, files, is_browser)
+        )
+
+        def classed(**run) -> dict:
+            return {} if debt is None else {"class": red_first_class(run)}
+
+        if proved:
+            checked.append({**entry, "verdict": "ok", "seconds": 0.0, "source": "record",
+                            **classed(reason=None)})
+            log(f"    red-first {sha[:10]} {subject[:60]}: ok (a signed record proves it)")
+            return
+        if is_browser and not browser_on:
+            unchecked.append({**entry, "why": "browser commits are switched off",
+                              **classed(not_run=True)})
             return
         if time.monotonic() - started > budget:
-            unchecked.append({**entry, "why": f"over the {budget:.0f}s budget"})
+            unchecked.append({**entry, "why": f"over the {budget:.0f}s budget",
+                              **classed(not_run=True)})
             return
         began = time.monotonic()
         own = scratch / sha[:12]
         own.mkdir()
-        reason = red_first_commit(sha, files, own, repo)
+        attempts: list[dict] = []
+        reason = red_first_commit(sha, files, own, repo, attempts)
         seconds = round(time.monotonic() - began, 1)
+        if records is not None and facts is not None:
+            kept = records.save({
+                "v": records.version,
+                "origin": facts.origin,
+                "logic": facts.logic,
+                "sha": facts.sha,
+                "parent": facts.parent,
+                "tests": facts.tests,
+                "argv": facts.argv,
+                "env": facts.env,
+                "verdict": _verdict_word(reason),
+                "reason": "" if reason is None else str(reason),
+                "attempts": attempts,
+                "seconds": seconds,
+            })
+            if kept:
+                log(f"    red-first {sha[:10]}: record not kept ({', '.join(kept)})")
+        if len(attempts) > 1:
+            log(f"    red-first {sha[:10]}: retried once; attempts: "
+                + ", ".join(a["verdict"] for a in attempts))
         if isinstance(reason, NotProven):
             # A skip proves nothing: the commit counts as not checked, so it fails the gate
             # unless a waiver names it (D-GATE-963, D-GATE-960, D-GATE-962).
-            unchecked.append({**entry, "why": str(reason), "seconds": seconds})
+            unchecked.append({**entry, "why": str(reason), "seconds": seconds,
+                              **classed(reason=reason, attempts=attempts)})
             log(
                 f"    red-first {sha[:10]} {subject[:60]}: NOT PROVEN [{entry['kind']}, "
                 f"{seconds:.0f}s]: {reason}"
             )
             return
         verdict = "ok" if reason is None else "failed"
-        checked.append({**entry, "verdict": verdict, "seconds": seconds})
+        checked.append({**entry, "verdict": verdict, "seconds": seconds,
+                        **classed(reason=reason, attempts=attempts)})
         if reason is None:
             log(
                 f"    red-first {sha[:10]} {subject[:60]}: ok (a new test fails on the parent)"
@@ -1158,6 +1986,20 @@ def red_first_run(
         pool.shutdown(wait=True)
         for item in browser:
             one(item)
+        for sha, subject in new_commits:
+            began = time.monotonic()
+            found = new_fix_problems(sha, repo, scratch / "new")
+            new_failures += found
+            checked.append({
+                "sha": sha, "subject": subject, "kind": "new",
+                "verdict": "failed" if found else "ok",
+                "class": "failed_other" if found else "ok",
+                "seconds": round(time.monotonic() - began, 1),
+            })
+            log(f"    red-first {sha[:10]} {subject[:60]}: "
+                + ("FAILED [new]" if found else "ok (its named tests, twice) [new]")
+                + (" (named tests corrected by a later commit, D-GATE-1011)"
+                   if not found and red_test_corrections(sha, repo) else ""))
     finally:
         # Also on a timeout or Ctrl+C (BaseException): queued commits are dropped, the ones in
         # flight finish their current step, then every worktree of this run goes, locked or not.
@@ -1169,6 +2011,23 @@ def red_first_run(
     checked.sort(key=lambda e: order[e["sha"]])
     unchecked.sort(key=lambda e: order[e["sha"]])
     problems.sort()
+    if debt is not None:
+        before = [e for e in checked + unchecked if e["kind"] != "new"]
+        problems, debt["inherited"] = _debt_verdict(manifest, repo, base, before)
+        debt["new_commits"] = [sha for sha, _subject in new_commits]
+        debt["new_failures"] = new_failures
+        log(f"    red-first: inherited debt: {len(manifest.INHERITED)} listed, "
+            f"{len(debt['inherited'])} found; merged before the Red-test rule: "
+            f"{len(merged_before_rule(manifest))} listed, {len(debt['merged_before_rule'])} "
+            f"in range; new fix commits: {len(new_commits)}, new failures: {len(new_failures)}")
+        _waivers, warned = read_waivers(
+            _file_text(repo / RED_FIRST_WAIVERS),
+            _file_text(repo / "the private decision log") or "",
+        )
+        return RedFirstResult(
+            problems + new_failures, warned, checked, unchecked, [], budget,
+            time.monotonic() - started, workers, counts, debt=debt,
+        )
     waivers, waiver_warnings = read_waivers(
         _file_text(repo / RED_FIRST_WAIVERS), _file_text(repo / "the private decision log") or ""
     )
@@ -1209,7 +2068,25 @@ def red_first_run(
         budget,
         time.monotonic() - started,
         workers,
+        counts,
     )
+
+
+def gate_records(repo: Path):
+    """The full gate's record store (scripts/redfirst_sign.py, D-GATE-997): this repository and
+    the machine key. Imported here so check.py needs no import of its own."""
+    return _redfirst_sign().default_store(repo)
+
+
+def _redfirst_sign():
+    """scripts/redfirst_sign.py, loaded only when records are used (it imports nothing from
+    here at load, so there is no cycle)."""
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import redfirst_sign  # noqa: PLC0415
+
+    return redfirst_sign
 
 
 def _file_text(path: Path) -> str | None:
@@ -1367,6 +2244,7 @@ def run_static(
         warnings.append(note)
         _quality_lint(changed_lines, problems, warnings, history=False)
         return problems, warnings
+    problems += debt_history_problems(ROOT)  # before any test stage (D-GATE-1001)
     messages = branch_messages(base)
 
     # floor: every test file at the base, with renames followed
@@ -1412,7 +2290,12 @@ def run_static(
     return problems, warnings
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["--red-first-only"]:
+        if isinstance(sys.stdout, io.TextIOWrapper):  # cp1252 on Windows must not crash it
+            sys.stdout.reconfigure(errors="backslashreplace")
+        return red_first_only(argv[1] if len(argv) == 2 else "")
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import diff_gate  # noqa: PLC0415
 

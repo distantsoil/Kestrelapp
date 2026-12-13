@@ -56,6 +56,7 @@ ISSUED: tuple[str, ...] = (
     "DAT-005",
     "DAT-006",
     "DAT-007",
+    "DAT-008",
     # ---- MDL
     "MDL-001",
     "MDL-002",
@@ -64,6 +65,8 @@ ISSUED: tuple[str, ...] = (
     "MDL-005",
     "MDL-006",
     "MDL-007",
+    "MDL-008",
+    "MDL-009",
     # ---- ONL
     "ONL-001",
     "ONL-002",
@@ -71,6 +74,9 @@ ISSUED: tuple[str, ...] = (
     "ONL-004",
     "ONL-005",
     "ONL-006",
+    "ONL-007",
+    "ONL-008",
+    "ONL-009",
     # ---- SRC
     "SRC-001",
     "SRC-002",
@@ -120,6 +126,7 @@ ISSUED: tuple[str, ...] = (
     "NET-014",
     "NET-015",
     "NET-016",
+    "NET-017",
     # ---- MCP
     "MCP-001",
     "MCP-002",
@@ -200,6 +207,7 @@ FROZEN_TITLES: dict[str, str] = {
     "DAT-005": "Learning key not usable",
     "DAT-006": "Profile change not saved",
     "DAT-007": "Nothing to undo",
+    "DAT-008": "Data file could not be checked",
     # ---- MDL
     "MDL-001": "The AI request did not finish",
     "MDL-002": "The local AI stopped while loading",
@@ -208,6 +216,8 @@ FROZEN_TITLES: dict[str, str] = {
     "MDL-005": "The AI service asked Kestrel to slow down",
     "MDL-006": "A model download or build stalled",
     "MDL-007": "The local AI engine reported an error",
+    "MDL-008": "The built-in search model is missing or damaged",
+    "MDL-009": "Another setup step is still running",
     # ---- ONL
     "ONL-001": "The online service did not accept the key",
     "ONL-002": "The online account cannot pay for this request",
@@ -215,6 +225,9 @@ FROZEN_TITLES: dict[str, str] = {
     "ONL-004": "Nothing was sent: the destination changed",
     "ONL-005": "Nothing was sent: confidential mode held it",
     "ONL-006": "Nothing was sent: Hosted mode is off",
+    "ONL-007": "Online models cannot run yet",
+    "ONL-008": "The online model list could not be shown",
+    "ONL-009": "The key was not saved",
     # ---- SRC
     "SRC-001": "This source's setup is not valid",
     "SRC-002": "The site asked Kestrel to slow down",
@@ -264,6 +277,7 @@ FROZEN_TITLES: dict[str, str] = {
     "NET-014": "The role is hidden",
     "NET-015": "That change is not available",
     "NET-016": "The change was not recorded",
+    "NET-017": "Your settings file was not changed",
     # ---- MCP
     "MCP-001": "Not found",
     "MCP-002": "This source does not allow sharing",

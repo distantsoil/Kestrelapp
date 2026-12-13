@@ -19,6 +19,18 @@
   border: 1px solid var(--tint-info-line); background: var(--tint-info); padding: 9px 12px;
   font-size: var(--fs-md); }
 .src-note.is-warn { background: var(--tint-warn); border-color: var(--tint-warn-line); }
+/* The sentence under a search's place field (issue 287): swapped by htmx, so it eases in and the
+   empty slot takes no room. */
+.src-place-note { min-width: 0; }
+.src-place-note:empty { display: none; }
+.src-place-note > .src-note { animation: src-note-in .25s var(--ease); overflow-wrap: anywhere; }
+@keyframes src-note-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+/* The Include nearby towns switch: the label stays on one line with its box and the two help
+   sentences wrap under it, at any width. */
+.src-nearby { min-width: 0; }
+.src-nearby .src-check { align-items: flex-start; }
+.src-nearby small { overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: reduce) { .src-place-note > .src-note { animation: none; } }
 .src-msg { display: flex; gap: 10px; align-items: flex-start; border-radius: var(--r-md);
   padding: 10px 12px; font-size: 13.5px; background: var(--tint-info); }
 .src-msg .k-ic { flex: none; margin-top: 2px; }

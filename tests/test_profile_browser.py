@@ -11,6 +11,7 @@ also write a screenshot of each state."""
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -432,7 +433,7 @@ def test_background_title_suggestions_appear_without_reloading_edits(live):
         page.fill("#pe-ctarget", "175000")
         _seed_title_suggestion("Background title")
         expect(page.locator('[data-testid="title-suggestion"]')
-               .get_by_text("Background title", exact=True)).to_be_visible(timeout=12000)
+               .get_by_text("Background title", exact=True)).to_be_visible()
         expect(page.locator("#pe-ctarget")).to_have_value("175000")
         assert not errors
     finally:
@@ -496,7 +497,7 @@ def test_title_card_says_what_the_last_pass_did_and_when_it_is_reading(live, the
         assert text["x"] + text["width"] <= box["x"] + box["width"] + 1
         _seed_pass_state(queue=True)
         reading = page.locator('[data-testid="title-suggestions-pending"]')
-        expect(reading).to_be_visible(timeout=12000)  # the poll shows it, list still on screen
+        expect(reading).to_be_visible()  # the poll shows it, list still on screen
         expect(page.locator('[data-testid="title-suggestion"]')).to_have_count(1)
         expect(last).to_have_count(0)
         wait_for_layout(page)
@@ -1145,6 +1146,12 @@ def test_the_pencil_saves_a_change_with_undo_and_offers_the_rescore_dialog(live)
         card.locator("textarea").fill("Ran two reviews.")
         card.locator('[data-testid="pf-cr-save"]').click()
         page.wait_for_selector('.k-toast[data-testid="pf-cr-toast"]')
+        # The Save swaps the card in through htmx, which keeps the old card's classes (is-open
+        # among them) on the new one until the swap settles, so the panel can animate closed.
+        # The toast comes before that settle, so read the card only once it has settled.
+        page.wait_for_function(
+            "() => !document.querySelector('.pf-cr.htmx-added, .pf-cr.htmx-settling, "
+            ".pf-cr.htmx-swapping')")
         card = _card(page, corrections_seed.REQ_CARRIER)
         assert card.locator(".pf-cr__y").inner_text() == "You: Met"
         assert "Ran two reviews." in card.locator(".pf-cr__note").inner_text()
@@ -1508,5 +1515,515 @@ def test_a_refused_photo_shows_its_code_under_the_sentence(live, theme, width, t
         assert_code_under(page, '[data-testid="photo-problem"]', "IMP-011")
         shot(page, f"profile-photo-imp011-{theme}-{width}")
         assert not errors
+    finally:
+        ctx.close()
+
+
+# ---------------------------------------------------------------- the Save bar and focus (#318)
+# The Save bar is fixed to the window foot: above the phone navigation at phone width, 14 px up
+# from the edge on a wider window. Checked in Chromium (or Edge) and in WebKit (the desktop app's
+# engine on macOS), at the three short windows where the bar is a large share of the height.
+_SHORT_WINDOWS = [(390, 500), (390, 600), (740, 360)]
+_PHONE_WINDOWS = [(390, 500), (390, 600)]
+
+
+@pytest.fixture(params=["chromium", "webkit"])
+def live_engine(request):
+    """The seeded Profile in each engine. WebKit is required here, not optional: a missing
+    WebKit fails with the install command instead of passing quietly."""
+    from playwright.sync_api import Error, sync_playwright
+
+    from kestrel.web.serve import running_server
+    from tests.browser import _wrap_browser
+
+    ids = corrections_seed.seed()
+    with running_server(worker=False) as base, sync_playwright() as p:
+        if request.param == "webkit":
+            if sys.platform == "win32":
+                pytest.skip("WebKit is not run on Windows in this file (D-TEST-3327, #355)")
+            try:
+                browser = _wrap_browser(p.webkit.launch())
+            except Error as exc:
+                pytest.fail(
+                    "WebKit is required for the Save bar checks and did not start; install it "
+                    f"with `uv run playwright install webkit`. ({str(exc).splitlines()[0][:160]})",
+                    pytrace=False,
+                )
+        else:
+            browser = launch_sync(p)
+        yield base, browser, ids["master"]
+        browser.close()
+
+
+# A stand-in visualViewport, installed before the page's scripts: window.__vv(height, offsetTop)
+# shrinks the visible area the way an on-screen keyboard does (the layout viewport keeps its size)
+# and fires resize; window.__vv(null) puts it back.
+_FAKE_VV = """(() => {
+  const t = new EventTarget(); let h = null, off = 0;
+  const vv = {
+    get height() { return h === null ? innerHeight : h; }, get width() { return innerWidth; },
+    get offsetTop() { return h === null ? 0 : off; }, offsetLeft: 0, scale: 1,
+    get pageTop() { return scrollY + this.offsetTop; }, pageLeft: 0,
+    addEventListener: t.addEventListener.bind(t),
+    removeEventListener: t.removeEventListener.bind(t), dispatchEvent: t.dispatchEvent.bind(t)};
+  Object.defineProperty(window, 'visualViewport', {configurable: true, get() { return vv; }});
+  window.__vv = (nh, no) => { h = nh; off = no || 0; t.dispatchEvent(new Event('resize')); };
+})();"""
+
+# Every Save bar button inside the window, and whether its center is the button itself (nothing,
+# such as the phone navigation or a card, lies over it).
+_BAR_HITS = """() => {
+  const out = [];
+  for (const b of document.querySelectorAll('[data-pf-savebar] button')) {
+    const r = b.getBoundingClientRect();
+    if (r.width === 0 || r.height === 0) continue;
+    const x = r.left + r.width / 2, y = r.top + r.height / 2;
+    const inside = y >= 0 && y <= innerHeight && x >= 0 && x <= innerWidth;
+    const hit = inside ? document.elementFromPoint(x, y) : null;
+    out.push({name: (b.textContent || '').trim().slice(0, 20), y: Math.round(y), inside,
+              covered: inside && !(hit && (hit === b || b.contains(hit)))});
+  }
+  return out; }"""
+
+# The phone navigation's top edge, or the window's foot where there is none.
+_NAV_TOP = """() => { const n = document.querySelector('.bottombar');
+  const r = n && n.getBoundingClientRect();
+  return r && r.height > 0 && getComputedStyle(n).display !== 'none' ? r.top : innerHeight; }"""
+
+# The focused control's whole box against the room it may use: from the top of what is visible
+# to the Save bar's top (or, for the bar's own buttons, the navigation and the visible foot),
+# all of it inside the window; a control taller than that room needs only its top in view. Its
+# center must also be the control itself (or its label), so nothing lies over it.
+_FOCUS_HIT = """() => {
+  const e = document.activeElement;
+  if (!e || e === document.body) return null;
+  const r = e.getBoundingClientRect();
+  const id = e.id || e.name || (e.textContent || '').trim().slice(0, 20) || e.tagName;
+  if (r.width === 0 || r.height === 0) return {id, skip: true};
+  const vv = window.visualViewport;
+  const top = vv ? vv.offsetTop : 0, foot = vv ? vv.offsetTop + vv.height : innerHeight;
+  const nav = document.querySelector('.bottombar');
+  const nr = nav && getComputedStyle(nav).display !== 'none' ? nav.getBoundingClientRect() : null;
+  const bar = document.querySelector('[data-pf-savebar]');
+  const inBar = !!(bar && bar.contains(e));
+  let limit = Math.min(foot, nr && nr.height > 0 ? nr.top : foot);
+  if (bar && !inBar) limit = Math.min(limit, bar.getBoundingClientRect().top);
+  const whole = r.top >= top - 1 && r.left >= -1 && r.right <= innerWidth + 1
+    && (r.bottom <= limit + 1 || (r.height > limit - top - 16 && r.top <= top + 16));
+  const x = r.left + Math.min(r.width / 2, 20), y = r.top + Math.min(r.height / 2, 20);
+  const hit = document.elementFromPoint(x, y);
+  return {id, top: Math.round(r.top), bottom: Math.round(r.bottom), limit: Math.round(limit),
+          inForm: !!e.closest('[data-pf-form]'), inBar, whole,
+          key: e.type === 'radio' ? 'radio:' + e.name : (e.getAttribute('data-walk') || ''),
+          reached: !!hit && (hit === e || e.contains(hit) || hit.contains(e)
+                             || (e.labels && Array.from(e.labels).some(l => l.contains(hit))))};
+}"""
+
+# Tag every control in the About form a keyboard can reach (one per radio group) and return the
+# keys, so a walk can be checked for completeness, not only for where it stopped.
+_TABBABLES = """() => {
+  const form = document.querySelector('form[data-pf-form]');
+  const sel = 'input:not([type=hidden]), select, textarea, button, a[href], [tabindex]';
+  const keys = []; let i = 0;
+  for (const e of form.querySelectorAll(sel)) {
+    if (e.disabled || e.tabIndex < 0 || e.closest('[inert]')) continue;
+    const r = e.getBoundingClientRect(), cs = getComputedStyle(e);
+    if (r.width === 0 || r.height === 0 || cs.visibility !== 'visible') continue;
+    if (e.type === 'radio') { const k = 'radio:' + e.name; if (!keys.includes(k)) keys.push(k);
+      continue; }
+    e.setAttribute('data-walk', 'w' + (i++)); keys.push(e.getAttribute('data-walk'));
+  }
+  return keys; }"""
+
+
+def _walk_key(live_engine, key: str) -> str:
+    """The key that moves focus to every control. WebKit on macOS follows the system, where Tab
+    alone skips buttons and tick boxes unless full keyboard access is on, and Option+Tab reaches
+    them all. Everywhere else (Chromium, and WebKit on Linux or Windows, which this suite has not
+    been run on) plain Tab is used; if Tab skips controls there, the walk test fails naming the
+    controls it never reached."""
+    mac_webkit = live_engine[1].browser_type.name == "webkit" and sys.platform == "darwin"
+    return ("Alt+" + key) if mac_webkit else key
+
+
+def _dirty_about(live_engine, size, init=None):
+    base, browser, master_id = live_engine
+    ctx = browser.new_context(viewport={"width": size[0], "height": size[1]})
+    if init:
+        ctx.add_init_script(init)
+    page = ctx.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.goto(_url(base, "about", master_id))
+    page.wait_for_selector("#pa-head")
+    wait_for_layout(page)
+    page.fill("#pa-head", "Operations lead")  # the Save bar comes up
+    page.wait_for_selector("[data-pf-savebar] button[type=submit]", state="visible")
+    wait_for_layout(page)
+    return ctx, page, errors
+
+
+@pytest.mark.parametrize("size", _SHORT_WINDOWS, ids=lambda s: f"{s[0]}x{s[1]}")
+def test_the_save_buttons_are_never_covered_while_the_page_scrolls(live_engine, size):
+    ctx, page, errors = _dirty_about(live_engine, size)
+    try:
+        room = page.evaluate("document.documentElement.scrollHeight - innerHeight")
+        assert room > 600, room
+        checked = 0
+        for y in range(0, room + 100, 50):
+            page.evaluate(f"window.scrollTo(0, {y})")
+            page.wait_for_function(f"Math.abs(window.scrollY - {min(y, room)}) <= 1")
+            wait_for_layout(page)
+            found = page.evaluate(_BAR_HITS)
+            assert len(found) == 2, found
+            # The bar is fixed to the window: both buttons are inside it at every scroll position.
+            assert all(f["inside"] for f in found), (y, found)
+            assert [f for f in found if f["covered"]] == [], (y, found)
+            checked += 1
+        assert checked > 12, checked
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+# The bar's slide, sampled: its running transitions are paused and stepped through, and at every
+# step its foot is measured against the navigation's top. Then the hidden state it slides from and
+# back to (on Discard or after a save) is measured with transitions off.
+_SLIDE = """() => {
+  const form = document.querySelector('form[data-pf-form]');
+  const bar = form.querySelector('[data-pf-savebar]');
+  const field = document.getElementById('pa-head');
+  field.value = field.value + ' x';
+  field.dispatchEvent(new Event('input', {bubbles: true}));
+  getComputedStyle(bar).transform;
+  const anims = bar.getAnimations().filter(a => a.transitionProperty === 'transform');
+  const feet = [];
+  for (const a of anims) a.pause();
+  for (const f of [0, 0.05, 0.1, 0.2, 0.3, 0.5, 0.7, 0.9, 1]) {
+    for (const a of anims) a.currentTime = a.effect.getComputedTiming().duration * f;
+    feet.push(Math.round(bar.getBoundingClientRect().bottom * 10) / 10);
+  }
+  for (const a of anims) a.finish();
+  bar.style.transition = 'none';
+  form.removeAttribute('data-dirty'); bar.removeAttribute('data-shown');
+  const hidden = bar.getBoundingClientRect().bottom;
+  form.setAttribute('data-dirty', '');
+  bar.style.transition = '';
+  return {n: anims.length, feet, hidden: Math.round(hidden * 10) / 10}; }"""
+
+
+@pytest.mark.parametrize("size", _PHONE_WINDOWS, ids=lambda s: f"{s[0]}x{s[1]}")
+def test_the_phone_bar_never_crosses_the_navigation_while_it_slides(live_engine, size):
+    base, browser, master_id = live_engine
+    ctx = browser.new_context(viewport={"width": size[0], "height": size[1]})
+    page = ctx.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    try:
+        page.goto(_url(base, "about", master_id))
+        page.wait_for_selector("#pa-head")
+        wait_for_layout(page)
+        nav_top = page.evaluate(_NAV_TOP)
+        assert nav_top < size[1], nav_top  # the phone navigation is there
+        got = page.evaluate(_SLIDE)
+        assert got["n"] >= 1, got  # a slide was caught and sampled, not skipped
+        assert len(got["feet"]) == 9, got
+        assert max(got["feet"]) <= nav_top, (nav_top, got)
+        assert got["hidden"] <= nav_top, (nav_top, got)
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize("key", ["Tab", "Shift+Tab"])
+@pytest.mark.parametrize("size", _SHORT_WINDOWS, ids=lambda s: f"{s[0]}x{s[1]}")
+def test_tabbing_through_the_profile_form_never_focuses_a_control_under_the_bar(
+        live_engine, size, key):
+    """Tab walks the About form down from its first field; Shift+Tab walks it up from Save
+    changes. Every control focused on the way is wholly inside the room above the Save bar (the
+    bar's own buttons: above the navigation) and is what the window shows, the walk leaves the
+    form at its end rather than running out of steps, and it visits every control a keyboard
+    can reach there."""
+    ctx, page, errors = _dirty_about(live_engine, size)
+    try:
+        expected = page.evaluate(_TABBABLES)
+        assert len(expected) >= 12, expected
+        start = expected[0] if key == "Tab" else expected[-1]
+        page.evaluate(f"document.querySelector('[data-walk=\"{start}\"]').focus()")
+        wait_for_layout(page)
+        seen, left, press = [start], False, _walk_key(live_engine, key)
+        for step in range(len(expected) + 20):
+            page.keyboard.press(press)
+            wait_for_layout(page)
+            got = page.evaluate(_FOCUS_HIT)
+            if got is None or (not got.get("skip") and not got["inForm"]):
+                left = True
+                break
+            if got.get("skip"):
+                continue
+            seen.append(got["key"])
+            assert got["whole"] and got["reached"], (step, got, seen[-4:])
+        assert left, ("the walk never left the form", seen[-6:])
+        assert set(expected) <= set(seen), sorted(set(expected) - set(seen))
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+# The last About field before the Save bar, and the first one: what the guard tests focus.
+_LAST_FIELD = """() => {
+  const all = Array.from(document.querySelectorAll(
+    '[data-pf-form] input:not([type=hidden]), [data-pf-form] textarea, [data-pf-form] select'))
+    .filter(e => !e.closest('[data-pf-savebar]') && e.getBoundingClientRect().height > 0);
+  const e = all[all.length - 1];
+  return e.id || null; }"""
+
+
+@pytest.mark.parametrize("where", ["below", "above"])
+@pytest.mark.parametrize("size", _SHORT_WINDOWS, ids=lambda s: f"{s[0]}x{s[1]}")
+def test_a_field_focused_without_the_browser_scrolling_is_brought_above_the_bar(
+        live_engine, size, where):
+    """WebKit at times focuses a Tab target without scrolling to it. focus({preventScroll})
+    is that case made certain: Profile itself must bring the field into the window and above
+    the bar, from below the window and from above it."""
+    ctx, page, errors = _dirty_about(live_engine, size)
+    try:
+        target = page.evaluate(_LAST_FIELD) if where == "below" else "pa-head"
+        assert target, "no field to focus"
+        room = page.evaluate("document.documentElement.scrollHeight - innerHeight")
+        start = 0 if where == "below" else room
+        page.evaluate("document.activeElement.blur()")  # the walk starts with nothing focused
+        page.evaluate(f"window.scrollTo(0, {start})")
+        page.wait_for_function(f"Math.abs(window.scrollY - {start}) <= 1")
+        wait_for_layout(page)
+        before = page.evaluate(
+            f"document.getElementById('{target}').getBoundingClientRect().top")
+        # The field starts outside the window on the side named, so nothing passes by accident.
+        below = where == "below"
+        assert (before > size[1]) is below, (where, before)
+        assert (before < 0) is not below, (where, before)
+        page.evaluate(f"document.getElementById('{target}').focus({{preventScroll: true}})")
+        page.wait_for_timeout(100)
+        wait_for_layout(page)
+        got = page.evaluate(_FOCUS_HIT)
+        assert got["id"] == target, got
+        assert got["whole"] and got["reached"], got
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize("size", _SHORT_WINDOWS, ids=lambda s: f"{s[0]}x{s[1]}")
+def test_the_rising_bar_never_covers_the_field_being_typed_in(live_engine, size):
+    base, browser, master_id = live_engine
+    ctx = browser.new_context(viewport={"width": size[0], "height": size[1]})
+    page = ctx.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    try:
+        page.goto(_url(base, "about", master_id))
+        page.wait_for_selector("#pa-loc")
+        wait_for_layout(page)
+        # The home location's foot sits 10 px above the window's foot: where the bar will rise.
+        page.evaluate("""() => { const r = document.getElementById('pa-loc')
+            .getBoundingClientRect(); window.scrollBy(0, r.bottom - innerHeight + 10); }""")
+        wait_for_layout(page)
+        # Focused where it is: the bar is not up yet, so nothing may move it before the typing.
+        page.evaluate("document.getElementById('pa-loc').focus({preventScroll: true})")
+        wait_for_layout(page)
+        assert page.evaluate(
+            "document.getElementById('pa-loc').getBoundingClientRect().bottom") \
+            > size[1] - 80
+        page.keyboard.type("x")  # the form goes unsaved and the bar rises
+        page.wait_for_selector("[data-pf-savebar] button[type=submit]", state="visible")
+        page.wait_for_timeout(700)  # the bar's slide and the page's eased scroll
+        wait_for_layout(page)
+        got = page.evaluate(_FOCUS_HIT)
+        assert got["id"] == "pa-loc", got
+        assert got["whole"] and got["reached"], got
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+_BAR_AND_TOASTS = """() => {
+  const b = document.querySelector('[data-pf-savebar]').getBoundingClientRect();
+  const t = document.querySelector('.k-toasts');
+  return {top: b.top, bottom: b.bottom, scrollY: scrollY,
+          toastFoot: innerHeight - parseFloat(getComputedStyle(t).bottom)}; }"""
+
+
+@pytest.mark.parametrize("keyboard", [120, 270])
+@pytest.mark.parametrize("size", _SHORT_WINDOWS, ids=lambda s: f"{s[0]}x{s[1]}")
+def test_a_shrunken_visible_area_never_moves_the_bar_or_its_toasts(live_engine, size, keyboard):
+    """An on-screen keyboard (stood in for: only the visual viewport shrinks) is left to the
+    browser: the bar keeps its place, the toasts keep their gap above it, and nothing scrolls.
+    Moving the bar with the keyboard was tried and parked (D-UI-996 amendment 2026-12-06): a
+    wrong offset put the bar over the toasts and the fields."""
+    ctx, page, errors = _dirty_about(live_engine, size, init=_FAKE_VV)
+    try:
+        before = page.evaluate(_BAR_AND_TOASTS)
+        assert before["toastFoot"] <= before["top"] - 8, before
+        page.evaluate(f"window.__vv({size[1] - keyboard}, 0)")
+        page.wait_for_timeout(100)
+        wait_for_layout(page)
+        during = page.evaluate(_BAR_AND_TOASTS)
+        assert during == before, (before, during)
+        page.evaluate("window.__vv(null)")
+        page.wait_for_timeout(100)
+        wait_for_layout(page)
+        assert page.evaluate(_BAR_AND_TOASTS) == before
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+def test_a_help_flyout_taking_focus_never_scrolls_the_page_behind_it(live_engine):
+    """The focus guard is for the form's own controls: a Profile help flyout opened (and so
+    focused) while the bar shows leaves the page where it was."""
+    ctx, page, errors = _dirty_about(live_engine, (390, 600))
+    try:
+        page.evaluate("window.scrollTo(0, 400)")
+        page.wait_for_function("Math.abs(window.scrollY - 400) <= 1")
+        wait_for_layout(page)
+        # Opened in place: a pointer click would first scroll the page to the button.
+        page.evaluate("document.querySelector('[data-testid=pf-how]').click()")
+        page.wait_for_selector("#pf-how-fly", state="visible")
+        wait_for_layout(page)
+        assert abs(page.evaluate("window.scrollY") - 400) <= 1
+        page.keyboard.press(_walk_key(live_engine, "Tab"))
+        wait_for_layout(page)
+        inside = page.evaluate("!!document.activeElement.closest('#pf-how-fly')")
+        assert inside, page.evaluate("document.activeElement.outerHTML.slice(0, 120)")
+        assert abs(page.evaluate("window.scrollY") - 400) <= 1
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize("size", _SHORT_WINDOWS, ids=lambda s: f"{s[0]}x{s[1]}")
+def test_the_rising_bar_never_covers_a_box_ticked_at_the_foot(live_engine, size):
+    """A tick box has no caret for the browser to reveal: ticking one that sits where the bar
+    will rise must still leave it above the bar."""
+    base, browser, master_id = live_engine
+    ctx = browser.new_context(viewport={"width": size[0], "height": size[1]})
+    page = ctx.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    try:
+        page.goto(_url(base, "about", master_id))
+        page.wait_for_selector("#pa-spon")
+        wait_for_layout(page)
+        page.evaluate("""() => { const r = document.getElementById('pa-spon')
+            .getBoundingClientRect(); window.scrollBy(0, r.bottom - innerHeight + 10); }""")
+        wait_for_layout(page)
+        page.evaluate("document.getElementById('pa-spon').focus({preventScroll: true})")
+        wait_for_layout(page)
+        assert page.evaluate(
+            "document.getElementById('pa-spon').getBoundingClientRect().bottom") \
+            > size[1] - 80
+        page.keyboard.press("Space")  # ticked: the form goes unsaved and the bar rises
+        page.wait_for_selector("[data-pf-savebar] button[type=submit]", state="visible")
+        page.wait_for_timeout(700)  # the bar's slide and the page's eased scroll
+        wait_for_layout(page)
+        assert page.evaluate("document.getElementById('pa-spon').checked")
+        got = page.evaluate(_FOCUS_HIT)
+        assert got["id"] == "pa-spon", got
+        assert got["whole"] and got["reached"], got
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+def test_the_phone_toasts_rise_clear_of_the_bar_with_a_gap(live_engine):
+    ctx, page, errors = _dirty_about(live_engine, (390, 600))
+    try:
+        got = page.evaluate("""() => {
+          const bar = document.querySelector('[data-pf-savebar]').getBoundingClientRect();
+          const t = document.querySelector('.k-toasts');
+          return {barTop: bar.top, toastFoot: innerHeight - parseFloat(getComputedStyle(t).bottom)};
+        }""")
+        assert got["toastFoot"] <= got["barTop"] - 8, got
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+_PAD = "parseFloat(getComputedStyle(document.documentElement).scrollPaddingBottom) || 0"
+
+
+def test_the_bars_scroll_room_goes_after_save_discard_and_leaving(live_engine):
+    """While the bar shows, a focused field rests above it (scroll padding); once the bar is
+    gone, after Save, after Discard and after leaving Profile, the page's padding is back to
+    the navigation's 72 px."""
+    base, browser, master_id = live_engine
+    ctx, page, errors = _dirty_about(live_engine, (390, 600))
+    try:
+        assert page.evaluate(_PAD) > 72 + 40
+        page.click("[data-pf-savebar] button[type=submit]")
+        page.wait_for_function(
+            "!document.querySelector('[data-pf-savebar][data-shown], .pf-form[data-dirty]')")
+        wait_for_layout(page)
+        assert page.evaluate(_PAD) == 72
+        page.fill("#pa-head", "Operations lead two")
+        wait_for_layout(page)
+        assert page.evaluate(_PAD) > 72 + 40
+        page.click("[data-pf-discard]")
+        page.wait_for_load_state("load")
+        page.wait_for_selector("#pa-head")
+        wait_for_layout(page)
+        assert page.evaluate(_PAD) == 72
+        page.fill("#pa-head", "Operations lead three")
+        page.click("[data-pf-savebar] button[type=submit]")
+        page.wait_for_function(
+            "!document.querySelector('[data-pf-savebar][data-shown], .pf-form[data-dirty]')")
+        page.evaluate("window.KUI.navigate('/')")
+        page.wait_for_function("!document.querySelector('[data-pf-savebar]')")
+        wait_for_layout(page)
+        assert page.evaluate(_PAD) == 72
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+# The same measure as _FOCUS_HIT, for a control named by id whether or not it has focus (a mouse
+# click on a tick box leaves focus on the page in WebKit on macOS).
+_EL_HIT = _FOCUS_HIT.replace(
+    "() => {\n  const e = document.activeElement;\n  if (!e || e === document.body) return null;",
+    "elId => {\n  const e = document.getElementById(elId);\n  if (!e) return null;")
+
+
+@pytest.mark.parametrize("size", _SHORT_WINDOWS, ids=lambda s: f"{s[0]}x{s[1]}")
+def test_a_box_clicked_at_the_foot_stays_above_the_rising_bar(live_engine, size):
+    """A pointer click ticks the box where it is; the bar that rises for it must not cover it,
+    whatever the click did with focus."""
+    assert _EL_HIT != _FOCUS_HIT  # the id form was made, not the focus form copied
+    base, browser, master_id = live_engine
+    ctx = browser.new_context(viewport={"width": size[0], "height": size[1]})
+    page = ctx.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    try:
+        page.goto(_url(base, "about", master_id))
+        page.wait_for_selector("#pa-spon")
+        wait_for_layout(page)
+        # The box's foot 20 px above the navigation (the window's foot where there is none):
+        # clear for the pointer, and where the bar will rise.
+        nav_top = page.evaluate(_NAV_TOP)
+        page.evaluate(f"""() => {{ const r = document.getElementById('pa-spon')
+            .getBoundingClientRect(); window.scrollBy(0, r.bottom - {nav_top} + 20); }}""")
+        wait_for_layout(page)
+        box = page.evaluate("""() => { const r = document.getElementById('pa-spon')
+            .getBoundingClientRect(); return {x: r.left + r.width / 2, y: r.top + r.height / 2,
+            bottom: r.bottom}; }""")
+        assert nav_top - 40 < box["bottom"] < nav_top, (nav_top, box)
+        page.mouse.click(box["x"], box["y"])  # where it is: no scroll to it first
+        page.wait_for_selector("[data-pf-savebar] button[type=submit]", state="visible")
+        page.wait_for_timeout(700)
+        wait_for_layout(page)
+        assert page.evaluate("document.getElementById('pa-spon').checked")
+        got = page.evaluate(_EL_HIT, "pa-spon")
+        assert got["whole"] and got["reached"], got
+        assert not errors, errors
     finally:
         ctx.close()

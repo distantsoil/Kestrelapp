@@ -540,7 +540,7 @@ async def _worker_loop(stop: asyncio.Event) -> None:
     from kestrel.learning.reranker import check_drift
     from kestrel.learning.training import run_cycle as train_sorting_models
     from kestrel.llm.client import LLMClient
-    from kestrel.pipeline import recheck, runlog
+    from kestrel.pipeline import prescore, recheck, runlog
     from kestrel.pipeline.tier0 import run_tier0_batch
     from kestrel.pipeline.tier1 import handle_t1
     from kestrel.pipeline.tier2 import handle_t2
@@ -659,6 +659,7 @@ async def _worker_loop(stop: asyncio.Event) -> None:
                 # Roles the rules set aside under an older profile get another look (rules
                 # only); those that now pass are sent back through the sweep below.
                 await recheck.drain(sm, settings=settings, stop=stop)
+                await prescore.drain(sm, settings=settings, stop=stop)
                 counts = await run_tier0_batch(sm, settings=settings)
                 await cycle.record("tier0", counts, did_work=counts.get("seen", 0) > 0)
                 emb, t1, t2 = TierStats(), TierStats(), TierStats()
@@ -772,9 +773,15 @@ async def _worker_loop(stop: asyncio.Event) -> None:
                 else:
                     _held_cycle["cycle"] = None
                     _release_run()
+                    ran = cycle.run_id is not None
                     await cycle.finish("stopping" if stop.is_set() else "done",
                                        notes=worker.run_note)
                     _open_cycle["cycle"] = None
+                    if ran and not stop.is_set():
+                        # D-VRAM-3: a finished run frees the graphics memory its local models
+                        # hold, instead of keeping them for OLLAMA_KEEP_ALIVE after the work is
+                        # done. Bounded; never fails the cycle. A quit frees them on its own.
+                        await _release_models_after_run(settings)
                 # The #154 churn measurement, kept permanent: `held` is what the worker's own
                 # drains (scrapes, Tier 1, Tier 2) leased and then deferred in this cycle (zero
                 # is the healthy state now that held tasks are not leased); `deferred` is every
@@ -911,10 +918,38 @@ async def _online_lane(stop: asyncio.Event) -> None:
 WORKER_STOP_S = 5.0  # fallback when settings cannot be read
 CANCEL_WAIT_S = 2.0  # after the cancel, how long a call that ignores it is waited for
 RELEASE_WAIT_S = 3.0  # the lease release write
+# D-VRAM-3: after the leases, Quit asks Ollama to unload Kestrel's own models for at most this long
+# (shell.QUIT_JOIN_S leaves room for it; tests/test_vram_safe.py checks the sum).
+UNLOAD_WAIT_S = 2.0
 # #148 acceptance 5: the server answers before resumed work starts, so the window opens first
 # and the loops that touch the database never sit between the first request and the health
 # answer. Set to 0 in tests that want the loops immediately.
 WORKER_DELAY_S = 3.0
+
+
+async def _release_models_after_run(settings: Any) -> None:
+    """Unload Kestrel's local models once a run has finished (D-VRAM-3). Never raises."""
+    from kestrel.llm import profiles
+
+    try:
+        await profiles.release_local_models(settings, profiles.RELEASE_TIMEOUT_S)
+    except Exception as exc:  # noqa: BLE001 - freeing memory must never fail a finished run
+        log.warning("release_models_after_run_failed", error_type=type(exc).__name__)
+
+
+async def _release_models_on_quit() -> None:
+    """Unload Kestrel's local models as the app quits, within UNLOAD_WAIT_S whatever Ollama does
+    (D-VRAM-3). Never raises: settings that cannot be read only skip it."""
+    from kestrel.llm import profiles
+
+    try:
+        from kestrel.config import get_settings
+
+        settings = get_settings()
+        await asyncio.wait_for(profiles.release_local_models(settings, UNLOAD_WAIT_S),
+                               timeout=UNLOAD_WAIT_S)
+    except Exception as exc:  # noqa: BLE001 - logged with context; Quit must finish
+        log.warning("release_models_on_quit_failed", error_type=type(exc).__name__)
 
 
 def _quit_grace_s() -> float:
@@ -1493,6 +1528,7 @@ def build_app(*, worker: bool = True, scheduler: bool = False) -> FastAPI:
                 await _graceful_worker_shutdown(
                     current_worker, own_stop or stop, also=(current_lane,)
                 )
+                await _release_models_on_quit()
             _work_loops.update(stop=None, worker=None, lane=None, app_stop=None)
 
     # No generated API pages (/docs, /redoc, /openapi.json): nothing in Kestrel reads them, and the
@@ -1592,9 +1628,11 @@ def build_app(*, worker: bool = True, scheduler: bool = False) -> FastAPI:
     @app.middleware("http")
     async def _time_requests(request: Request, call_next: Callable) -> Response:
         """Name a slow answer in the log (D-UI-10). A click that waits about a second is either
-        the server (this line shows it, with the path) or the window and its proxy settings
+        the server (this line shows it, with the route pattern) or the window and its proxy settings
         (this line is absent); the event_loop_stall line beside it says whether the loop was
-        blocked meanwhile. Paths only, never query strings or bodies."""
+        blocked meanwhile. The route pattern only, never the path itself (a path can carry a
+        token or whatever was typed into the address bar), a query string or a body: an unknown
+        path is logged as "unmatched" (D-DIAG-705)."""
         started = time.monotonic()
         if request.method == "POST" and request.url.path in _SETUP_WORK_PATHS:
             from kestrel.services import busy_work
@@ -1610,7 +1648,10 @@ def build_app(*, worker: bool = True, scheduler: bool = False) -> FastAPI:
             and request.url.path != "/api/window/events"  # a 20 s long poll by design
         ):
             log.warning(
-                "slow_request", path=request.url.path, method=request.method, ms=elapsed_ms
+                "slow_request",
+                path=route_of(request) or "unmatched",
+                method=request.method,
+                ms=elapsed_ms,
             )
         # Every page and partial reflects files and rows that change between two visits (a
         # saved profile, a finished import). Without this, WebView2 served a tab visited
@@ -1693,7 +1734,8 @@ def build_app(*, worker: bool = True, scheduler: bool = False) -> FastAPI:
     async def _db_busy(request: Request, exc: Exception) -> Response:
         if "locked" not in str(exc).lower() and "busy" not in str(exc).lower():
             return await error_page.handle(request, exc)
-        log.warning("database_busy", path=request.url.path, error_type=type(exc).__name__)
+        log.warning("database_busy", path=route_of(request) or "unmatched",
+                    error_type=type(exc).__name__)
         message = DB_BUSY_MESSAGE
         headers = {"Retry-After": "2"}
         if request.headers.get("HX-Request"):
@@ -1720,7 +1762,7 @@ def build_app(*, worker: bool = True, scheduler: bool = False) -> FastAPI:
         outside the guard. Handled once here, where it covers every route including the paginator's
         OFFSET. Such a row cannot exist, so "not found" is the honest answer.
         """
-        log.info("id_out_of_range", path=request.url.path)
+        log.info("id_out_of_range", path=route_of(request) or "unmatched")
         return json_error("not found", "NET-008", 404, route=route_of(request), key="detail")
 
     install_lan_auth(app)

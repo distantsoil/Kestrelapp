@@ -11,6 +11,7 @@ from typing import Literal
 
 from kestrel import paths, ui_settings
 from kestrel.config import Region, get_settings
+from kestrel.pinned_day import pinned_day
 
 current_region: ContextVar[Region | None] = ContextVar("display_region", default=None)
 
@@ -89,8 +90,6 @@ def format_display(
                         else value.isoformat()),
                 "short": short,
                 "short_year": f"{short}, {value.year}",
-                "short_year_optional": short if value.year == date.today().year
-                else f"{short}, {value.year}",
                 "weekday": f"{value:%a}",
                 "weekday_short": f"{value:%a %b} {value.day}",
                 "weekday_comma": f"{value:%a, %b} {value.day}",
@@ -100,7 +99,13 @@ def format_display(
                 "day": str(value.day),
                 "custom_only": "",
             }
-            day_text = styles.get(date_style, short)
+            if date_style == "short_year_optional":
+                # Only this style needs today, so only it reads the day, and it reads the day
+                # the request pinned when there is one (issue #299).
+                this_year = (pinned_day() or date.today()).year
+                day_text = short if value.year == this_year else f"{short}, {value.year}"
+            else:
+                day_text = styles.get(date_style, short)
     if kind != "date" and isinstance(value, (datetime, time)):
         chosen_time = (time_format or
                        (region.time_format if region.time_format != "12h" else time_style))

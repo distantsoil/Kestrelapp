@@ -72,7 +72,7 @@ _COMP_KINDS = frozenset({"comp", "rate"})  # rate: P2C
 _LOCATION_KINDS = frozenset({"location", "geography"})  # geography: P2C
 _WORK_AUTH = "work_authorization"
 _PER_YEAR = {"year": 1.0, "month": 12.0, "week": 52.0, "day": 260.0, "hour": 2080.0}
-_PER_DAY = {"day": 1.0, "hour": 8.0, "week": 1 / 5, "month": 1 / 21.7, "year": 1 / 260}
+_PER_DAY = {"day": 1.0}  # a lead's rate is compared only when posted per day (D-SCORE-920)
 
 
 def _attr(obj: Any, name: str) -> Any:
@@ -110,19 +110,24 @@ def _check_comp(track: str, opp: Any, profile: Any) -> tuple[str, str]:
     if (lo is None and hi is None) or _attr(opp, "comp_source") == "inferred":
         # A job board's estimate is not pay the employer stated (#66).
         return NEEDS_CONFIRMING, "no_band"
-    if _attr(opp, "comp_currency_known") is not True:
-        # Assumed, not stated (or a row from before migration 0037): never compared as USD.
+    currency = str(_attr(opp, "comp_currency") or "").upper()
+    if _attr(opp, "comp_currency_known") is not True or not currency:
+        # Assumed, not stated, no code recorded (or a row from before migration 0037): never
+        # compared as USD. The currency is read as margin.floor_comparable reads it (D-SCORE-920).
         return NEEDS_CONFIRMING, "currency_unknown"
     if hi is None or lo == hi:
         # One figure, not a band: "from $X" is often stored as min = max = X (ingest.comp), so
         # the top is unknown, as Tier 0 treats a missing maximum (margin.posted_comp_max).
         return NEEDS_CONFIRMING, "no_top"
-    if (_attr(opp, "comp_currency") or "USD") != "USD":
+    if currency != "USD":
         return NEEDS_CONFIRMING, "other_currency"
     interval = _attr(opp, "comp_interval")
     if _attr(opp, "comp_interval_known") is not True:
         return NEEDS_CONFIRMING, "no_interval"  # assumed, not stated (round 4)
-    if track == "consulting" and interval not in ("day", "hour", "week", "month"):
+    if track == "consulting" and interval in ("hour", "week", "month"):
+        # The floor is a day rate; Kestrel converts no period (D-SCORE-920, issue 319).
+        return NEEDS_CONFIRMING, "not_day_rate"
+    if track == "consulting" and interval != "day":
         # Ingestion stores a rate with no stated interval as "year" (ingest.normalize), so a
         # yearly or missing interval on a rate is unknown, never read as a salary (review).
         return NEEDS_CONFIRMING, "no_interval"
@@ -277,7 +282,8 @@ _LEGIT_NOTES = {
 
 def _check_signal(signal: str, opp: Any) -> tuple[str, str]:
     """(check, reason) for one legitimacy signal against what ingestion knows about `opp`.
-    UPHELD and CONTRADICTED only from data Kestrel holds; anything else is NEEDS_CONFIRMING."""
+    UPHELD and CONTRADICTED only from data Kestrel holds; anything else is NEEDS_CONFIRMING.
+    A signal that can be UPHELD belongs in schemas.LEGIT_UPHOLDABLE_SIGNALS, so the cap keeps it."""
     if opp is None:
         return NEEDS_CONFIRMING, "no_posting"
     if signal == "reposted_repeatedly":

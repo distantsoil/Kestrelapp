@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from kestrel.config import Settings
 from kestrel.db.models import Opportunity, Org
 from kestrel.ingest.http import has_contact_address
+from kestrel.netloc import log_host
 
 log = structlog.get_logger()
 
@@ -105,7 +106,7 @@ async def _company_pages(builder: _Builder, http: Any, org: Org) -> None:
         try:
             html = await http.get_text(url, check_robots=True, public_only=True)
         except Exception as exc:  # one dead path never sinks acquisition
-            log.debug("research_page_skip", url=url, error=str(exc))
+            log.debug("research_page_skip", host=log_host(url), error_type=type(exc).__name__)
             continue
         text = _clean_html(html)
         if len(text) > 200:
@@ -141,7 +142,7 @@ async def _edgar(builder: _Builder, http: Any, org: Org) -> None:
     try:
         data = await http.get_json(url, rate_per_sec=5.0, headers=headers)
     except Exception as exc:
-        log.debug("research_edgar_skip", org=org.name, error=str(exc))
+        log.debug("research_edgar_skip", org=org.name, error_type=type(exc).__name__)
         return
     hits = (((data or {}).get("hits") or {}).get("hits") or []) if isinstance(data, dict) else []
     for hit in hits[:2]:
@@ -159,7 +160,9 @@ async def _edgar(builder: _Builder, http: Any, org: Org) -> None:
         try:
             html = await http.get_text(doc, rate_per_sec=5.0, headers=headers)
         except Exception as exc:  # one unreachable filing never sinks acquisition
-            log.debug("research_edgar_doc_skip", url=doc, error=str(exc))
+            log.debug(
+                "research_edgar_doc_skip", host=log_host(doc), error_type=type(exc).__name__
+            )
             continue
         builder.add(url=doc, kind="edgar", text=_clean_html(html))
 
@@ -172,7 +175,7 @@ async def _searx(builder: _Builder, http: Any, org: Org, settings: Settings) -> 
     try:
         data = await http.get_json(url)
     except Exception as exc:
-        log.debug("research_searx_skip", error=str(exc))
+        log.debug("research_searx_skip", host=log_host(base), error_type=type(exc).__name__)
         return
     for r in (data.get("results") or [])[:3] if isinstance(data, dict) else []:
         content = r.get("content") or r.get("title")

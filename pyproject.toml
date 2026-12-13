@@ -14,7 +14,11 @@ authors = [{ name = "Mark Crowle-Groves" }]
 dependencies = [
   # Ingestion
   "python-jobspy",
-  "httpx",
+  # The local-engine door (kestrel/llm/egress.py) trusts httpx's own client, transport and
+  # httpcore's connection pool by exact class, as tested at these versions (D-VRAM-3 round 8):
+  # a new minor or major version is a deliberate change with the door tests rerun.
+  "httpx>=0.28.1,<0.29",
+  "httpcore>=1.0.9,<1.1",
   "playwright",
   "markdownify",
   "pypdf>=6.21.4",
@@ -104,7 +108,7 @@ packages = ["kestrel"]
 constraint-dependencies = [
   "certifi>=2026.10.19",
   "dnspython>=2.9.2",
-  "filelock>=4.2.1",
+  "filelock>=4.3.0",
   "opentelemetry-api>=1.45.2",
   "setuptools>=84.1.0",
   "soupsieve>=4.0.0",

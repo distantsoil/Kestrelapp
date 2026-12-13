@@ -172,7 +172,7 @@ async def run_source(
             source.consecutive_failures += 1
 
         if postings is not None:
-            from kestrel.services.online_consent import read_approval
+            from kestrel.llm.consent import read_approval
 
             filter_ctx = await smart_filter.build_context(session, source.track, profile)
             for raw in postings:

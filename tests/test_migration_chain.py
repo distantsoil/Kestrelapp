@@ -53,14 +53,14 @@ def test_story_line_draft_sits_on_install_history():
     script = _script()
     assert script.get_revision("0044").down_revision == "0043"
     assert script.get_revision("0043").down_revision == "0042"
-    assert migrate.head_revision() == "0044"
+    assert migrate.head_revision() == "0045"  # 0045 (D-SCORE-920) sits on 0044
 
 
 def test_upgrade_from_empty_reaches_head_with_both_tables(tmp_path):
     db = tmp_path / "empty.db"
     _go(db, "up", "head")
     rev, tables = _state(db)
-    assert rev == "0044"
+    assert rev == "0045"
     assert {"install_history", "story_line_draft"} <= tables
 
 
@@ -72,7 +72,7 @@ def test_upgrade_from_0042_then_downgrade_to_0042(tmp_path):
     assert "install_history" not in tables and "story_line_draft" not in tables
     _go(db, "up", "head")
     rev, tables = _state(db)
-    assert rev == "0044"
+    assert rev == "0045"
     assert {"install_history", "story_line_draft"} <= tables
     _go(db, "down", "0042")
     rev, tables = _state(db)

@@ -31,6 +31,7 @@ def _opp(comp_max, **kw) -> SimpleNamespace:
     base = dict(
         title="Operations Analyst", description_md="Reports.", comp_max=comp_max,
         comp_min=None, comp_source="parsed" if comp_max is not None else "none",
+        comp_currency="USD", comp_currency_known=True,
         date_posted=None, event_date=None, remote_type="remote", country="US", state=None,
         city=None, location_raw="Remote", seen_count=1, ghost_score=0.1, url="https://x",
         trigger_data={"engagement_days": 40},

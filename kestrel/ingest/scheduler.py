@@ -164,7 +164,7 @@ async def enqueue_all_scrapes(
             payload["model_override"] = dict(model_override)
             payload["model_label"] = model_label or str(model_override.get("model") or "")
         if online_approval is not None:
-            from kestrel.services.online_consent import read_approval
+            from kestrel.llm.consent import read_approval
 
             approval = read_approval(online_approval)
             payload["online_approval"] = approval

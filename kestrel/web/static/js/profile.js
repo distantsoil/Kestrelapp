@@ -98,13 +98,63 @@
       Math.round(b.getBoundingClientRect().height) + 'px');
   }
 
-  function markDirty(form) {
+  // #318 A focused control comes to rest above the showing Save bar, never behind it. The CSS
+  // scroll padding (profile.css) asks the browser for that. WebKit at times does not scroll a
+  // Tab target into view at all (seen above and below the window in a Shift+Tab walk), and a
+  // control changed where the bar then rises has nothing to reveal it, so both are corrected
+  // here. The bar's resting top is its box less any slide still under way.
+  var CLEAR_GAP = 8;
+  function shownBar() {
+    var b = doc.querySelector('[data-pf-savebar]');
+    if (!b || b.classList.contains('is-closing')) return null;
+    var form = b.closest('form[data-pf-form]');
+    if (!b.hasAttribute('data-shown') && !(form && form.hasAttribute('data-dirty'))) return null;
+    return b;
+  }
+  function barRestTop(b) {
+    var t = root.getComputedStyle(b).transform, dy = 0;
+    if (t && t !== 'none' && root.DOMMatrixReadOnly) dy = new root.DOMMatrixReadOnly(t).m42;
+    return b.getBoundingClientRect().top - dy;
+  }
+  function keepClear(el) {
+    var b = shownBar();
+    if (!b || !el || !el.isConnected || el === doc.body || b.contains(el)) return;
+    // Only the form's own controls: a help flyout or a dialog that takes focus sits over the
+    // page, and scrolling the page behind it would only move what it covers.
+    var form = b.closest('form[data-pf-form]');
+    if (!form || !form.contains(el) || el.closest('dialog, [role="dialog"]')) return;
+    var r = el.getBoundingClientRect();
+    if (!r.width && !r.height) return;
+    var top = CLEAR_GAP, foot = barRestTop(b) - CLEAR_GAP;
+    var dy = 0;
+    if (r.top < top) dy = r.top - top;  // above the window: bring its top in
+    else {
+      // Below the room above the bar: bring its foot up, but a control taller than the room
+      // keeps its top in the window.
+      dy = Math.min(r.bottom - foot, r.top - top);
+      if (dy <= 0) return;
+    }
+    root.scrollBy(0, dy);
+  }
+  function onFocusClear(e) {
+    var el = e.target;
+    keepClear(el);
+    // After the browser's own focus scroll, which some engines make after this event.
+    root.requestAnimationFrame(function () { if (doc.activeElement === el) keepClear(el); });
+  }
+
+  function markDirty(form, changed) {
     var sb = form.querySelector('[data-pf-savebar].is-closing');
     if (sb) sb.classList.remove('is-closing');
     if (form.hasAttribute('data-dirty')) return;
     form.setAttribute('data-dirty', '');
     var msg = form.querySelector('[data-pf-msg]');
     if (msg) msg.textContent = 'Unsaved changes';
+    // The bar is rising: the control just changed stays above it. A field being typed in also
+    // has its caret revealed by the browser, but a tick box or a list has no caret. It is the
+    // control the edit came from, not the focus: a click on a tick box in WebKit on macOS leaves
+    // focus on the page.
+    keepClear(changed || doc.activeElement);
   }
 
   // A control that saves on its own (the photo, the privacy card) or only helps type a chip
@@ -115,7 +165,7 @@
   }
   function onEdit(e) {  // input and change
     var form = formOf(e.target);
-    if (form) markDirty(form);
+    if (form) markDirty(form, e.target);
   }
 
   function nudge(form, leaving) {
@@ -962,6 +1012,7 @@
     foldSaved();
     ctx.on(doc, 'input', onEdit);
     ctx.on(doc, 'change', onEdit);
+    ctx.on(doc, 'focusin', onFocusClear);
     ctx.on(doc, 'pf-save-refused', onSaveRefused);
     ctx.on(doc, 'pf-title-accepted', onTitleAccepted);
     ctx.on(doc, 'click', onSuggToggle);

@@ -311,14 +311,48 @@ def test_deep_or_degenerate_input_stays_flat_and_allowlisted(raw):
 )
 def test_a_one_megabyte_description_is_bounded(unit):
     raw = unit * (1_000_000 // len(unit))
-    started = time.perf_counter()
     blocks = pf.parse(raw)
     out = _render(raw) if len(raw) else ""
-    elapsed = time.perf_counter() - started
     nodes = sum(1 + _count(b) for b in blocks)
     assert nodes <= pf.NODE_BUDGET * 2 + pf.LINE_FORMAT_CHARS
-    assert elapsed < 10, elapsed  # generous: about 0.5 s on a laptop; quadratic would be minutes
     assert out
+
+
+@pytest.mark.parametrize(
+    ("prefix", "suffix"),
+    [
+        pytest.param("<a" * 128, "<a>tail", id="next-opening-marker"),
+        pytest.param("<a " + "x" * 2001 + ">", "tail", id="fixed-span"),
+    ],
+)
+def test_tag_cleanup_cannot_scan_past_an_opening_marker_or_its_span(prefix, suffix):
+    # With no closing angle bracket, scanning the rest of the string at each
+    # malformed opening makes a run of "<a" quadratic. A closing bracket later
+    # in the input makes that same over-scan observable in the cleaned text.
+    assert pf.clean_markup(prefix + suffix) == prefix + "tail"
+
+
+def test_tag_cleanup_work_scales_with_input_size():
+    def best_cpu_cost(raw: str, reps: int) -> int:
+        samples = []
+        for _ in range(3):
+            start = time.process_time_ns()
+            for _ in range(reps):
+                pf.clean_markup(raw)
+            samples.append(time.process_time_ns() - start)
+        return min(samples)
+
+    # Unmatched openings exercise the failing scan at each position. Quadrupling
+    # the input should cost about four times as much work, versus 16 for a rescan.
+    small = "<a" * 32768
+    # Windows' CPU clock ticks every 15.625 ms (D-TEST-3329): repeat until the small run spans
+    # many ticks, then time the large one the same number of times.
+    reps = 1
+    while best_cpu_cost(small, reps) < 200_000_000:
+        reps *= 2
+    small_cost = best_cpu_cost(small, reps)
+    large_cost = best_cpu_cost(small * 4, reps)
+    assert large_cost < 8 * small_cost, (small_cost, large_cost)
 
 
 def _count(block) -> int:

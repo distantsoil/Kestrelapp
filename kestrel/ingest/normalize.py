@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from urllib.parse import urlparse
 
 from markdownify import markdownify as _md
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kestrel.db.base import utcnow_iso
@@ -209,7 +209,9 @@ def _comp_observation(opp, org, comp: Comp, comp_source, country, state, city) -
         min=comp.min,
         max=comp.max,
         currency=comp.currency,
+        currency_known=comp.currency_known,
         interval=comp.interval,
+        interval_known=comp.interval_known,
         source=comp_source,
     )
 
@@ -269,11 +271,30 @@ async def _handle_reseen(session, existing, raw, description, now, *, source) ->
             existing.comp_currency,
             existing.comp_interval,
         )
+        records_changed = (comp.currency_known, comp.interval_known) != (
+            existing.comp_currency_known,
+            existing.comp_interval_known,
+        )
         existing.comp_min, existing.comp_max = comp.min, comp.max
         existing.comp_currency, existing.comp_interval = comp.currency, comp.interval
         existing.comp_currency_known = comp.currency_known
         existing.comp_interval_known = comp.interval_known
         existing.comp_source = comp_source
+        if not comp_changed and records_changed:
+            # The same pay with a new record of what was stated: the posting's observations of
+            # this pay take it too, so a pool never counts an assumed currency as stated
+            # (D-SCORE-920; the migration copies the posting's record the same way).
+            await session.execute(
+                update(CompObservation)
+                .where(
+                    CompObservation.opportunity_id == existing.id,
+                    CompObservation.min.is_not_distinct_from(comp.min),
+                    CompObservation.max.is_not_distinct_from(comp.max),
+                    CompObservation.currency.is_not_distinct_from(comp.currency),
+                    CompObservation.interval.is_not_distinct_from(comp.interval),
+                )
+                .values(currency_known=comp.currency_known, interval_known=comp.interval_known)
+            )
         if comp_changed:
             org = await session.get(Org, existing.org_id) if existing.org_id else None
             session.add(

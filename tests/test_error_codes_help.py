@@ -19,6 +19,18 @@ from kestrel.error_codes import AREAS, CODES, RETIRED, ErrorCode, RetiredCode
 
 pytestmark = pytest.mark.usefixtures("_isolate_data_home")
 
+
+@pytest.fixture
+def keep_codes_order(monkeypatch):
+    """Put CODES back in its own order after a test deletes an entry. monkeypatch restores a
+    deleted key at the end of the dict, and tests/test_check_runner.py compares the registry's
+    order, so a random order failed (#322, D-TEST-3310). Depends on monkeypatch so this runs
+    first at teardown, and monkeypatch's re-insert then keeps the restored position."""
+    order = dict(CODES)
+    yield
+    CODES.clear()
+    CODES.update(order)
+
 ROOT = Path(__file__).resolve().parents[1]
 _CODE_SHAPE = re.compile(r"\b[A-Z]{3}-\d{3}\b")
 
@@ -78,7 +90,7 @@ def test_a_code_added_to_the_registry_shows_with_no_other_edit(monkeypatch):
     assert 'data-hp-anchor="app-998"' in article
 
 
-def test_a_code_taken_out_of_the_registry_leaves_the_page(monkeypatch):
+def test_a_code_taken_out_of_the_registry_leaves_the_page(monkeypatch, keep_codes_order):
     victim = sorted(CODES)[0]
     monkeypatch.delitem(CODES, victim)
     article = _article(_body())

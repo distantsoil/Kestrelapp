@@ -208,32 +208,39 @@ def test_a_second_send_while_one_runs_is_ignored(live, path):
         ctx.close()
 
 
-def test_the_online_path_shows_the_processing_panel_within_300_ms_of_send(live):
+def test_the_online_path_shows_the_processing_panel_in_the_click(live):
     ctx, page, errors = _page(live, "online")
     try:
         page.route(_PROPOSE, lambda route: None)
         _start_online_without_click(page)
-        # Timed inside the page, from the press to the panel showing, so Playwright's own round
-        # trips on a busy machine do not count against the 300 ms the person would see.
+        # D-IMPORT-7: htmx:beforeRequest inserts the panel during the click, and this
+        # bubble listener (registered after htmx) reads visibility in that same click.
+        # Presence is not enough: a hidden node would pass querySelector and a timer
+        # could reveal it later. The entrance animation starts at opacity 0
+        # (kestrel.css .import-wait) and still has layout boxes, so opacity is not the check.
         page.evaluate("""() => {
-          window.__kt = {};
+          window.__kt = {pressed: false, sync: false};
+          function visibleInThisClick(el) {
+            if (!el || el.hidden) return false;
+            var style = getComputedStyle(el);
+            if (style.display === 'none' || style.visibility === 'hidden') return false;
+            return el.getClientRects().length > 0;
+          }
           document.addEventListener('click', (e) => {
-            const send = e.target.closest('[data-testid="doc-online-send"]');
-            if (send) window.__kt.press = performance.now();
+            var closest = e.target && e.target.closest;
+            var node = closest && closest.call(e.target, '[data-testid="doc-online-send"]');
+            if (node) window.__kt.pressed = true;
           }, true);
-          const seen = () => {
-            const el = document.querySelector('[data-testid="import-working"]');
-            if (el && !window.__kt.shown && el.getClientRects().length) {
-              window.__kt.shown = performance.now();
-            }
-          };
-          const opts = {subtree: true, childList: true, attributes: true};
-          new MutationObserver(seen).observe(document.body, opts);
+          document.addEventListener('click', () => {
+            if (!window.__kt.pressed) return;
+            window.__kt.sync = visibleInThisClick(
+              document.querySelector('[data-testid="import-working"]'));
+          });
         }""")
         page.click('[data-testid="doc-online-send"]')
         page.wait_for_selector('[data-testid="import-working"]', state="visible", timeout=5000)
-        took = page.evaluate("() => window.__kt.shown - window.__kt.press")
-        assert took < 300, f"the processing panel took {took:.0f} ms after the press"
+        shown_in_click = page.evaluate("() => window.__kt.sync")
+        assert shown_in_click is True
         assert not errors, errors
     finally:
         ctx.close()

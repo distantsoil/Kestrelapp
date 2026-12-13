@@ -61,6 +61,7 @@ NON_CONFIG_PREFIXES: tuple[str, ...] = (
     "saved_role.",
     "undo.pursuit.", "undo.applied.", "undo.correction.",
     "applied.copy.",  # the import's copy with Kestrel IDs: the person's whole file, kept a day
+    "tier0_pay_share.",  # one row mapping every kept role to its stored pre_score (D-SCORE-920)
 )
 STATE_KEYS = frozenset({
     "stories.last_build", "ui.asks_dismissed",

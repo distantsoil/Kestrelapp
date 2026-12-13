@@ -112,6 +112,12 @@ async def escalate_confirm(opp_id: int, request: Request):
             "Reload to see its read.</div>"
         )
     if res.sent:
+        from kestrel.errors import STOPPED_AFTER_SEND, stop_of
+
+        stop = stop_of(res)  # a privacy stop reads in its approved words (D-UI-993)
+        if stop is not None:
+            return HTMLResponse(
+                f'<div class="warnbox">{_esc(stop.words or STOPPED_AFTER_SEND)}</div>')
         return HTMLResponse(
             f'<div class="warnbox">Sent (record #{res.transmission_id}) but no usable '
             f"answer came back: {_esc(res.error)}</div>"

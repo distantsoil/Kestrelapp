@@ -20,9 +20,20 @@ from typing import Any
 import yaml
 from simpleeval import EvalWithCompoundTypes
 
+from kestrel.pinned_day import _PINNED_TODAY, pinned_day, pinned_today  # noqa: F401  (re-exported)
 from kestrel.rules.margin import comp_max_near_floor, margin_floor, posted_comp_max
 
 AGE_NONE_SENTINEL = 999999  # SPEC.md 6.1 helper table: age_days(None)
+
+# The day age_days counts from while a caller that took its one reading of today holds it
+# (pinned_today), so one ranking does not mix two days across midnight (issue #299). Unset, as
+# for every Tier 0 rule, age_days reads today itself. Not a filters.yml helper. The variable
+# lives in kestrel.pinned_day (a util module) so the date formatter can read it without an
+# upward import; it is re-exported here under its old names.
+
+def _today() -> date:
+    pinned = _PINNED_TODAY.get()
+    return pinned if pinned is not None else date.today()
 
 # seniority ladder (SPEC.md 6.1). Unknown -> -1; the seniority_floor rule guards on `>= 0` so an
 # ambiguous title passes (hard rule 4), honoring the helper's "-1 passes every floor check".
@@ -77,7 +88,7 @@ def age_days(value: Any) -> int:
     d = _to_date(value)
     if d is None:
         return AGE_NONE_SENTINEL
-    return (date.today() - d).days
+    return (_today() - d).days
 
 
 def seniority_match(title: Any) -> tuple[int, str | None]:

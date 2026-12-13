@@ -169,6 +169,13 @@ class HostedOptions:
         return specific or self.model
 
 
+# OWNER-ONLY DRAFT WORDING: the owner signs these off at the merge card (D-VRAM-3 round 10).
+# STEP_LINE prints the Models page's own step words (model_tasks.step_text) in the terminal.
+PULLING_FROM = "       pulling {tag} from {address}"
+STEP_LINE = "         {step}"
+OLLAMA_CLIENT_NOT_RUN = "{command}: not run; Kestrel asks Ollama directly"
+
+
 @dataclass
 class SetupState:
     """Everything the steps share, plus the switches that govern prompting and execution."""
@@ -203,7 +210,13 @@ class SetupState:
         return typer.confirm(question, default=default)
 
     def run(self, cmd: list[str], *, stream: bool = False, timeout: float | None = None) -> int:
-        """Run a command; returns the exit code (non-zero on any failure, never raises)."""
+        """Run a command; returns the exit code (non-zero on any failure, never raises). An
+        Ollama client command is never run: its own HTTP client follows a redirect to another
+        host, which nothing here can stop, so pull and build go through Kestrel's door instead
+        (`_ollama_api`, D-VRAM-3 round 8). `ollama serve` (a server) and other commands run."""
+        if cmd and Path(cmd[0]).stem.lower() == "ollama" and cmd[1:2] != ["serve"]:
+            self.echo(FAIL, OLLAMA_CLIENT_NOT_RUN.format(command=" ".join(cmd[:2])))
+            return 1
         try:
             proc = subprocess.run(  # noqa: S603  fixed argv list, no shell
                 cmd,
@@ -399,6 +412,24 @@ def step_ollama(st: SetupState) -> bool:
     return True
 
 
+def _ollama_api(st: SetupState, path: str, body: dict[str, Any], kind: str,
+                target: str) -> str | None:
+    """A pull or build through Kestrel's door to the checked address (model_tasks, D-VRAM-3
+    round 8): None when Ollama finished, else the reason."""
+    from kestrel.services import model_tasks
+
+    shown: list[str] = []
+
+    def progress(prog: Any) -> None:
+        """Each step the app's downloads show, in the same words, printed once as it begins."""
+        step = model_tasks.step_text(prog)
+        if not shown or shown[-1] != step:
+            shown.append(step)
+            typer.echo(STEP_LINE.format(step=step))
+
+    return model_tasks.run_native_stream(st.native_url, path, body, kind, target, progress)
+
+
 def step_pull(st: SetupState) -> bool:
     prof = profiles.load_catalog().profile(st.profile)
     present = ollama_tags(st.native_url) or []  # a read-only GET; fine in a dry run too
@@ -415,12 +446,12 @@ def step_pull(st: SetupState) -> bool:
             st.fail("Pull", f"{tag} skipped; run `{cmd}` later")
             ok = False
             continue
-        typer.echo(f"       running: {cmd}")
-        rc = st.run(["ollama", "pull", tag], stream=True)
-        if rc == 0:
+        typer.echo(PULLING_FROM.format(tag=tag, address=st.native_url))
+        reason = _ollama_api(st, "/api/pull", {"model": tag, "stream": True}, "pull", tag)
+        if reason is None:
             st.echo(OK, f"{tag} pulled")
         else:
-            st.fail("Pull", f"`{cmd}` exited {rc}")
+            st.fail("Pull", f"{tag}: {reason}")
             ok = False
     return ok
 
@@ -430,6 +461,8 @@ def modelfiles_dir() -> Path:
 
 
 def step_build(st: SetupState) -> bool:
+    from kestrel.services import model_tasks
+
     dest = modelfiles_dir()
     if st.dry_run:
         for tier in profiles.DERIVED_TIERS:
@@ -450,11 +483,17 @@ def step_build(st: SetupState) -> bool:
             st.fail("Build", f"{name} skipped; run `{cmd}` later")
             ok = False
             continue
-        rc = st.run(["ollama", "create", name, "-f", str(mf)])
-        if rc == 0:
+        try:
+            body = model_tasks.create_body(name, mf.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            st.fail("Build", f"{name}: {exc}")
+            ok = False
+            continue
+        reason = _ollama_api(st, "/api/create", body, "build", name)
+        if reason is None:
             st.echo(OK, f"{name} built")
         else:
-            st.fail("Build", f"`{cmd}` exited {rc}")
+            st.fail("Build", f"{name}: {reason}")
             ok = False
     return ok
 
@@ -669,7 +708,9 @@ def embed_rows(profile: str | None) -> dict[str, Any]:
     if route is None:
         return {}
     backend, model = route
-    return {"llm.tiers.embed.backend": backend, "llm.tiers.embed.model": model}
+    from kestrel.llm.consent import assign_step_rows
+
+    return assign_step_rows("embed", backend, model, online=False)
 
 
 # What the --dry-run line says of the run card rows `hosted_rows` writes (#227). Wording to be
@@ -697,16 +738,14 @@ def hosted_rows(
     back to. The switch is the run card's Online model choice, so `llm.mode` comes with
     `setup.run_choice` from the one mapping of a choice to its rows (#227); a caller that does
     not switch drops both (config.RUN_CARD_KEYS)."""
+    from kestrel.llm.consent import assign_step_rows, backend_option_row, turn_on_rows
     from kestrel.services.setup_state import run_card_rows
 
     rows: dict[str, Any] = {
-        "llm.hosted_mode.enabled": True,
-        "llm.hosted_mode.acknowledged_at": now,
-        # What the operator accepted (HostedMode.disclosure_terms): a later change to the
-        # disclosure voids this acceptance and pauses hosted sends until it is accepted again.
-        "llm.hosted_mode.acknowledged_terms": (
-            terms if terms is not None else HostedMode().disclosure_terms()
-        ),
+        # The switch, when, and what the operator accepted (HostedMode.disclosure_terms): a later
+        # change to the disclosure voids this acceptance and pauses hosted sends until it is
+        # accepted again. The one writer of these rows is kestrel.llm.consent (#230 step 8a).
+        **turn_on_rows(now, terms if terms is not None else HostedMode().disclosure_terms()),
         "llm.hosted_mode.free_only": free_only,
         # These rows turn online models on with the tiers assigned, so hosted can run.
         **run_card_rows("hosted", hosted_ready=True),
@@ -716,13 +755,12 @@ def hosted_rows(
         CAPS_ROW: {m.id: prov.model_caps(m).model_dump() for m in picks.values()},
     }
     for tier, pick_tier in HOSTED_ROUTES:
-        prefix = "llm.tiers" if tier == prov.FRONTIER_TIER else "llm.hosted_tiers"
-        rows[f"{prefix}.{tier}.backend"] = backend_name
-        rows[f"{prefix}.{tier}.model"] = picks[pick_tier].id
+        # The one writer of the step and server rows is kestrel.llm.consent (#230 step 8b).
+        rows.update(assign_step_rows(tier, backend_name, picks[pick_tier].id, online=True))
     if backend.provider == "openmodel":
         protocol = shared_protocol(picks)
         if protocol:
-            rows[f"llm.backends.{backend_name}.protocol"] = protocol
+            rows.update(backend_option_row(backend_name, "protocol", protocol))
     rows.update(embed_rows(profile))
     return rows
 
@@ -791,8 +829,10 @@ def _obtain_key(st: SetupState, label: str, env: str) -> bool:
     if not key:
         st.fail("Online models", "no key entered")
         return False
+    from kestrel.llm import consent
+
     try:
-        prov.write_secret(env, key)
+        consent.save_key(env, key)
     except ValueError as exc:
         st.fail("Online models", str(exc))
         return False

@@ -92,8 +92,8 @@ def test_a_missing_or_bad_radius_uses_the_default():
     ("Exampleville", "not_a_zip_or_metro"),
     ("Zzyzx-Nowhere", "unknown_metro"),
     ("Portland metro", "ambiguous_metro"),
-    ("M5V 3L9", "not_a_zip_or_metro"),  # a Canadian postal code
-    ("SW1A 1AA", "not_a_zip_or_metro"),
+    ("M5V 3L9", "not_us"),  # a Canadian postal code (the not-US message, W2)
+    ("SW1A 1AA", "not_us"),  # a UK postcode
     ("Remote", "remote"),
     ("", "no_location"),
     ("   ", "no_location"),

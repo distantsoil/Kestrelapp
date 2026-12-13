@@ -29,6 +29,7 @@ from kestrel.errors import failure_record
 from kestrel.pipeline.profile import _load_yaml, load_profile
 from kestrel.pipeline.tier0 import evaluate_tier0
 from kestrel.rules import helpers
+from kestrel.rules.margin import floor_comparable
 from kestrel.services import tier0_override
 
 log = structlog.get_logger()
@@ -36,6 +37,8 @@ log = structlog.get_logger()
 TASK_TYPE = "t0_recheck"
 FINGERPRINT_PREFIX = "tier0_recheck."
 _LIVE = ("pending", "leased")
+# The pay rules whose rejections made before D-SCORE-920 (issue 319) stay as they are.
+_PAY_RULES = ("blocker:comp_floor:", "blocker:rate_floor:")
 # The profile keys the Tier 0 rules read (filters.yml `profile.` references, geo and sponsorship).
 INPUT_KEYS = (
     "employment_terms", "consulting_terms", "geo_rules", "requires_sponsorship", "must_have",
@@ -64,12 +67,24 @@ def _eligible(track: str):
     )
 
 
+# The columns `_set_aside_on_pay_with_no_read` reads, so the count needs no whole rows.
+_PAY_COLUMNS = (
+    Opportunity.track, Opportunity.stage_reason, Opportunity.comp_min, Opportunity.comp_max,
+    Opportunity.comp_currency, Opportunity.comp_currency_known, Opportunity.comp_interval,
+    Opportunity.comp_interval_known,
+)
+
+
 async def eligible_count(session: AsyncSession, track: str) -> int:
-    ids = (
-        await session.execute(select(Opportunity.id).where(*_eligible(track)))
-    ).scalars().all()
+    """How many roles the re-check will look at: the save row's "Kestrel will re-check N roles"
+    counts only roles it could release, never one it leaves as rejected (D-SCORE-920)."""
+    rows = (
+        await session.execute(select(Opportunity.id, *_PAY_COLUMNS).where(*_eligible(track)))
+    ).all()
     anyway = await tier0_override.overridden_ids(session)
-    return sum(1 for i in ids if i not in anyway)
+    return sum(
+        1 for r in rows if r.id not in anyway and not _set_aside_on_pay_with_no_read(r)
+    )
 
 
 async def queue_after_save(
@@ -141,6 +156,8 @@ async def recheck_track(
             opp = await s.get(Opportunity, oid)
             if opp is None or opp.stage != "t0_reject" or opp.archived_at is not None:
                 continue
+            if _set_aside_on_pay_with_no_read(opp):
+                continue  # left as rejected, and not looked at (owner, 2026-12-07, D-SCORE-920)
             org = await s.get(Org, opp.org_id) if opp.org_id else None
             source = await s.get(Source, opp.source_id) if opp.source_id else None
             result = evaluate_tier0(
@@ -154,6 +171,13 @@ async def recheck_track(
                 counts["released"] += 1
                 await s.commit()
     return counts
+
+
+def _set_aside_on_pay_with_no_read(opp: Any) -> bool:
+    """A role a pay rule set aside on pay Kestrel no longer compares (another currency, an
+    assumed one, a lead's rate not stated per day). The owner chose to leave these as they are,
+    so a re-check never releases one; Score anyway and Show it anyway still do (D-SCORE-920)."""
+    return (opp.stage_reason or "").startswith(_PAY_RULES) and not floor_comparable(opp)
 
 
 async def drain(

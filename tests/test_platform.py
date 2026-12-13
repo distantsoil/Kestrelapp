@@ -542,23 +542,97 @@ def test_macos_menu_actions_leave_the_main_thread(shell, monkeypatch):
     # AppKit calls menu actions on the main thread; window.evaluate_js waits on that thread, so
     # "Update available" would freeze the app if the action ran there.
     monkeypatch.setattr(shell, "IS_MACOS", True)
+    entered = threading.Event()
     release = threading.Event()
+    finished = threading.Event()
+    returned = threading.Event()
     seen: list[str] = []
+    dispatched: list[bool] = []
 
     def slow() -> None:
         seen.append(threading.current_thread().name)
-        release.wait(30)
+        entered.set()
+        if threading.current_thread() is not caller:
+            release.wait(30)
+        finished.set()
 
-    # D-TEST-825: the action blocks for 30 s; a 20 s ceiling still proves the call did not wait.
+    def _invoke() -> None:
+        try:
+            shell._menu_action(slow)(None, None)
+            dispatched.append(True)
+        finally:
+            returned.set()
+
+    caller = threading.Thread(target=_invoke, name="test-menu-caller", daemon=True)
     started = time.monotonic()
-    shell._menu_action(slow)(None, None)
-    assert time.monotonic() - started < 20  # returned without waiting for the action
-    release.set()
-    for _ in range(100):
-        if seen:
-            break
-        time.sleep(0.01)
-    assert seen == ["tray-action"]
+    try:
+        caller.start()
+        # D-TEST-825 + D-TEST-1020: keep the 20 s caller-return budget alongside event
+        # synchronization proving _menu_action returns while slow() is still blocked on release.
+        assert returned.wait(timeout=10)
+        assert time.monotonic() - started < 20
+        assert dispatched == [True]
+        assert not finished.is_set()
+        assert entered.wait(timeout=1.5)
+        assert not finished.is_set()
+        assert seen == ["tray-action"]
+    finally:
+        release.set()
+        caller.join(timeout=10)
+    assert finished.wait(timeout=10)
+
+
+@pytest.mark.parametrize("delta", [21.0, 25.0])
+def test_macos_menu_actions_rejects_stale_clock_delta(shell, monkeypatch, delta):
+    # D-TEST-825 + D-TEST-1020: a caller-side monotonic stall past the 20 s budget must still fail.
+    real_time = time
+    now = [100.0]
+    real_menu_action = shell._menu_action
+
+    def delayed_menu_action(fn):
+        handler = real_menu_action(fn)
+
+        def wrapped(icon, item):
+            now[0] += delta
+            return handler(icon, item)
+
+        return wrapped
+
+    monkeypatch.setattr(shell, "_menu_action", delayed_menu_action)
+    fake_time = types.SimpleNamespace(sleep=real_time.sleep, monotonic=lambda: now[0])
+    monkeypatch.setattr(sys.modules[__name__], "time", fake_time)
+    with pytest.raises(AssertionError):
+        test_macos_menu_actions_leave_the_main_thread(shell, monkeypatch)
+    assert now[0] == 100.0 + delta
+
+
+def test_macos_menu_actions_passes_under_uniform_delay(shell, monkeypatch):
+    # A uniform clock offset plus modest uniform load delay on caller and action stays green.
+    real_time = time
+    real_menu_action = shell._menu_action
+    delayed = [0]
+
+    def uniform_menu_action(fn):
+        def delayed_fn() -> None:
+            real_time.sleep(0.2)
+            fn()
+
+        handler = real_menu_action(delayed_fn)
+
+        def wrapped(icon, item):
+            delayed[0] += 1
+            real_time.sleep(0.2)
+            return handler(icon, item)
+
+        return wrapped
+
+    monkeypatch.setattr(shell, "_menu_action", uniform_menu_action)
+    fake_time = types.SimpleNamespace(
+        sleep=real_time.sleep, monotonic=lambda: real_time.monotonic() + 1000.0
+    )
+    monkeypatch.setattr(sys.modules[__name__], "time", fake_time)
+    test_macos_menu_actions_leave_the_main_thread(shell, monkeypatch)
+    assert delayed == [1]
 
 
 def test_windows_menu_actions_run_in_place(shell, monkeypatch):

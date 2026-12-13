@@ -213,12 +213,12 @@ def _age_days(iso: str | None) -> int | None:
 
 
 def _pay_text(o: Opportunity) -> str:
-    lo, hi = o.comp_min, o.comp_max
-    unit = {"hourly": " per hour", "daily": " per day"}.get(o.comp_interval or "", "")
-    if lo and hi and lo != hi:
-        return f"Pay posted as {money(lo)} to {money(hi)}{unit}"
-    one = hi or lo
-    return f"Pay posted as {money(one)}{unit}" if one else "Pay posted below your minimum"
+    # The posted figure in its own currency and period, never as dollars: a role in another
+    # currency set aside before #319 still lists here (D-SCORE-920).
+    from kestrel.web.pipeline_view import pay_text
+
+    posted = pay_text(o)
+    return f"Pay posted as {posted}" if posted else "Pay posted below your minimum"
 
 
 def why_hidden(track: str, key: str, o: Opportunity, org: Org | None, settings: Settings) -> str:

@@ -1,7 +1,7 @@
 """Score again (D-UI-50): queue one or more roles to be scored again, with the configured model
 or another one for this run only. Settings never change; the choice rides on each task row as
 `model_override`, and the worker builds that task's settings from a copy
-(kestrel.pipeline._shared.settings_with_override).
+(kestrel.llm.consent.settings_with_override).
 
 Everything is a task row (hard rule 5): a role already past Tier 1 gets a `t2` task, a role that
 never passed Tier 1 gets a `t1` task and then flows on as usual. Enqueueing never touches the
@@ -178,7 +178,7 @@ async def enqueue_rescore(
     if model_override:
         extra["model_override"] = dict(model_override)
     if online_approval:
-        from kestrel.services.online_consent import read_approval
+        from kestrel.llm.consent import read_approval
 
         approval = read_approval(online_approval)
         if approval:

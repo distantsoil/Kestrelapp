@@ -2242,6 +2242,13 @@ stored codes (`shown_failure`, `shown_code`) and this section, seeded with the s
 (`STA-001` to `STA-006`). Tasks B to G each wire their own surfaces; until a surface is wired it
 shows no code, never a wrong one.
 
+Authored error classes (#174 slice 20, D-ERR-992): every `UserFacingError` subclass sets its own
+`code`, except the three whose raise sites #230 step 9 retargets (the online-mode refusal, the
+out-of-credit hold and the key-write refusal), which stay listed with their reasons in
+`tests/test_user_facing_codes.py` and take ONL-007, ONL-002 and ONL-009 when that step merges. The
+sentence stays Kestrel's own fixed words; a class that names an action or a file in its message is
+a bug (the busy setup step says "Another setup step is still running" and logs the name).
+
 ---
 
 ## 3. REST API

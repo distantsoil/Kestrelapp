@@ -62,6 +62,13 @@ def _gold_entry(track: str, opp: Opportunity, ex: LabeledExample) -> dict:
         "location": opp.location_raw or "",
         "comp_min": opp.comp_min,
         "comp_max": opp.comp_max,
+        # The pay record, as stored: without it the bench cannot tell pay in another currency or
+        # an assumed one from stated dollars (D-SCORE-920).
+        "comp_currency": opp.comp_currency,
+        "comp_currency_known": opp.comp_currency_known,
+        "comp_interval": opp.comp_interval,
+        "comp_interval_known": opp.comp_interval_known,
+        "comp_source": opp.comp_source,
         "remote_type": _remote_type(opp.remote_type),
         "gold_verdict": _gold_verdict(track, ex),
         "gold_score": round(float(ex.operator_score), 2),

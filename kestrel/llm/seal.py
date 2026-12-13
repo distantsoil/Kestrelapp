@@ -19,6 +19,12 @@ How it holds:
   against the messages the request body was built from: a refused plan, a plan that decided
   the send stays on this computer, messages that changed after they were sealed, or a deeper
   read whose reservation no longer holds all raise `SealRefused` and nothing is sent.
+- A plan's privacy decision is not taken on trust for any request (issue #295, D-ARCH-18 and
+  its amendment). The last thing the door does before it hands a request to the network is
+  have the plan read Confidential mode and the marked employer again (`Seal.last_look`, the
+  plan's `again`): a plain, immediate read, with nothing awaited between it and the hand-off,
+  for the first request under a plan as for a retry or the repair. A decision that no longer
+  holds raises `SealRefused` and nothing is sent.
 
 Messages that reach the client with no seal at all are not judged here: only callers outside
 kestrel/ (tests that call the client or the guard directly) do that, and
@@ -35,16 +41,71 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from typing import Any
 
+from kestrel.errors import (
+    STOP_EMPLOYER_CHANGED,
+    STOP_KINDS,
+    STOP_PLAN_REFUSED,
+    STOP_TURNED_ON,
+    STOP_UNREADABLE,
+    SendStop,
+    refusal_of,
+)
+
 
 class SealRefused(Exception):  # noqa: N818 - the name says what happened
     """The door refused a request its seal does not cover; nothing was sent. `refusal` is the
-    reason in the send plan's own words. Deliberately not a ValueError or an httpx error, so no
+    reason in the send plan's own words. `kind` is set only by the last look (one of
+    `kestrel.errors.STOP_KINDS`: which privacy change stopped the send) and is the typed fact
+    every page reads; `why` is a log line. Deliberately not a ValueError or an httpx error, so no
     caller reads it as a provider's answer or a failed connection."""
 
-    def __init__(self, refusal: str, why: str) -> None:
+    def __init__(self, refusal: str, why: str, kind: str | None = None) -> None:
         super().__init__(f"{refusal} ({why}); nothing was sent")
         self.refusal = refusal
         self.why = why
+        self.kind = kind
+
+    def stop(self, sent: bool) -> SendStop | None:
+        """The typed stop for this refusal, given whether an earlier request of the call had
+        already gone. A refusal the last look did not make is a stop only after a request had
+        gone and only when it is one of Kestrel's refusal lines (`STOP_PLAN_REFUSED`), whose
+        words would say nothing was sent."""
+        if self.kind is not None:
+            return SendStop(self.kind, sent)
+        # Only Kestrel's own refusal lines say nothing was sent; a refusal in other words (a
+        # deeper read's "already been sent", a confirmation that no longer matches) is true as
+        # it stands after a send and is kept.
+        if sent and refusal_of(str(self.refusal)) is not None:
+            return SendStop(STOP_PLAN_REFUSED, True)
+        return None
+
+    def stored(self, sent: bool) -> str:
+        """The line a guard result keeps: the stop's own fixed line for a last-look stop, else
+        the plan's refusal as it was."""
+        stop = self.stop(sent)
+        return stop.line if stop is not None else str(self.refusal)
+
+
+# Why the last look stopped a send, for the log only (pages read `SealRefused.kind`).
+WHYS = {
+    STOP_TURNED_ON: "Confidential mode was turned on after the send plan was made",
+    STOP_EMPLOYER_CHANGED: "the marked employer changed after the send plan was made",
+    STOP_UNREADABLE: "the privacy setting could not be read after the send plan was made",
+}
+
+
+class PrivacyStop(str):
+    """A plan's refusal (equal to that string, so every comparison with it holds) that also
+    says which change stopped the send: `kind` is one of `kestrel.errors.STOP_KINDS`."""
+
+    kind: str
+
+    def __new__(cls, refusal: str, kind: str) -> PrivacyStop:
+        if kind not in STOP_KINDS:
+            raise ValueError(f"unknown stop kind {kind!r}")
+        self = super().__new__(cls, refusal)
+        self.kind = kind
+        return self
 
 
 def digest(messages: list[dict]) -> str:
@@ -75,6 +136,9 @@ class Seal:
     reservation: set only for a confirmed deeper read (pipeline/tier3.transmit_escalation).
     codes_schema: the guard also codes the request's schema with the book (D-PRIV-804). False
         only for the model check's quick screen, whose requests stay as they were (D-ARCH-17).
+    again: the plan's privacy decision read again, now, without waiting: None while it still
+        holds, else the refusal (issue #295; `pipeline._shared._privacy_again`). None for a
+        plan that read nothing: a send that stays on this computer, or a refused one.
     """
 
     external: bool
@@ -84,6 +148,7 @@ class Seal:
     book: Any = None
     reservation: Reservation | None = None
     codes_schema: bool = True
+    again: Callable[[], str | None] | None = None
 
     def problem(self, messages: list[dict]) -> str | None:
         """Why these messages may not be handed on under this seal, or None: the plan refused,
@@ -118,9 +183,11 @@ class Seal:
     async def check(self, messages: list[dict], *, approval: Any = None) -> None:
         """The door's question, immediately before an inference request to an external backend:
         raises SealRefused unless this seal covers `messages` for a send that leaves the
-        machine. A seal reserved as a stored row has that row read again for every request
-        under it, whether or not the caller passed an approval. `approval` is the request's
-        EscalationApproval when it is a confirmed deeper read: it must name that same row."""
+        machine. The plan's privacy decision is read again after this, as the last step
+        before the request (`last_look`). A seal reserved as a stored row has that row read again
+        for every request under it, whether or not the caller passed an approval. `approval`
+        is the request's EscalationApproval when it is a confirmed deeper read: it must name
+        that same row."""
         if self.refuse:
             raise SealRefused(self.refuse, "the send plan refused this send")
         if not self.external:
@@ -138,6 +205,23 @@ class Seal:
             gone = await held.check(messages)
             if gone is not None:
                 raise SealRefused(gone, "the reserved request no longer holds")
+
+
+    def last_look(self) -> None:
+        """The door's last question, asked of every request to an online provider as the last
+        step before handing it to the HTTP client: does the plan's privacy decision still hold?
+        Raises SealRefused when Confidential mode or the marked employer no longer give the
+        decision this seal's plan made. A change made after the hand-off, even while the client
+        is still connecting, applies from the next request. Not a coroutine on purpose: a wait
+        here would widen that gap (issue #295)."""
+        if self.again is None:
+            return
+        stale = self.again()
+        if stale is not None:
+            # A stale decision with no kind is one this plan cannot name: it reads as unreadable.
+            kind = getattr(stale, "kind", None)
+            kind = kind if kind in STOP_KINDS else STOP_UNREADABLE
+            raise SealRefused(stale, WHYS[kind], kind)
 
 
 class SealedMessages(list):
@@ -169,3 +253,11 @@ async def check_at_the_door(messages: list[dict], *, approval: Any = None) -> No
 
         raise SealRefused(ESCALATION_NOT_CONFIRMED,
                           "the approval came with no seal reserved for its request")
+
+
+def last_look(messages: list[dict]) -> None:
+    """`Seal.last_look` for the messages a request body was built from, when they carry a
+    seal. The door calls it immediately before the request, after every check that waits."""
+    seal = seal_of(messages)
+    if seal is not None:
+        seal.last_look()

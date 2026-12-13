@@ -86,6 +86,7 @@ def is_stub_posting(opp, source=None) -> bool:
 # scoring instructions" (pipeline_view.warning_text).
 _VERSION = {"employment": "evaluate/v3", "consulting": "evaluate_consulting/v3"}
 _VERSION_V4 = {"employment": "evaluate/v4", "consulting": "evaluate_consulting/v4"}
+_VERSION_V5 = {"employment": "evaluate/v5", "consulting": "evaluate_consulting/v5"}
 
 
 def evaluate_versions(settings: Settings) -> dict[str, str]:
@@ -93,7 +94,8 @@ def evaluate_versions(settings: Settings) -> dict[str, str]:
     `scoring.evaluate_version` is v3 (D-SCORE-29, D-SCORE-32). One place, so Tier 2, the deeper
     read and the staleness check agree."""
     scoring_cfg = getattr(settings, "scoring", None)
-    return _VERSION if getattr(scoring_cfg, "evaluate_version", "v4") == "v3" else _VERSION_V4
+    version = getattr(scoring_cfg, "evaluate_version", "v5")
+    return {"v3": _VERSION, "v4": _VERSION_V4}.get(version, _VERSION_V5)
 
 
 async def _gather_few_shot(
@@ -223,8 +225,8 @@ def _corrections_changed(
     it would send differ from the confirmed ones (D-SCORE-3), counting whether the current
     employer is hidden in them (`hidden`: the send's own map, D-PRIV-673)."""
     from kestrel.learning.correction_lines import bound_digest
+    from kestrel.llm.consent import tier_goes_online
     from kestrel.pipeline.context import operator_correction_lines
-    from kestrel.services.online_consent import tier_goes_online
 
     client_settings = getattr(client, "settings", settings)
     online = tier_goes_online(settings, tier) or (

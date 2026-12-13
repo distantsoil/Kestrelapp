@@ -46,6 +46,39 @@ def test_classify_by_literal_address_only(url, where):
     assert netloc.classify_url(url) == where
 
 
+@pytest.mark.parametrize("url,where", [
+    # A name that starts like a loopback or LAN literal is still a name a resolver looks up.
+    ("http://127.0.0.1%2e.evil.example:11434", netloc.INTERNET),
+    ("http://127.0.0.1%25.evil.example:11434", netloc.INTERNET),
+    ("http://192.168.1.5%2e.evil.example:11434", netloc.INTERNET),
+    ("http://localhost%2e.evil.example:11434", netloc.INTERNET),
+    # A trailing dot on an IP literal is not an IP literal: it goes to the resolver.
+    ("http://127.0.0.1.:11434", netloc.INTERNET),
+    ("http://192.168.1.5.:11434", netloc.INTERNET),
+    ("http://localhost..:11434", netloc.INTERNET),
+    # Still this computer, or the network: exact localhost (one trailing dot) and a bracketed
+    # IPv6 literal with its zone.
+    ("http://localhost.:11434", netloc.THIS_COMPUTER),
+    ("http://LOCALHOST:11434", netloc.THIS_COMPUTER),
+    ("http://[::1%25lo0]:11434", netloc.THIS_COMPUTER),
+    ("http://[fe80::1%25en0]:11434", netloc.LOCAL_NETWORK),
+    ("http://[::ffff:127.0.0.1]:11434", netloc.THIS_COMPUTER),
+])
+def test_only_a_strict_literal_or_exact_localhost_is_local(url, where):
+    """Second-family probe on the VRAM-safe stack: an unconditional cut at '%' and a stripped
+    trailing dot made a DNS name classify as this computer (the consent and unload decision)."""
+    assert netloc.classify_url(url) == where
+
+
+@pytest.mark.parametrize("url,host", [
+    ("http://127.0.0.1.:11434", "127.0.0.1"),
+    ("http://Box.Example.:8000/v1", "box.example"),
+    ("http://192.168.2.25:8000/v1", "192.168.2.25"),
+])
+def test_the_host_shown_to_a_person_is_unchanged(url, host):
+    assert netloc.host_of(url) == host
+
+
 def test_classify_never_touches_the_network():
     for url in ("http://a.example.invalid/v1", "http://x.local/v1", "http://192.168.0.2/v1"):
         assert netloc.classify_url(url) in (netloc.INTERNET, netloc.LOCAL_NETWORK)

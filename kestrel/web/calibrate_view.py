@@ -101,7 +101,8 @@ def pay_line(opp: Opportunity) -> str:
         return "Pay not listed"
     sym = "$" if (opp.comp_currency or "USD").upper() == "USD" else f"{opp.comp_currency} "
     lo, hi = opp.comp_min, opp.comp_max
-    per = {"hourly": " an hour", "daily": " a day", "weekly": " a week", "monthly": " a month"}.get(
+    # The period names ingest stores (D-SCORE-920); a year, or none, is the default and unsaid.
+    per = {"hour": " an hour", "day": " a day", "week": " a week", "month": " a month"}.get(
         (opp.comp_interval or "").lower(), ""
     )
     est = " est." if opp.comp_source == "inferred" else ""  # a job-board estimate says so

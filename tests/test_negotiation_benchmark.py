@@ -20,8 +20,8 @@ async def _add_obs(sm, n: int, *, lo: float, hi: float, geo="CA", size="mid") ->
             s.add(
                 CompObservation(
                     normalized_title=_TITLE, geo_bucket=geo, org_size_band=size,
-                    min=mid - 10000, max=mid + 10000, currency="USD", interval="year",
-                    source="posting", observed_at=utcnow_iso(),
+                    min=mid - 10000, max=mid + 10000, currency="USD", currency_known=True,
+                    interval="year", source="posting", observed_at=utcnow_iso(),
                 )
             )
         await s.commit()
@@ -61,7 +61,8 @@ async def test_comp_range_never_pools_across_currencies(sm):
                 CompObservation(
                     normalized_title=_TITLE, geo_bucket="UK", org_size_band="mid",
                     min=140000 + i * 1000, max=160000 + i * 1000, currency="GBP",
-                    interval="year", source="posting", observed_at=utcnow_iso(),
+                    currency_known=True, interval="year", source="posting",
+                    observed_at=utcnow_iso(),
                 )
             )
         await s.commit()
@@ -87,6 +88,7 @@ async def _mk_opp(s, org, src, url: str) -> Opportunity:
         track="employment", opp_type="job_posting", org_id=org.id, source_id=src.id,
         title="VP of IT", org_name="Acme", url=url, state="CA",
         comp_min=210000, comp_max=260000, comp_currency="USD", comp_interval="year",
+        comp_currency_known=True,
     )
     s.add(opp)
     await s.flush()

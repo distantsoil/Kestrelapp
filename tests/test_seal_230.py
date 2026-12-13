@@ -410,8 +410,14 @@ def test_a_repair_that_is_not_covered_again_is_not_sent(monkeypatch):
     monkeypatch.setattr(Seal, "cover", stale)
     res, wire = _through_the_guard(sent, seal, "not json", '{"ok": true}')
     assert len(wire.seen) == 1
-    assert (res.ok, res.refused, res.egressed, res.error) == (
-        False, True, True, UNREADABLE_REFUSAL)
+    # The first request went, so the plan's refusal line (whose words say nothing was sent) is
+    # not what is stored: the typed stop after a send is (D-UI-993 amendment 6).
+    from kestrel import errors
+
+    stop = errors.SendStop(errors.STOP_PLAN_REFUSED, True)
+    assert (res.ok, res.refused, res.egressed, res.error, res.stop) == (
+        False, True, True, stop.line, stop)
+    assert "nothing was sent" not in errors.refused_send_words(res.error).lower()
 
 
 def test_only_an_inference_request_hands_the_door_sealed_messages():

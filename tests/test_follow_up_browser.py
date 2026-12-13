@@ -8,7 +8,7 @@ import pytest
 
 from kestrel.web.serve import running_server
 from tests import apps_seed
-from tests.browser import launch_sync
+from tests.browser import default_timeout_ms, launch_sync
 from tests.browser_plugin import browser_artifacts  # noqa: F401
 from tests.test_applications_browser import _KIDS, _LINES, _overlaps, _shot
 from tests.test_follow_up import FakeClient, settings_for
@@ -75,8 +75,9 @@ def test_follow_up_dialog_layout_consent_and_copy(monkeypatch, theme, width, onl
             async def run_worker():
                 await drafts.drain(sessionmaker(), lambda cfg: FakeClient(cfg))
 
-            asyncio.run_coroutine_threadsafe(run_worker(), loops[0]).result(timeout=20)
-            expect(dialog.locator("#ap-draft-text")).to_be_visible(timeout=15000)
+            asyncio.run_coroutine_threadsafe(run_worker(), loops[0]).result(
+                timeout=default_timeout_ms() / 1000)
+            expect(dialog.locator("#ap-draft-text")).to_be_visible(timeout=default_timeout_ms())
             dialog.locator("#ap-draft-text").fill("My edited follow-up.")
             dialog.get_by_role("button", name="Copy draft", exact=True).click()
             expect(dialog.locator("#ap-copy-status")).to_contain_text("Copied.")

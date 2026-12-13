@@ -171,7 +171,7 @@ def test_v4_is_the_default_on_a_clean_install():
     _client().__enter__().__exit__(None, None, None)
     assert _row() is None
     s = _settings()
-    assert s.scoring.evaluate_version == "v4"
+    assert s.scoring.evaluate_version == "v5"
     assert RESUME in s.llm.hosted_mode.disclosure_terms()["sends"]["tier2"]
 
 

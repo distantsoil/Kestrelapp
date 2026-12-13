@@ -566,6 +566,25 @@ def _check_mcp_port(rep: DoctorReport, s: Settings) -> None:
             )
 
 
+def _model_fit(rep: DoctorReport, s: Settings, client: object, ask_ollama: bool = False) -> None:
+    """The model fit check (D-VRAM-2) at the larger of two parallel counts: the one set where
+    Ollama reads it (which applies from Ollama's next start) and, when Ollama answered
+    (`ask_ollama`), the one the running Ollama uses, read from a loaded Kestrel model. A value
+    changed but not yet applied therefore never passes while Ollama still runs wider (review r1
+    of item 136); the difference is logged as pending."""
+    from kestrel.llm.profiles import running_parallel
+    from kestrel.services import ollama_env
+
+    parallel = ollama_env.fit_parallel(s)
+    if ask_ollama:
+        running = running_parallel(s)
+        if running is not None and running != parallel:
+            log.info("fit_parallel_pending", running=running, set_value=parallel)
+        if running is not None:
+            parallel = max(parallel, running)
+    check_model_fit(rep, s, client, parallel=parallel)
+
+
 def _check_ollama_env(rep: DoctorReport, s: Settings) -> None:
     """The two rows come from the same reading and verdict as Settings > This computer's Ollama
     speed settings (kestrel.services.ollama_env, #181): where Ollama reads them on this OS, not
@@ -1054,6 +1073,66 @@ async def _probe_ats(settings, sources) -> list[tuple[str, str, str]]:
             else:
                 out.append((src.name, ATS_OK, f"{len(postings)} postings, shape ok"))
     return out
+
+
+def _quiet_boards() -> list[tuple[str, int]]:
+    """(name, checks in a row) of every board the Sources page calls Quiet, by name. Read from
+    the runs already stored with a plain sync engine, as _enabled_ats_sources does; sends nothing
+    and writes nothing. The decision is source_view.quiet_streak, the page's own (D-SRC-665)."""
+    from sqlalchemy import select
+    from sqlalchemy.orm import Session
+
+    from kestrel.db.engine import make_sync_engine
+    from kestrel.db.models import Source
+    from kestrel.web import source_view as sv
+
+    engine = make_sync_engine(paths.db_path())
+    out: list[tuple[str, int]] = []
+    try:
+        with Session(engine, expire_on_commit=False) as session:
+            sources = [
+                s
+                for s in session.execute(
+                    select(Source).order_by(Source.name, Source.id)
+                ).scalars()
+                if not sv.is_removed(s)
+            ]
+            by_source: dict[int, list] = {}
+            if sources:  # the page's own window: the newest checks of each source (D-SRC-667)
+                for run in session.execute(
+                    sv.recent_runs_stmt([s.id for s in sources])
+                ).scalars():
+                    by_source.setdefault(run.source_id, []).append(run)
+            for src in sources:
+                streak = sv.quiet_streak(src, by_source.get(src.id, []))
+                if streak:
+                    out.append((src.name, streak))
+    finally:
+        engine.dispose()
+    return out
+
+
+def _check_quiet_boards(rep: DoctorReport) -> None:
+    """One note per board that answers but has found nothing for QUIET_RUNS checks or more
+    (#219 slice 10). A note, not a warning: an empty board may simply have no openings, and a
+    wrongly alarming row costs more than a quiet one (hard rule 4). The wording is the owner's."""
+    from kestrel.db import migrate
+
+    if migrate.current_revision() is None:
+        return
+    try:
+        boards = _quiet_boards()
+    except Exception as exc:  # noqa: BLE001 - a health check row must not raise
+        log.info("doctor_quiet_boards_failed", error_type=type(exc).__name__)
+        return
+    for name, streak in boards:
+        shown = " ".join(str(name).split())  # one line, whatever the name holds
+        rep.add(
+            "Source finds nothing",
+            INFO,
+            f"{shown} found nothing in its last {streak} checks. "
+            "Open Sources to check its settings or turn it off.",
+        )
 
 
 def _check_ats_shapes(rep: DoctorReport, settings) -> None:
@@ -1559,14 +1638,14 @@ def run_doctor(*, quick: bool = False) -> DoctorReport:
     ollama_up = False
     if not needed:
         _skip_ollama_checks(rep)
-        check_model_fit(rep, s, client)
+        _model_fit(rep, s, client)
     elif hosted:
         _skip_local_checks(rep, client, s)
-        check_model_fit(rep, s, client)
+        _model_fit(rep, s, client)
     elif _check_ollama(rep, client):
         ollama_up = True
         present = _check_models_present(rep, client, s)
-        check_model_fit(rep, s, client)
+        _model_fit(rep, s, client, ask_ollama=True)
         _check_num_ctx(rep, client, s, present)
         if not quick:
             # Issue #166 M1 / #144: the connection spot check watches while the probes run.
@@ -1603,6 +1682,7 @@ def run_doctor(*, quick: bool = False) -> DoctorReport:
     _check_hosted(rep, s)
     _check_mcp_port(rep, s)
     _check_database(rep)
+    _check_quiet_boards(rep)
     if not quick:
         _check_ats_shapes(rep, s)
     return rep

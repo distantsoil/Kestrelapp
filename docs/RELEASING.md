@@ -126,6 +126,13 @@ For each release:
 1. Write the section in `CHANGELOG.md` before tagging: a heading `## [X.Y.Z] - YYYY-MM-DD` with
    `### New`, `### Fixed` and `### Changed` bullets, plain and operator-facing. No pull request
    numbers, commit hashes, branch names or repository paths.
+   Put a `### In short` block first: at most 8 bullets, each `- **New:**`, `- **Better:**` or
+   `- **Fixed:**` in that order, one plain sentence of 22 words or fewer, with no decision ID, issue
+   number, code span, em dash, path or command. The update feed's notes carry only this block (the
+   full list stays in this file); a section without one still goes into the feed whole.
+   `uv run python scripts/changelog_section.py X.Y.Z --check-release` checks it (the release preflight
+   runs the same flag, before anything builds, and the feed build refuses a missing or bad block), and
+   `tests/test_changelog_summary.py` fails any release from 0.7.6 on that has none (D-REL-1130).
 2. Check the section: `uv run python scripts/changelog_section.py X.Y.Z` must print its body (the
    `### New`, `### Fixed` and `### Changed` parts, without the version heading).
    A prerelease version (one containing `-`, such as `0.5.0-rc.1`) may have no section of its own:

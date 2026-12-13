@@ -229,17 +229,38 @@ def test_a_second_launch_waits_for_a_copy_that_is_closing_or_gone(shell):
     assert shell._second_launch(wait_s=5) == "closing"
 
 
-def test_a_missing_or_pidless_marker_is_closing_within_a_second_not_a_minute(shell):
-    """Mac hardware check (2026-10-27): the last copy removed runtime.json while still holding
-    the lock for an instant, and a relaunch waited the full minute."""
-    import time
+class _Clock:
+    """shell.time for one test. sleep moves this clock and does not wait on the wall."""
 
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+def test_a_missing_or_pidless_marker_is_closing_within_a_second_not_a_minute(shell, monkeypatch):
+    """Mac hardware check (2026-10-27): the last copy removed runtime.json while still holding
+    the lock for an instant, and a relaunch waited the full minute. D-UI-205: a missing marker
+    is closing after one second. The clock here is the shell's own, so a grace of ten seconds
+    stops at 10 on this clock and the one-second pin fails, with no wall wait. A pidless marker
+    that names a port returns on that pass when the server does not answer (shell.py), so the
+    second call does not move the clock."""
+    clock = _Clock()
+    monkeypatch.setattr(shell, "time", clock)
+    wait_s = 60.0
     paths.runtime_json().unlink(missing_ok=True)
-    t0 = time.monotonic()
-    assert shell._second_launch(wait_s=60) == "closing"
+    assert shell._second_launch(wait_s=wait_s) == "closing"
+    # One second on the shell's clock, and the constant is that same second (D-UI-205).
+    assert clock.now == 1.0
+    assert shell.NO_MARKER_GRACE_S == 1.0
+    at_one_second = clock.now
     _runtime(port=1)  # a marker with no pid
-    assert shell._second_launch(wait_s=60) == "closing"
-    assert time.monotonic() - t0 < 5
+    assert shell._second_launch(wait_s=wait_s) == "closing"
+    assert clock.now == at_one_second
 
 
 def test_focus_counts_only_a_true_focused_answer(shell, monkeypatch):

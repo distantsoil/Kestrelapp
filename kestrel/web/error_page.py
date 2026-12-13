@@ -20,7 +20,7 @@ from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 
 import kestrel
 from kestrel import error_codes
-from kestrel.web.errors import plain_error
+from kestrel.web.errors import plain_error, route_of
 
 log = structlog.get_logger()
 
@@ -88,7 +88,7 @@ def render(request: Request, exc: BaseException) -> Response:
 
 async def handle(request: Request, exc: Exception) -> Response:
     log.error(
-        "unhandled_error", path=request.url.path, error_type=type(exc).__name__,
+        "unhandled_error", path=route_of(request) or "unmatched", error_type=type(exc).__name__,
         error_code=PAGE_ERROR_CODE, exc_info=exc,
     )
     if wants_page(request):

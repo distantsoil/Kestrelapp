@@ -18,6 +18,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from kestrel import netloc
+from kestrel.config import one_address
 from kestrel.services import backup as bk
 
 _WHERE = {
@@ -164,15 +165,9 @@ def _dict(value: Any) -> dict[str, Any]:
 
 
 def _is_name(url: str) -> bool:
-    """True when the address names a host rather than giving an IP address."""
-    import ipaddress
-
-    host = netloc.host_of(url) or ""
-    try:
-        ipaddress.ip_address(host.split("%", 1)[0])
-    except ValueError:
-        return True
-    return False
+    """True when the address names a host rather than giving an IP address (read as the
+    classifier reads it, kestrel.netloc)."""
+    return not netloc.is_ip_literal(url)
 
 
 def build_preview(tree: dict[str, Any]) -> SettingsPreview:
@@ -183,7 +178,7 @@ def build_preview(tree: dict[str, Any]) -> SettingsPreview:
     for name, b in backends.items():
         if not isinstance(b, dict):
             continue
-        url = str(b.get("base_url") or "")
+        url = one_address(str(b.get("base_url") or ""))  # as settings will read it
         if b.get("engine") == "inprocess" or not url:
             where_by_backend[str(name)] = "this computer"
             if b.get("engine") == "inprocess":

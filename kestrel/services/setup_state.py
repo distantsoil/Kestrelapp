@@ -689,7 +689,10 @@ def _skipped(number: int, key: str, title: str) -> StepState:
 
 # ===================================================================================== actions
 class ActionBusy(UserFacingError, RuntimeError):
-    """Another action is still running; the route answers 409."""
+    """Another action is still running; the route answers 409. The sentence is fixed and names no
+    action (D-SEC-4); the running action's name goes to the log."""
+
+    code = "MDL-009"
 
 
 @dataclass
@@ -764,7 +767,8 @@ def start_action(name: str, work: Callable[[Action], None]) -> Action:
     with _lock:
         busy = next((a for a in _registry.values() if a.status == "running"), None)
         if busy is not None:
-            raise ActionBusy(f"{busy.name} is still running")
+            log.info("setup_action_busy_refused", running=busy.name, asked=name)
+            raise ActionBusy("Another setup step is still running")
         act = Action(name=name, status="running", started_at=utcnow_iso())
         _registry[name] = act
 

@@ -6,6 +6,7 @@ never renders it: the caller logs the real exception and shows `plain_error(exc)
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import NamedTuple
 
 from kestrel.error_codes import CODES, lookup
@@ -42,6 +43,8 @@ ROBOTS_SENTENCE = (
 class RobotsDisallowed(UserFacingError, PermissionError):
     """A site's robots.txt forbids reading a page. The message is authored: it names robots.txt
     and nothing of the URL, so it is safe to show as written."""
+
+    code = "SRC-005"
 
     def __init__(self) -> None:
         super().__init__(ROBOTS_SENTENCE)
@@ -117,35 +120,246 @@ REFUSED_OFF_AFTER_SEND = (
     "The first request went to the online model, but online models were turned off before "
     "Kestrel asked again, so the second request was not sent."
 )
+# A send stopped in flight because Confidential mode was turned on after the send plan was made
+# (the seal's last look, #295), whether or not a request of the call had gone. Owner, 2026-12-05,
+# item 31 (W-20): approved as written; pinned by a test.
+REFUSED_CONFIDENTIAL_CHANGED = (
+    "Confidential mode was turned on while this was sending, so Kestrel stopped it. "
+    "Nothing more was sent."
+)
+# A privacy change stopped a later request after an earlier request of the same call had gone to
+# the online model, and the change is not "turned on" (the marked employer changed, or the
+# setting cannot be read). Owner, 2026-12-05, item 31 ("Use my proposed sentence"): approved as
+# written; pinned by tests on every surface that shows it (D-UI-993 amendment 3).
+STOPPED_AFTER_SEND = (
+    "Kestrel stopped this because your privacy setting changed after the first request was "
+    "sent. The first request already went to the online model."
+)
+# Words that already say what did and did not leave, so a page shows them as they are, never
+# inside its own "Not sent" or "Nothing was sent" frame.
+STOP_IN_FLIGHT_WORDS = (REFUSED_OFF_AFTER_SEND, REFUSED_CONFIDENTIAL_CHANGED, STOPPED_AFTER_SEND)
 _REFUSED_MARK = "hosted send refused"
 
+# Kestrel's own refusal lines, defined here so the readers below look them up without importing
+# upward; pipeline._shared and llm.consent re-export them under their long-standing names.
+HOSTED_REFUSAL = (
+    "hosted send refused: confidential mode is on but no redaction map is configured (choose "
+    "your current employer under Settings > Privacy and access); refusing to send the "
+    "employer unredacted to a hosted model"
+)
+UNREADABLE_REFUSAL = "hosted send refused: invalid confidential mode"
+SWITCHED_OFF_REFUSAL = "hosted send refused: Hosted mode was turned off before sending"
+REPAIR_OFF_REFUSAL = ("hosted send refused: online sending was turned off after the first "
+                      "request was sent, so the repair was not sent")
+# The last line a quarantine row's kind is stored on (llm.failure_kind re-exports it), and the
+# values that line may hold (llm.failure_kind.KINDS; a test holds the two equal).
+KIND_MARK = "\n[kind] "
+KIND_VALUES: frozenset[str] = frozenset({"unreadable", "looping", "out_of_room"})
 
-def refusal_shown(text: str) -> str:
-    """`text` as a person may read it: a stored line that carries a refused online send (a saved
-    research summary, "Research failed: hosted send refused: ...") keeps what comes before the
-    refusal and shows the refusal in the person's words; any other text is returned as it is."""
-    words = refused_send_words(text)
-    if words is None:
+# ------------------------------------------------- a send the seal's last look stopped (typed)
+# Which privacy change stopped a send in flight (D-UI-993 amendment 5). The seal raises
+# `SealRefused` with one of these kinds; the guard keeps it on `GuardResult.stop` with whether a
+# request of the call had already gone. Never read from text a model or a provider wrote.
+STOP_TURNED_ON = "turned_on"
+STOP_EMPLOYER_CHANGED = "employer_changed"
+STOP_UNREADABLE = "unreadable"
+STOP_KINDS = (STOP_TURNED_ON, STOP_EMPLOYER_CHANGED, STOP_UNREADABLE)
+# The door refused a later request for a reason that is not a privacy change (the seal no longer
+# covers it: a deeper read's reservation gone, messages changed) after a request of the call had
+# gone. Only ever stored with sent=True; before any request such a refusal keeps the plan's
+# own words, which are true then.
+STOP_PLAN_REFUSED = "plan_refused"
+
+# What a stopped send stores, as the whole stored line: one fixed Kestrel line per stop, the
+# serialized form of `SendStop`. A reader looks the whole line up in this table (`stop_of`);
+# a line that merely contains one of these is an ordinary failure. Every model- or
+# provider-influenced error the guard stores begins with a Kestrel prefix ("schema validation
+# failed: ", "invalid JSON", "the provider declined this request: ", "request error: "), so no
+# model reply can be equal to one of these.
+_STOP_LINES: dict[tuple[str, bool], str] = {
+    (STOP_TURNED_ON, False): "online send stopped: confidential mode was turned on before any "
+                             "request of this call was sent",
+    (STOP_TURNED_ON, True): "online send stopped: confidential mode was turned on after a "
+                            "request of this call was sent",
+    (STOP_EMPLOYER_CHANGED, False): "online send stopped: the marked employer changed before "
+                                    "any request of this call was sent",
+    (STOP_EMPLOYER_CHANGED, True): "online send stopped: the marked employer changed after a "
+                                   "request of this call was sent",
+    (STOP_UNREADABLE, False): "online send stopped: the privacy setting could not be read before "
+                              "any request of this call was sent",
+    (STOP_UNREADABLE, True): "online send stopped: the privacy setting could not be read after a "
+                             "request of this call was sent",
+    (STOP_PLAN_REFUSED, True): "online send stopped: the send plan refused a later request after "
+                               "a request of this call was sent",
+}
+
+
+@dataclass(frozen=True)
+class SendStop:
+    """A send the seal's last look stopped: which change (`kind`, one of STOP_KINDS) and whether
+    an earlier request of the same call had already gone to the online model (`sent`)."""
+
+    kind: str
+    sent: bool
+
+    @property
+    def line(self) -> str:
+        """The stored line for this stop."""
+        return _STOP_LINES[(self.kind, self.sent)]
+
+    @property
+    def words(self) -> str:
+        """The approved sentence for this stop. Each is true for it: Confidential mode turned on
+        reads W-20 at zero requests and after one ("Nothing more was sent"); any other change
+        after a request went reads STOPPED_AFTER_SEND; before any request went, the existing
+        refusal sentences, which say nothing was sent."""
+        if self.kind == STOP_TURNED_ON:
+            return REFUSED_CONFIDENTIAL_CHANGED
+        if self.kind == STOP_PLAN_REFUSED:
+            return MODEL_FAILED  # OWNER-ONLY DRAFT stand-in: claims nothing about what was sent
+        if self.sent:
+            return STOPPED_AFTER_SEND
+        return REFUSED_UNREADABLE if self.kind == STOP_UNREADABLE else REFUSED_OTHER
+
+
+# The lines earlier heads of this work stored for the same stops (D-UI-993 amendments 2 to 4,
+# kestrel/llm/seal.py stored_refusal from 46d3a0a3 to 488bb464): the plan's refusal, the seal's
+# reason in brackets, and "; a request of this call had already been sent" when one had gone. A
+# row one of them wrote reads as its stop, never as a refusal that sent nothing. Enumerated, so
+# still an exact lookup of the whole line.
+_PRIOR_WHYS = {
+    STOP_TURNED_ON: "Confidential mode was turned on after the send plan was made",
+    STOP_EMPLOYER_CHANGED: "the marked employer changed after the send plan was made",
+    STOP_UNREADABLE: "the privacy setting could not be read after the send plan was made",
+}
+_PRIOR_SENT = "; a request of this call had already been sent"
+_PRIOR_STOP_LINES: dict[str, SendStop] = {
+    f"{refusal} ({why})" + (_PRIOR_SENT if sent else ""): SendStop(kind, sent)
+    for refusal in (HOSTED_REFUSAL, UNREADABLE_REFUSAL)
+    for kind, why in _PRIOR_WHYS.items()
+    for sent in (False, True)
+}
+# Unreleased wave10 builds stored the same seven stops with "hosted" as the first word (#150). Rows
+# in that spelling are read as their twins, by the whole line; the spelling is never written.
+_STOP_PREFIX = "online send stopped: "
+_OLD_STOP_PREFIX = "hosted send stopped: "
+assert all(  # noqa: S101  checks this module's own table, never input
+    line.startswith(_STOP_PREFIX) for line in _STOP_LINES.values())
+_OLD_STOP_LINES: dict[str, SendStop] = {
+    _OLD_STOP_PREFIX + line.removeprefix(_STOP_PREFIX): SendStop(k, s)
+    for (k, s), line in _STOP_LINES.items()
+}
+_STOP_BY_LINE: dict[str, SendStop] = {
+    **_PRIOR_STOP_LINES,
+    **_OLD_STOP_LINES,
+    **{line: SendStop(k, s) for (k, s), line in _STOP_LINES.items()},
+}
+# The mark the worker writes in front of a dead scoring task's last error (pipeline.deadletter):
+# "[score again #<id>] " when the role keeps its stage, then this mark, then the task's error.
+# Recognized only there, at the start, never anywhere later in a line (web.fit re-exports it).
+DEAD_TASK_MARK = "[scoring task stopped after its tries] "
+_RESEARCH_FAILED = "Research failed: "
+# The fixed prefixes Kestrel itself writes before a guard's error in a stored line: Tier 2's
+# stage reason ("t2 quarantine: <error>", pipeline/tier2.py) and a research summary. A closed
+# list, matched at the start only.
+_KESTREL_PREFIXES = ("t2 quarantine: ", _RESEARCH_FAILED)
+
+
+def _score_again_rest(text: str) -> str | None:
+    """`text` after the score-again mark the pipeline writes at its start
+    (pipeline._shared.rescore_failure_prefix), or None when it does not start with one."""
+    if not text.startswith("[score again"):
+        return None
+    head, sep, rest = text.partition("] ")
+    tag = head[len("[score again"):].strip()
+    if not sep or not (tag == "" or (tag.startswith("#") and tag[1:].isdigit())):
+        return None
+    return rest
+
+
+def dead_task_error(stored: str | None) -> str | None:
+    """The task's own error inside a dead scoring task's row, or None when the row is not one.
+    The mark counts only where the worker writes it: at the start, after an optional score-again
+    mark. A mark later in a line (a provider's or a model's text) is part of an ordinary error."""
+    text = stored or ""
+    rest = _score_again_rest(text)
+    text = text if rest is None else rest
+    return text[len(DEAD_TASK_MARK):] if text.startswith(DEAD_TASK_MARK) else None
+
+
+def stored_sentence(stored: str | None) -> str:
+    """The Kestrel-written line of a stored failure, for an exact lookup. Each envelope Kestrel
+    writes is taken off only in the place and form it is written: the kind line at the very end
+    (the guard's quarantine hook), then either one of Kestrel's fixed prefixes at the start, or
+    a score-again mark at the start followed by the dead-task mark, and last the code and detail
+    lines a task record carries after its sentence."""
+    text = stored or ""
+    head, sep, last = text.rpartition(KIND_MARK)
+    if sep and last in KIND_VALUES:  # the kind line: the very end, an allowlisted value only
+        text = head
+    prefix = next((p for p in _KESTREL_PREFIXES if text.startswith(p)), None)
+    if prefix is not None:
+        text = text[len(prefix):]
+    else:
+        rest = _score_again_rest(text)
+        text = text if rest is None else rest
+        if text.startswith(DEAD_TASK_MARK):
+            text = text[len(DEAD_TASK_MARK):]
+    return text.split(DETAIL_MARK, 1)[0].split(CODE_MARK, 1)[0].strip()
+
+
+def stop_of(source: object) -> SendStop | None:
+    """The stop a result or a stored line carries, or None. A result (a guard result or any
+    value with a `stop`) is read from its typed field; a stored line only by an exact lookup of
+    its whole sentence in the closed table of stop lines, never by words inside it."""
+    stop = getattr(source, "stop", None)
+    if isinstance(stop, SendStop):
+        return stop
+    error = getattr(source, "error", source)
+    return _STOP_BY_LINE.get(stored_sentence(error if isinstance(error, str) else None))
+
+
+def _plan_refusals() -> dict[str, str]:
+    """Kestrel's own refusal lines (the send plan's and the guard's), each with its words."""
+    return {HOSTED_REFUSAL: REFUSED_HELD, UNREADABLE_REFUSAL: REFUSED_UNREADABLE,
+            SWITCHED_OFF_REFUSAL: REFUSED_OFF, REPAIR_OFF_REFUSAL: REFUSED_OFF_AFTER_SEND}
+
+
+def refusal_of(stored: str | None) -> str | None:
+    """The Kestrel refusal or stop line a stored failure is, or None for any other failure.
+    Decided from the whole Kestrel-written line: exactly one of the plan's refusals or the stop
+    lines, or a line that begins with Kestrel's refusal mark (a refusal an older version wrote).
+    A mark anywhere else in the line (a schema failure quoting a model's reply, an error message
+    ending in a refusal) is an ordinary failure."""
+    sentence = stored_sentence(stored)
+    if sentence in _STOP_BY_LINE or sentence in _plan_refusals():
+        return sentence
+    return sentence if sentence.lower().startswith(_REFUSED_MARK) else None
+
+
+def refusal_shown(text: str, *, failed: bool) -> str:
+    """A saved research summary as a person may read it. Only a record the application itself
+    marked as failed (`failed`: OrgResearch.insufficient_sources, which research.company sets
+    for a failed or refused run and never for a model's answer) and that holds Kestrel's own
+    "Research failed: <refusal line>" (an older version's form of research.company.failed_summary)
+    shows the refusal in the person's words. A successful record's summary is the model's text
+    and is returned as it is, whatever it says (KF-032)."""
+    if not failed or not text.startswith(_RESEARCH_FAILED):
         return text
-    return text[: text.lower().index(_REFUSED_MARK)] + words
+    words = refused_send_words(text[len(_RESEARCH_FAILED):])
+    return text if words is None else _RESEARCH_FAILED + words
 
 
 def refused_send_words(error: str | None) -> str | None:
     """The person's words for a stored refusal of an online send, or None when `error` is not
-    one. Matches Kestrel's own fixed refusal strings (the plan's and the guard's), wherever they
-    sit in a stored line, never a library's or a provider's text."""
-    low = (error or "").lower()
-    if _REFUSED_MARK not in low:
+    one (`refusal_of`). A stop in flight reads in its approved words (`SendStop.words`)."""
+    sentence = refusal_of(error)
+    if sentence is None:
         return None
-    if "no redaction map is configured" in low:
-        return REFUSED_HELD
-    if "after the first request was sent" in low:
-        return REFUSED_OFF_AFTER_SEND
-    if "hosted mode was turned off" in low:
-        return REFUSED_OFF
-    if "invalid confidential mode" in low:
-        return REFUSED_UNREADABLE
-    return REFUSED_OTHER
+    stop = _STOP_BY_LINE.get(sentence)
+    if stop is not None:
+        return stop.words
+    return _plan_refusals().get(sentence, REFUSED_OTHER)
 
 
 class ModelFailure(NamedTuple):

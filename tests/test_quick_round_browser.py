@@ -16,7 +16,7 @@ import pytest
 
 from tests import quick_fixtures as qf
 from tests import today_seed
-from tests.browser import LINES_JS, launch_sync, wait_for_layout
+from tests.browser import LINES_JS, default_timeout_ms, launch_sync, wait_for_layout
 from tests.browser_plugin import browser_artifacts  # noqa: F401
 
 pytestmark = [
@@ -535,7 +535,8 @@ def test_the_not_now_menu_stays_open_when_the_strip_refreshes(today_live):
         page.evaluate("""() => { window.__morphs = 0;
             document.addEventListener('k-morphed', () => { window.__morphs++; }, true);
             htmx.trigger(document.body, 'td-refresh'); }""")
-        page.wait_for_function("() => !document.querySelector('.htmx-request')", timeout=5000)
+        page.wait_for_function("() => !document.querySelector('.htmx-request')",
+                               timeout=default_timeout_ms())
         page.wait_for_timeout(400)
         state = page.evaluate("""() => ({hidden: document.querySelector('#td-qr-menu').hidden,
             expanded: document.querySelector('#td-qr-later').getAttribute('aria-expanded'),

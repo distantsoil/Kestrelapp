@@ -514,8 +514,12 @@
             pending.animate([{ opacity: .4 }, { opacity: 1 }], { duration: 300 });
           }
         }
+        // The server's line, except over the page's own "All caught up": the done card went up
+        // when the last card was actioned, and a reply already on its way may predate that. The
+        // "No matches yet" card takes the line, so it follows a run that ends with nothing new.
         var sub = $('#td-sub');
-        if (sub && d.found_line && (d.pending > 0 || !$('.td-empty', tr))) {
+        if (sub && d.found_line && (d.pending > 0 || !$('.td-empty[data-td-done]', tr)) &&
+            sub.textContent !== d.found_line) {
           sub.textContent = d.found_line;
         }
       })
@@ -523,7 +527,18 @@
   }
   // One timer for the page: the strip swaps itself every 5 s while a scan runs, and a timer
   // restarted by each swap would never fire. Only a change of period replaces it.
+  // The strip changed state (a run started, ended, paused or resumed): ask for the matches now,
+  // so the line beside "Top matches today" never waits a whole period to agree with the strip.
+  function stripChanged() {
+    var top = $('#td-top');
+    var state = top ? top.getAttribute('data-state') || '' : '';
+    if (state === S.stripState) return;
+    var first = S.stripState === undefined;
+    S.stripState = state;
+    if (!first) pollNew();
+  }
   function startPoll() {
+    stripChanged();
     var top = $('#td-top');
     var busy = (!!top && /active/.test(top.getAttribute('data-state') || '')) ||
       !!$('#td-track [data-rescoring]:not([data-rescoring="approval"])');  // a hold waits for the person
@@ -673,7 +688,7 @@
 
   // Updated in place (kestrel-ui.js data-k-morph): the face that was showing stays.
   function onMorphed(e) {
-    if (e.target && e.target.id === 'td-top') { keepFace(); stripFace = null; }
+    if (e.target && e.target.id === 'td-top') { keepFace(); startPoll(); stripFace = null; }
     // The quick-round strip comes back by morph (an Undo): its new buttons need htmx again.
     if (e.target && e.target.id === 'td-quick' && root.htmx) { root.htmx.process(e.target); keepQuickMenu(); }
   }

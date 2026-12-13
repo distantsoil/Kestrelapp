@@ -1,0 +1,9 @@
+#!/bin/sh
+# Red-first precheck at commit time (D-GATE-999). Off unless you also run, once per clone:
+#   git config kestrel.redfirstPrecheck true
+# It proves a new fix: commit whose tests need no browser, in the background, one at a time,
+# and keeps a signed record the full gate can trust (scripts/redfirst_sign.py). It never blocks
+# the commit and never starts a browser. The last run's log is .gate/redfirst/hook.log.
+[ "$(git config --bool --get kestrel.redfirstPrecheck)" = "true" ] || exit 0
+uv run --extra dev python scripts/redfirst_sign.py hook >/dev/null 2>&1 </dev/null &
+exit 0

@@ -553,8 +553,10 @@ CONSENT_KEYS = {
 }
 CONSENT_PREFIXES = {"steps": ("llm.tiers.", "llm.hosted_tiers.", "llm.backends.")}
 CONSENT_KEY_NAMES = {"CHOICE_KEY": "run_card", "MODE_KEY": "run_card"}
-# What writes a setting row in this codebase (the #227 sweep's list, with _put).
-SETTING_WRITERS = frozenset({"_set", "_unset", "_put", "write", "Setting", "values"})
+# What writes a setting row in this codebase (the #227 sweep's list, with _put, and the owner's
+# own _write_row and _drop_row since #230 step 8b, so borrowing either one is found too).
+SETTING_WRITERS = frozenset({"_set", "_unset", "_put", "write", "Setting", "values",
+                             "_write_row", "_drop_row"})
 KEY_WRITER = "write_secret"
 WRITE_FAMILIES = ("switch", "run_card", "steps", "key")
 

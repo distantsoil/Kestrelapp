@@ -260,7 +260,9 @@ def build_mcp() -> FastMCP:
                 "size_band": org.size_band, "sector": org.sector,
                 "ownership": org.ownership, "signals": org.signals or [],
                 "research": ({"summary_md": (
-                                  refusal_shown(research.summary_md) if research.summary_md
+                                  refusal_shown(research.summary_md,
+                                                failed=bool(research.insufficient_sources))
+                                  if research.summary_md
                                   else research.summary_md),
                               "signals": research.signals,
                               "unknowns": research.unknowns} if research else None),

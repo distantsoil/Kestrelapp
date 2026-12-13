@@ -30,6 +30,7 @@ OPP = SimpleNamespace(
     comp_max=120000,
     comp_interval="year",
     comp_currency="USD",
+    comp_currency_known=True,
     comp_source="parsed",
     stage_reason=None,
 )

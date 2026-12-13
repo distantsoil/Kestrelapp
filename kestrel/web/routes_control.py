@@ -509,7 +509,7 @@ async def _probe_ollama(native_url: str) -> dict[str, Any]:
     result: dict[str, Any]
     try:
         timeout = httpx.Timeout(_PS_TIMEOUT_S, connect=_PS_CONNECT_TIMEOUT_S)
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
             r = await egress.send(client, f"{native_url.rstrip('/')}/api/ps", purpose="local",
                                   method="GET")
             r.raise_for_status()

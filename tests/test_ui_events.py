@@ -20,6 +20,7 @@ from fastapi.testclient import TestClient
 from kestrel import logging_setup, paths, ui_events
 from kestrel.services import diagnostics
 from tests.test_diagnostics_key_leak import _prepare, downloads  # noqa: F401  (the fixture)
+from tests.test_mac_menu_302_r1 import no_slow_request  # noqa: F401  (the fixture)
 
 pytestmark = pytest.mark.usefixtures("_isolate_data_home")
 
@@ -108,6 +109,7 @@ def test_unknown_names_and_fields_and_wrong_types_are_400(client, file_log) -> N
     assert "diag_viewport" not in file_log.read_text(encoding="utf-8")
 
 
+@pytest.mark.usefixtures("no_slow_request")
 def test_bad_tokens_get_a_fixed_code_and_at_most_one_line_a_minute(client, file_log) -> None:
     base = str(client.base_url).rstrip("/")
     tokens = ["", "wrong", "é" * 40, "\u4e2d" * 30, "x" * 20_000, ui_events.TOKEN + "é"]
