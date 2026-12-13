@@ -2,7 +2,7 @@
 
 All notable changes to Kestrel are listed here, newest first. The format follows Keep a Changelog.
 
-## [Unreleased]
+## [0.7.8] - 2026-12-13
 
 ### In short
 
