@@ -147,7 +147,11 @@ def _with_prerelease_block(text: str) -> str:
         return text
     latest = re.search(r"\n## \[\d[^\]]*\] - [^\n]*\n(.*?)(?=\n## \[)", text, re.S)
     assert latest, "no released section to borrow a body from"
-    return text.replace("## [Unreleased]\n", "## [Unreleased]\n" + latest.group(1), 1)
+    if "## [Unreleased]\n" in text:
+        return text.replace("## [Unreleased]\n", "## [Unreleased]\n" + latest.group(1), 1)
+    # the public export drops an empty [Unreleased] heading, so add one above the newest release
+    first = re.search(r"\n(## \[\d)", text).start() + 1
+    return text[:first] + "## [Unreleased]\n" + latest.group(1) + "\n" + text[first:]
 
 FIRST_SHORT = (0, 7, 6)
 
