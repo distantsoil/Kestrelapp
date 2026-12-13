@@ -1055,7 +1055,9 @@ def _run_kit_check(
     import tempfile
 
     with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
+        # resolve(): a runner's TEMP can be in 8.3 short form, which the script's length-based cut
+        # of the kit-relative path does not survive; RUNNER_TEMP on a real runner is long form.
+        root = Path(tmp).resolve()
         for relative in directories or set():
             (root / "kit" / relative).mkdir(parents=True, exist_ok=True)
         for relative, data in files.items():
