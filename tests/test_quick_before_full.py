@@ -309,6 +309,7 @@ def test_the_hook_runs_quick_before_full():
         "if [ ! -f scripts/gate.py ] || [ ! -f scripts/push_gated.py ]; then",
         f"  exec {uv} scripts/check.py",
         "fi",
+        f"printf '%s\\n' \"$refs\" | {uv} scripts/push_gated.py --hook-full && exit 0",
         "rm -f .gate/full.json",
         f"{uv} scripts/gate.py full && exit 0",
         f"printf '%s\\n' \"$refs\" | {uv} scripts/push_gated.py --hook-debt",
