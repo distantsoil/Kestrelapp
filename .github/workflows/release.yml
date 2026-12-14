@@ -957,7 +957,7 @@ jobs:
           $env:KESTREL_INNO_SIGNTOOL = ('powershell.exe -NoProfile -ExecutionPolicy Bypass -File $q{0}$q $f' -f (Join-Path (Get-Location) "packaging\sign_call.ps1"))
           packaging\build_windows.ps1 -SkipBuild
           $calls = @(Get-Content -Path $env:KESTREL_SIGN_COUNTER -ErrorAction SilentlyContinue).Count
-          Write-Host "signing attempts by Inno Setup: $calls (expected $expectedInnoCalls: the installer and the uninstaller)"
+          Write-Host "signing attempts by Inno Setup: $calls (expected ${expectedInnoCalls}: the installer and the uninstaller)"
           if ($calls -ne $expectedInnoCalls) { throw "Inno Setup made $calls signing attempts; expected exactly $expectedInnoCalls" }
       - name: Sign out of Azure
         if: always()
@@ -1261,7 +1261,7 @@ jobs:
           $env:KESTREL_INNO_SIGNTOOL = ('powershell.exe -NoProfile -ExecutionPolicy Bypass -File $q{0}$q $f' -f (Join-Path (Get-Location) "packaging\sign_call.ps1"))
           packaging\build_windows.ps1 -SkipBuild
           $calls = @(Get-Content -Path $env:KESTREL_SIGN_COUNTER -ErrorAction SilentlyContinue).Count
-          Write-Host "signing attempts by Inno Setup: $calls (expected $expectedInnoCalls: the installer and the uninstaller)"
+          Write-Host "signing attempts by Inno Setup: $calls (expected ${expectedInnoCalls}: the installer and the uninstaller)"
           if ($calls -ne $expectedInnoCalls) { throw "Inno Setup made $calls signing attempts; expected exactly $expectedInnoCalls" }
       - name: Sign out of Azure
         if: always()
