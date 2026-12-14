@@ -15,6 +15,10 @@ uv run --extra dev python scripts/check.py --quick || exit 1
 if [ ! -f scripts/gate.py ] || [ ! -f scripts/push_gated.py ]; then
   exec uv run --extra dev python scripts/check.py
 fi
+# No second full run when a full gate already passed on this exact clean HEAD and the push sends
+# only HEAD to branches: push_gated.py judges it as `--need full` does (D-GATE-3340). Any other
+# answer, a crash included, falls through to the full run below.
+printf '%s\n' "$refs" | uv run --extra dev python scripts/push_gated.py --hook-full && exit 0
 # The full run, recorded by gate.py. A record left by an earlier run is removed first, so a run
 # that does not start leaves none. A pass is a pass. Any other end is judged by push_gated.py,
 # the code behind `--need debt`: it allows only the exact accepted inherited debt (D-GATE-1010).

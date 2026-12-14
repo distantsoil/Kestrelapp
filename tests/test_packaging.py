@@ -7,6 +7,7 @@ arguments. The builds themselves run in CI (docs/RELEASING.md)."""
 from __future__ import annotations
 
 import ast
+import base64
 import os
 import re
 import shutil
@@ -2731,3 +2732,42 @@ def test_the_preflight_finds_git_for_windows_bash_with_no_bash_on_path(monkeypat
     assert Path(bash).name.lower() == "bash.exe"
     assert Path(system32).resolve() not in Path(bash).resolve().parents
     assert (Path(bash).resolve().parent.parent / "usr" / "bin").is_dir()  # Git for Windows' root
+
+
+def _pwsh_steps() -> dict[str, str]:
+    """Every workflow step a runner hands to PowerShell, named by file, job and step."""
+    found = {}
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        wf = _workflow(path.name)
+        for job_name, job in wf.get("jobs", {}).items():
+            default = (job.get("defaults") or wf.get("defaults") or {}).get("run", {}).get("shell")
+            windows = "windows" in str(job.get("runs-on", ""))
+            for index, step in enumerate(job.get("steps", [])):
+                shell = step.get("shell") or default or ("pwsh" if windows else "bash")
+                if "run" in step and shell in ("pwsh", "powershell"):
+                    key = f"{path.name} {job_name} step {index} {step.get('name', '')}"
+                    found[key] = re.sub(r"\$\{\{.*?\}\}", "X", step["run"])
+    return found
+
+
+def test_every_powershell_workflow_step_parses() -> None:
+    # D-REL-720: "$name:" inside a string is a parse error that only the release run hit.
+    steps = _pwsh_steps()
+    assert any("Pack and sign the installer" in key for key in steps)
+    blocks = ",".join(
+        "'" + base64.b64encode(body.encode("utf-8")).decode("ascii") + "'"
+        for body in steps.values()
+    )
+    code, output = _run_ps(
+        "$i = 0\n"
+        f"foreach ($b in @({blocks})) {{\n"
+        "  $text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b))\n"
+        "  $errors = $null\n"
+        "  [void][System.Management.Automation.Language.Parser]::ParseInput("
+        "$text, [ref]$null, [ref]$errors)\n"
+        "  foreach ($e in $errors) { Write-Output \"BLOCK $i : $($e.Message)\" }\n"
+        "  $i++\n"
+        "}\n"
+    )
+    bad = [list(steps)[int(n)] for n in re.findall(r"BLOCK (\d+) :", output)]
+    assert code == 0 and bad == [], output
