@@ -13,6 +13,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_OWNS = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 # What hosts really export: an agent shell, an editor, a partial clone helper, a git hook.
@@ -36,7 +38,8 @@ def test_a_test_sees_only_the_git_variables_the_fixture_sets():
     assert _git_names() == FIXTURE_OWNS
 
 
-def test_a_host_that_exports_git_variables_does_not_reach_the_test():
+@pytest.mark.timeout(180)  # above the child run's own 120 s, so a slow child fails, never kills
+def test_a_host_that_exports_git_variables_does_not_reach_the_test(tmp_path):
     env = {
         k: v
         for k, v in os.environ.items()
@@ -58,6 +61,9 @@ def test_a_host_that_exports_git_variables_does_not_reach_the_test():
             "no:xdist",
             "-p",
             "no:randomly",
+            # its own temp root: as it ends, pytest prunes older folders in the shared one (KF-093)
+            "--basetemp",
+            str(tmp_path / "child"),
             target,
         ],
         cwd=ROOT,
@@ -71,3 +77,8 @@ def test_a_host_that_exports_git_variables_does_not_reach_the_test():
     )
     last = [line for line in proc.stdout.splitlines() if line.strip()][-1:]
     assert proc.returncode == 0 and last and last[0].startswith("1 passed"), proc.stdout[-2000:]
+
+
+def test_git_children_skip_the_windows_locale_scan():
+    """D-GATE-3352: every git a test starts inherits this; without it git stops scaling."""
+    assert os.name != "nt" or os.environ.get("LC_CTYPE")

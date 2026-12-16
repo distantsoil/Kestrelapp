@@ -29,6 +29,18 @@ def _fresh():
     asyncio.run(reset_engine())
 
 
+@pytest.fixture(autouse=True)
+def waits(monkeypatch):
+    """The retry waits asked for, by attempt, recorded instead of slept."""
+    asked: list[int] = []
+
+    async def record(attempt):
+        asked.append(attempt)
+
+    monkeypatch.setattr("kestrel.ingest.http._backoff", record)
+    return asked
+
+
 async def _resolve_and_cache(name: str):
     from kestrel.ingest.orgs import normalized_name
     from kestrel.web.pages.sources_ui import _resolve_suggestion_board
@@ -56,10 +68,11 @@ def _answers(mock, response=None, error=None):
         {"response": httpx.Response(503)},
     ],
 )
-def test_a_lookup_that_could_not_get_an_answer_is_not_remembered_as_not_found(answer):
+def test_a_lookup_that_could_not_get_an_answer_is_not_remembered_as_not_found(answer, waits):
     with respx.mock(assert_all_called=False) as mock:
         _answers(mock, **answer)
         got, cached = asyncio.run(_resolve_and_cache("Tidewater Freight"))
+    assert set(waits) == {0}  # one try per address, then the client's first backoff
     assert got == (None, None)
     assert cached is None
 

@@ -76,6 +76,22 @@ async def test_error_strings_never_carry_the_query_string(monkeypatch):
     assert "403" in str(exc_403.value) and "404" in str(exc_404.value)
 
 
+async def test_the_backoff_doubles_and_stops_at_eight_seconds(monkeypatch):
+    import types
+
+    import kestrel.ingest.http as http_mod
+
+    asked: list[float] = []
+
+    async def record(seconds):
+        asked.append(seconds)
+
+    monkeypatch.setattr(http_mod, "asyncio", types.SimpleNamespace(sleep=record))
+    for attempt in range(5):
+        await http_mod._backoff(attempt)
+    assert asked == [1, 2, 4, 8, 8]
+
+
 async def test_host_limiter_spaces_requests():
     limiter = _HostLimiter()
     rate = 20.0  # 50ms minimum interval

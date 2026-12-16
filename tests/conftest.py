@@ -9,6 +9,12 @@ import threading
 for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
     os.environ.setdefault(_var, "1")
 
+# Git for Windows reads every Windows locale from the registry on each start, and parallel starts
+# queue on one kernel lock (D-GATE-3352). LC_CTYPE alone stops it; kestrel/phone.py, which reads
+# LC_ALL and LANG, is unaffected. Windows only: elsewhere it would change Python's encoding.
+if os.name == "nt":
+    os.environ.setdefault("LC_CTYPE", "C")
+
 import pytest  # noqa: E402
 import pytest_asyncio  # noqa: E402
 from sqlalchemy.ext.asyncio import async_sessionmaker  # noqa: E402
