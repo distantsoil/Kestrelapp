@@ -12,6 +12,14 @@ from pathlib import Path
 
 import pytest
 
+
+@pytest.fixture(autouse=True)
+def _no_caller_worker_settings(monkeypatch):
+    """Worker settings exported by the caller do not reach these tests."""
+    for name in ("KESTREL_BROWSER_WORKERS", "KESTREL_TEST_WORKERS", "KESTREL_KEEP_GOING"):
+        monkeypatch.delenv(name, raising=False)
+
+
 ROOT = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location("test_floor", ROOT / "scripts" / "test_floor.py")
 tf = importlib.util.module_from_spec(_spec)
@@ -1561,3 +1569,45 @@ def test_a_run_that_ended_inside_a_test_counts_only_when_pytest_exited_as_a_time
     for status in (2, 3, 4):
         assert isinstance(tf.red_first_verdict(status, 0, killed, fixed), (tf.NotProven, str))
         assert tf.red_first_verdict(status, 0, killed, fixed) is not None
+
+
+def test_a_failed_worktree_add_raises_with_gits_stderr(toy, tmp_path):
+    """WinError 267: a failed `git worktree add` went unnoticed, the next command started in a
+    missing folder, and git's reason was lost."""
+    with pytest.raises(RuntimeError, match="invalid reference"):
+        tf._make_worktree("no-such-commit", tmp_path / "scratch", toy)
+
+
+def test_pool_threads_never_run_two_worktree_commands_at_once(toy, monkeypatch):
+    """`git worktree remove` of the last worktree deletes .git/worktrees under a concurrent
+    `add`, which then fails ("could not create directory") or reads a half-removed entry."""
+    import threading
+
+    second_entered = threading.Event()
+    guard = threading.Lock()
+    active: list[str] = []
+    overlapped: list[list[str]] = []
+
+    def fake_run(argv, **_kwargs):
+        with guard:
+            active.append(argv[2])
+            first = len(active) == 1
+            if not first:
+                overlapped.append(list(active))
+                second_entered.set()
+        if first:
+            second_entered.wait(0.5)  # gives the other thread its chance to come in
+        with guard:
+            active.remove(argv[2])
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(tf.subprocess, "run", fake_run)
+    threads = [
+        threading.Thread(target=tf._git, args=("worktree", op), kwargs={"cwd": toy})
+        for op in ("add", "remove")
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert overlapped == []

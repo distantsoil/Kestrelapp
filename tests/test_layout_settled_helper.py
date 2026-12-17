@@ -17,6 +17,11 @@ PAGE = """<!doctype html><meta charset=utf-8>
   #endless::after { content: "y"; display: inline-block; animation: k-test-fade 1s infinite; }
   html.k-test-root { animation: k-test-fade 30s; }
   ::view-transition-group(root) { animation-duration: 30s; }
+  html.k-test-vt-endless::view-transition-group(root) { animation: k-test-fade 1s infinite; }
+  html.k-test-vt-endless::view-transition-new(root) {
+    animation: k-test-fade 30s; animation-iteration-count: 1; }
+  html.k-test-before::before { content: "z"; display: block; animation: k-test-fade 30s; }
+  html.k-test-js::before { content: "z"; display: block; }
 </style>
 <p id="pseudo"></p><p id="endless"></p>"""
 
@@ -78,3 +83,47 @@ def test_a_running_view_transition_keeps_it_waiting(page):
     page.evaluate("window.__vt.skipTransition()")
     page.wait_for_function("!document.activeViewTransition")
     assert page.evaluate(SETTLED) is True
+
+
+# Issue 352: three root-level kinds that document.getAnimations() saw, and the endless exemption.
+FADE = "[{opacity: 0.5}, {opacity: 1}]"
+
+
+@pytest.mark.parametrize("start", [
+    "(() => { const d = document.createElement('div'); d.textContent = 'w';"
+    f" document.documentElement.appendChild(d); d.animate({FADE}, 30000); }})()",
+    "document.documentElement.classList.add('k-test-before')",
+    "(() => { document.documentElement.classList.add('k-test-js');"
+    f" document.documentElement.animate({FADE},"
+    " {duration: 30000, pseudoElement: '::before'}); })()",
+], ids=["element-under-html", "html-before-css", "html-before-js"])
+def test_a_root_level_animation_keeps_it_waiting(page, start):
+    page.evaluate(FINISH)
+    assert page.evaluate(SETTLED) is True
+    page.evaluate(start)
+    assert page.evaluate(SETTLED) is False
+    page.evaluate(FINISH)
+    assert page.evaluate(SETTLED) is True
+
+
+def test_an_endless_view_transition_does_not_hold_it(page, request):
+    page.evaluate(FINISH)
+    page.evaluate("document.documentElement.classList.add('k-test-vt-endless')")
+    page.evaluate("window.__vt = document.startViewTransition(() => {})")
+    page.evaluate("window.__vt.ready")
+    assert page.evaluate(SETTLED) is False  # the finite cross-fade is still running
+    page.evaluate(FINISH)
+    # WebKit is not asked for a transition's animations (D-TEST-35201): it still waits there.
+    assert page.evaluate(SETTLED) is (request.node.callspec.params["page"] == "chromium")
+    page.evaluate("window.__vt.skipTransition()")
+
+
+def test_a_finished_transition_not_yet_torn_down_keeps_it_waiting(page):
+    page.evaluate(FINISH)
+    page.evaluate("window.__vt = document.startViewTransition(() => {})")
+    page.evaluate("window.__vt.ready")
+    # One script, so no rendering step can end the transition between the finish and the check.
+    active, settled = page.evaluate(
+        f"() => {{ ({FINISH})(); return [!!document.activeViewTransition, {SETTLED}]; }}")
+    assert active is True
+    assert settled is False

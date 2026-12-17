@@ -122,7 +122,7 @@ Confidential mode can show a warning if there is no confirmed employer to redact
 
 ![Your data settings](../images/walk/settings-data-light.png)
 
-This section has no persistent preference switches. Its controls perform a specific file or data action:
+This section has one saved switch, **Show details for support**. The other controls perform a specific file or data action:
 
 | Exact label | Effect and default behavior |
 |---|---|
@@ -131,6 +131,7 @@ This section has no persistent preference switches. Its controls perform a speci
 | **Import past applications** | Reads a file and previews the mapped rows before adding anything. Rows selected by the preview are the default; press **Add** to import. **Undo** removes only that import. |
 | **Your contacts** | Imports a connections file you selected. Email addresses are not kept. During review, **Keep them** is selected by default for contacts missing from a newer file; **Remove them** changes that choice. Press **Apply changes** to import. |
 | **Download a diagnostics file** | Creates a file only when asked. Kestrel does not send it. It contains app version, recent logs, settings, and health check results, but not your profile, resumes, keys, roles, or applications. |
+| **Show details for support** | Adds IDs and states, with **Copy**, to a role's Evaluation tab and a run's details panel. Only this computer can change it or see the details. Off. |
 | **Restart setup** | Repeats first-run setup while keeping the profile, documents, and roles. |
 | **Clear everything** | Requires confirmation and typing **RESET**. A backup is saved first. **Keep my online model keys** is checked by default. |
 

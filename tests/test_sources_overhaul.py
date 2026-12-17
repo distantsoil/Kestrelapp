@@ -22,6 +22,7 @@ from kestrel.db.engine import forget_engine, get_sessionmaker, reset_engine
 from kestrel.db.models import Opportunity, Org, Pursuit, ScrapeRun, Source, Task
 from kestrel.ingest.base import AdapterError
 from kestrel.services import tracks
+from kestrel.web import deps
 from kestrel.web import source_view as sv
 from tests import clock_seed
 
@@ -215,7 +216,9 @@ def test_rows_are_grouped_with_the_platform_shown_per_company():
     assert "Meadowbrook Foods" not in ats  # a paused source sits only in Paused
 
 
-def test_each_row_has_switch_pill_last_check_counts_sparkline_and_one_reason_line():
+def test_each_row_has_switch_pill_last_check_counts_sparkline_and_one_reason_line(monkeypatch):
+    # The asset token is a hash of file times and can hold any hex run; force one holding 429.
+    monkeypatch.setattr(deps, "_static_token", "1b84b542967e")
     ok = _add(name="Northwind Health", runs=[OK, OK])
     slow = _add(name="Remote roles", kind="jobspy", config={"search_term": "x"}, runs=[OK, RATE])
     with _client() as c:
@@ -226,7 +229,8 @@ def test_each_row_has_switch_pill_last_check_counts_sparkline_and_one_reason_lin
     assert 'data-testid="source-reason"' not in good  # a healthy row has no reason line
     assert "Slowed down" in slowed
     assert "Site asked us to slow down. Retrying later." in slowed
-    assert "429" not in html.split('data-testid="source-groups"')[1]  # raw status: details only
+    page = html.replace(f"?v={deps.static_token()}", "?v=")  # a hash, not text on the page
+    assert "429" not in page.split('data-testid="source-groups"')[1]  # raw status: details only
     assert "k-pill--warn" in slowed and "k-pill--bad" not in slowed  # amber, never red
 
 

@@ -221,7 +221,7 @@ _CHECK_JS = """() => {
       if (modal(a.el) !== modal(b.el)) continue;
       // Only page text under a layer is covered; two layers colliding with each other (two fixed
       // controls) are still an overlap (Codex review of #195).
-      if ((layer(a.el) === null) !== (layer(b.el) === null)) continue;
+      const split = (layer(a.el) === null) !== (layer(b.el) === null);
       const w = Math.min(a.r, b.r) - Math.max(a.l, b.l);
       const h = Math.min(a.b, b.b) - Math.max(a.t, b.t);
       if (w <= 2 || h <= 2) continue;
@@ -230,6 +230,13 @@ _CHECK_JS = """() => {
       if (cy < 0 || cy > window.innerHeight || cx < 0 || cx > vw) continue;  // off screen
       const top = document.elementFromPoint(cx, cy);
       if (!top || !(a.el.contains(top) || b.el.contains(top))) continue;
+      // A layer drawn over a modal dialog's own words is mis-stacking, not covered page text:
+      // the layer exemption stands only where the dialog is not involved or is on top (#300).
+      if (split) {
+        const da = a.el.closest('[aria-modal=true]'), db = b.el.closest('[aria-modal=true]');
+        const box = da || db;
+        if (!box || (da && db) || box.contains(top)) continue;
+      }
       const key = sel(a.el) + '|' + sel(b.el);
       if (reported.has(key)) continue;
       reported.add(key);
@@ -299,6 +306,7 @@ _CRAWL_JS = """async ({maxSteps}) => {
   };
   const modalOpen = () => document.querySelector('dialog:modal');
   const inModalScope = el => { const m = modalOpen(); return !m || m.contains(el); };
+  const userAxis = v => v === 'auto' || v === 'scroll';
   // A layer that does not take the pointer (pointer-events: none) still covers what is under it
   // (#211 hatch 3): while checking, such positioned layers are made hit-testable.
   const lifted = [];
@@ -410,14 +418,31 @@ _CRAWL_JS = """async ({maxSteps}) => {
     detail: 'rule focused-field-hidden checked ' + FIELDS + ' of ' + fields.length +
             ' fields on this page view'});
   for (const f of fields.slice(0, FIELDS)) {
+    // focus() also scrolls an axis a person cannot (overflow hidden), so that one is put back.
+    const held = [];
+    for (let a = f.parentElement; a && a !== document.body; a = a.parentElement) {
+      const s = style(a);
+      held.push([a, a.scrollLeft, a.scrollTop, userAxis(s.overflowX), userAxis(s.overflowY)]);
+    }
     f.focus();
     await frame();
+    for (const [a, l, t, ux, uy] of held) {
+      if (!ux) a.scrollLeft = l;
+      if (!uy) a.scrollTop = t;
+    }
     if (document.activeElement !== f) continue;
     const r = f.getBoundingClientRect();
     const corners = [[r.left + 2, r.top + 2], [r.right - 2, r.top + 2],
                      [r.left + 2, r.bottom - 2], [r.right - 2, r.bottom - 2]];
+    // A corner past a box no person can scroll on that axis is cut away, although the point
+    // then lands on an ancestor of the field (#300).
+    const cut = (x, y) => held.some(([a, , , ux, uy]) => {
+      const s = style(a), b = a.getBoundingClientRect();
+      return (!ux && s.overflowX !== 'visible' && (x < b.left || x > b.right)) ||
+        (!uy && s.overflowY !== 'visible' && (y < b.top || y > b.bottom));
+    });
     const bad = corners.filter(([x, y]) => {
-      if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) return true;
+      if (x < 0 || y < 0 || x > innerWidth || y > innerHeight || cut(x, y)) return true;
       const top = document.elementFromPoint(x, y);
       return !top || !(f.contains(top) || top.contains(f));
     });
@@ -468,9 +493,9 @@ _CRAWL_JS = """async ({maxSteps}) => {
     const out = [];
     for (let a = c.parentElement; a && a !== document.body; a = a.parentElement) {
       const s = style(a);
-      const user = (['auto', 'scroll'].includes(s.overflowX) && a.scrollWidth > a.clientWidth + 1)
-        || (['auto', 'scroll'].includes(s.overflowY) && a.scrollHeight > a.clientHeight + 1);
-      out.push([a, a.scrollLeft, a.scrollTop, user]);
+      const ux = userAxis(s.overflowX) && a.scrollWidth > a.clientWidth + 1;
+      const uy = userAxis(s.overflowY) && a.scrollHeight > a.clientHeight + 1;
+      out.push([a, a.scrollLeft, a.scrollTop, ux, uy]);
     }
     return out;
   };
@@ -482,7 +507,7 @@ _CRAWL_JS = """async ({maxSteps}) => {
     if (!first || first.frac >= 0.5) continue;
     let best = first;
     const saved = scrollers(c);
-    const canScroll = saved.some(x => x[3]);
+    const canScroll = saved.some(x => x[3] || x[4]);
     if (canScroll) {
       const wx = window.scrollX, wy = window.scrollY;
       // A scroller with scroll snapping moves a "nearest" scroll to its nearest snap point,
@@ -496,7 +521,10 @@ _CRAWL_JS = """async ({maxSteps}) => {
       }
       for (const [el, inline] of tries) {
         el.scrollIntoView({block: 'nearest', inline: inline, behavior: 'instant'});
-        for (const [a, l, t, user] of saved) if (!user) { a.scrollLeft = l; a.scrollTop = t; }
+        for (const [a, l, t, ux, uy] of saved) {
+          if (!ux) a.scrollLeft = l;
+          if (!uy) a.scrollTop = t;
+        }
         const again = shownPart(c);
         if (again && again.frac > best.frac) best = again;
         for (const [a, l, t] of saved) { a.scrollLeft = l; a.scrollTop = t; }

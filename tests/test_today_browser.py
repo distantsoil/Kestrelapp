@@ -490,6 +490,49 @@ def test_the_card_press_shows_briefly_and_not_at_all_under_reduced_motion(live):
             ctx.close()
 
 
+# What the glide check below catches, and how. Each case was run as a product mutation (#325).
+# - Any script call or write on the glide or its effect (finish, cancel, pause, play, reverse,
+#   playback rate, current or start time, effect, timeline, timing, keyframes, target, composite):
+#   recorded when it is made, whatever the machine's load.
+# - A cancel by style, class, stylesheet, display or tree change before the glide has the allowed
+#   jump left: found by the test's own timer, without waiting for the cancel event.
+# - A move the timeline does not explain (margin, max height, another animation): the frames.
+# Not an end or a change, so not failed: a new transition duration or timing function while the
+# glide runs (it keeps its own), a class that styles nothing, commitStyles() and persist().
+# Limits: a style cancel made after the test's timer on a machine so stalled that the glide has
+# not got that far looks like the page's own 460 ms cleanup and passes if no frame records the
+# jump (the frame-step check before #325 failed that stall with or without the cancel).
+# Frames are the only guard against a move that is not the glide's, so one shorter than a frame
+# can be missed.
+def _assert_the_move_is_height_glides(frames, glides):
+    """The lower panels move only as the track's height transitions say, at every recorded frame,
+    and no transition is cut while much of its distance is left. A late frame is not a fault: it
+    is compared with where the transition stood at that frame's own time."""
+    assert glides, "the track's height changed without a transition"
+    for glide in glides:
+        tops = glide["tops"]  # 97 points over the transition's own timeline
+        eighths = tops[::12]
+        steps = [abs(b - a) for a, b in zip(eighths, eighths[1:], strict=False)]
+        assert glide["duration"] >= 150, glide
+        assert max(steps) <= 0.4 * abs(tops[-1] - tops[0]) + 0.5, glide
+        assert not glide["cut"], "the glide was cut with most of its distance left"
+        assert not glide["driven"], ("a script drove the glide", glide["driven"])
+    off = []
+    for frame in frames:
+        number, at = frame[3], frame[4]
+        glide = glides[max(number, 0)]
+        tops = glide["tops"]
+        if at is None:  # no transition running: not started yet, or over
+            expected = tops[0] if number < 0 else tops[-1]
+        else:
+            x = min(max(at / glide["end"], 0), 1) * (len(tops) - 1)
+            i = min(int(x), len(tops) - 2)
+            expected = tops[i] + (tops[i + 1] - tops[i]) * (x - i)
+        if abs(frame[1] - expected) >= 1:
+            off.append((frame, expected))
+    assert not off, off
+
+
 @pytest.mark.parametrize("theme,width", [("light", 1680), ("dark", 1680), ("light", 1280)])
 @pytest.mark.parametrize("only_pending,batch", [
     (False, False), (False, True), (True, False), (True, True),
@@ -551,12 +594,66 @@ def test_a_finished_review_arrives_at_its_ranked_position_without_page_jumps(
         page.evaluate("""() => {
           window.reviewFrames = [];
           window.recordReview = true;
+          window.heightGlides = [];
+          const tr = document.getElementById('td-track');
+          const lower = document.querySelector('.td-lower');
+          const found = [], effects = [];
+          // The page leaves the glide to CSS: any scripted call or write on it is recorded.
+          const watch = (type, names, list) => names.forEach(name => {
+            const own = Object.getOwnPropertyDescriptor(type.prototype, name);
+            const key = own.set ? 'set' : 'value', real = own[key];
+            Object.defineProperty(type.prototype, name, {...own, [key]: function (...args) {
+              const i = list.indexOf(this);
+              if (i >= 0) window.heightGlides[i].driven.push(name);
+              return real.apply(this, args);
+            }});
+          });
+          watch(Animation, ['cancel', 'finish', 'pause', 'play', 'reverse', 'updatePlaybackRate',
+            'currentTime', 'startTime', 'playbackRate', 'effect', 'timeline'], found);
+          watch(AnimationEffect, ['updateTiming'], effects);
+          watch(KeyframeEffect, ['setKeyframes', 'target', 'composite', 'pseudoElement'], effects);
           function sample() {
+            const running = found.findIndex(a => !['idle', 'finished'].includes(a.playState));
             window.reviewFrames.push(['#td-vp', '.td-lower'].map(selector =>
-              document.querySelector(selector).getBoundingClientRect().top).concat(performance.now()));
+              document.querySelector(selector).getBoundingClientRect().top).concat(
+                performance.now(), running < 0 ? found.length - 1 : running,
+                running < 0 ? null : found[running].currentTime));
             if (window.recordReview) requestAnimationFrame(sample);
           }
           sample();
+          // Read each height glide of the track off its own timeline, not off frame cadence:
+          // the observer runs right after the script that set the height, so the transition is
+          // seeked through and put back in the same task, before a paint or a timer.
+          // "Cut too early" is decided by timer order, which load cannot change: a test timer
+          // comes due when the glide has no more than the allowed jump left, so anything the
+          // page does to end the glide on a shorter timer runs before it. A glide that is
+          // cancelled when that timer runs was cut.
+          new MutationObserver(() => {
+            for (const a of tr.getAnimations()) {
+              if (a.transitionProperty !== 'height' || found.includes(a)) continue;
+              const started = performance.now(), held = a.currentTime;
+              const timing = a.effect.getComputedTiming();
+              const tops = [];
+              for (let k = 0; k <= 96; k++) {
+                a.currentTime = timing.endTime * k / 96;
+                tops.push(lower.getBoundingClientRect().top);
+              }
+              a.currentTime = held;
+              const glide = {duration: timing.duration, end: timing.endTime, tops,
+                             cut: false, due: false, driven: []};
+              found.push(a);
+              effects.push(a.effect);
+              window.heightGlides.push(glide);
+              const allowed = 0.4 * Math.abs(tops[96] - tops[0]) + 0.5;
+              const near = tops.findIndex(t => Math.abs(tops[96] - t) <= allowed);
+              const safe = timing.endTime * near / 96;
+              setTimeout(() => {
+                document.getAnimations();  // flushes styles, so a pending cancel has happened
+                glide.cut = a.playState === 'idle';
+                glide.due = true;
+              }, safe - (performance.now() - started));
+            }
+          }).observe(tr, {attributes: true, attributeFilter: ['style', 'class']});
         }""")
         # The card at the viewport's left edge is the one the operator is looking at.
         anchor = None if only_pending else page.evaluate(
@@ -601,17 +698,15 @@ def test_a_finished_review_arrives_at_its_ranked_position_without_page_jumps(
         assert page.get_by_test_id("td-pending").inner_text() == ""
         frames = page.evaluate("window.recordReview = false; window.reviewFrames")
         assert len(frames) > 2
+        page.wait_for_function("window.heightGlides.every(g => g.due)", timeout=SETTLE_MS)
         ranges = [max(frame[column] for frame in frames) - min(frame[column] for frame in frames)
                   for column in (0, 1)]
         assert ranges[0] < 1, ranges
-        # Replacing the empty state can change height, but it must glide, not snap. One late
-        # frame moves further in one step even when the motion is smooth, so the rule is about
-        # distance, not speed: no single frame may cover most of the total change.
-        total = abs(frames[-1][1] - frames[0][1])
-        steps = [abs(b[1] - a[1]) for a, b in zip(frames, frames[1:], strict=False)]
-        glides = (max(steps) <= 0.4 * total + 0.5
-                  and len({round(frame[1], 1) for frame in frames}) > 3)
-        assert glides or not only_pending, (frames[0], frames[-1], max(steps), total)
+        # Replacing the empty state can change height, but it must glide, not snap. Frame
+        # steps are not the measure (a busy machine delivers one late frame that covers half the
+        # glide), so each frame is held to the height transition's own timeline.
+        if only_pending:
+            _assert_the_move_is_height_glides(frames, page.evaluate("window.heightGlides"))
         assert only_pending or max(ranges) < 1, (
             frames[0], min(frames, key=lambda f: f[1]), max(frames, key=lambda f: f[1]),
             frames[-1], ranges)
@@ -924,7 +1019,8 @@ def test_the_line_follows_the_run_when_it_ends_with_the_page_open(live, theme, w
         assert page.get_by_test_id("run-status").first.inner_text().strip() == "Finished"
         # Well inside the page's 30 s idle poll: the change of strip state asks, not the timer.
         page.wait_for_function(
-            "document.querySelector('#td-sub').textContent === 'Nothing new since the last run'",
+            "() => document.querySelector('#td-sub').textContent"
+            " === 'Nothing new since the last run'",
             timeout=_IDLE_POLL_MS * 2 // 3)
         _shot(page, f"today-run-ended-{theme}-{width}")
         assert page.get_by_test_id("td-none").count() == 1
