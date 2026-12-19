@@ -3,17 +3,23 @@
 Both ways of sending the proposal (the processing form that starts on load, and the online
 consent dialog's "Send and import") show one progress panel at once, and every failure of the
 request (an error answer, an empty one, no answer, a hang) ends the spinner and writes a plain
-message with Try again. The proposal request is intercepted in the browser; nothing leaves the
-machine. Gated like the other live-browser tests: set KESTREL_LIVE_BROWSER=1."""
+message with Try again. The proposal request is intercepted in the browser, or held by a real
+local server that never answers; nothing leaves the machine. Gated like the other live-browser
+tests: set KESTREL_LIVE_BROWSER=1."""
 
 from __future__ import annotations
 
 import os
+import re
+import socket
+import sys
+import threading
+from urllib.parse import urlsplit
 
 import pytest
 
 from tests import profile_seed
-from tests.browser import launch_sync, wait_for_layout
+from tests.browser import _wrap_browser, launch_sync, wait_for_layout
 from tests.browser_plugin import browser_artifacts  # noqa: F401
 
 pytestmark = pytest.mark.skipif(
@@ -26,15 +32,21 @@ _READ = "**/api/documents/import/read"
 _TEXT = "Pat Example\n## Experience\nAcme | Town, ST  Jan 2020 - Dec 2022\n- Ran the desk.\n"
 
 
-@pytest.fixture
-def live():
+@pytest.fixture(params=["chromium", "webkit"])
+def live(request):
+    """The app in each engine; WebKit is what the macOS app renders in (#315, D-TEST-31501)."""
     from playwright.sync_api import sync_playwright
 
     from kestrel.web.serve import running_server
 
     master_id = profile_seed.seed()
     with running_server(worker=False) as base, sync_playwright() as p:
-        browser = launch_sync(p)
+        if request.param == "webkit":
+            if sys.platform == "win32":
+                pytest.skip("WebKit is not run on Windows in this file (D-TEST-3327, #355)")
+            browser = _wrap_browser(p.webkit.launch())
+        else:
+            browser = launch_sync(p)
         yield base, browser, master_id
         browser.close()
 
@@ -57,7 +69,12 @@ def _online_read_page() -> str:
 
 def _page(live, path: str, *, timeout_ms: int | None = None, clock: bool = False):
     base, browser, master_id = live
-    ctx = browser.new_context(viewport={"width": 1280, "height": 900}, color_scheme="light")
+    # WebKit's service worker (k-chrome.js -> /sw.js) intercepts the import POSTs, so page.route
+    # never sees them and the route-stubbed proposals above leak to the real server (distantsoil/
+    # kestrel#315). These tests intercept the import requests, so block the SW in this context only;
+    # the SW-exercising tests live in other files with their own contexts.
+    ctx = browser.new_context(viewport={"width": 1280, "height": 900}, color_scheme="light",
+                              service_workers="block")
     page = ctx.new_page()
     errors: list[str] = []
     page.on("pageerror", lambda e: errors.append(str(e)))
@@ -98,6 +115,110 @@ def _answer(kind: str):
         elif kind == "abort":
             route.abort("connectionreset")
     return handler
+
+
+def _silent_import_base(app_base: str) -> tuple[str, object]:
+    """A real HTTP server in front of the app: it forwards every request the browser sends,
+    except POST /api/documents/import, which it accepts and never answers. The hang is then a
+    real connection the server does not respond to, so the browser's own XHR timeout
+    (window.__kImportTimeoutMs) ends it the same way in WebKit and Chromium. A held Playwright
+    route never reaches the network and does not time out in WebKit (distantsoil/kestrel#315).
+    Returns (proxy base URL, stop); stop closes the listener and every held connection."""
+    app = urlsplit(app_base)
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(16)
+    proxy_base = f"http://127.0.0.1:{listener.getsockname()[1]}"
+    release = threading.Event()
+    held: list[socket.socket] = []
+
+    def read_request(conn: socket.socket):
+        """Read one HTTP request (head + body). Returns (head, body) or None on EOF."""
+        head = b""
+        while b"\r\n\r\n" not in head:
+            chunk = conn.recv(4096)
+            if not chunk:
+                return None
+            head += chunk
+        idx = head.index(b"\r\n\r\n")
+        head_part, body = head[: idx + 4], head[idx + 4:]
+        cl = 0
+        for line in head_part.split(b"\r\n"):
+            if line.lower().startswith(b"content-length:"):
+                cl = int(line.split(b":", 1)[1].strip())
+        while len(body) < cl:
+            chunk = conn.recv(65536)
+            if not chunk:
+                break
+            body += chunk
+        return head_part, body[:cl]
+
+    def serve(conn: socket.socket) -> None:
+        try:
+            while not release.is_set():
+                pr = read_request(conn)
+                if pr is None:
+                    return
+                head_part, body = pr
+                first = head_part.split(b"\r\n", 1)[0]
+                parts = first.split()
+                if (len(parts) >= 2 and parts[0].lower() == b"post"
+                        and (parts[1] == b"/api/documents/import"
+                             or parts[1].startswith(b"/api/documents/import?"))):
+                    held.append(conn)
+                    return  # the one request the server never answers; the XHR timeout ends it
+                # Force Connection: close, replacing the browser's keep-alive: each request is then
+                # checked for the hold, upstream closes as soon as it has answered (not after its
+                # 5 s idle timeout), and the browser never reuses a socket this server is closing.
+                head_part = re.sub(rb"(?im)^connection:[^\r\n]*\r\n", b"", head_part)
+                head_part = head_part[:-2] + b"Connection: close\r\n\r\n"
+                upstream = socket.create_connection((app.hostname, app.port), timeout=10)
+                upstream.sendall(head_part + body)
+                resp = b""
+                while True:
+                    c = upstream.recv(65536)
+                    if not c:
+                        break
+                    resp += c
+                upstream.close()
+                conn.sendall(resp)
+                return  # Connection: close => fresh connection per request
+        except OSError:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def serve_loop() -> None:
+        # The listener stays blocking: on Windows a socket accepted from a
+        # non-blocking listening socket is itself non-blocking, so the request read
+        # below would raise BlockingIOError instead of waiting (WinError 10035).
+        while not release.is_set():
+            try:
+                conn, _ = listener.accept()
+            except OSError:
+                break
+            threading.Thread(target=serve, args=(conn,), daemon=True).start()
+        try:
+            listener.close()
+        except OSError:
+            pass
+
+    threading.Thread(target=serve_loop, daemon=True).start()
+
+    def stop() -> None:
+        release.set()
+        for conn in held:
+            try:
+                conn.close()
+            except OSError:
+                pass
+        try:
+            listener.close()
+        except OSError:
+            pass
+
+    return proxy_base, stop
 
 
 @pytest.mark.parametrize("path", ["local", "online"])
@@ -150,11 +271,17 @@ def test_try_again_sends_the_same_import_once_more(live, path):
 
 @pytest.mark.parametrize("path", ["local", "online"])
 def test_a_hang_shows_the_long_wait_line_then_ends_with_a_message(live, path):
-    ctx, page, errors = _page(live, path, timeout_ms=20000, clock=True)
+    base, browser, master_id = live
+    proxy_base, stop_proxy = _silent_import_base(base)
+    ctx = None
     try:
+        ctx, page, errors = _page((proxy_base, browser, master_id), path,
+                                  timeout_ms=20000, clock=True)
         # D-TEST-834: freeze the page clock before the import starts, so only run_for moves it.
         page.clock.pause_at("2030-01-01T00:00:00Z")
-        page.route(_PROPOSE, lambda route: None)  # never answered
+        # The import POST reaches the real server in front of the app, which never answers it;
+        # the browser's own XHR timeout (window.__kImportTimeoutMs) is what ends it, the same in
+        # WebKit and Chromium (a held Playwright route does not, distantsoil/kestrel#315).
         _start(page, path)
         # htmx 2 processes swapped-in content in a settle pass that runs on a 20 ms timer, and
         # a frozen page clock never fires it. On the local path the read answer's processing
@@ -180,7 +307,9 @@ def test_a_hang_shows_the_long_wait_line_then_ends_with_a_message(live, path):
         assert page.query_selector('[data-testid="import-working"]') is None
         assert not errors, errors
     finally:
-        ctx.close()
+        if ctx is not None:
+            ctx.close()
+        stop_proxy()
 
 
 @pytest.mark.parametrize("path", ["local", "online"])
@@ -307,7 +436,8 @@ def test_a_chosen_resume_name_is_bold_and_larger_on_profile_documents(live, tmp_
         assert int(weight) >= 600 and size == "15px"
         assert picker.evaluate(button) == before
         shots = os.environ.get("KESTREL_SHOT_DIR")
-        if shots:
+        # Chromium only: a WebKit screenshot adds a <style> the policy refuses (D-TEST-31501).
+        if shots and live[1].browser_type.name == "chromium":
             page.screenshot(path=os.path.join(shots, "documents-resume-chosen-light-1280.png"))
         picker.set_input_files([])
         page.wait_for_function(

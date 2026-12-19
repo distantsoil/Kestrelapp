@@ -50,6 +50,8 @@ signing secrets exist.
 
 5. Check the Release page, download one installer and launch it on a machine that is not the build
    machine. The window opening and `<kestrel> doctor` running are the acceptance test.
+6. On the final (stable) tag, open the workflow run and confirm the `website` and `homebrew-tap`
+   jobs ran on the tag and were not skipped. A skipped job does not turn the run red.
 
 ### Dry run
 

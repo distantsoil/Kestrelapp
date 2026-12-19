@@ -2186,11 +2186,8 @@ def test_website_token_is_only_ever_the_checkout_token_input():
 
 
 def test_real_changelog_has_a_clean_section_for_this_version():
-    import pytest
-
     path = ROOT / "CHANGELOG.md"
-    if not path.exists():
-        pytest.skip("CHANGELOG.md not present")
+    assert path.is_file(), "CHANGELOG.md is missing from this checkout"
     text = path.read_text(encoding="utf-8")
     sys.path.insert(0, str(ROOT / "scripts"))
     try:

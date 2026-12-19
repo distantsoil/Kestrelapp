@@ -58,6 +58,8 @@ The browser extension brings the posting you are looking at into Kestrel in one 
 
 **Download a diagnostics file** creates a file only when requested. It includes app version, recent logs, settings, and health checks, but not your profile, resumes, keys, roles, or applications. Kestrel never sends it for you.
 
+**Show details for support** is off by default and can be changed only on this computer. When on, a **Details for support** section appears on a [role](role.md)'s Evaluation tab and in the details panel of a [run](runs.md). It shows IDs and states, with **Copy** to put the same lines on the clipboard. It does not show posting, resume or profile text, prompts, model replies, error messages or keys, and Kestrel sends nothing.
+
 In **Danger zone**, **Restart setup** repeats first-run setup while keeping your profile, documents, and roles. **Clear everything** saves a backup first, then deletes your profile, roles, applications, and documents. **Keep my online model keys** is checked by default. Type **RESET** to enable **Clear everything**.
 
 ![Your data](../images/walk/settings-data-light.png)

@@ -97,6 +97,8 @@
   <div class="k-field"><label for="ed-cad">Check every (hours)</label>
     <input id="ed-cad" class="k-input" type="number" name="cadence_hours" min="1" value="{{ vals.cadence_hours if vals else src.cadence_hours }}"></div>
   {% if miles and miles.show %}
+  {# What the field showed when the form was drawn, so a replayed save says the same thing twice. #}
+  <input type="hidden" name="distance_was" value="{{ miles.value }}">
   <div class="k-field" data-testid="distance-field"><label for="ed-miles">Within (miles)</label>
     <input id="ed-miles" class="k-input" type="number" inputmode="numeric" name="distance" min="1" max="{{ miles.max }}" step="1" placeholder="{{ miles.default }}" value="{{ vals.distance if vals else miles.value }}">
     <small>How far from your place to look. Indeed, Glassdoor and ZipRecruiter use it. Leave it blank for {{ miles.default }}.</small></div>

@@ -2,6 +2,12 @@
 
 All notable changes to Kestrel are listed here, newest first. The format follows Keep a Changelog.
 
+## [Unreleased]
+
+### Fixed
+
+- **Saving a search's settings twice no longer undoes what the first save set.** Saving the drawer again with the same Within (miles) field could clear the miles the first save had just saved, and a save that did not carry the Include nearby towns marker could flip that switch. A replayed save now says the same thing twice: the miles stay as the first save left them, and a save that never said what the switch showed leaves it as it was saved. What you type in the settings text still stands when you leave the field alone.
+
 ## [0.7.8] - 2026-12-13
 
 ### In short

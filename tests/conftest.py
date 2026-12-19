@@ -19,6 +19,12 @@ import pytest  # noqa: E402
 import pytest_asyncio  # noqa: E402
 from sqlalchemy.ext.asyncio import async_sessionmaker  # noqa: E402
 
+# A thread-method timeout on an xdist worker prints its stacks to stderr, not the null device.
+from tests.timeout_stderr_plugin import (  # noqa: E402, F401
+    pytest_timeout_cancel_timer,
+    pytest_timeout_set_timer,
+)
+
 
 def _host_configuration_vars() -> list[str]:
     """The developer's own configuration in os.environ (D-TEST-572): every KESTREL_<setting>
@@ -962,7 +968,6 @@ def pytest_collection_modifyitems(config, items):
 
 
 BROWSER_TEST_TIMEOUT_SECONDS = 180  # live browser tests; every other test gets pyproject's 60 s
-
 
 _BROWSER_LAUNCH_NAMES = {"launch_sync", "launch_async", "sync_playwright", "async_playwright"}
 

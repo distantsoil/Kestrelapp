@@ -284,3 +284,103 @@ def test_a_value_longer_than_the_cap_is_classified_as_its_stored_first_200():
 def test_look_alike_digits_are_not_a_zip_or_a_postal_code_even_without_the_message_gate():
     assert places.expand_search_places("\u0660\u0660\u0660\u0660\u0660").reason != "unknown_zip"
     assert places.expand_search_places("M\u0665V 2T6").reason != "not_us"
+
+
+# ------------------------------- a replayed Save must not clear or flip a saved value (item 117)
+def _miles_form(**over) -> dict:
+    """The drawer form as the app draws it for a search on boards that use the miles field: the
+    settings text is what is saved when the form was drawn, and the hidden marker is what the field
+    showed then."""
+    src = rows()["Nurse search"]
+    base = {"drawer": "1", "name": "Nurse search", "track": "employment", "kind": "jobspy",
+            "cadence_hours": "24", "config": json.dumps(src.config), "enabled": "1",
+            "distance": "", "distance_was": ""}
+    return {**base, **over}
+
+
+def test_replaying_a_drawer_save_that_sets_within_miles_keeps_the_distance():
+    sid = _search()
+    payload = {**_miles_form(), "distance": "25"}
+    with _client() as c:
+        for _ in range(3):
+            assert "Saved." in c.post(f"/sources/{sid}", data=dict(payload), headers=HX).text
+            assert rows()["Nurse search"].config["distance"] == 25
+
+
+def test_replaying_a_save_that_sets_within_miles_without_the_marker_keeps_the_distance():
+    sid = _search()
+    payload = {**_miles_form(), "distance": "25"}
+    payload.pop("distance_was")  # a form drawn before the marker existed
+    with _client() as c:
+        for _ in range(3):
+            assert "Saved." in c.post(f"/sources/{sid}", data=dict(payload), headers=HX).text
+            assert rows()["Nurse search"].config["distance"] == 25
+
+
+def test_replaying_a_drawer_save_that_changed_the_field_keeps_the_change():
+    sid = _search(distance=10)
+    payload = _miles_form(distance="25", distance_was="10")  # the field showed 10, 25 was typed
+    with _client() as c:
+        for _ in range(2):
+            assert "Saved." in c.post(f"/sources/{sid}", data=dict(payload), headers=HX).text
+            assert rows()["Nurse search"].config["distance"] == 25
+
+
+def test_the_settings_text_cannot_clear_a_distance_the_untouched_field_shows():
+    sid = _search(distance=30)
+    text = json.dumps({k: v for k, v in rows()["Nurse search"].config.items() if k != "distance"})
+    form = _miles_form(distance="30", config=text)
+    form.pop("distance_was")  # a form drawn before the marker existed
+    with _client() as c:
+        c.post(f"/sources/{sid}", data=form, headers=HX)
+    assert rows()["Nurse search"].config["distance"] == 30
+
+
+def test_the_settings_text_still_sets_a_distance_when_the_field_is_untouched():
+    sid = _search(distance=30)
+    text = json.dumps({**rows()["Nurse search"].config, "distance": 40})
+    with _client() as c:
+        c.post(f"/sources/{sid}",
+               data=_miles_form(distance="30", distance_was="30", config=text), headers=HX)
+    assert rows()["Nurse search"].config["distance"] == 40
+
+
+def test_the_drawer_draws_what_the_miles_field_showed():
+    saved = _search(distance=30)
+    bare = _add(name="Bare search", kind="jobspy",
+                config={"search_term": "cook", "site_name": ["indeed"], "location": "Dallas"})
+    with _client() as c:
+        with_miles = c.get(f"/sources/{saved}/drawer").text
+        without = c.get(f"/sources/{bare}/drawer").text
+    assert re.search(r'name="distance_was"[^>]*value="30"', with_miles)
+    assert re.search(r'name="distance_was"[^>]*value=""', without)
+
+
+@pytest.mark.parametrize("text", ["as saved", "stale"])
+def test_a_save_without_the_marker_leaves_the_switch_off_as_it_was_saved(text):
+    sid = _add(name="Nurse search", kind="jobspy", config={
+        "search_term": "nurse", "site_name": ["indeed"], "location": "Dallas",
+        "expand_places": False})
+    saved = rows()["Nurse search"].config
+    config = json.dumps(saved if text == "as saved" else
+                        {k: v for k, v in saved.items() if k != "expand_places"})
+    form = _form(config=config, expand_places="1")  # the box says on
+    form.pop("expand_places_was")  # and the save never said what the box showed
+    with _client() as c:
+        r = c.post(f"/sources/{sid}", data=form, headers=HX)
+    assert "Saved." in r.text
+    assert rows()["Nurse search"].config["expand_places"] is False
+
+
+@pytest.mark.parametrize("text", ["as saved", "stale"])
+def test_a_save_without_the_marker_leaves_the_switch_on_as_it_was_saved(text):
+    sid = _search()
+    saved = rows()["Nurse search"].config
+    config = json.dumps(saved if text == "as saved" else {**saved, "expand_places": False})
+    form = _form(config=config)
+    form.pop("expand_places")  # the box is unchecked
+    form.pop("expand_places_was")  # and the save never said what the box showed
+    with _client() as c:
+        r = c.post(f"/sources/{sid}", data=form, headers=HX)
+    assert "Saved." in r.text
+    assert "expand_places" not in rows()["Nurse search"].config
