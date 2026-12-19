@@ -1182,10 +1182,20 @@ def test_first_run_break_opens_before_the_tour_and_animates_out(live, theme, wid
         assert page.evaluate("[...document.querySelectorAll('#td-break *')].every("
                              "e => e.scrollWidth <= e.clientWidth + 1 || "
                              "getComputedStyle(e).overflow === 'visible')") is True
+        # D-TEST-24522: the is-closing window lasts about 200 ms, shorter than a starved
+        # click-then-evaluate round trip, so record it in the page when the class lands.
+        page.evaluate("""() => {
+            const d = document.querySelector('#td-break');
+            window.__closing = [];
+            new MutationObserver(() => window.__closing.push(
+                [d.classList.contains('is-closing'), d.open])).observe(
+                d, {attributes: true, attributeFilter: ['class']});
+        }""")
         page.get_by_test_id("first-run-break-dismiss").click()
-        # It animates out rather than vanishing in the same frame.
-        assert page.evaluate("document.querySelector('#td-break').classList.contains("
-                             "'is-closing') && document.querySelector('#td-break').open") is True
+        # It animates out rather than vanishing in the same frame: the class went on while the
+        # dialog was still open.
+        page.wait_for_function("window.__closing.length > 0", timeout=SETTLE_MS)
+        assert page.evaluate("window.__closing[0]") == [True, True]
         page.wait_for_function("!document.querySelector('#td-break').open", timeout=SETTLE_MS)
         # The close event follows the close itself; the loop stops on it.
         page.wait_for_function("!document.querySelector('#td-break').__art.running()",

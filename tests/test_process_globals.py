@@ -47,7 +47,7 @@ def test_the_next_test_starts_with_clean_process_globals():
 
 
 @pytest.mark.timeout(OUTER_TEST_TIMEOUT_SECONDS)
-def test_the_pair_runs_in_file_order_in_one_process():
+def test_the_pair_runs_in_file_order_in_one_process(tmp_path):
     """The pair proves the reset only when the dirtying test runs first, in the same process. The
     outer run may shuffle (stress seed) or spread tests over workers, so the two run here in a
     session of their own. Naming the two node IDs keeps this test out of that session."""
@@ -57,7 +57,13 @@ def test_the_pair_runs_in_file_order_in_one_process():
         if name not in ("KESTREL_STRESS_SEED", "PYTEST_XDIST_WORKER", "PYTEST_ADDOPTS")
     }
     proc = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "no:xdist", *_PAIR],
+        [
+            sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "no:xdist",
+            # its own temp root: as it ends, pytest prunes older folders in the shared one,
+            # which under a gate are its own huge ones and took over 120 s (KF-093)
+            "--basetemp", str(tmp_path / "child"),
+            *_PAIR,
+        ],
         cwd=ROOT,
         env=env,
         capture_output=True,
