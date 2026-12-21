@@ -76,6 +76,8 @@ def blocked_side_effects(monkeypatch):
         raise RuntimeError("test: no browser")
 
     monkeypatch.setattr(docrender, "render_pdf", no_browser)
+    from kestrel.docs import service as docservice
+    monkeypatch.setattr(docservice, "render_pdf", no_browser)  # bound by name at import
     return spawned
 
 

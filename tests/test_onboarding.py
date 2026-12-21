@@ -419,8 +419,7 @@ def test_about_you_asks_for_a_first_name_and_what_you_are_looking_for():
     assert not re.search(r'value="consulting"[^>]*checked', body)
     assert "Jobs only. The consulting section is left out." in body
     assert "independent consultant or contractor in your own field" in body  # plain words
-    # Word-bounded: the page's random CSRF token can hold "CTO" or "CIO" by chance (D-TEST-24524).
-    assert not re.search(r"\b(CIO|CTO)\b", body)  # no field assumed (release review 11)
+    assert "CIO" not in body and "CTO" not in body  # no field assumed (release review 11)
     assert "Step 3 of 6" in body and 'data-ob-step="consulting"' not in body
 
 
@@ -550,8 +549,7 @@ def test_what_you_want_starts_blank_and_never_uses_example_values():
     _two_tracks_and_a_name(c)
     _jump("wants")
     body = c.get("/onboarding").text
-    # Word-bounded so the random CSRF token cannot trip it (D-TEST-24524).
-    assert "Chief Information Officer" not in body and not re.search(r"\bCIO\b", body)
+    assert "Chief Information Officer" not in body and "CIO" not in body
     assert not re.search(r'name="comp_floor_usd" inputmode="numeric" value="\d', body)
 
 

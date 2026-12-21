@@ -103,13 +103,10 @@ def _fake_signtool(directory: Path, record: Path) -> Path:
 # could fail only under a deep red-first scratch path. Flatten the wrap once, here, for every
 # helper that captures pwsh output.
 _WRAP = re.compile(r"\r?\n[ \t]*\|?[ \t]*")
-# PowerShell colours its errors with escape codes, and puts them at each wrap point, so the
-# codes go first or the wrap pattern no longer sees the line break (D-GATE-3354).
-_ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
 def _flatten(text: str) -> str:
-    return _WRAP.sub(" ", _ANSI.sub("", text))
+    return _WRAP.sub(" ", text)
 
 
 def _run_process(
@@ -149,14 +146,6 @@ def _run_raw(args: list[str], env: dict[str, str] | None = None) -> tuple[int, s
 def test_pwsh_output_wrap_is_flattened():
     wrapped = "refusing: ... is inside the\n     | repository; keep it out"
     assert _flatten(wrapped) == "refusing: ... is inside the repository; keep it out"
-
-
-def test_pwsh_output_wrap_is_flattened_when_the_error_is_coloured():
-    wrapped = (
-        "\x1b[31;1mException: \x1b[0mC:\\x\\s.ps1:204\x1b[0m \x1b[31;1m...is inside the\x1b[0m\n"
-        "\x1b[36;1m     | \x1b[31;1mrepository; the output is private\x1b[0m "
-    )
-    assert "inside the repository; the output" in _flatten(wrapped)
 
 
 def _base_args(output: Path, az: Path, *, spend: bool = False) -> list[str]:

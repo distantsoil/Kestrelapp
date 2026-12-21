@@ -20,8 +20,6 @@ In **Your view**, choose **Yes** to agree with Kestrel or **Adjust** to rate the
 
 If review is underway, the page says **Being scored** and offers **Score again**. If a rule set the role aside, the card names the rule, links to it, and may offer **Score this role anyway**. If the posting had no description, the card reads **Won't be scored unless you act**, says there is nothing to read, and offers **Paste the description** (Kestrel checks the text against your rules, then scores it), **Open posting**, and **Score anyway**. A hidden role asks you to unhide it first. If model or service details changed while approval was pending, **Waiting for your confirmation** says nothing was sent and offers **Score again** to review the destination.
 
-For a support request, turn on **Show details for support** in [Settings](settings.md) under **Your data**. The tab then has a **Details for support** section with IDs and states and a **Copy** button. It is shown on this computer only.
-
 ## Decide and prepare
 
 ![Role decision controls](../images/walk/role-main-light.png)

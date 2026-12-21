@@ -41,6 +41,7 @@ from kestrel.config import (
     RUN_CARD_KEYS,
     HostedMode,
     Settings,
+    disclosure_reaccept_needed,
     switched_on,
     tick_current,
     tick_stale,
@@ -676,13 +677,17 @@ def held_for_approval(
     (`model_override`) on an online destination is never the scheduled pipeline, so without a
     stamp it is held, whoever queued it (D-SEC-22). And while On this computer is chosen, a task
     whose step still names an online destination (a cycle that began online) is held rather
-    than sent to the client to be refused and spend a try (D-PRIV-799)."""
+    than sent to the client to be refused and spend a try (D-PRIV-799). The same holds while the
+    tick is stale (the disclosure changed since it was accepted, as on an upgrade that names
+    more of what is sent, #363): the work waits for the new acceptance, never spending its tries
+    into Needs another try."""
     why_not = online_send_held(settings)
     not_in_use = why_not is not None
     stamped = (payload or {}).get(APPROVAL_KEY)
     if stamped is None:
         return _unstamped_override_online(settings, tiers, payload) or (
-            why_not == LOCAL_CHOSEN and any(_names_external(settings, tier) for tier in tiers)
+            (why_not == LOCAL_CHOSEN or disclosure_reaccept_needed(settings))
+            and any(_names_external(settings, tier) for tier in tiers)
         )
     expected = approval_for(settings, tiers)
     return bool(expected) and (not_in_use or not approval_covers(expected, stamped))

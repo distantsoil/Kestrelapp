@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -850,7 +850,7 @@ def test_the_line_on_both_sides_of_local_midnight(monkeypatch, side, found, line
         await _last_run(found=found)(s)
         if found:
             (await s.get(Opportunity, ids["strong"])).first_seen_at = iso(
-                (midnight - timedelta(minutes=1)).astimezone(UTC))
+                midnight - timedelta(minutes=1))
 
     _nothing_today(late)
     real = queries.local_day_start_iso

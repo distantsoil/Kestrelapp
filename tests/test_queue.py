@@ -268,13 +268,12 @@ async def test_the_backoff_ladder_is_30_seconds_2_minutes_then_10(sm):
         await s.commit()
     for wait in (timedelta(seconds=30), timedelta(minutes=2), timedelta(minutes=10)):
         task = await q.lease("w", types=["t1"])
-        before = utcnow()
         assert await q.fail(task.id, "boom", worker_id="w") == "pending"
-        after = utcnow()
         async with sm() as s:
             t = await s.get(Task, task.id)
-        # the wait is the rung, not any other value, however slow the machine is
-        assert iso(before + wait) <= t.retry_at <= iso(after + wait)
+        # the wait is the rung, not any other value
+        assert iso(utcnow() + wait - timedelta(seconds=1)) <= t.retry_at <= \
+            iso(utcnow() + wait + timedelta(seconds=1))
         assert await q.lease("w2", types=["t1"]) is None  # not claimable during the wait
         async with sm() as s:
             t = await s.get(Task, task.id)

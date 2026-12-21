@@ -230,18 +230,44 @@ HOSTED_TIER1_HEAD_TOKENS = 1200
 # What each hostable tier transmits once it is routed to a hosted backend: the one source for the
 # disclosure on Settings > Hosted, `kestrel setup --hosted`, and the acknowledgement record
 # (HostedMode.disclosure_terms). `{t1}`/`{t2}` are the Tier 1 head and the Tier 2 ceiling.
+# Each line names every kind of data its step's request carries (#363: before 0.7.9 the Tier 1
+# line left out the profile, and the Tier 2 line the job's history, pay on similar jobs, source,
+# link and trigger event). tests/test_disclosure_names_what_is_sent_363.py captures each request
+# and fails when it carries something its line does not name. No apostrophes in these long lines:
+# pages and tests compare them with rendered HTML, where an apostrophe is escaped.
+_HOSTED_TIER1_SENDS = (
+    "the title, organization, location, employment type, posted pay and posted date of the job, "
+    "and the first {t1} tokens of the description; a short form of your profile (your headline "
+    "and level, target and excluded titles, work modes, where you will work, remote and "
+    "relocation, work authorization, must haves and must avoids, and your pay floor and target "
+    "when the posted pay can be compared with them); and, for the consulting track, the sector, "
+    "size and ownership of the organization, the kinds of signals Kestrel has seen on it, the "
+    "trigger event with its quoted evidence and the need it implies, and your practice details "
+    "(service lines, target organization size and sectors, excluded sectors, day rate floor and "
+    "target, minimum engagement)"
+)
+# The opening of both Tier 2 lines (with and without resume lines): the job, its history and
+# the pay on similar jobs, the organization and, for consulting, the trigger event.
+_HOSTED_TIER2_JOB = (
+    "the description slice (up to {t2} tokens in hosted mode) with the title, organization, "
+    "location, employment type, posted pay, posted date, source and link of the job; the "
+    "history of the job in Kestrel (how often and when it was seen, how many times its "
+    "description changed, and its ghost score); the pay Kestrel has recorded on similar jobs; the "
+    "organization context Kestrel has gathered; for the consulting track, the trigger event "
+    "with its quoted evidence and source link; "
+)
 HOSTED_TIER_SENDS: dict[str, str] = {
-    "tier1": "title, organization, location, and the first {t1} tokens of the description",
+    "tier1": _HOSTED_TIER1_SENDS,
     "tier2": (
-        "the description slice (up to {t2} tokens in hosted mode), the organization context "
-        "Kestrel has gathered, your confirmed labels used as examples, your full profile, and "
+        _HOSTED_TIER2_JOB + "your confirmed labels used as examples, your full profile, and "
         "the corrections you made to how Kestrel read a requirement, with their notes; and, "
         "only when you click Assess on Profile > Documents or Suggest again on Profile, "
         "your resume text"
     ),
     "tier3": (
         "the opportunity, the research gathered on it, and your profile, for cover letters, "
-        "engagement outlines, research summaries, contact finding and negotiation prep"
+        "engagement outlines, research summaries, contact finding and negotiation prep; for a "
+        "follow-up, also the application's stage, dates and next-action note"
     ),
     "docsel": "your resume variant texts and the opportunity summary",
     "trigger": (
@@ -250,6 +276,13 @@ HOSTED_TIER_SENDS: dict[str, str] = {
     ),
     "frontier": ("the Tier 2 prompt for one opportunity, only after you preview and confirm it"),
 }
+# The Deeper read line while the active Tier 2 prompt places the resume digest (v4, v5): the
+# approved words (owner, 2026-12-18) sit before the confirm clause (D-PRIV-36304 amendment 2).
+HOSTED_FRONTIER_SENDS_V4 = (
+    "the Tier 2 prompt for one opportunity, and lines from your current resume (your skills "
+    "groups and up to 20 of your bullets, as you wrote them), only after you preview and "
+    "confirm it"
+)
 
 
 # The short form of the disclosure on Settings > Online models (#273; owner-approved wording,
@@ -263,18 +296,29 @@ HOSTED_SUMMARY_LEAD = (
     "reads always ask first. Local models send nothing on their own."
 )
 HOSTED_TIER_SUMMARY: dict[str, str] = {
-    "tier1": "the job's title, company, location and the start of its description.",
+    "tier1": (
+        "the job's title, company, location, type, pay, posted date and the start of its "
+        "description, and a short form of your profile (your titles, level, pay floor and "
+        "target, work preferences, work authorization, must haves and must avoids). For "
+        "consulting, also the company's sector, size and ownership, the signals Kestrel has seen "
+        "on it, the trigger event and your practice details."
+    ),
     "tier2": (
-        "the job description, what Kestrel has gathered about the company, your profile, your "
-        "corrections and labeled examples{resume_lines}."
+        "the job description and its title, company, location, type, pay, posted date, source "
+        "and link, how often Kestrel has seen it and its ghost score, pay Kestrel recorded on "
+        "similar jobs, what Kestrel has gathered about the company (and, for consulting, the "
+        "trigger event), your profile, your corrections and labeled examples{resume_lines}."
     ),
     "tier3": (
         "the job, the research on it and your profile, for cover letters, outlines, summaries, "
-        "contact finding and negotiation prep."
+        "contact finding and negotiation prep. For a follow-up, also the application's stage, "
+        "dates and next-action note."
     ),
     "docsel": "your resume versions and the job summary.",
     "trigger": "the public filing or feed item being checked (SEC EDGAR, RSS, PE portfolio pages).",
-    "frontier": "the Full review request for one job, only after you preview it and confirm.",
+    "frontier": (
+        "the Full review request for one job{resume_lines}, only after you preview it and confirm."
+    ),
 }
 # The Full review line's resume part, shown only while the active prompt sends it (the same flag
 # the acknowledgement record reads, HostedMode.resume_lines).
@@ -324,8 +368,7 @@ HOSTED_PROVIDER_READS = (
 # also sends the resume digest (D-SCORE-25). The disclosure lists exactly what the active version
 # sends, so turning v4 on asks for Hosted mode again (D-SCORE-30 amendment).
 HOSTED_TIER2_SENDS_V4 = (
-    "the description slice (up to {t2} tokens in hosted mode), the organization context "
-    "Kestrel has gathered, your confirmed labels used as examples, your full profile, "
+    _HOSTED_TIER2_JOB + "your confirmed labels used as examples, your full profile, "
     "lines from your current resume (your skills groups and up to 20 of your bullets, as "
     "you wrote them), and the corrections you made to how Kestrel read a requirement, with "
     "their notes; and, only when you click Assess on Profile > Documents or Suggest again on "
@@ -400,6 +443,7 @@ class HostedMode(BaseModel):
         sends = dict(HOSTED_TIER_SENDS)
         if self.resume_lines:
             sends["tier2"] = HOSTED_TIER2_SENDS_V4
+            sends["frontier"] = HOSTED_FRONTIER_SENDS_V4
         return {
             "tier1_head_tokens": t1,
             "tier2_ceiling_tokens": t2,

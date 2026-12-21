@@ -32,7 +32,7 @@ from tests import role_seed
 from tests.letter_helpers import form_fields
 from tests.pipeline_fakes import FakeLLM
 
-pytestmark = pytest.mark.usefixtures("_isolate_data_home")
+pytestmark = pytest.mark.usefixtures("_isolate_data_home", "fake_pdf_maker")
 
 _HX = {"HX-Request": "true"}
 MODEL = "vendor/invented-resume-model"

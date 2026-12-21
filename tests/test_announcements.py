@@ -142,7 +142,7 @@ def test_the_announcement_uses_the_notice_style_not_the_warning_style():
     from pathlib import Path
 
     html = Path("kestrel/web/templates/partials/announcement.html").read_text(encoding="utf-8")
-    assert 'class="sf-notice"' in html and "warnbox" not in html
+    assert 'class="sf-notice k-leave"' in html and "warnbox" not in html
 
 
 def test_with_no_announcements_the_dismiss_route_is_a_harmless_200() -> None:

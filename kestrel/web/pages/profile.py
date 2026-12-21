@@ -1009,7 +1009,10 @@ async def _suggestions_response(
     return resp
 
 
-_SUGGEST_SENDS = "your resume text, your target titles and the titles of roles you pursued"
+_SUGGEST_SENDS = (
+    "your resume text, your target titles, the titles you dismissed, and the titles and "
+    "stages of roles you pursued"
+)
 
 
 async def _suggest_route(session) -> dict:

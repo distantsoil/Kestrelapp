@@ -1,7 +1,7 @@
 {% if notice %}
 {# Good news, not a warning: the quiet info strip (D-UI-152), not the amber warning box. #}
 <link rel="stylesheet" href="{{ static_url('css/pages/surfaces.css') }}">
-<div class="sf-notice" role="status" data-testid="announcement" data-announcement-id="{{ notice.id }}">
+<div class="sf-notice k-leave" role="status" data-testid="announcement" data-announcement-id="{{ notice.id }}">
   <span class="sf-msg">{{ notice.text }}</span>
   {% if notice.action %}<button class="k-btn k-btn--sm k-btn--primary" type="button"
           hx-post="{{ notice.action.post }}" hx-target="#announcement-slot" hx-swap="innerHTML"
@@ -10,6 +10,6 @@
           data-testid="announcement-link">{{ notice.link.label }}</a>{% endif %}
   <button class="k-btn k-btn--sm" type="button" aria-label="Got it, hide this notice"
           hx-post="/announcements/{{ notice.id }}/dismiss"
-          hx-target="#announcement-slot" hx-swap="innerHTML">Got it</button>
+          hx-target="#announcement-slot" hx-swap="innerHTML swap:200ms">Got it</button>
 </div>
 {% endif %}

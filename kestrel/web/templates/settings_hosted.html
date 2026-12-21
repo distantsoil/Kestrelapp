@@ -16,7 +16,7 @@
   {% call ui.scene_band('Online models') %}{% endcall %}
   <section class="k-card ho-card" data-testid="hosted-review">
     <p class="k-muted ho-lede">What online models send, your keys and which model runs each step. Nothing here is sent anywhere until you confirm it.</p>
-    {% if reaccept %}<p class="ho-banner" role="status" data-testid="hosted-review-paused">Online scoring is paused because the disclosure changed since you accepted it. It now also names the balance and model-list checks Kestrel makes with your provider. Read it under <a href="#hosted-disclosure" data-testid="hosted-review-jump">What leaves this machine</a> below, tick I understand and turn online models on again.</p>{% endif %}
+    {% if reaccept %}<p class="ho-banner" role="status" data-testid="hosted-review-paused">Online scoring is paused because the disclosure changed since you accepted it. It now names more of what each step sends, such as your profile on the Quick screen and the job history on the Full review. Read it under <a href="#hosted-disclosure" data-testid="hosted-review-jump">What leaves this machine</a> below, tick I understand and turn online models on again.</p>{% endif %}
   </section>
   {% set review = true %}
   {% include "partials/hosted_status.html" %}

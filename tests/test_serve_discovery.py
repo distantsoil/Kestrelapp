@@ -242,16 +242,18 @@ def test_a_freed_rung_taken_by_another_process_is_retried_not_misreported(monkey
 
 
 def test_a_rung_lost_on_every_attempt_fails_instead_of_passing(monkeypatch):
-    kept, refused = _hijack_rungs(monkeypatch, times=10_000)
-    try:
-        recorded: list = []
-        with pytest.raises(pytest.fail.Exception, match="all 5 attempts were refused a rung"):
-            _bind_on_synthetic_ladder(
-                monkeypatch, keep_held=1, record=lambda *kv: recorded.append(kv)
-            )
-    finally:
-        for s in kept:
-            s.close()
+    # The refusal and its reason are both faked: a third program holding a freed rung exclusively
+    # answers EACCES, which fails the helper for a different reason (D-TEST-33264).
+    refused: list[int] = []
+    monkeypatch.setattr(serve, "_try_bind", lambda port, host="127.0.0.1": refused.append(port))
+    monkeypatch.setattr(
+        sys.modules[__name__], "_refusal", lambda port, host="127.0.0.1": errno.EADDRINUSE
+    )
+    recorded: list = []
+    with pytest.raises(pytest.fail.Exception, match="all 5 attempts were refused a rung"):
+        _bind_on_synthetic_ladder(
+            monkeypatch, keep_held=1, record=lambda *kv: recorded.append(kv)
+        )
     # Two rungs refused per attempt (rung 0 held by the test, rung 1 taken), every attempt.
     assert len(refused) == 2 * _LADDER_ATTEMPTS
     assert recorded == [("ladder_collisions", _LADDER_ATTEMPTS)]

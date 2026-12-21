@@ -39,7 +39,7 @@ from tests import route_driver, sql_row_guard
 ROOT = Path(__file__).resolve().parents[1]
 PKG = ROOT / "kestrel"
 
-pytestmark = pytest.mark.usefixtures("_isolate_data_home")
+pytestmark = pytest.mark.usefixtures("_isolate_data_home", "fake_pdf_maker")
 
 # An invented ID, planted before every driver runs.
 PLANTED = "5c1e8a2f-3b4d-4e6f-9a0b-c1d2e3f4a5b6"

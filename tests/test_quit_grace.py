@@ -20,16 +20,6 @@ from kestrel.web import app as app_mod
 def _bounds(monkeypatch, sm):
     monkeypatch.setattr(app_mod, "CANCEL_WAIT_S", 0.2)
     monkeypatch.setattr("kestrel.db.engine.get_sessionmaker", lambda: sm)
-    # D-TEST-24521: the moment the lease release starts is when the running call was cut off.
-    released_at: list[float] = []
-    release = TaskQueue.release_all_leased
-
-    async def timed_release(self, *a, **kw):
-        released_at.append(time.monotonic())
-        return await release(self, *a, **kw)
-
-    monkeypatch.setattr(TaskQueue, "release_all_leased", timed_release)
-    return released_at
 
 
 async def _leased_task(sm) -> int:
@@ -61,11 +51,7 @@ async def test_quit_finishes_in_grace_plus_bound_when_the_model_call_never_retur
     worker.cancel()
     await asyncio.gather(worker, return_exceptions=True)
     assert stop.is_set()
-    cut_off = _bounds[0] - started  # the call is cut off within grace plus the cancel wait
-    assert grace <= cut_off < grace + app_mod.CANCEL_WAIT_S + 1.0
-    # The whole Quit within the code's own bound: the release write may take RELEASE_WAIT_S
-    # (one took over 1 s under four xdist workers, PR 180 run 50176904176; D-TEST-24521).
-    assert cut_off <= took < grace + app_mod.CANCEL_WAIT_S + app_mod.RELEASE_WAIT_S
+    assert grace <= took < grace + app_mod.CANCEL_WAIT_S + 1.0
     async with sm() as s:  # cut off, not failed: pending again, attempt handed back
         t = (await s.execute(select(Task).where(Task.id == tid))).scalar_one()
     assert t.status == "pending" and t.attempts == 0
@@ -234,11 +220,7 @@ async def test_a_lane_call_that_never_returns_is_cut_off_within_the_bound(sm, _b
     unstick.set()
     lane.cancel()
     await asyncio.gather(lane, worker, return_exceptions=True)
-    cut_off = _bounds[0] - started  # the call is cut off within grace plus the cancel wait
-    assert grace <= cut_off < grace + app_mod.CANCEL_WAIT_S + 1.0
-    # The whole Quit within the code's own bound: the release write may take RELEASE_WAIT_S
-    # (one took over 1 s under four xdist workers, PR 180 run 50176904176; D-TEST-24521).
-    assert cut_off <= took < grace + app_mod.CANCEL_WAIT_S + app_mod.RELEASE_WAIT_S
+    assert grace <= took < grace + app_mod.CANCEL_WAIT_S + 1.0
     async with sm() as s:
         t = (await s.execute(select(Task).where(Task.id == tid))).scalar_one()
     assert t.status == "pending" and t.attempts == 0

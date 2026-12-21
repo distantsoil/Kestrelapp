@@ -314,46 +314,6 @@ def file_set_changes(base: str, root: Path = ROOT) -> list[str]:
     return sorted(_norm(n) for n in found)
 
 
-def every_changed_path(base: str, root: Path = ROOT) -> list[str] | None:
-    """Every path that differs from `base`: added, edited, deleted, both names of a rename, and
-    untracked files. None when git cannot say, so a caller never mistakes a failure for "none"."""
-    def run(*args: str) -> str | None:
-        done = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", check=False)
-        return done.stdout if done.returncode == 0 else None
-
-    diff = run("diff", "--name-status", "--no-renames", "-z", base)
-    untracked = run("ls-files", "--others", "--exclude-standard", "-z")
-    if diff is None or untracked is None:
-        return None
-    found = set(diff.split("\0")[1::2]) | set(untracked.split("\0"))
-    return sorted(_norm(n) for n in found if n)
-
-
-# ---- script tests a change cannot affect ---------------------------------------------------------
-
-TOOLING_LIST = "tests/tooling_tests.txt"
-APP_ONLY = ("kestrel/", "extension/")
-
-
-def tooling_left_out(changed: list[str] | None, root: Path = ROOT) -> list[str]:
-    """The script-test files a gate may leave out for this change (issue 245). All of the listed
-    ones when every changed path is app code or a test file not on the list; otherwise none. It is
-    an allowlist, so an unknown path, a deleted or renamed file (some listed tests only check that
-    a file exists), no changes at all, or no list means every test runs."""
-    listing = root / TOOLING_LIST
-    if not changed or not listing.is_file():
-        return []
-    listed = {line.strip() for line in listing.read_text(encoding="utf-8").splitlines()
-              if line.strip() and not line.startswith("#")}
-    for path in changed:
-        unlisted_test = (path.startswith("tests/test_") and path.endswith(".py")
-                         and path not in listed)
-        if not (path.startswith(APP_ONLY) or unlisted_test) or not (root / path).exists():
-            return []
-    return sorted(listed)
-
-
 # ---- browser evidence ----------------------------------------------------------------------------
 
 

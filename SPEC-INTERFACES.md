@@ -2070,17 +2070,7 @@ below the list becomes a top bar so the help cards stay on the right. Each secti
    only when asked, containing the app version, the install ID (full value, in `summary.json`; D-INST-4), recent
    logs, settings (with no keys; keys are never in settings) and health check results, and never the profile or resumes, online model
    keys, roles or applications; Kestrel never sends it, and the text says to attach it to a
-   message to support if the operator chooses. *Show details for support* (#214, D-PRIV-953 to
-   D-PRIV-959): a switch, off by default (`ui.support_details`), that only this computer can
-   change; it is left out of backups and the diagnostics file, and a restore keeps this
-   computer's value. When on, a closed **Details for support** fold appears on a role's
-   Evaluation tab and in the Runs page's run drawer. The fold shows IDs and states from a fixed
-   list of fields, with **Copy** for exactly the lines shown: never posting, resume or profile
-   text, prompts, model replies, error messages or keys. A value that fails its field's check
-   reads "hidden", and Confidential mode applies. Its rows are served to this computer only
-   (another device reads "Shown on this computer only."), and nothing is sent. A run's tasks and
-   quarantine rows are matched to it by time, which the fold says; when run times cannot be
-   trusted they read "hidden". *Danger zone*: **Restart setup** (walks through
+   message to support if the operator chooses. *Danger zone*: **Restart setup** (walks through
    first-run setup again, keeping the profile, documents and roles: it reopens step 1 of
    onboarding with every form prefilled) and **Clear everything** (needs RESET typed, offers "keep
    my API keys" on by default, writes a backup zip beside the data home first and never deletes

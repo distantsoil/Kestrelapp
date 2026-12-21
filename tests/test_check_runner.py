@@ -10,13 +10,6 @@ from pathlib import Path
 import pytest
 
 
-@pytest.fixture(autouse=True)
-def _no_caller_worker_settings(monkeypatch):
-    """Worker settings exported by the caller do not reach these tests."""
-    for name in ("KESTREL_BROWSER_WORKERS", "KESTREL_TEST_WORKERS", "KESTREL_KEEP_GOING"):
-        monkeypatch.delenv(name, raising=False)
-
-
 def _load_check():
     path = Path(__file__).resolve().parents[1] / "scripts" / "check.py"
     spec = importlib.util.spec_from_file_location("check_runner_raw", path)
@@ -41,7 +34,6 @@ def runner(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "_browser_evidence_gate", lambda *args: True)
     monkeypatch.setattr(module, "_export_lint", lambda *args: True)  # D-CI-27: tested below
     monkeypatch.setattr(module, "_stress_gate", lambda *args: True)  # D-CI-26: tested below
-    monkeypatch.setattr(module, "_tooling_left_out", lambda *args: [])  # D-GATE-3350, below
     # D-GATE-1001: the history check is tested in tests/test_red_first_debt.py.
     monkeypatch.setattr(module.test_floor, "debt_history_problems", lambda *a: [],
                         raising=False)
@@ -79,18 +71,6 @@ def test_full_gate_runs_the_stress_run_and_stops_when_it_fails(runner, monkeypat
     assert runner.main() == 1
     assert called == [1]
     assert "Ready to push." not in capsys.readouterr().out
-
-
-def test_the_full_gate_suite_ignores_the_script_tests_left_out(runner, monkeypatch):
-    monkeypatch.setattr(runner.sys, "argv", ["check.py"])
-    monkeypatch.setattr(runner, "_run", lambda *args: True)
-    monkeypatch.setattr(runner, "_tooling_left_out", lambda *args: ["tests/test_invented.py"])
-    commands = []
-    monkeypatch.setattr(runner, "_run_pytest",
-                        lambda cmd, **_kw: (commands.append(cmd) or True, []))
-    runner.main()
-    ignoring = [c for c in commands if "--ignore=tests/test_invented.py" in c]
-    assert len(ignoring) == 1 and ignoring[0][-1] == "--cov-report="  # shadow_trial reads this
 
 
 @pytest.mark.parametrize("tier", [["--quick"], ["--fast"]])
@@ -189,17 +169,6 @@ def test_stress_gate_runs_every_condition_over_the_affected_files(monkeypatch, c
         env["KESTREL_STRESS_SEED"] for _c, env, _h in calls[4:]}
     assert len(seeds) == 5
     assert "5 random order(s)" in capsys.readouterr().out
-
-
-def test_only_the_full_gate_stress_run_leaves_script_tests_out(monkeypatch):
-    monkeypatch.delenv("KESTREL_DIFF_BASE", raising=False)
-    check = _load_check()
-    calls = _stress_with_runs(check, monkeypatch, [True] * 8)
-    monkeypatch.setattr(check, "_tooling_left_out", lambda *args: ["tests/test_a.py"])
-    assert check._stress_gate("py") is True
-    assert calls == []
-    assert check._stress_gate("py", True) is True
-    assert len(calls) == 8
 
 
 def test_stress_gate_stops_repeating_at_the_budget_but_keeps_every_condition(
@@ -1480,7 +1449,6 @@ def test_debt_mode_ends_with_the_debt_line_and_exit_1(monkeypatch, capsys, tmp_p
     for name in ("_static_gates", "_coverage_step", "_export_lint", "_stress_gate",
                  "_browser_evidence_gate"):
         monkeypatch.setattr(check, name, lambda *a: True)
-    monkeypatch.setattr(check, "_tooling_left_out", lambda *a: [])
     monkeypatch.setattr(check, "_changed_selection", lambda: ([], []))
     monkeypatch.setattr(check, "FAILFAST_RECORD", tmp_path / "failfast.json")
     _full_gate(check, monkeypatch, ([], {}, []), [(True, [])])

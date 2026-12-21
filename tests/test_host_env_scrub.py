@@ -13,8 +13,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
-
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_OWNS = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 # What hosts really export: an agent shell, an editor, a partial clone helper, a git hook.
@@ -38,36 +36,48 @@ def test_a_test_sees_only_the_git_variables_the_fixture_sets():
     assert _git_names() == FIXTURE_OWNS
 
 
-@pytest.mark.timeout(180)  # above the child run's own 120 s, so a slow child fails, never kills
-def test_a_host_that_exports_git_variables_does_not_reach_the_test(tmp_path):
+# What the nested run must not inherit: the stress run's order and clock settings (it loads no
+# plugin that reads them) and the parent's pytest options and xdist worker identity.
+NOT_INHERITED = ("PYTEST_ADDOPTS", "PYTEST_XDIST_WORKER", "PYTEST_XDIST_WORKER_COUNT")
+TARGET = "tests/test_host_env_scrub.py::test_a_test_sees_only_the_git_variables_the_fixture_sets"
+
+
+def _child_env() -> dict[str, str]:
     env = {
         k: v
         for k, v in os.environ.items()
-        if k.upper() not in ("PYTEST_ADDOPTS", "PYTEST_XDIST_WORKER", "PYTEST_XDIST_WORKER_COUNT")
+        if k.upper() not in NOT_INHERITED
+        and not k.upper().startswith("KESTREL_STRESS_")
+        and k.upper() != "KESTREL_CLOCK_RATE"
     }
     env.update(HOST)
-    target = (
-        "tests/test_host_env_scrub.py::test_a_test_sees_only_the_git_variables_the_fixture_sets"
-    )
+    return env
+
+
+def _child_command(tmp_path: Path) -> list[str]:
+    # Its own temp folders: the shared default root made the child prune the gate's large
+    # folders as it started, past the 60 s limit (D-TEST-33260).
+    return [
+        sys.executable, "-m", "pytest", "-q", "--basetemp", str(tmp_path / "child-basetemp"),
+        "-p", "no:cacheprovider", "-p", "no:xdist", "-p", "no:randomly", TARGET,
+    ]
+
+
+def test_the_nested_run_has_its_own_temp_folders_and_no_stress_settings(tmp_path, monkeypatch):
+    monkeypatch.setenv("KESTREL_STRESS_SEED", "1")
+    monkeypatch.setenv("KESTREL_CLOCK_RATE", "10")
+    cmd = _child_command(tmp_path)
+    assert Path(cmd[cmd.index("--basetemp") + 1]).parent == tmp_path
+    env = _child_env()
+    assert not [k for k in env if k.startswith("KESTREL_STRESS_") or k == "KESTREL_CLOCK_RATE"]
+    assert all(env[k] == v for k, v in HOST.items())
+
+
+def test_a_host_that_exports_git_variables_does_not_reach_the_test(tmp_path):
     proc = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "pytest",
-            "-q",
-            "-p",
-            "no:cacheprovider",
-            "-p",
-            "no:xdist",
-            "-p",
-            "no:randomly",
-            # its own temp root: as it ends, pytest prunes older folders in the shared one (KF-093)
-            "--basetemp",
-            str(tmp_path / "child"),
-            target,
-        ],
+        _child_command(tmp_path),
         cwd=ROOT,
-        env=env,
+        env=_child_env(),
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -77,8 +87,3 @@ def test_a_host_that_exports_git_variables_does_not_reach_the_test(tmp_path):
     )
     last = [line for line in proc.stdout.splitlines() if line.strip()][-1:]
     assert proc.returncode == 0 and last and last[0].startswith("1 passed"), proc.stdout[-2000:]
-
-
-def test_git_children_skip_the_windows_locale_scan():
-    """D-GATE-3352: every git a test starts inherits this; without it git stops scaling."""
-    assert os.name != "nt" or os.environ.get("LC_CTYPE")

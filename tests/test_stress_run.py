@@ -216,8 +216,7 @@ def _bounded_by(child_runs: int):
 def _child_pytest(tmp_path, body: str, env: dict[str, str], *plugins: str):
     test = tmp_path / "test_probe.py"
     test.write_text(textwrap.dedent(body), encoding="utf-8")
-    args = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-n", "0",
-            "--basetemp", str(tmp_path / "child-basetemp")]  # not the shared root (KF-093)
+    args = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-n", "0"]
     for plugin in plugins:
         args += ["-p", plugin]
     return subprocess.run(

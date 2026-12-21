@@ -38,7 +38,7 @@ from kestrel.services import install_id
 from kestrel.ui_settings import DEFAULT_DATE_FORMAT, format_date
 from tests.test_install_id_contract import recorder  # noqa: F401 - a fixture
 
-pytestmark = pytest.mark.usefixtures("_isolate_data_home")
+pytestmark = pytest.mark.usefixtures("_isolate_data_home", "fake_pdf_maker")
 
 SOURCE_ID = "c3c3c3c3-1111-4111-8111-00000000000c"  # the install a backup came from
 HERE_ID = "d4d4d4d4-2222-4222-9222-00000000000d"  # this computer

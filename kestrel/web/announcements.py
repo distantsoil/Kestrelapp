@@ -66,8 +66,39 @@ def provider_reads_notice(settings) -> dict[str, object] | None:
     return {"id": PROVIDER_READS_ID, "text": PROVIDER_READS_TEXT}
 
 
+# The privacy notice of 0.7.9 (D-PRIV-36303, issue 363): since 0.4.0 the Quick screen request
+# carried a short form of the profile, and the Full review request the job history and the pay
+# recorded on similar jobs, while the disclosure named neither. Every install that ever ticked
+# the disclosure is told once; while that tick predates the new wording (online paused), it links
+# to the review page like the provider-reads notice. The facts were checked against the 0.4.0
+# prompts (triage.v1 PROFILE_COMPACT; evaluate.v1 seen count, ghost score, comp_intel_summary).
+SENDS_NAMED_ID = "sends-named-0.7.9"
+SENDS_NAMED_TEXT = (
+    "Before 0.7.9, Kestrel didn't say it sends your profile summary, job history and recorded "
+    "pay to online models. It does now."
+)
+SENDS_NAMED_PAUSED = " Approve to turn online models back on."
+
+
+def sends_named_notice(settings) -> dict[str, object] | None:
+    """The notice for this install, or None when online models were never accepted. Read from the
+    stored rows only; the pause sentence and the link come from the same reading, and only while
+    online models are switched on: a person who switched them off is not asked to turn them on."""
+    from kestrel.config import disclosure_reaccept_needed, ticked
+
+    if not ticked(settings):
+        return None
+    if disclosure_reaccept_needed(settings):
+        return {
+            "id": SENDS_NAMED_ID,
+            "text": SENDS_NAMED_TEXT + SENDS_NAMED_PAUSED,
+            "link": {"label": "Review and approve", "href": REVIEW_HREF},
+        }
+    return {"id": SENDS_NAMED_ID, "text": SENDS_NAMED_TEXT}
+
+
 def known_ids() -> set[str]:
-    return {a["id"] for a in ANNOUNCEMENTS} | {MODEL_UPGRADE_ID, PROVIDER_READS_ID}
+    return {a["id"] for a in ANNOUNCEMENTS} | {MODEL_UPGRADE_ID, PROVIDER_READS_ID, SENDS_NAMED_ID}
 
 
 def pending(dismissed: list[str]) -> dict[str, str] | None:

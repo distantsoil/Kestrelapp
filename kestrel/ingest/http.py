@@ -236,11 +236,6 @@ class GlobalPacer:
             self._next = now + self._gap
 
 
-async def _backoff(attempt: int) -> None:
-    """The wait after a failed try. Its own name so a test can record it instead of sleeping."""
-    await asyncio.sleep(min(2**attempt, 8))
-
-
 class HttpClient:
     def __init__(
         self,
@@ -344,7 +339,7 @@ class HttpClient:
                     )
                     r = await self._client.request(method, url, headers=headers, json=json, **extra)
                 if r.status_code in (429, 403, 503):
-                    await _backoff(attempt)
+                    await asyncio.sleep(min(2**attempt, 8))
                     last_exc = httpx.HTTPStatusError(
                         f"{r.status_code} from {_safe_url(url)}", request=r.request, response=r
                     )
@@ -352,7 +347,7 @@ class HttpClient:
                 return r
             except httpx.TransportError as exc:
                 last_exc = exc
-                await _backoff(attempt)
+                await asyncio.sleep(min(2**attempt, 8))
         if last_exc:
             raise last_exc
         raise RuntimeError(f"request to {_safe_url(url)} failed without an exception")

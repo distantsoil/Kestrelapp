@@ -5,6 +5,8 @@ Real uvicorn servers where the issue requires them; no window, no network, no re
 
 from __future__ import annotations
 
+import asyncio
+import threading
 import time
 
 import httpx
@@ -130,20 +132,38 @@ def _recorders(monkeypatch):
     return ran
 
 
+def _hold_loops(monkeypatch) -> threading.Event:
+    """Keep the background loops in their startup delay until the test sets the event. A short
+    real delay races the health answer on a loaded machine (D-TEST-33262)."""
+    from kestrel.web import app as app_mod
+
+    release, held, real_sleep = threading.Event(), object(), asyncio.sleep
+
+    async def sleep(delay, *a, **k):
+        if delay is not held:
+            return await real_sleep(delay, *a, **k)
+        while not release.is_set():
+            await real_sleep(0.01)
+
+    monkeypatch.setattr(app_mod.asyncio, "sleep", sleep)
+    monkeypatch.setattr(app_mod, "WORKER_DELAY_S", held)
+    return release
+
+
 # ------------------------------------------------------------------ acceptance 5: window first
 def test_the_window_opens_before_the_background_loops(monkeypatch):
     """Health must answer before any background loop exists, even though the loops start."""
     from kestrel.db import migrate
-    from kestrel.web import app as app_mod
 
     migrate.run_migrations()
     ran = _recorders(monkeypatch)
-    monkeypatch.setattr(app_mod, "WORKER_DELAY_S", 1.0)
+    release = _hold_loops(monkeypatch)
     from kestrel.web.app import build_app
 
     with TestClient(build_app(worker=True, scheduler=True)) as c:
         assert c.get("/health").status_code == 200
         assert "worker" not in ran  # the health answer beat the first loop
+        release.set()
         deadline = time.monotonic() + 5
         while "worker" not in ran and time.monotonic() < deadline:
             time.sleep(0.01)
@@ -194,11 +214,10 @@ def test_the_startup_log_shows_each_step_and_its_time(monkeypatch):
     import structlog.testing
 
     from kestrel.db import migrate
-    from kestrel.web import app as app_mod
 
     migrate.run_migrations()
     _recorders(monkeypatch)
-    monkeypatch.setattr(app_mod, "WORKER_DELAY_S", 1.0)
+    _hold_loops(monkeypatch)  # never released: no "background_loops" step on a slow machine
     from kestrel.web.app import build_app
 
     with structlog.testing.capture_logs() as logs:
