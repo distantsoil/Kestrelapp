@@ -1010,6 +1010,8 @@ def test_an_online_draft_quit_cuts_off_ends_failed_with_a_try_again_that_asks_ag
     model = Model(monkeypatch, body=CLEAN)
     real = role_page._make_draft
     monkeypatch.setattr(app_mod, "CANCEL_WAIT_S", 0.5)
+    # A loaded machine can take over 3 s for the hand-back; the bound is not under test here.
+    monkeypatch.setattr(app_mod, "RELEASE_WAIT_S", 30.0)
 
     async def life():
         async def hang(opp_id):

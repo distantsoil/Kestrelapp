@@ -41,6 +41,18 @@ def _fresh():
     asyncio.run(reset_engine())
 
 
+@pytest.fixture(autouse=True)
+def waits(monkeypatch):
+    """The retry waits asked for, by attempt, recorded instead of slept."""
+    asked: list[int] = []
+
+    async def record(attempt):
+        asked.append(attempt)
+
+    monkeypatch.setattr("kestrel.ingest.http._backoff", record)
+    return asked
+
+
 def _run(coro):
     async def wrap():
         try:
@@ -181,11 +193,12 @@ def test_a_definite_not_found_is_kept_for_30_days_and_asked_again_after(monkeypa
         {"return_value": httpx.Response(503)},
     ],
 )
-def test_a_failed_lookup_is_not_remembered_as_not_found_and_the_row_says_try_again(answer):
+def test_a_failed_lookup_is_not_remembered_as_not_found_and_the_row_says_try_again(answer, waits):
     _pursuit("Tidewater Freight")
     with respx.mock(assert_all_called=False) as mock:
         mock.route().mock(**answer)
         assert _run(ss.check_company("Tidewater Freight")) == "error"
+    assert set(waits) == {0}  # one try per address, then the client's first backoff
     assert _board("Tidewater Freight") is None  # no cached "not found"
     row = _list_suggestions()[0]
     assert row["state"] == "error" and row["board"] is None

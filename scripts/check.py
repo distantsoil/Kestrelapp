@@ -91,6 +91,38 @@ RECORD_MAX_IDS = 50
 RECORD_MAX_ID_CHARS = 400
 
 
+# Each top-level step's wall time, in run order, for the end-of-run summary (D-GATE-3341).
+STAGE_TIMES: list[tuple[str, float]] = []
+# Every pytest run the gate starts lists its slowest tests (pytest's own report, D-GATE-3342).
+DURATIONS_OPTION = "--durations=10"
+
+
+def _timed[T](label: str, step: Callable[[], T]) -> T:
+    """Run one step and record its wall time; the step's result is returned unchanged."""
+    started = time.monotonic()
+    try:
+        return step()
+    finally:
+        STAGE_TIMES.append((label, time.monotonic() - started))
+
+
+def stage_report(total_s: float) -> str:
+    """The stage times in run order and the total; empty when no step ran."""
+    if not STAGE_TIMES:
+        return ""
+    rows = [f"{seconds:7.0f}s  {label}" for label, seconds in STAGE_TIMES]
+    return "\n".join(["==> stage times (wall clock, in run order):", *rows,
+                      f"{total_s:7.0f}s  total"]) + "\n"
+
+
+def _closing_line(line: str) -> bool:
+    """A line that opens the gate's closing lines: a failure, a pass line or the debt line. The
+    stage times print just before it, so the closing lines stay last (gate.py reads the last)."""
+    return (line.startswith(("Not ready to push", "FIRST FAILURE in stage "))
+            or line in PASS_LINES.values()
+            or (bool(_DEBT_RUN) and line == _DEBT_RUN[0].DEBT_LINE))
+
+
 def _run(label: str, cmd: list[str]) -> bool:
     print(f"==> {label}: {' '.join(cmd)}", flush=True)
     started = time.monotonic()
@@ -227,6 +259,10 @@ def _run_pytest(
     cmd: list[str], *, extra_env: dict[str, str] | None = None
 ) -> tuple[bool, list[tuple[int, str, str]]]:
     """Run pytest with -rs, echo its output, and return (ok, [(count, where, reason)])."""
+    # Reporting only: selection and outcomes are unchanged. Placed after "pytest" so the command's
+    # end stays as before (scripts/shadow_trial.py finds S7 by its last option).
+    at = cmd.index("pytest") + 1 if "pytest" in cmd else len(cmd)
+    cmd = [*cmd[:at], DURATIONS_OPTION, *cmd[at:]]
     print(f"==> pytest: {' '.join(cmd)}", flush=True)
     started = time.monotonic()
     proc = subprocess.Popen(
@@ -539,6 +575,9 @@ def _stress_gate(py: str, alone: bool = False) -> bool:
     texts = stress.read_test_texts(diff_gate.ROOT)
     files = stress.affected_test_files(names, texts, stress.read_texts("kestrel", diff_gate.ROOT),
                                        diff_gate.file_set_changes(base))  # D-GATE-2081
+    if not alone:  # the full gate only; --stress alone, merges included, runs what it did
+        left_out = _tooling_left_out(base)
+        files = [f for f in files if f not in left_out]
     runs = stress.plan(files, stress.clock_seeding(files, texts),
                        now=datetime.now(UTC))
     if not runs:
@@ -594,6 +633,19 @@ def _stress_gate(py: str, alone: bool = False) -> bool:
     print(f"    stress run ok ({time.monotonic() - started:.0f}s, {orders} random order(s))",
           flush=True)
     return True
+
+
+def _tooling_left_out(base: str | None = None) -> list[str]:
+    """The script-test files this change cannot affect, printed so the gate's log says what did
+    not run. Without a base every test runs."""
+    base = base or diff_gate.diff_base()[0]
+    changed = diff_gate.every_changed_path(base) if base else None
+    left = diff_gate.tooling_left_out(changed)
+    if left:
+        print(f"==> {len(left)} script test file(s) not run: only app code and app tests changed "
+              f"(issue 245; list in {diff_gate.TOOLING_LIST}; base_health runs them)",
+              flush=True)
+    return left
 
 
 def base_override(alone: bool, environ: dict[str, str] | None = None) -> str | None:
@@ -806,15 +858,21 @@ PASS_LINES = {
 
 
 class _LastLine:
-    """Pass stdout through unchanged while remembering the last non-empty line written."""
+    """Pass stdout through unchanged while remembering the last non-empty line written.
 
-    def __init__(self, inner) -> None:
+    With `closing`, output from the first line it accepts is held until release(), which writes
+    the stage times before it, so the gate's closing lines stay its last lines (D-GATE-3341)."""
+
+    def __init__(self, inner, closing: Callable[[str], bool] | None = None) -> None:
         self.inner = inner
         self.last = ""
         self.not_ready = ""
         self._partial = ""
+        self.closing = closing
+        self.held: list[str] | None = None
 
     def write(self, text: str) -> int:
+        start = self._partial
         self._partial += text
         *lines, self._partial = self._partial.split("\n")
         for line in lines:
@@ -822,7 +880,26 @@ class _LastLine:
                 self.last = line.strip()
                 if line.startswith("Not ready to push") and not self.not_ready:
                     self.not_ready = line.strip()
+        if self.held is not None:
+            self.held.append(text)
+            return len(text)
+        if self.closing is not None:
+            offset = 0
+            for at, segment in enumerate(text.split("\n")):
+                # Only a line that begins in this write: its start is not out yet.
+                if (at or not start) and segment.strip() and self.closing(segment.strip()):
+                    self.inner.write(text[:offset])
+                    self.held = [text[offset:]]
+                    return len(text)
+                offset += len(segment) + 1
         return self.inner.write(text)
+
+    def release(self, report: str) -> None:
+        """Write the report, then everything held, in order."""
+        held, self.held = self.held, None
+        lead = "\n" if report and held is None and self._partial else ""
+        self.inner.write(lead + report + "".join(held or []))
+        self.inner.flush()
 
     def flush(self) -> None:
         self.inner.flush()
@@ -885,12 +962,19 @@ def main(argv: list[str] | None = None) -> int:
             else "stress" if args.stress else "full")
     _never_fail_on_a_character()
     real = sys.stdout
-    tee = _LastLine(real)
+    tee = _LastLine(real, _closing_line)
     sys.stdout = tee
+    STAGE_TIMES.clear()
+    started = time.monotonic()
     try:
         code = _gate(args)
     finally:
         sys.stdout = real
+        try:  # reporting only: a failure here never changes the gate's result (D-GATE-3341)
+            report = stage_report(time.monotonic() - started)
+        except Exception:  # noqa: BLE001
+            report = ""
+        tee.release(report)
     last = tee.final_line()
     if code != 0:
         return code
@@ -932,7 +1016,8 @@ def _gate(args: argparse.Namespace) -> int:
                 print(line)
             print(f"Not ready to push: {len(history)} inherited debt problem(s) above.")
             return 1
-        if not _export_lint(py) or not _stress_gate(py, True):
+        if (not _timed("export lint and ship preflight", lambda: _export_lint(py))
+                or not _timed("stress", lambda: _stress_gate(py, True))):
             return 1
         print(PASS_LINES["stress"])
         return 0
@@ -954,12 +1039,12 @@ def _gate(args: argparse.Namespace) -> int:
     steps = [("ruff", [py, "-m", "ruff", "check", "."])]
     tests = QUICK_TESTS if args.quick else []
     for label, cmd in steps:
-        if not _run(label, cmd):
+        if not _timed(label, lambda: _run(label, cmd)):  # noqa: B023  (called at once)
             print("Not ready to push: fix the failure above first.")
             return 1
-    if not _static_gates():
+    if not _timed("static checks", _static_gates):
         return 1
-    if not _export_lint(py):
+    if not _timed("export lint and ship preflight", lambda: _export_lint(py)):
         return 1
     fail_fast = not keep_going(args)
     if not fail_fast:
@@ -974,8 +1059,9 @@ def _gate(args: argparse.Namespace) -> int:
     cov_env = {"COVERAGE_FILE": str(Path(scratch.name) / ".coverage")}
     light = args.quick or args.fast  # no coverage, no browser stage
     if light:
-        ok, skips, _first = _failfast_stage("S7 suite", [*pytest_args, *tests], extra_env=None,
-                                            fail_fast=fail_fast)
+        label = "quick tests" if args.quick else "S7 suite"
+        ok, skips, _first = _timed(label, lambda: _failfast_stage(
+            "S7 suite", [*pytest_args, *tests], extra_env=None, fail_fast=fail_fast))
         _report_skips(skips)
         if not ok:
             print("Not ready to push: fix the failure above first.")
@@ -1019,7 +1105,7 @@ def _run_stages(stages: list[Stage], required: list[str]) -> bool:
     the last line). The gate passes only when every required stage ran (G4)."""
     ran: list[str] = []
     for name, run in stages:
-        if not run():
+        if not _timed(name, run):
             return False
         ran.append(name)
     missing = [name for name in required if name not in ran]
@@ -1060,9 +1146,10 @@ def _full_stages(
                 py, args, browser, cov_env, scratch, "S6 browser", fail_fast)))
     cov_args = ["--cov=kestrel", "--cov-append", "--cov-report="] if fail_fast \
         else ["--cov=kestrel", "--cov-report="]
-    suite_cmd = [*pytest_args, *cov_args]
-
     def suite() -> bool:
+        ignored = [f"--ignore={f}" for f in _tooling_left_out()]
+        # Before the coverage flags: shadow_trial finds this run by how its command ends.
+        suite_cmd = [*pytest_args, *ignored, *cov_args]
         ok, skips, _first = _failfast_stage("S7 suite", suite_cmd,
                                             extra_env={**FULL_GATE_ENV,
                                                        **_coverage_run_env(cov_env)},
