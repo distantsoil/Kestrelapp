@@ -39,6 +39,19 @@ from tests.test_resume_suggest_specblind import wire as wire  # noqa: F401  the 
 pytestmark = pytest.mark.usefixtures("_isolate_data_home")
 
 
+@pytest.fixture(autouse=True)
+def _no_real_browser(monkeypatch):
+    """No test here starts a real browser; _fake_pdf and the no-browser test replace this."""
+    _fake_pdf(monkeypatch)
+
+
+def test_no_test_here_starts_a_real_browser():
+    from kestrel.docs import render as docrender
+    from kestrel.docs import service
+
+    assert service.render_pdf is not docrender.render_pdf
+
+
 @pytest.fixture
 def ids():
     return asyncio.run(role_seed.seed_async())

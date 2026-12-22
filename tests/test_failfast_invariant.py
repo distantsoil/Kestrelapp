@@ -20,19 +20,10 @@ import importlib.util
 import os
 import subprocess
 import sys
-import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
-
-
-@pytest.fixture(autouse=True)
-def _no_caller_worker_settings(monkeypatch):
-    """Worker settings exported by the caller do not reach these tests."""
-    for name in ("KESTREL_BROWSER_WORKERS", "KESTREL_TEST_WORKERS", "KESTREL_KEEP_GOING"):
-        monkeypatch.delenv(name, raising=False)
-
 
 ROOT = Path(__file__).resolve().parents[1]
 # The gate stand-ins below replace subprocess.run (as tests/test_check_runner.py does); the real
@@ -152,42 +143,26 @@ def _collect_args(args: list[str], first: Path) -> list[str]:
     return [sys.executable, *keep[1:], "--collect-only", "-p", "no:xdist", "--assert=plain"]
 
 
-# All the collections of one test share this bound. The whole-suite comparison took 45 s on a
-# loaded Windows CI runner and over 60 s on a shared PC, past the 60 s per-test limit, whose Windows
-# thread method ends the xdist worker ("node down: Not properly terminated"). So the test limit
-# sits above the children's own bound: a slow collection fails the test, never kills the worker
-# (D-TEST-24501, as tests/test_host_env_scrub.py does).
-COLLECT_SECONDS = 300
-_bounded_by_the_collections = pytest.mark.timeout(COLLECT_SECONDS + 60)
-
-
 def _collect(jobs: list[tuple[list[str], dict[str, str]]], tmp_path: Path) -> list[set[str]]:
     """Collect every (stage arguments, extra environment) at once, in parallel; return each as a
     set of node IDs. A collection error fails the test, never shrinks a side."""
     procs = []
-    try:
-        for n, (args, extra_env) in enumerate(jobs):
-            env = {**os.environ, "KESTREL_HEADLESS": "1", "KESTREL_BOUNDARY": "1", **extra_env}
-            env.pop("PYTEST_XDIST_WORKER", None)
-            procs.append(REAL_POPEN(
-                _collect_args(args, tmp_path / f"collect{n}-first-failure"), cwd=ROOT, env=env,
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
-                errors="replace",
-            ))
-        deadline = time.monotonic() + COLLECT_SECONDS
-        results = []
-        for proc in procs:
-            out, _ = proc.communicate(timeout=max(1.0, deadline - time.monotonic()))
-            assert proc.returncode == 0, out[-3000:]
-            ids = {line.strip() for line in out.splitlines() if "::" in line}
-            assert ids, out[-2000:]
-            results.append(ids)
-        return results
-    finally:
-        for proc in procs:  # a failed or timed-out test leaves no collection running
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait()
+    for n, (args, extra_env) in enumerate(jobs):
+        env = {**os.environ, "KESTREL_HEADLESS": "1", "KESTREL_BOUNDARY": "1", **extra_env}
+        env.pop("PYTEST_XDIST_WORKER", None)
+        procs.append(REAL_POPEN(
+            _collect_args(args, tmp_path / f"collect{n}-first-failure"), cwd=ROOT, env=env,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+            errors="replace",
+        ))
+    results = []
+    for proc in procs:
+        out, _ = proc.communicate(timeout=600)
+        assert proc.returncode == 0, out[-3000:]
+        ids = {line.strip() for line in out.splitlines() if "::" in line}
+        assert ids, out[-2000:]
+        results.append(ids)
+    return results
 
 
 def test_the_collection_runs_without_assertion_rewriting_on_both_sides(tmp_path):
@@ -201,7 +176,6 @@ def test_the_collection_runs_without_assertion_rewriting_on_both_sides(tmp_path)
         assert cmd[-4:] == ["--collect-only", "-p", "no:xdist", "--assert=plain"], cmd
 
 
-@_bounded_by_the_collections
 def test_the_suite_stage_collects_exactly_the_old_test_ids(monkeypatch, tmp_path):
     commands = _stage_commands(monkeypatch, tmp_path, plan=([], {}, []), changed=([], []))
     new, old = _collect([(_suite(commands), {}), ([sys.executable, *OLD_SUITE], {})], tmp_path)
@@ -210,7 +184,6 @@ def test_the_suite_stage_collects_exactly_the_old_test_ids(monkeypatch, tmp_path
     assert len(old) > 1000  # the whole suite, not an empty or broken collection
 
 
-@_bounded_by_the_collections
 def test_the_early_stages_collect_only_ids_the_old_command_collects(monkeypatch, tmp_path):
     plan = (["tests/test_review_backend_browser.py"], {}, [])
     commands = _stage_commands(monkeypatch, tmp_path, plan=plan,

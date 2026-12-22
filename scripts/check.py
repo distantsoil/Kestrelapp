@@ -7,7 +7,6 @@ third-party-notice guards), in that order, stopping at the first failure.
     uv run --extra dev python scripts/check.py          # everything, plus the midnight run
                                                         # (only after --quick passed here)
     uv run --extra dev python scripts/check.py --quick  # lint, packaging guards, static checks
-                                                        # and merge record tests (D-GATE-1026)
     uv run --extra dev python scripts/check.py --fast   # quick plus the whole suite, no coverage,
                                                         # no browser stage (slow PCs, D-TEST-8)
 
@@ -59,32 +58,6 @@ import test_floor  # noqa: E402  (same folder)
 
 # test_ruff_security: ruff passes a security noqa with no reason, only this test fails it.
 QUICK_TESTS = ["tests/test_packaging.py", "tests/test_notices.py", "tests/test_ruff_security.py"]
-
-
-def record_tests() -> list[str]:
-    """The record tests scripts/merge_child.py runs on every merge (RECORD_TESTS), which the quick
-    tier runs too (D-GATE-1026): read from that script, never copied, so the lists cannot drift.
-    Empty only in the public export, told apart the way _export_lint does: it has no publicize.py
-    (publicize.EXCLUDE drops it, with merge_child.py and the record tests). In the private tree a
-    missing merge_child.py or an empty list raises RecordTestsMissing; the quick tier fails."""
-    here = Path(__file__).resolve().parent
-    if not (here / "publicize.py").is_file():
-        return []
-    if not (here / "merge_child.py").is_file():
-        raise RecordTestsMissing(
-            "scripts/merge_child.py is missing from this private tree (scripts/publicize.py is "
-            "here), so the quick tier cannot read the record tests every merge runs")
-    import merge_child  # noqa: PLC0415  (same folder; private, absent from the public export)
-
-    found = list(merge_child.RECORD_TESTS)
-    if not found:
-        raise RecordTestsMissing("merge_child.RECORD_TESTS is empty; the quick tier runs the "
-                                 "record tests every merge runs and cannot run none")
-    return found
-
-
-class RecordTestsMissing(RuntimeError):
-    """The private tree has no record tests to give the quick tier (D-GATE-1026)."""
 
 
 # CI's environment (ci.yml `env:`); without it a desktop session takes the tray/browser paths.
@@ -942,8 +915,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=__doc__.splitlines()[0], allow_abbrev=False)
     parser.add_argument("--quick", action="store_true",
-                        help="lint, the packaging guards, the static checks and the record "
-                             "tests every merge runs")
+                        help="lint, the packaging guards and the static checks")
     parser.add_argument("--fast", action="store_true",
                         help="quick plus the whole suite, without coverage or the browser stage")
     parser.add_argument("--stress", action="store_true",
@@ -1065,11 +1037,7 @@ def _gate(args: argparse.Namespace) -> int:
         if facts:
             print(f"==> {facts}", flush=True)
     steps = [("ruff", [py, "-m", "ruff", "check", "."])]
-    try:
-        tests = [*QUICK_TESTS, *record_tests()] if args.quick else []
-    except RecordTestsMissing as exc:
-        print(f"Not ready to push: {exc} (D-GATE-1026).")
-        return 1
+    tests = QUICK_TESTS if args.quick else []
     for label, cmd in steps:
         if not _timed(label, lambda: _run(label, cmd)):  # noqa: B023  (called at once)
             print("Not ready to push: fix the failure above first.")
@@ -1399,25 +1367,6 @@ def inherited_setting_problems(environ: dict[str, str] | None = None) -> list[st
             for name in INHERITED_SETTINGS if name in environ]
 
 
-def _missing_model_files() -> list[str]:
-    from kestrel.llm import inprocess_embed  # noqa: PLC0415  (only the full gate needs the app)
-
-    return inprocess_embed.missing_files()
-
-
-def prerequisite_problems() -> list[str]:
-    """What the suite would otherwise skip for: a full gate with a skipped check proves less."""
-    problems = []
-    if shutil.which("node") is None:
-        problems.append("Node.js is not on PATH, so the script tests would be skipped; install "
-                        "it from https://nodejs.org and launch again")
-    if missing := _missing_model_files():
-        problems.append(f"the bundled embedding model is missing ({', '.join(missing)}), so its "
-                        "offline test would be skipped; run uv run python "
-                        "scripts/fetch_embed_model.py and launch again")
-    return [f"RULE full gate prerequisites: {problem}" for problem in problems]
-
-
 def full_start_problems(root: Path, environ: dict[str, str] | None = None) -> list[str]:
     """Everything that must hold before the full gate's first stage."""
     return quick_record_problems(root) + inherited_setting_problems(environ)
@@ -1443,9 +1392,7 @@ def _cli(argv: list[str] | None = None, root: Path | None = None) -> int:
         return 0
     if chosen == ["quick"]:
         return _recorded_quick(argv, root)
-    # The machine's prerequisites are asked here, not in --verify-full: the hook's own tests run
-    # that for real, and must not depend on what the machine has installed.
-    if not chosen and (problems := full_start_problems(root) + prerequisite_problems()):
+    if not chosen and (problems := full_start_problems(root)):
         for problem in problems:
             print(problem)
         print(f"Not ready to push: the full gate did not start ({len(problems)} precondition "

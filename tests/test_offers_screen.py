@@ -1012,6 +1012,16 @@ async def test_an_online_draft_states_what_is_sent_and_never_claims_local(drafts
     assert 'name="confirmed"' in page and "vendor/draft-model" in page
 
 
+async def test_an_online_draft_names_the_other_offers_it_sends(drafts, monkeypatch):
+    """INVARIANT: the confirmed dialog names everything that goes online, and a draft carries the
+    person's other open offers."""
+    _route(monkeypatch, online=True, employer="hidden")
+    await offers_seed.seed_async()
+    with _client() as c:
+        page = c.get("/offers?tab=negotiate").text
+    assert "other open offers" in page
+
+
 async def test_an_online_draft_is_refused_server_side_without_the_confirm(drafts, monkeypatch):
     _route(monkeypatch, online=True)
     ids = await offers_seed.seed_async()

@@ -952,27 +952,17 @@ async def _add_simple(
     return _panel(request, ctx)
 
 
-def _apply_distance(config: dict, form, saved: object) -> str | None:
+def _apply_distance(config: dict, raw: object, saved: object) -> str | None:
     """The drawer's Within (miles) field into the config; the refusal sentence, or None. Only a
-    search with a board that uses it takes the field, and only when the person changed it from what
-    the form showed, so a distance typed in the settings text stands when the field is left alone.
-    The form says what the field showed in `distance_was`, which makes a replayed save say the same
-    thing twice. A form without that marker is measured against what is saved, which a replay has
-    already changed, so there the text may set another distance but cannot take away the one the
-    untouched field still shows: a replayed save must not clear a saved value."""
+    search with a board that uses it takes the field, and only when the field changed from what
+    is saved, so a distance typed in the settings text stands when the field is left alone."""
     from kestrel.ingest.adapters.jobspy import DISTANCE_REFUSED, honors_distance, parse_distance
 
-    raw = form.get("distance")
     if raw is None or not honors_distance(config):
         return None
     text = str(raw).strip()
     was = (saved or {}).get("distance") if isinstance(saved, dict) else None
-    if "distance_was" in form:
-        if text == str(form.get("distance_was") or "").strip():
-            return None
-    elif text == ("" if was is None else str(was)):
-        if was is not None and "distance" not in config:
-            config["distance"] = was
+    if text == ("" if was is None else str(was)):
         return None
     if not text:
         config.pop("distance", None)
@@ -986,19 +976,17 @@ def _apply_distance(config: dict, form, saved: object) -> str | None:
 
 def _apply_expand_places(config: dict, form, saved: object) -> None:
     """The drawer's Include nearby towns box into the config. On is the default and is saved as no
-    setting; off is `expand_places: false`. Like the distance field it counts only when the person
-    changed it from what the form showed, which the form carries in `expand_places_was`; a replayed
-    save then says the same thing twice. A save without that marker cannot say what the box showed,
-    so the box decides nothing and what is saved stands."""
+    setting; off is `expand_places: false`. Like the distance field it counts only when it changed
+    from what the form showed, so a setting typed in the settings text stands when the box is left
+    alone, and a post without the box's marker changes nothing."""
     if not form.get("expand_places_shown") or config.get("is_remote"):
         return
-    if "expand_places_was" not in form:
-        if isinstance(saved, dict) and saved.get("expand_places") is False:
-            config["expand_places"] = False
-        else:
-            config.pop("expand_places", None)
-        return
-    was_on = bool(form.get("expand_places_was"))
+    # What the box showed when the form was drawn, which is what a change is measured from; a
+    # replayed save then says the same thing twice. Without it, what is saved now.
+    if "expand_places_was" in form:
+        was_on = bool(form.get("expand_places_was"))
+    else:
+        was_on = not (isinstance(saved, dict) and saved.get("expand_places") is False)
     want_on = bool(form.get("expand_places"))
     if want_on == was_on:
         return
@@ -1035,7 +1023,7 @@ async def update_source(request: Request, source_id: int):
         if error is None:
             _refuse_remote_secret_name(request, config, src.config)
         if error is None and kind == "jobspy":
-            error = _apply_distance(config, form, src.config)
+            error = _apply_distance(config, form.get("distance"), src.config)
             if error is None:
                 _apply_expand_places(config, form, src.config)
 

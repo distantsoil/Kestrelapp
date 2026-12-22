@@ -73,6 +73,7 @@ def test_add_pressed_while_the_review_card_draws_still_sends_the_ticked_rows(liv
     wait_for_layout(page)
     page.click('[data-testid="st-imp-sample"]')
     page.wait_for_selector('[data-testid="st-imp-next"]')
+    wait_for_layout(page)  # D-TEST-821: htmx must have wired Next before the click
     # Press Add in the same task as the swap, after the entry motion has unticked the boxes.
     page.evaluate(
         """() => document.addEventListener('htmx:load', (e) => {
@@ -96,6 +97,7 @@ def _to_review(page, base, on_load_js):
     wait_for_layout(page)
     page.click('[data-testid="st-imp-sample"]')
     page.wait_for_selector('[data-testid="st-imp-next"]')
+    wait_for_layout(page)  # D-TEST-821: htmx must have wired Next before the click
     page.evaluate(
         # Compiled here, inside the evaluate call: compiling it in the listener is eval from
         # the page, which the app's Content-Security-Policy refuses (D-INST-8).

@@ -42,7 +42,7 @@ from kestrel.config import HostedMode
 from kestrel.db.engine import forget_engine, get_sessionmaker
 from kestrel.db.models import Setting
 
-pytestmark = pytest.mark.usefixtures("_isolate_data_home")
+pytestmark = pytest.mark.usefixtures("_isolate_data_home", "fake_pdf_maker")
 
 GOLDEN = Path(__file__).parent / "contracts" / "send_matrix.json"
 WRITE = os.environ.get("KESTREL_WRITE_SEND_MATRIX") == "1"

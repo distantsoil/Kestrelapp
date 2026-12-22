@@ -243,9 +243,10 @@ def test_routes_show_disclosure_require_confirmation_and_poll_persisted_task(mon
         path = f"/pursuits/{pid}/follow-up"
         dialog = client.get(path).text
         fields = form_fields(dialog)
+        sends = settings.llm.hosted_mode.disclosure_terms()["sends"]["tier3"]
+        shown = (sends[0].upper() + sends[1:]).replace("'", "&#39;")  # the page escapes quotes
+        assert not online or shown in dialog
         if online:
-            sends = settings.llm.hosted_mode.disclosure_terms()["sends"]["tier3"]
-            assert sends[0].upper() + sends[1:] in dialog
             assert "models.example.test" in dialog and "test-model" in dialog
             assert "Confirm the online draft" in client.post(path, data=fields).text
             fields["confirmed"] = "1"

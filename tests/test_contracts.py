@@ -49,6 +49,7 @@ from kestrel.db.models import (
     Source,
     Task,
 )
+from kestrel.docs import service as docservice  # imported early, as in a full run
 from kestrel.llm.client import LLMClient
 from kestrel.web.pages.offers import PREP_SITUATION
 from tests import role_seed
@@ -924,6 +925,27 @@ def no_browser(monkeypatch):
         raise RuntimeError("test: no browser")
 
     monkeypatch.setattr(docrender, "render_pdf", refuse)
+    monkeypatch.setattr(docservice, "render_pdf", refuse)  # bound by name at its import
+
+
+
+def test_no_browser_reaches_the_pdf_maker_the_download_routes_call(no_browser):
+    """kestrel.docs.service binds render_pdf by name when it is first imported, so a patch on
+    kestrel.docs.render alone misses it once any earlier test imported it: the download routes
+    then started a real browser, and under load the 60 s timeout fired inside the TestClient,
+    which answered 500 (the ByteStream AttributeError in the gate logs)."""
+    with pytest.raises(RuntimeError, match="test: no browser"):
+        asyncio.run(docservice.render_pdf("<p>An invented page.</p>"))
+
+def test_the_shared_fake_pdf_maker_reaches_both_names_the_code_calls(fake_pdf_maker):
+    """The conftest fake replaces render_pdf where the routes and tasks look it up: the render
+    module (analytics, prep, letters) and the name kestrel.docs.service bound at its import."""
+    from kestrel.docs import render as docrender
+
+    made = asyncio.run(docservice.render_pdf("<p>An invented resume.</p>"))
+    asyncio.run(docrender.render_pdf("<p>An invented prep pack.</p>"))
+    assert fake_pdf_maker == ["<p>An invented resume.</p>", "<p>An invented prep pack.</p>"]
+    assert b"An invented resume." in made.pdf
 
 
 async def _letter_state(path: str, ids: dict[str, int]) -> int:

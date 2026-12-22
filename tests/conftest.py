@@ -19,12 +19,6 @@ import pytest  # noqa: E402
 import pytest_asyncio  # noqa: E402
 from sqlalchemy.ext.asyncio import async_sessionmaker  # noqa: E402
 
-# A thread-method timeout on an xdist worker prints its stacks to stderr, not the null device.
-from tests.timeout_stderr_plugin import (  # noqa: E402, F401
-    pytest_timeout_cancel_timer,
-    pytest_timeout_set_timer,
-)
-
 
 def _host_configuration_vars() -> list[str]:
     """The developer's own configuration in os.environ (D-TEST-572): every KESTREL_<setting>
@@ -969,6 +963,7 @@ def pytest_collection_modifyitems(config, items):
 
 BROWSER_TEST_TIMEOUT_SECONDS = 180  # live browser tests; every other test gets pyproject's 60 s
 
+
 _BROWSER_LAUNCH_NAMES = {"launch_sync", "launch_async", "sync_playwright", "async_playwright"}
 
 
@@ -1007,3 +1002,24 @@ def _timeout_for_browser_files(items) -> None:
             is_browser = launches[item.path]
         if is_browser:
             item.add_marker(pytest.mark.timeout(BROWSER_TEST_TIMEOUT_SECONDS))
+
+
+@pytest.fixture
+def fake_pdf_maker(monkeypatch) -> list[str]:
+    """No real browser for a test that only needs a PDF route or task to finish. The PDF holds
+    the HTML it was made from, so a test that scans served bytes still sees every word. Patched
+    at both names the code calls: kestrel.docs.service binds render_pdf at its import, so a patch
+    on kestrel.docs.render alone misses it. Returns the HTML of every PDF made."""
+    from kestrel.docs import render as docrender
+    from kestrel.docs import service as docservice
+
+    made: list[str] = []
+
+    async def fake(html: str) -> docrender.RenderedPdf:
+        made.append(html)
+        return docrender.RenderedPdf(pdf=b"%PDF-1.4\n" + html.encode("utf-8") + b"\n%%EOF\n",
+                                     page_count=1)
+
+    monkeypatch.setattr(docrender, "render_pdf", fake)
+    monkeypatch.setattr(docservice, "render_pdf", fake)
+    return made

@@ -150,6 +150,9 @@ a.sf-a:hover { text-decoration: underline; }
    under it instead of squeezing it into a strip of single words. */
 .sf-notice .sf-msg { flex: 1 1 220px; min-width: 0; }
 .sf-notice .k-btn { flex: none; }
+/* The Today announcement (D-PRIV-36303) arrives with a short fade and rise; Got it fades it out
+   through .k-leave (components.css). The reduced-motion rule there turns both off. */
+#announcement-slot .sf-notice { animation: k-inUp .25s var(--ease) backwards; }
 
 /* -------------------------------------------------------------------------- score history */
 .sf-hist { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }

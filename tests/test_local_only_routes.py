@@ -198,6 +198,9 @@ def unguarded(routes) -> list[str]:
     return bad
 
 
+pytestmark = pytest.mark.usefixtures("fake_pdf_maker")
+
+
 @pytest.fixture(scope="module")
 def route_table(tmp_path_factory):
     """Built in a data home of its own: a module fixture is set up before the function-scoped

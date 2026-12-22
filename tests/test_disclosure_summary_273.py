@@ -4,7 +4,11 @@ INVARIANT: the short text names every kind of thing an online model is sent (one
 the acknowledgement record lists, no line for anything else), the full disclosure stays on the
 page byte for byte in its own fold, and the acknowledgement record is unchanged, so nobody who
 accepted it has to tick again and nothing about what is sent changes. Wording approved by the
-owner (2026-11-24 and item 79, 2026-11-26). Invented values only; nothing touches the network."""
+owner (2026-11-24 and item 79, 2026-11-26). Invented values only; nothing touches the network.
+
+0.7.9 (issue #363) changed the record itself: the Quick screen and Full review lines now name
+everything those steps send, so a tick given under the 0.7.8 record (TERMS_BEFORE) is no longer
+current and the page asks for a new one. The short text still follows the record line by line."""
 
 from __future__ import annotations
 
@@ -44,21 +48,72 @@ TERMS_BEFORE = {
     "tier1_head_tokens": 1200,
     "tier2_ceiling_tokens": 16000,
 }
+# The record as 0.7.9 renders it (default install): only the Quick screen and Full review lines
+# differ from 0.7.8, written out.
+TERMS_NOW = {
+    **TERMS_BEFORE,
+    "sends": {
+        **TERMS_BEFORE["sends"],
+        "tier1": (
+            "the title, organization, location, employment type, posted pay and posted date of "
+            "the job, and the first 1200 tokens of the description; a short form of your profile "
+            "(your headline and level, target and excluded titles, work modes, where you will "
+            "work, remote and relocation, work authorization, must haves and must avoids, and "
+            "your pay floor and target when the posted pay can be compared with them); and, for "
+            "the consulting track, the sector, size and ownership of the organization, the kinds "
+            "of signals Kestrel has seen on it, the trigger event with its quoted evidence and "
+            "the need it implies, and your practice details (service lines, target organization "
+            "size and sectors, excluded sectors, day rate floor and target, minimum "
+            "engagement)"),
+        "tier2": (
+            "the description slice (up to 16000 tokens in hosted mode) with the title, "
+            "organization, location, employment type, posted pay, posted date, source and link "
+            "of the job; the history of the job in Kestrel (how often and when it was seen, how "
+            "many times its description changed, and its ghost score); the pay Kestrel has "
+            "recorded on similar "
+            "jobs; the organization context Kestrel has gathered; for the consulting track, the "
+            "trigger event with its quoted evidence and source link; your confirmed labels used "
+            "as examples, your full profile, lines from your current resume (your skills groups "
+            "and up to 20 of your bullets, as you wrote them), and the corrections you made to "
+            "how Kestrel read a requirement, with their notes; and, only when you click Assess "
+            "on Profile > Documents or Suggest again on Profile, your resume text"),
+        "tier3": (
+            "the opportunity, the research gathered on it, and your profile, for cover letters, "
+            "engagement outlines, research summaries, contact finding and negotiation prep; for a "
+            "follow-up, also the application's stage, dates and next-action note"),
+        "frontier": (
+            "the Tier 2 prompt for one opportunity, and lines from your current resume (your "
+            "skills groups and up to 20 of your bullets, as you wrote them), only after you "
+            "preview and confirm it"),
+    },
+}
+_FULL_REVIEW_SHORT = (
+    "the job description and its title, company, location, type, pay, posted date, source and "
+    "link, how often Kestrel has seen it and its ghost score, pay Kestrel recorded on similar "
+    "jobs, what Kestrel has gathered about the company (and, for consulting, the trigger "
+    "event), your profile, your corrections and labeled examples")
 
 LEAD = ("With online models on, Kestrel sends job and profile text to the provider you pick, "
         "under your own key. With Online model chosen, most steps send on their own as you work. "
         "Deeper reads always ask first. Local models send nothing on their own.")
 STEPS = [
-    ("Quick screen", "the job's title, company, location and the start of its description."),
-    ("Full review", "the job description, what Kestrel has gathered about the company, your "
-                    "profile, your corrections and labeled examples, and some lines from your "
-                    "resume (your skills groups and up to 20 bullets)."),
+    ("Quick screen", "the job's title, company, location, type, pay, posted date and the start "
+                     "of its description, and a short form of your profile (your titles, level, "
+                     "pay floor and target, work preferences, work authorization, must haves and "
+                     "must avoids). For consulting, also the company's sector, size and "
+                     "ownership, the signals Kestrel has seen on it, the trigger event and your "
+                     "practice details."),
+    ("Full review", _FULL_REVIEW_SHORT + ", and some lines from your resume (your skills groups "
+                    "and up to 20 bullets)."),
     ("Research and drafts", "the job, the research on it and your profile, for cover letters, "
-                            "outlines, summaries, contact finding and negotiation prep."),
+                            "outlines, summaries, contact finding and negotiation prep. For a "
+                            "follow-up, also the application's stage, dates and next-action "
+                            "note."),
     ("Document selection", "your resume versions and the job summary."),
     ("Signals", "the public filing or feed item being checked (SEC EDGAR, RSS, PE portfolio "
                 "pages)."),
-    ("Deeper reads", "the Full review request for one job, only after you preview it and "
+    ("Deeper reads", "the Full review request for one job, and some lines from your resume "
+                     "(your skills groups and up to 20 bullets), only after you preview it and "
                      "confirm."),
     ("Your full resume text", "only when you click Assess on Profile > Documents or Suggest "
                               "again on Profile."),
@@ -91,12 +146,15 @@ def _panel(c) -> str:
     return c.get("/settings/hosted").text
 
 
-def test_the_acknowledgement_record_is_unchanged_and_an_earlier_tick_stays_current():
+def test_the_record_names_what_is_sent_and_a_0_7_8_tick_is_no_longer_current():
     hm = HostedMode()
-    assert hm.disclosure_terms() == TERMS_BEFORE
-    accepted = HostedMode(enabled=True, acknowledged_at="2026-10-01T00:00:00+00:00",
-                          acknowledged_terms=TERMS_BEFORE)
-    assert accepted.acknowledgement_current and accepted.active
+    assert hm.disclosure_terms() == TERMS_NOW
+    before = HostedMode(enabled=True, acknowledged_at="2026-10-01T00:00:00+00:00",
+                        acknowledged_terms=TERMS_BEFORE)
+    assert not before.acknowledgement_current and not before.active
+    now = HostedMode(enabled=True, acknowledged_at="2026-12-17T00:00:00+00:00",
+                     acknowledged_terms=TERMS_NOW)
+    assert now.acknowledgement_current and now.active
 
 
 def test_every_send_has_one_summary_line_and_no_line_names_anything_else():
@@ -129,9 +187,7 @@ def test_without_the_resume_lines_prompt_the_full_review_line_does_not_claim_the
         panel = _panel(c)
     line = [li for li in re.findall(r"<li>(.*?)</li>", _summary(panel), flags=re.S)
             if _text(li).startswith("Full review:")]
-    assert [_text(x) for x in line] == [
-        "Full review: the job description, what Kestrel has gathered about the company, your "
-        "profile, your corrections and labeled examples."]
+    assert [_text(x) for x in line] == [f"Full review: {_FULL_REVIEW_SHORT}."]
 
 
 def test_the_full_disclosure_stays_word_for_word_in_its_own_fold():
@@ -149,16 +205,24 @@ def test_the_full_disclosure_stays_word_for_word_in_its_own_fold():
     assert full.startswith("Read before turning this on. Online models send opportunity and "
                            "profile text to a provider you choose, under your own key, "
                            "automatically.")
-    for line in TERMS_BEFORE["sends"].values():
+    for line in TERMS_NOW["sends"].values():
         assert line in full
-    assert TERMS_BEFORE["provider_reads"] in full
+    assert TERMS_NOW["provider_reads"] in full
     assert "Keys stay on this machine and are never sent anywhere but the provider." in full
 
 
-def test_a_tick_given_before_this_change_needs_no_second_tick_on_the_page():
+def test_a_tick_given_under_0_7_8_asks_for_a_new_tick_on_the_page():
     with _client() as c:
         _online_rows(enabled=True, choice="hosted", mode="hosted")
         _put({ACKED_TERMS: TERMS_BEFORE})
-        panel = html.unescape(_panel(c))
-    assert "Paused: disclosure changed" not in panel
-    assert "Online models on" in panel
+        before = html.unescape(_panel(c))
+        # The banners give this release's reason, not only the 0.7.7 one.
+        review = html.unescape(c.get("/settings/hosted/review").text)
+        models = html.unescape(c.get("/models").text)
+        _put({ACKED_TERMS: TERMS_NOW})
+        now = html.unescape(_panel(c))
+    assert "Paused: disclosure changed" in before
+    assert "your profile on the Quick screen" in review
+    assert "names more of what each step sends" in models
+    assert "Paused: disclosure changed" not in now
+    assert "Online models on" in now

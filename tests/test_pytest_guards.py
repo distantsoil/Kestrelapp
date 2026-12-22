@@ -36,8 +36,6 @@ def _session(tmp_path: Path, body: str, *extra: str) -> subprocess.CompletedProc
         "no:cacheprovider",
         "-n",
         "0",
-        "--basetemp",  # its own temp root, not the shared one it would prune (KF-093)
-        str(tmp_path / "child-basetemp"),
         "-c",
         str(ROOT / "pyproject.toml"),
         "--rootdir",

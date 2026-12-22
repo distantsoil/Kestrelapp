@@ -1297,6 +1297,9 @@ html[data-reduce-motion="1"] .k-consent__hint.is-on { animation: none; opacity: 
    goes. The reduced-motion rule above turns the motion off (a k- class). */
 .k-leave { transition: opacity .2s var(--ease), transform .2s var(--ease); }
 .k-leave.htmx-swapping { opacity: 0; transform: translateY(-4px); }
+/* The same leave when htmx swaps the slot the notice sits in (the Today announcement's Got it
+   targets #announcement-slot, D-PRIV-36303). */
+.htmx-swapping > .k-leave { opacity: 0; transform: translateY(-4px); }
 /* A list row a menu action removes (the bell panel's Dismiss and Restore, issue #255): the row
    whose menu is open slides out while htmx waits (swap:180ms) on the list it is in; a zero-delay
    swap (Mark as read) never paints this state. */

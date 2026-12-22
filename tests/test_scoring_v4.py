@@ -318,9 +318,12 @@ def test_the_disclosure_lists_resume_lines_only_while_v4_is_active():
     v4 = _v4_settings().llm.hosted_mode.disclosure_terms()
     assert get_settings().llm.hosted_mode.disclosure_terms() == v4  # the default
     assert lines not in v3["sends"]["tier2"] and lines in v4["sends"]["tier2"]
+    # The Deeper read line sends the same Tier 2 prompt, so it names them on the same terms
+    # (D-PRIV-36304 amendment 2).
+    assert lines not in v3["sends"]["frontier"] and lines in v4["sends"]["frontier"]
     # Every other line is the same text.
-    assert {k: v for k, v in v3["sends"].items() if k != "tier2"} == {
-        k: v for k, v in v4["sends"].items() if k != "tier2"}
+    assert {k: v for k, v in v3["sends"].items() if k not in ("tier2", "frontier")} == {
+        k: v for k, v in v4["sends"].items() if k not in ("tier2", "frontier")}
     accepted_v3 = HostedMode(enabled=True, acknowledged_at="2026-11-01T00:00:00+00:00",
                              acknowledged_terms=v3)
     s = _v3_settings()

@@ -470,32 +470,18 @@ def wait_for_layout(page: Page) -> None:
 # The animations document.getAnimations() returns, gathered without calling it: after an in-page
 # move away from Profile, that call crashed WebKit's page process every time (a null owning
 # element in its tree-order sort, from the root's ::view-transition pseudo-elements; the page
-# closed, D-TEST-3321). The set is the root's own animations and the subtree of each element
-# child of <html>. The root's pseudo-elements are only listed by the root's own subtree call,
-# so that call is made only where they exist: a ::before or ::after with content, or (Chromium
-# only) a running view transition (D-TEST-35201). Every finite one must be finished or idle.
-# shortcut: in WebKit a running view transition still waits for its end, so an endless one times
-# out there; ask for its animations once WebKit's crash is fixed.
+# closed, D-TEST-3321). The same set is the root's own animations, the subtrees of <head> and
+# <body> (their elements and pseudo-elements), and the root's pseudo-elements, which are only
+# the ::view-transition ones and exist only while document.activeViewTransition is set. Every
+# finite one must be finished or idle, as before.
 _LAYOUT_SETTLED = """() => {
     void document.documentElement.offsetWidth;
-    if (document.fonts.status !== 'loaded') return false;
-    const root = document.documentElement;
+    if (document.fonts.status !== 'loaded' || document.activeViewTransition) return false;
     const settled = animation => animation.effect.getComputedTiming().iterations === Infinity ||
         ['finished', 'idle'].includes(animation.playState);
-    const transition = !!document.activeViewTransition;
-    if (transition && !/Chrome\\//.test(navigator.userAgent)) return false;
-    const pseudo = ['::before', '::after'].some(
-        p => !['none', 'normal'].includes(getComputedStyle(root, p).content));
-    if (transition || pseudo) {
-        const all = root.getAnimations({subtree: true});
-        // A transition still up (not started, or finished and not yet torn down) is waited for;
-        // only an endless animation of its own, which would hold it for ever, is let through.
-        if (transition && !all.some(a => a.effect.getComputedTiming().iterations === Infinity &&
-            String(a.effect.pseudoElement).startsWith('::view-transition'))) return false;
-        return all.every(settled);
-    }
-    return root.getAnimations().every(settled) &&
-        [...root.children].every(part => part.getAnimations({subtree: true}).every(settled));
+    const parts = [document.head, document.body].filter(Boolean);
+    return document.documentElement.getAnimations().every(settled) &&
+        parts.every(part => part.getAnimations({subtree: true}).every(settled));
 }"""
 
 

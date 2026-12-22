@@ -16,13 +16,6 @@ CHECK = ROOT / "scripts" / "check.py"
 HEADER = "==> stage times (wall clock, in run order):"
 
 
-@pytest.fixture(autouse=True)
-def _no_caller_worker_settings(monkeypatch):
-    """Worker settings exported by the caller do not reach these tests."""
-    for name in ("KESTREL_BROWSER_WORKERS", "KESTREL_TEST_WORKERS", "KESTREL_KEEP_GOING"):
-        monkeypatch.delenv(name, raising=False)
-
-
 @pytest.fixture
 def check(monkeypatch, tmp_path):
     monkeypatch.delenv("KESTREL_TEST_WORKERS", raising=False)

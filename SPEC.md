@@ -1335,10 +1335,18 @@ Any OpenAI-compatible chat-completions server can be added as `provider: generic
   decides this for every send (`setup_state.online_send_held`); work it holds stays queued and
   runs when online is in use again, or on this computer once its step is local. It
   exists for machines too weak for local inference and for OpenRouter's free models. Under Hosted mode:
-  - The disclosure states exactly what each hosted tier sends: Tier 1 the title, organization,
-    location and the first N tokens of the description; Tier 2 the description slice, the org
-    context, the confirmed labels used as few-shot examples and the full profile; document
-    selection the resume variant texts and the opportunity summary. The provider's retention
+  - The disclosure states exactly what each hosted tier sends (`config.HOSTED_TIER_SENDS`, and
+    a test captures each request and fails on any kind of data its line does not name): Tier 1
+    the job's title, organization, location, employment type, posted pay and date, the first N
+    tokens of the description and the compact profile (for consulting, also the organization's
+    sector, size, ownership and signal kinds, the trigger event and the practice details); Tier
+    2 the same job fields plus source and link, the description slice, the job's history in
+    Kestrel (times and dates seen, revisions, ghost score), the pay recorded on similar jobs, the
+    org context, for consulting the trigger event, the confirmed labels used as few-shot
+    examples, the full profile and the corrections; document selection the resume variant texts
+    and the opportunity summary. Before 0.7.9 the Tier 1 and Tier 2 lines left some of this
+    out; the new wording voids earlier acknowledgements, and work queued under a stale
+    one is held, not sent and not failed, until it is accepted again. The provider's retention
     rules apply, and OpenRouter free models may train on inputs unless `data_collection: deny`
     excludes them (which may leave no free model).
   - A hosted Tier 2 sized call (tier2, the frontier escalation, which `tier3.py` sizes through

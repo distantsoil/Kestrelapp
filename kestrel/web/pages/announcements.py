@@ -45,6 +45,15 @@ async def _provider_reads_notice() -> dict | None:
     return announcements.provider_reads_notice(settings)
 
 
+async def _sends_named_notice() -> dict | None:
+    """Decided from the stored rows of this install (D-PRIV-36303); nothing is sent or changed."""
+    from kestrel.services.setting_overrides import load_settings_with_db
+
+    async with sessionmaker()() as s:
+        settings = await load_settings_with_db(s)
+    return announcements.sends_named_notice(settings)
+
+
 @router.post("/announcements/model-upgrade/download", response_class=HTMLResponse,
     dependencies=[LOCAL_ONLY])
 async def model_upgrade_download(request: Request):
@@ -71,6 +80,8 @@ async def banner(request: Request):
         notice = announcements.pending(dismissed)
         if notice is None and announcements.PROVIDER_READS_ID not in dismissed:
             notice = await _provider_reads_notice()
+        if notice is None and announcements.SENDS_NAMED_ID not in dismissed:
+            notice = await _sends_named_notice()
         if notice is None and announcements.MODEL_UPGRADE_ID not in dismissed:
             notice = await _model_upgrade_notice()
     except SQLAlchemyError as exc:
