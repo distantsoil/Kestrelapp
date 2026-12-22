@@ -486,8 +486,8 @@ async def _market_groups(session: AsyncSession, track: str) -> list[dict]:
 PREP_SITUATION = "first_number_deflection"  # the one draft that needs no offer (D-UI-236)
 NEGOTIATE_TIER = "tier3"  # prompt negotiate/v1 runs on this tier (llm/prompts/negotiate.v1.md)
 _DRAFT_SENDS = (
-    "the offer terms, your walk-away and ask, your proof points and the pay data Kestrel holds "
-    "for similar roles"
+    "the offer terms, your walk-away and ask, your proof points, the pay data Kestrel holds "
+    "for similar roles and your other open offers"
 )
 
 

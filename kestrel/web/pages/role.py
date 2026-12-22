@@ -2287,10 +2287,14 @@ async def _letter_route(s, settings, opp) -> dict[str, Any]:
     sends = (
         "the posting, your headline and narrative, up to three of your proof points or resume "
         "lines and up to two of your accepted stories (for each story: a reference key, its "
-        "title, its first action sentence and its result), chosen for this cover letter"
+        "title, its first action sentence and its result), chosen for this cover letter, and what "
+        "Kestrel already worked out about the role: what to lead with, the one gap to "
+        "acknowledge and how senior the role reads, plus any company research you saved"
         if kind == "cover_letter"
         else f"the posting, your headline and narrative, your proof points and the resume lines "
-             f"chosen for this {noun}"
+             f"chosen for this {noun}, the organization's sector, size and ownership, what "
+             f"Kestrel already worked out about the role (its situation, thesis, phases, "
+             f"economics and opening move), plus any company research you saved"
     )
     route = await shared_route(s, settings, "tier3", reask=True, this_send=sends)
     if route.get("online"):

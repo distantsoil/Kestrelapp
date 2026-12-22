@@ -347,6 +347,17 @@ def test_online_the_shorten_reask_goes_only_after_the_confirmed_dialog(ids, monk
     assert fake.calls == 2  # the draft and its one shorten re-ask, both after the tick
 
 
+def test_online_dialog_names_the_research_and_role_lines_it_also_sends(ids):
+    """INVARIANT: the confirmed dialog names everything that goes online, including the saved
+    company research and the lines Kestrel worked out about the role."""
+    _go_online()
+    with _client() as c:
+        text = _text(c.get(URL.format(ids["strong"])).text).lower()
+    for named in ("company research", "what to lead with", "gap to acknowledge",
+                  "how senior the role reads"):
+        assert named in text, named
+
+
 def test_inputs_above_the_caps_are_cut_before_the_prompt_is_built(ids, monkeypatch):
     from kestrel.services import profile_edit as pe
 
