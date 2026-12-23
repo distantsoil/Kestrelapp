@@ -37,5 +37,5 @@
   // activation yet), the dialog closes at once; the close handler still remembers it.
   d.addEventListener('cancel', function (e) { e.preventDefault(); shut(); });
   d.addEventListener('close', function () { d.classList.remove('is-closing'); remember(); if (art) art.stop(); });
-  if (typeof d.showModal === 'function') d.showModal(); else d.setAttribute('open', '');
+  window.KDialog.showModal(d);
 })();

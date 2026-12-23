@@ -9,15 +9,30 @@ calling fail() still consumes an attempt and the task eventually dead-letters.""
 from __future__ import annotations
 
 import asyncio
+import json
 import random
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from typing import cast
 
 import structlog
-from sqlalchemy import ColumnElement, CursorResult, and_, case, func, or_, select, update
+from sqlalchemy import (
+    JSON,
+    ColumnElement,
+    CursorResult,
+    and_,
+    case,
+    exists,
+    func,
+    insert,
+    literal,
+    or_,
+    select,
+    update,
+)
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.sql.dml import ReturningInsert
 
 from kestrel.config import Settings
 from kestrel.db.base import iso, utcnow, utcnow_iso
@@ -83,6 +98,20 @@ def _waited_last() -> ColumnElement[int]:
 WAIT_CAUSE_KEY = "wait_cause"
 WAIT_SINCE_KEY = "engine_wait_since"
 WAIT_KEYS = (WAIT_CAUSE_KEY, WAIT_SINCE_KEY)
+
+
+def _payload_without(*keys: str) -> ColumnElement:
+    """The stored payload, as the database holds it AT the write, with KEYS removed. A write-back
+    edits the row's own payload in SQL, never a copy read earlier, so a request stamp committed
+    between its read and its write (Score again, Try again) is kept (DIS-83, D-QUEUE-8301)."""
+    # A row with no payload (SQL NULL or JSON null) starts from an empty object, as `or {}` did.
+    stored = case((func.json_type(Task.payload) == "object", Task.payload), else_=func.json("{}"))
+    return func.json_remove(stored, *[_key_path(k) for k in keys]) if keys else stored
+
+
+def _key_path(key: str) -> str:
+    """The JSON path of one top-level payload key, quoted so any key text is one segment."""
+    return '$."' + key.replace('"', '""') + '"'
 
 
 def _backoff_seconds(attempts: int) -> int:
@@ -465,6 +494,47 @@ async def _with_lock_retry[T](op: str, fn: Callable[[], Awaitable[T]]) -> T:
     raise AssertionError("unreachable")
 
 
+def _scrape_once_insert(payload: dict, *, priority: int, max_attempts: int) -> ReturningInsert:
+    """The one guarded scrape insert (#308): adds a pending scrape for `payload["source_id"]`
+    only when that source has none pending or leased, and returns the new id."""
+    source_id = payload.get("source_id")
+    if not isinstance(source_id, int) or isinstance(source_id, bool):
+        raise ValueError("a scrape payload names its source by an integer id")
+    now = utcnow_iso()
+    queued = select(Task.id).where(
+        Task.type == "scrape",
+        Task.status.in_(("pending", "leased")),
+        Task.payload["source_id"].as_integer() == source_id,
+    )
+    row = select(
+        literal("scrape"),
+        literal(payload, type_=JSON),
+        literal("pending"),
+        literal(priority),
+        literal(0),
+        literal(max_attempts),
+        literal(now),
+        literal(now),
+    ).where(~exists(queued))
+    return (
+        insert(Task)
+        .from_select(
+            [
+                Task.type,
+                Task.payload,
+                Task.status,
+                Task.priority,
+                Task.attempts,
+                Task.max_attempts,
+                Task.created_at,
+                Task.updated_at,
+            ],
+            row,
+        )
+        .returning(Task.id)
+    )
+
+
 class TaskQueue:
     def __init__(self, sessionmaker: async_sessionmaker[AsyncSession]) -> None:
         self._sm = sessionmaker
@@ -479,6 +549,15 @@ class TaskQueue:
             s.add(task)
             await s.commit()
             return task.id
+
+    async def _enqueue_scrape_once(
+        self, payload: dict, *, priority: int, max_attempts: int
+    ) -> int | None:
+        stmt = _scrape_once_insert(payload, priority=priority, max_attempts=max_attempts)
+        async with self._sm() as s:
+            task_id = (await s.execute(stmt)).scalar_one_or_none()
+            await s.commit()
+            return task_id
 
     async def _lease(
         self,
@@ -575,8 +654,6 @@ class TaskQueue:
                 return "not_owned"
             task.last_error = (error or "")[:4000]
             task.updated_at = utcnow_iso()
-            if task.payload and DEFERRED_KEY in task.payload:
-                task.payload = {k: v for k, v in task.payload.items() if k != DEFERRED_KEY}
             if retry and engine_wait and task.status == "leased":
                 # The task's own call could not reach Ollama (a failure typed EngineUnreachable,
                 # carried here by the drain): a wait for the engine, not a task failure. The one
@@ -588,16 +665,18 @@ class TaskQueue:
                 task.lease_until = None
                 task.attempts = max(0, (task.attempts or 0) - 1)
                 now = utcnow()
-                payload = dict(task.payload or {})
-                payload[WAIT_CAUSE_KEY] = "engine"
-                payload.setdefault(WAIT_SINCE_KEY, iso(now))
-                task.payload = payload
+                since = (task.payload or {}).get(WAIT_SINCE_KEY) or iso(now)
+                task.payload = func.json_set(
+                    _payload_without(DEFERRED_KEY), f"$.{WAIT_CAUSE_KEY}", "engine",
+                    f"$.{WAIT_SINCE_KEY}", func.coalesce(
+                        func.json_extract(Task.payload, f"$.{WAIT_SINCE_KEY}"), since),
+                )
                 # The rest grows with the wait on the row (round 12), never with a count.
-                rest = engine_wait_rest(payload[WAIT_SINCE_KEY], now)
+                rest = engine_wait_rest(since, now)
                 task.retry_at = iso(now + timedelta(seconds=rest))
             else:
-                if task.payload and any(k in task.payload for k in WAIT_KEYS):
-                    task.payload = {k: v for k, v in task.payload.items() if k not in WAIT_KEYS}
+                if task.payload and any(k in task.payload for k in (DEFERRED_KEY, *WAIT_KEYS)):
+                    task.payload = _payload_without(DEFERRED_KEY, *WAIT_KEYS)
                 if retry and task.attempts < task.max_attempts:
                     task.status = "pending"
                     task.worker_id = None
@@ -630,10 +709,10 @@ class TaskQueue:
                 return "not_owned"
             task.last_error = (note or "")[:4000]
             task.updated_at = utcnow_iso()
-            payload = {**(task.payload or {}), DEFERRED_KEY: True}
+            marks: list = [f"$.{DEFERRED_KEY}", func.json("true")]
             if reason is not None:
-                payload[DEFER_REASON_KEY] = reason
-            task.payload = payload
+                marks += [f"$.{DEFER_REASON_KEY}", reason]
+            task.payload = func.json_set(_payload_without(), *marks)
             task.status = "pending"
             task.worker_id = None
             task.lease_until = None
@@ -645,16 +724,23 @@ class TaskQueue:
         self, task_id: int, payload: dict, *, worker_id: str | None = None
     ) -> str:
         """Return a leased task that made progress and stopped on purpose to let other work run
-        (a story build's pass, D-STORY-2): pending again with the lease's attempt refunded, its
-        payload replaced by `payload` (where the work got to), and no error recorded. Unlike
-        `defer` it is not a hold: the next lease takes it as soon as the worker gets back to it."""
+        (a story build's pass, D-STORY-2): pending again with the lease's attempt refunded, each
+        key of `payload` (where the work got to) written over the stored payload, and no error
+        recorded. A key the stored row has and `payload` does not name stays, so a request stamp
+        that landed during the pass is kept (DIS-83). Unlike `defer` it is not a hold: the next
+        lease takes it as soon as the worker gets back to it."""
         async with self._sm() as s:
             task = await s.get(Task, task_id)
             if task is None:
                 return "missing"
             if worker_id is not None and (task.worker_id != worker_id or task.status != "leased"):
                 return "not_owned"
-            task.payload = {k: v for k, v in payload.items() if k != DEFERRED_KEY}
+            sets: list = []
+            for key, value in payload.items():
+                if key != DEFERRED_KEY:
+                    sets += [_key_path(key), func.json(json.dumps(value))]
+            given = func.json_set(_payload_without(), *sets) if sets else _payload_without()
+            task.payload = func.json_remove(given, f"$.{DEFERRED_KEY}")
             task.updated_at = utcnow_iso()
             task.status = "pending"
             task.worker_id = None
@@ -750,6 +836,32 @@ class TaskQueue:
             "enqueue",
             lambda: self._enqueue(type, payload, priority=priority, max_attempts=max_attempts),
         )
+
+    async def enqueue_scrape_once(
+        self, payload: dict, *, priority: int = 0, max_attempts: int = 3
+    ) -> int | None:
+        """Enqueue a scrape for `payload["source_id"]` unless that source already has a pending
+        or leased scrape; the new task's id, or None when one was already queued. The check and
+        the insert are one statement (INSERT ... SELECT ... WHERE NOT EXISTS), so two writers on
+        the same database, in two event loops or two processes, cannot both add a scrape for a
+        source while one is pending or leased (#308). It says nothing about a scrape that already
+        finished: a later scan may queue that source again, by design. Callers that must not run
+        twice for one occasion (the run schedule's period) guard that themselves; the named MCP
+        request does not use this and always queues."""
+        return await _with_lock_retry(
+            "enqueue_scrape_once",
+            lambda: self._enqueue_scrape_once(
+                payload, priority=priority, max_attempts=max_attempts
+            ),
+        )
+
+    async def scrape_once_in(
+        self, session: AsyncSession, payload: dict, *, priority: int = 0, max_attempts: int = 3
+    ) -> int | None:
+        """`enqueue_scrape_once` on the caller's session, which it does not commit. No lock retry:
+        a locked database raises, and the caller's whole transaction rolls back (#308)."""
+        stmt = _scrape_once_insert(payload, priority=priority, max_attempts=max_attempts)
+        return (await session.execute(stmt)).scalar_one_or_none()
 
     async def lease(
         self,

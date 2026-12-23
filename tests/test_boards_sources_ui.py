@@ -96,7 +96,7 @@ def test_the_add_sheet_offers_adzuna_with_a_hidden_key_panel_and_the_remote_grou
     assert 'href="https://developer.adzuna.com/signup"' in panel
     assert 'type="password" name="adzuna_id"' in panel and 'name="adzuna_key"' in panel
     assert "your search words and place and your app ID and app key" in panel
-    assert "up to 8 of your free calls" in panel and "—" not in panel
+    assert "up to 8 of about 250 free calls" in panel and "—" not in panel
     group = html.split("Remote jobs</div>", 1)[1].split("Limited</div>", 1)[0]
     assert 'name="board_himalayas"' in group and 'name="board_weworkremotely"' in group
     assert 'name="board_arbeitnow"' in group
@@ -174,7 +174,7 @@ def test_the_card_saves_both_keys_and_reports_ready():
         card = c.get("/sources").text.split('data-testid="adzuna-card"', 1)[1].split(
             "<!-- /adzuna -->", 1)[0]
         assert "Needs app ID and key" in card and "Get a free Adzuna key" in card
-        assert "your app ID and app key" in card and "up to 8 of your free calls" in card
+        assert "your app ID and app key" in card and "up to 8 of about 250 free calls" in card
         assert "start of each description" in card and "—" not in card
         assert c.post("/sources/adzuna/key", data={}).text.count(
             "Paste your app ID and app key first.") == 1

@@ -28,6 +28,13 @@ ADDS = "from calc import add\n\n\ndef test_add():\n    assert add(1, 2) == 3\n"
 PASSES = "def test_{name}():\n    assert len('ab') == 2\n"
 
 
+@pytest.fixture(autouse=True)
+def _no_caller_worker_settings(monkeypatch):
+    """Worker settings exported by the caller do not reach these tests."""
+    for name in ("KESTREL_BROWSER_WORKERS", "KESTREL_TEST_WORKERS", "KESTREL_KEEP_GOING"):
+        monkeypatch.delenv(name, raising=False)
+
+
 def _git(repo: Path, *args: str) -> str:
     return subprocess.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",

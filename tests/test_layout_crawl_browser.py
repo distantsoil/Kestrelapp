@@ -7,16 +7,26 @@ and the rule broken. Runs only with KESTREL_LAYOUT_CRAWL=1 (not part of the gate
         tests/test_layout_crawl_browser.py
 
 The seeds wipe the database, so the pages are grouped by the seed that gives them data; each
-group seeds, starts a server, and visits its pages."""
+group seeds, starts a server, and visits its pages.
+
+The dialog crawl (issue 309, D-TEST-30901) opens dialogs and checks, in Chromium and WebKit, at
+heights 600, 700 and 900 and at 200% zoom, that every control is reachable by mouse and keyboard."""
 
 from __future__ import annotations
 
 import asyncio
 import os
+import sys
 
 import pytest
 
-from tests.browser import default_timeout_ms, launch_sync, wait_for_app_ready, wait_for_layout
+from tests.browser import (
+    _wrap_browser,
+    default_timeout_ms,
+    launch_sync,
+    wait_for_app_ready,
+    wait_for_layout,
+)
 from tests.browser_plugin import browser_artifacts  # noqa: F401
 
 pytestmark = [
@@ -221,7 +231,7 @@ _CHECK_JS = """() => {
       if (modal(a.el) !== modal(b.el)) continue;
       // Only page text under a layer is covered; two layers colliding with each other (two fixed
       // controls) are still an overlap (Codex review of #195).
-      if ((layer(a.el) === null) !== (layer(b.el) === null)) continue;
+      const split = (layer(a.el) === null) !== (layer(b.el) === null);
       const w = Math.min(a.r, b.r) - Math.max(a.l, b.l);
       const h = Math.min(a.b, b.b) - Math.max(a.t, b.t);
       if (w <= 2 || h <= 2) continue;
@@ -230,6 +240,13 @@ _CHECK_JS = """() => {
       if (cy < 0 || cy > window.innerHeight || cx < 0 || cx > vw) continue;  // off screen
       const top = document.elementFromPoint(cx, cy);
       if (!top || !(a.el.contains(top) || b.el.contains(top))) continue;
+      // A layer drawn over a modal dialog's own words is mis-stacking, not covered page text:
+      // the layer exemption stands only where the dialog is not involved or is on top (#300).
+      if (split) {
+        const da = a.el.closest('[aria-modal=true]'), db = b.el.closest('[aria-modal=true]');
+        const box = da || db;
+        if (!box || (da && db) || box.contains(top)) continue;
+      }
       const key = sel(a.el) + '|' + sel(b.el);
       if (reported.has(key)) continue;
       reported.add(key);
@@ -299,6 +316,7 @@ _CRAWL_JS = """async ({maxSteps}) => {
   };
   const modalOpen = () => document.querySelector('dialog:modal');
   const inModalScope = el => { const m = modalOpen(); return !m || m.contains(el); };
+  const userAxis = v => v === 'auto' || v === 'scroll';
   // A layer that does not take the pointer (pointer-events: none) still covers what is under it
   // (#211 hatch 3): while checking, such positioned layers are made hit-testable.
   const lifted = [];
@@ -410,14 +428,31 @@ _CRAWL_JS = """async ({maxSteps}) => {
     detail: 'rule focused-field-hidden checked ' + FIELDS + ' of ' + fields.length +
             ' fields on this page view'});
   for (const f of fields.slice(0, FIELDS)) {
+    // focus() also scrolls an axis a person cannot (overflow hidden), so that one is put back.
+    const held = [];
+    for (let a = f.parentElement; a && a !== document.body; a = a.parentElement) {
+      const s = style(a);
+      held.push([a, a.scrollLeft, a.scrollTop, userAxis(s.overflowX), userAxis(s.overflowY)]);
+    }
     f.focus();
     await frame();
+    for (const [a, l, t, ux, uy] of held) {
+      if (!ux) a.scrollLeft = l;
+      if (!uy) a.scrollTop = t;
+    }
     if (document.activeElement !== f) continue;
     const r = f.getBoundingClientRect();
     const corners = [[r.left + 2, r.top + 2], [r.right - 2, r.top + 2],
                      [r.left + 2, r.bottom - 2], [r.right - 2, r.bottom - 2]];
+    // A corner past a box no person can scroll on that axis is cut away, although the point
+    // then lands on an ancestor of the field (#300).
+    const cut = (x, y) => held.some(([a, , , ux, uy]) => {
+      const s = style(a), b = a.getBoundingClientRect();
+      return (!ux && s.overflowX !== 'visible' && (x < b.left || x > b.right)) ||
+        (!uy && s.overflowY !== 'visible' && (y < b.top || y > b.bottom));
+    });
     const bad = corners.filter(([x, y]) => {
-      if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) return true;
+      if (x < 0 || y < 0 || x > innerWidth || y > innerHeight || cut(x, y)) return true;
       const top = document.elementFromPoint(x, y);
       return !top || !(f.contains(top) || top.contains(f));
     });
@@ -468,9 +503,9 @@ _CRAWL_JS = """async ({maxSteps}) => {
     const out = [];
     for (let a = c.parentElement; a && a !== document.body; a = a.parentElement) {
       const s = style(a);
-      const user = (['auto', 'scroll'].includes(s.overflowX) && a.scrollWidth > a.clientWidth + 1)
-        || (['auto', 'scroll'].includes(s.overflowY) && a.scrollHeight > a.clientHeight + 1);
-      out.push([a, a.scrollLeft, a.scrollTop, user]);
+      const ux = userAxis(s.overflowX) && a.scrollWidth > a.clientWidth + 1;
+      const uy = userAxis(s.overflowY) && a.scrollHeight > a.clientHeight + 1;
+      out.push([a, a.scrollLeft, a.scrollTop, ux, uy]);
     }
     return out;
   };
@@ -482,7 +517,7 @@ _CRAWL_JS = """async ({maxSteps}) => {
     if (!first || first.frac >= 0.5) continue;
     let best = first;
     const saved = scrollers(c);
-    const canScroll = saved.some(x => x[3]);
+    const canScroll = saved.some(x => x[3] || x[4]);
     if (canScroll) {
       const wx = window.scrollX, wy = window.scrollY;
       // A scroller with scroll snapping moves a "nearest" scroll to its nearest snap point,
@@ -496,7 +531,10 @@ _CRAWL_JS = """async ({maxSteps}) => {
       }
       for (const [el, inline] of tries) {
         el.scrollIntoView({block: 'nearest', inline: inline, behavior: 'instant'});
-        for (const [a, l, t, user] of saved) if (!user) { a.scrollLeft = l; a.scrollTop = t; }
+        for (const [a, l, t, ux, uy] of saved) {
+          if (!ux) a.scrollLeft = l;
+          if (!uy) a.scrollTop = t;
+        }
         const again = shownPart(c);
         if (again && again.frac > best.frac) best = again;
         for (const [a, l, t] of saved) { a.scrollLeft = l; a.scrollTop = t; }
@@ -666,3 +704,193 @@ def test_layout_crawl(group, monkeypatch):
         browser.close()
     assert not failures, f"{len(failures)} layout failure(s) in group {group}:\n" + "\n".join(
         sorted(set(failures)))
+
+
+# 200% zoom is half the CSS viewport: 1440x900 and 1024x768 become the last two.
+DIALOG_SIZES = tuple((w, h) for w in (1440, 1024, 390) for h in (600, 700, 900)) + (
+    (720, 450), (512, 384))
+ENGINES = ("chromium", "webkit")
+
+# The dialog's controls, each tagged with its index. Returns [{i, name, group}].
+_CONTROLS_JS = """sel => {
+  const d = document.querySelector(sel);
+  return [...d.querySelectorAll('button, a[href], input:not([type=hidden]), select, textarea,' +
+      ' summary, [tabindex]:not([tabindex="-1"])')]
+    .filter(c => !c.disabled && c.tabIndex >= 0 && c.getClientRects().length
+      && getComputedStyle(c).visibility !== 'hidden' && !c.closest('[hidden], [inert]'))
+    .map((c, i) => {
+      c.setAttribute('data-crawl-i', i);
+      return {i, group: c.type === 'radio' ? c.name : null,
+              name: c.tagName.toLowerCase() + ' "' + (c.getAttribute('aria-label') || c.name ||
+                c.textContent || c.id || '').trim().slice(0, 30) + '"'};
+    });
+}"""
+
+# Is control i wholly on screen and on top? With `scroll`, first scroll it into view as a person
+# could: only boxes with overflow auto or scroll move (the dialog itself counts).
+_SEEN_JS = """([sel, i, scroll]) => {
+  const d = document.querySelector(sel);
+  let c = d.querySelector('[data-crawl-i="' + i + '"]');
+  // A tick box or radio is its whole label row (and a visually hidden one is nothing else).
+  if (c.labels && c.labels[0] && ['radio', 'checkbox'].includes(c.type)) c = c.labels[0];
+  const up = [];
+  for (let a = c.parentElement; a; a = a.parentElement) up.push([a, a.scrollLeft, a.scrollTop]);
+  if (scroll) {
+    c.scrollIntoView({block: 'nearest', inline: 'nearest', behavior: 'instant'});
+    for (const [a, l, t] of up) {
+      const s = getComputedStyle(a);
+      if (a !== document.documentElement &&
+          !['auto', 'scroll'].includes(s.overflowY) && !['auto', 'scroll'].includes(s.overflowX)) {
+        a.scrollLeft = l; a.scrollTop = t;
+      }
+    }
+  }
+  const r = c.getBoundingClientRect();
+  let left = Math.max(r.left, 0), right = Math.min(r.right, innerWidth);
+  let top = Math.max(r.top, 0), bottom = Math.min(r.bottom, innerHeight);
+  for (let a = c.parentElement; a && a !== document.body; a = a.parentElement) {
+    const s = getComputedStyle(a);
+    if (s.overflowX !== 'visible' || s.overflowY !== 'visible') {
+      const b = a.getBoundingClientRect();
+      left = Math.max(left, b.left); right = Math.min(right, b.right);
+      top = Math.max(top, b.top); bottom = Math.min(bottom, b.bottom);
+    }
+    // A modal dialog (top layer) or a fixed panel is not clipped by the boxes around it.
+    if (a.matches('dialog:modal') || s.position === 'fixed') break;
+  }
+  // A row taller than a touch target (a long consent label) need not show all at once.
+  const whole = right - left >= 0.9 * Math.min(r.width, 44)
+    && bottom - top >= 0.9 * Math.min(r.height, 44);
+  const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+  return whole && !!hit && (c.contains(hit) || hit.contains(c));
+}"""
+
+
+def _dialog_reach(page, sel: str, tab: str = "Tab") -> list[str]:
+    """Findings for one open dialog at the current size: a control the mouse cannot get to, one
+    Tab never reaches, or one that stays out of sight when Tab does reach it."""
+    controls = page.evaluate(_CONTROLS_JS, sel)
+    if not controls:
+        return ["rule=dialog-without-controls"]
+    out = [f"rule=dialog-mouse-unreachable: {c['name']}" for c in controls
+           if not page.evaluate(_SEEN_JS, [sel, c["i"], True])]
+    reached: set[int] = set()
+    hidden: set[int] = set()
+    for _ in range(2 * len(controls) + 3):
+        page.keyboard.press(tab)
+        i = page.evaluate("() => document.activeElement.getAttribute('data-crawl-i')")
+        if i is None:
+            continue
+        reached.add(int(i))
+        if not page.evaluate(_SEEN_JS, [sel, int(i), False]):
+            hidden.add(int(i))
+    groups = {c["group"] for c in controls if c["group"] and c["i"] in reached}
+    for c in controls:
+        if c["i"] not in reached and c["group"] not in groups:
+            out.append(f"rule=dialog-keyboard-unreachable: {c['name']}")
+        elif c["i"] in hidden:
+            out.append(f"rule=dialog-focus-out-of-sight: {c['name']}")
+    return out
+
+
+def _engine(p, engine: str):
+    # No skip when WebKit is missing: the launch error fails the run, so it is never "covered".
+    return launch_sync(p) if engine == "chromium" else _wrap_browser(p.webkit.launch())
+
+
+def _crawl_dialog(page, sel: str, engine: str, where: str) -> list[str]:
+    """The open dialog at every size. Resizing an open dialog lays it out again."""
+    # WebKit on a Mac tabs to buttons and links only with Alt held.
+    tab = "Alt+Tab" if engine == "webkit" and sys.platform == "darwin" else "Tab"
+    found = []
+    for width, height in DIALOG_SIZES:
+        page.set_viewport_size({"width": width, "height": height})
+        wait_for_layout(page)
+        found += [f"{where} size={width}x{height} {f}" for f in _dialog_reach(page, sel, tab)]
+    return found
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("group", _group_params())
+def test_dialog_crawl(group, engine, monkeypatch):
+    """Every in-page dialog (.k-modal and dialog with an id) on the crawled pages, opened through
+    the app's own dialog managers. Dialogs fetched on demand are not in the page and not seen."""
+    from playwright.sync_api import sync_playwright
+
+    from kestrel.web.serve import running_server
+    from tests import today_seed
+
+    _name, seed, pages_for = next(g for g in _groups() if g[0] == group)
+    today_seed.pin_today(monkeypatch)
+    ids = seed()
+    failures: list[str] = []
+    seen: set[str] = set()
+    with running_server(worker=False) as base, sync_playwright() as p:
+        browser = _engine(p, engine)
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+
+        def load(path, wait):
+            page.set_viewport_size({"width": 1440, "height": 900})
+            page.goto(f"{base}{path}")
+            wait_for_app_ready(page)
+            if wait:
+                page.wait_for_selector(wait, timeout=default_timeout_ms())
+            wait_for_layout(page)
+
+        for label, path, wait, *_opener in pages_for(ids):
+            load(path, wait)
+            found = page.evaluate(
+                "() => [...document.querySelectorAll('.k-modal[id], dialog[id]')].map(d => d.id)")
+            for dialog_id in [d for d in found if d not in seen]:
+                seen.add(dialog_id)
+                where = f"page={label} dialog={dialog_id} engine={engine}"
+                try:
+                    load(path, wait)
+                    # Some sections arrive after the page is ready.
+                    page.wait_for_selector(f'[id="{dialog_id}"]', state="attached")
+                    trigger = page.locator(f'[data-k-modal="#{dialog_id}"]:visible')
+                    # The page's own button fills a dialog that loads its body on open.
+                    if trigger.count():
+                        trigger.first.click()
+                    else:
+                        page.evaluate("""id => {
+                      const d = document.getElementById(id);
+                      if (d.tagName === 'DIALOG') window.KDialog.showModal(d);
+                      else window.KUI.openModal(d);
+                    }""", dialog_id)
+                    wait_for_layout(page)
+                    failures += _crawl_dialog(page, f'[id="{dialog_id}"]', engine, where)
+                except Exception as exc:  # noqa: BLE001 (report, keep crawling)
+                    failures.append(f"{where} rule=dialog-did-not-open: "
+                                    f"{str(exc).splitlines()[0][:160]}")
+        browser.close()
+    print(f"dialogs opened in {group}/{engine}: {sorted(seen)}")
+    # The sentinel: discovery that finds nothing must not pass as "no findings".
+    assert group != "today" or "st-clear-dialog" in seen, seen
+    assert not failures, f"{len(failures)} dialog failure(s):\n" + "\n".join(failures)
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("which", ["run-now", "score-again", "update", "whats-new",
+                                   "first-run-break"])
+def test_fetched_dialog_crawl(which, engine, monkeypatch, example_operator_profile):
+    """The five sf-dialogs, opened the way tests/test_dialog_scroll_cue_browser.py opens them."""
+    from playwright.sync_api import sync_playwright
+
+    from kestrel.web.serve import running_server
+    from tests.test_dialog_scroll_cue_browser import _open, _seed
+
+    async def no_hosted(_settings):
+        return ("", None, [], [], {}, None)
+
+    monkeypatch.setattr("kestrel.web.pages.rescore._local_models",
+                        lambda settings: (["kestrel-tier3:latest"], None))
+    monkeypatch.setattr("kestrel.web.pages.rescore._hosted_models", no_hosted)
+    oid = _seed(which)
+    with running_server(worker=False) as base, sync_playwright() as p:
+        browser = _engine(p, engine)
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        sel = _open(page, base, which, oid)
+        failures = _crawl_dialog(page, sel, engine, f"dialog={which} engine={engine}")
+        browser.close()
+    assert not failures, f"{len(failures)} dialog failure(s):\n" + "\n".join(failures)

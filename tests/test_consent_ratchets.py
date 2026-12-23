@@ -214,7 +214,7 @@ def _line_of(path: str, needle: str) -> int:
 def test_the_real_trial_dict_and_tier_reset_are_counted_exactly(tmp_path):
     sites = inv.consent_write_sites(ROOT)
     trial = _line_of("kestrel/web/pages/settings_computer.py",
-                     "choice_refusal(settings, {**rows, ss.CHOICE_KEY: choice})")
+                     "choice_refusal(settings, {**rows, consent.CHOICE_KEY: choice})")
     assert [s for s in sites if (s.path, s.line) == (
         "kestrel/web/pages/settings_computer.py", trial)] == []
     # The tier reset as lan_servers.reset_tier wrote it until #230 step 8b moved it to the owner

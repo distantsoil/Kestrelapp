@@ -14,9 +14,9 @@ from datetime import date
 
 from kestrel.config import disclosure_summary
 from kestrel.db.models import Opportunity, Pursuit, TitleSuggestion
+from kestrel.llm.consent import destination_id
 from kestrel.services import follow_up as drafts
 from kestrel.services import title_suggest as ts
-from kestrel.services.online_consent import destination_id
 from kestrel.web.pages.profile import _SUGGEST_SENDS
 from tests.test_follow_up import FakeClient, loader, settings_for
 from tests.test_hosted_mode import _hosted_settings

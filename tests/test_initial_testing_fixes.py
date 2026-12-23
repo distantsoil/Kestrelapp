@@ -20,6 +20,18 @@ from tests.test_byok import _openrouter
 from tests.test_hosted_connect import _OR, _mock_openrouter
 from tests.test_hosted_mode import _db_settings, _fresh_app
 
+# The stress plugin rebinds the name `time` in test modules too; keep the real one.
+_REAL_TIME = time
+
+
+@pytest.fixture
+def _real_monitor_clock(monkeypatch) -> None:
+    """The stall monitor compares time.time() with the loop clock, so the stress run's fast wall
+    clock (tests/boundary_clock.py, KF-001) makes every tick late (D-TEST-30302)."""
+    from kestrel.web import app as app_mod
+
+    monkeypatch.setattr(app_mod, "time", _REAL_TIME)
+
 
 def _m(
     model_id: str,
@@ -321,6 +333,7 @@ def test_drift_check_is_throttled_between_tier1_work():
     assert app_mod._drift_due(now=1000.0 + app_mod._DRIFT_INTERVAL_S + 1)
 
 
+@pytest.mark.usefixtures("_real_monitor_clock")
 async def test_stall_monitor_names_a_blocked_event_loop():
     """A frozen click is sync work on the loop; the monitor logs how long it was blocked so the
     operator's next log answers "what froze"."""
@@ -338,6 +351,7 @@ async def test_stall_monitor_names_a_blocked_event_loop():
     assert stalls and stalls[0]["stalled_ms"] >= 250
 
 
+@pytest.mark.usefixtures("_real_monitor_clock")
 async def test_stall_log_carries_the_wall_clock_delay_beside_the_loop_one():
     """A stall of the loop clock alone cannot tell a slept computer from a blocked call; the wall
     clock delay beside it can (issue #303)."""

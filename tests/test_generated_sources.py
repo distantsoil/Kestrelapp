@@ -312,7 +312,7 @@ async def test_in_app_reset_refuses_while_a_cycle_runs_and_deletes_nothing(sm, m
     from kestrel.web import app as app_mod
 
     pe.save_section("employment", "about", {"full_name": "Pat"})
-    monkeypatch.setattr(reset_mod, "IDLE_WAIT_S", 0.05)
+    monkeypatch.setattr(reset_mod, "MAINTENANCE_WAIT_S", 0.05)
     # Its own idle signal: the process-wide one may be bound to another test's loop (D-UI-861).
     monkeypatch.setattr(app_mod, "_cycle_idle", asyncio.Event())  # a cycle is mid-flight
     try:

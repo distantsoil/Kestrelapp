@@ -637,6 +637,7 @@ def test_another_device_gets_neither_the_id_nor_its_history(tmp_path, monkeypatc
 
 
 @pytest.mark.timeout(240)  # sweeps every route, like test_install_id_egress (D-TEST-797)
+@pytest.mark.usefixtures("no_pdf_browser")  # the sweep reaches the PDF routes (D-TEST-3338)
 def test_no_route_sends_the_id_or_its_history(tmp_path, monkeypatch, recorder):  # noqa: F811
     """Every route, every method, with a history that names this install's ID, the previous one
     and a restored source's: no request Kestrel makes carries any of them."""

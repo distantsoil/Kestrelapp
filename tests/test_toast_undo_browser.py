@@ -8,6 +8,7 @@ import os
 
 import pytest
 
+from kestrel.llm import consent
 from tests.browser import launch_sync, wait_for_app_ready, wait_for_layout
 from tests.browser_plugin import browser_artifacts  # noqa: F401
 
@@ -128,6 +129,65 @@ def test_a_503_with_its_own_toast_shows_exactly_one_toast(live):
 def test_a_failure_with_no_toast_of_its_own_still_gets_the_generic_one(live):
     texts = _press_failing_button(live, lambda route: route.fulfill(status=500, body="boom"))
     assert len(texts) == 1 and texts[0].startswith("That did not go through")
+
+
+def _failed_toast_code(live, handler, theme="light", width=1280, name=""):
+    """Press a failing htmx button in a `theme` window `width` wide; return the toast's code line
+    and its Help link (None when it shows none). With `name`, check the code sits under the
+    sentence unclipped and save a screenshot (D-ERR-17402)."""
+    from tests.error_code_layout import assert_code_under, shot
+
+    base, browser = live
+    ctx = browser.new_context(viewport={"width": width, "height": 800}, color_scheme=theme)
+    try:
+        page = ctx.new_page()
+        errors: list[str] = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.goto(f"{base}/about")
+        wait_for_app_ready(page)
+        page.route("**/x-save", handler)
+        page.evaluate("""() => {
+          const b = document.createElement('button');
+          b.id = 'x-save'; b.textContent = 'Save'; b.setAttribute('hx-post', '/x-save');
+          b.setAttribute('hx-swap', 'none');
+          document.body.appendChild(b); htmx.process(b); }""")
+        # A narrow window's bottom bar covers a button added at the end of the page, so the
+        # press is a click event sent to the button itself.
+        page.locator("#x-save").dispatch_event("click")
+        page.wait_for_selector(".k-toast")
+        page.wait_for_timeout(400)  # the generic failure toast is scheduled on a 0ms timer
+        assert page.locator(".k-toast").count() == 1
+        code = page.locator('.k-toast [data-testid="toast-code"]')
+        if code.count() == 0:
+            return None
+        if name:
+            wait_for_layout(page)
+            assert_code_under(page, ".k-toast > span", code.inner_text().removeprefix("Code "))
+            shot(page, name)
+        assert not errors
+        return code.inner_text(), code.get_attribute("href")
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize(("theme", "width"), [("light", 1280), ("dark", 1280), ("light", 420),
+                                              ("dark", 420)])
+def test_a_failure_whose_answer_names_no_code_shows_the_fallback_code(live, theme, width):
+    """D-ERR-17402: the generic failure toast always carries a code; with none from the answer it
+    is APP-002, linked to its Help entry, on its own line under the sentence."""
+    got = _failed_toast_code(live, lambda route: route.fulfill(status=404, body="not found"),
+                             theme, width, f"toast-app002-{theme}-{width}")
+    assert got == ("Code APP-002", "/help#app-002")
+
+
+def test_a_failure_whose_answer_names_a_code_shows_that_code_not_the_fallback(live):
+    got = _failed_toast_code(live, lambda route: route.fulfill(
+        status=409, body="x", headers={"X-Error-Code": "DAT-003"}))
+    assert got == ("Code DAT-003", "/help#dat-003")
+
+
+def test_no_answer_at_all_keeps_its_own_sentence_with_no_code(live):
+    assert _failed_toast_code(live, lambda route: route.abort()) is None
 
 
 def test_a_toast_auto_dismisses_when_test_mode_is_off_and_stays_in_test_mode(live):
@@ -314,7 +374,6 @@ def test_choosing_online_while_online_models_are_off_says_why_and_raises_no_toas
     """Online models set up, then switched off. Choosing Online model used to raise "Kestrel
     will use an online model" with Undo and show On this computer again, and a second press
     stacked a second one. Now nothing is stored, no toast is raised, and the card says why."""
-    from kestrel.services import setup_state as ss
 
     _seed_online(**_ONLINE_OFF_ROWS)
     page = _open_run_card(live)
@@ -322,7 +381,7 @@ def test_choosing_online_while_online_models_are_off_says_why_and_raises_no_toas
         seen = _press_and_wait_for_the_card(page, "online")
         assert seen["toasts"] == [], press
         assert seen["on"] == ["st-mode-local"], press
-        assert seen["said"] == [ss.ONLINE_OFF], press
+        assert seen["said"] == [consent.ONLINE_OFF], press
         assert _stored_choice() == "local", press
     assert page.locator('[data-testid="st-online-models"]').is_visible()  # the place it names
     page.reload()

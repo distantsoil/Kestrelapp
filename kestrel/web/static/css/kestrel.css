@@ -480,6 +480,9 @@ div.row, span.row { display: flex; gap: 8px; align-items: center; flex-wrap: wra
 .grid2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; align-items: start; }
 .grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; }
+/* A folder path in a panel breaks inside its column instead of running over the panel beside
+   it (issue 195: the Backup page's config path lay over "Import a profile" at 701 to 768). */
+.panel .mono { overflow-wrap: anywhere; }
 .formgrid { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .5rem .8rem; align-items: center; }
 .formgrid input, .formgrid select, .formgrid textarea { padding: .4rem; }
 .filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; margin-bottom: 14px; }

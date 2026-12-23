@@ -88,17 +88,10 @@
   });
   dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
   dlg.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { e.preventDefault(); close(); return; }
-    if (e.key === 'Tab') {
-      const els = focusables();
-      if (!els.length) return;
-      const first = els[0], last = els[els.length - 1];
-      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
-      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
-    }
+    if (e.key === 'Escape') { e.preventDefault(); close(); }
   });
   dlg.addEventListener('click', (e) => { if (e.target === dlg) close(); });
-  if (typeof dlg.showModal === 'function') dlg.showModal(); else dlg.setAttribute('open', '');
+  window.KDialog.showModal(dlg);
   const first = focusables()[0];
   if (first) first.focus();
 })();

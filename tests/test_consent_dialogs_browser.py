@@ -18,10 +18,11 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sys
 
 import pytest
 
-from tests.browser import launch_sync, wait_for_layout
+from tests.browser import _wrap_browser, launch_sync, wait_for_layout
 from tests.browser_plugin import browser_artifacts  # noqa: F401
 
 pytestmark = pytest.mark.skipif(
@@ -65,7 +66,7 @@ TRACE_JS = """(sel) => {
 
 
 @pytest.fixture
-def live(monkeypatch):
+def live(request, monkeypatch):
     """A server on the test's own data directory with Hosted mode accepted and a provider key,
     an invented model list, and a browser. Roles, a search and a stored check are seeded."""
     from playwright.sync_api import sync_playwright
@@ -133,7 +134,15 @@ def live(monkeypatch):
 
     ids = asyncio.run(seed())
     with running_server(worker=False) as base, sync_playwright() as p:
-        browser = launch_sync(p)
+        if getattr(request, "param", "chromium") == "webkit":
+            from playwright.sync_api import Error
+
+            try:
+                browser = _wrap_browser(p.webkit.launch())
+            except Error as exc:  # not installed: say so, never pass silently
+                pytest.skip(f"WebKit is not installed ({str(exc)[:60]})")
+        else:
+            browser = launch_sync(p)
         yield base, browser, ids
         browser.close()
 
@@ -336,13 +345,125 @@ def test_run_now_hint_hides_at_once_with_reduced_motion(live):
         ctx.close()
 
 
+def _tab_to(page, testid: str, key: str = "Tab") -> None:
+    for _ in range(20):
+        if page.evaluate("document.activeElement.getAttribute('data-testid')") == testid:
+            return
+        page.keyboard.press(key)
+    raise AssertionError(f"{key} never reached {testid}")
+
+
+def _page_tab_key(page) -> str:
+    """A plain page (no script of its own) has the browser's Tab. On a Mac, WebKit's stops only
+    at text fields unless the OS keyboard setting is on; Option+Tab reaches every control."""
+    engine = page.context.browser.browser_type.name
+    return "Alt+Tab" if engine == "webkit" and sys.platform == "darwin" else "Tab"
+
+
+@pytest.mark.parametrize("live", ["chromium", "webkit"], indirect=True)
+def test_run_now_by_keyboard_sends_nothing_until_the_box_is_ticked(live):
+    ctx, page, errors, posts, send, box, hint_sel = _run_now(live)
+    try:
+        key = _page_tab_key(page)
+        _tab_to(page, "run-now-go", key)
+        page.keyboard.press("Enter")
+        wait_for_layout(page)
+        assert not [u for u in posts if u.endswith("/run-now")], posts
+        _tab_to(page, "run-now-ok", key)
+        page.keyboard.press("Space")
+        assert box.is_checked()
+        assert not [u for u in posts if u.endswith("/run-now")], posts
+        _tab_to(page, "run-now-go", key)
+        with page.expect_request(lambda r: r.method == "POST" and r.url.endswith("/run-now")):
+            page.keyboard.press("Enter")
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize("live", ["chromium", "webkit"], indirect=True)
+def test_run_now_in_app_by_plain_tab_sends_nothing_before_send_and_start(live):
+    """The dialog the app opens moves focus itself, so plain Tab works on every engine."""
+    ctx, page, errors, posts = _open(live, "/")
+    try:
+        page.get_by_test_id("scan-now").click()
+        page.wait_for_selector('[data-testid="run-now-dialog"][open]')
+        wait_for_layout(page)
+        page.get_by_test_id("run-now-other").check()
+        _pick_hosted_model(page, "run-now-pick")
+        _tab_to(page, "run-now-go")
+        page.keyboard.press("Enter")
+        page.wait_for_selector('[data-testid="run-now-confirm"]:not([hidden])')
+        assert not [u for u in posts if u.endswith("/scan/start")], posts
+        _tab_to(page, "run-now-back")
+        _tab_to(page, "run-now-send")
+        assert not [u for u in posts if u.endswith("/scan/start")], posts
+        with page.expect_request(lambda r: r.method == "POST" and r.url.endswith("/scan/start")):
+            page.keyboard.press("Enter")
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+# ------------------------------------------------------------------- the confirm step (#306)
+_ON_TOP = """el => { const r = el.getBoundingClientRect(); if (!r.width) return false;
+  const at = document.elementFromPoint(r.left + 2, r.top + r.height / 2);
+  return !!at && (at === el || el.contains(at)); }"""
+_SCORE_AGAIN_SLOT = """oid => {
+  const box = document.createElement('span');
+  box.className = 'score-again';
+  box.innerHTML = '<button class="score-again-btn" type="button">Score again</button>'
+    + '<span class="score-again-slot" id="g4-slot"></span>';
+  document.body.appendChild(box);
+  htmx.ajax('GET', '/rescore/choose?opp_ids=' + oid, {target: '#g4-slot', swap: 'innerHTML'});
+}"""
+
+
+@pytest.mark.parametrize("size", [(480, 320), (360, 320), (1280, 1100)])
+@pytest.mark.parametrize("which", ["run-now", "score-again"])
+@pytest.mark.parametrize("live", ["chromium", "webkit"], indirect=True)
+def test_the_confirm_step_opens_at_its_heading_and_a_second_enter_sends_nothing(live, which,
+                                                                               size):
+    ctx, page, errors, posts = _open(live, "/")
+    try:
+        if which == "run-now":
+            page.get_by_test_id("scan-now").click()
+        else:
+            page.evaluate(_SCORE_AGAIN_SLOT, live[2]["strong"])
+        dlg = page.get_by_test_id(f"{which}-dialog")
+        dlg.wait_for()
+        wait_for_layout(page)
+        page.get_by_test_id(f"{which}-other").check()
+        _pick_hosted_model(page, f"{which}-pick")
+        page.set_viewport_size({"width": size[0], "height": size[1]})
+        wait_for_layout(page)
+        page.get_by_test_id(f"{which}-go").focus()
+        before = len(posts)
+        page.keyboard.press("Enter")
+        confirm = page.get_by_test_id(f"{which}-confirm")
+        confirm.wait_for()
+        wait_for_layout(page)
+        assert confirm.locator("b").first.evaluate(_ON_TOP), "heading out of view"
+        assert confirm.locator("[data-sf-model]").evaluate(_ON_TOP), "model name out of view"
+        assert page.evaluate("document.activeElement.tagName") != "BUTTON"
+        page.keyboard.press("Enter")
+        wait_for_layout(page)
+        assert len(posts) == before, posts
+        assert dlg.is_visible()
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
 # ------------------------------------------------------------------------------ Models change
 def _models_change(live, reduced=False):
     ctx, page, errors, posts = _open(live, "/models", reduced=reduced)
     page.get_by_test_id("mo-change-tier2").click()
     page.wait_for_selector("#mo-change-form")
+    wait_for_layout(page)  # htmx wires swapped-in buttons when it settles, not on insert
     page.get_by_test_id("mo-where-online").click()
     page.wait_for_selector("[data-testid='mo-online-list'], [data-testid='mo-online-refused']")
+    wait_for_layout(page)  # the same swap again: the form is wired once settled
     form = page.locator("#mo-change-form")
     return form, ctx, page, errors, posts
 

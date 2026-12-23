@@ -20,23 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from kestrel import netloc
 from kestrel.config import Settings
 from kestrel.errors import REFUSED_HELD, REFUSED_OFF
-from kestrel.llm.consent import (  # noqa: F401  re-exported: the owner since #230 step 4
-    APPROVAL_KEY,
-    CONSENT_DEST_KEY,
-    CONSENT_KEY,
-    _names_external,
-    _unstamped_override_online,
-    approval_covers,
-    approval_for,
-    backend_is_off_machine,
-    configured_model,
-    confirmation_matches,
-    destination_id,
-    held_for_approval,
-    held_for_consent,
-    read_approval,
-    tier_goes_online,
-)
+from kestrel.llm import consent
 
 # The research and summary tasks name theirs differently; same meaning.
 CONFIRMED_ONLINE_KEY = "confirmed_online"
@@ -49,7 +33,7 @@ CORRECTIONS_KEY = "consented_corrections"
 # writer records a confirmation only under one of these, and a restore removes all of them: a
 # confirmation is a click on THIS computer, so a restored task must be held for a fresh one.
 CONSENT_PAYLOAD_KEYS = (
-    CONSENT_KEY, CONSENT_DEST_KEY, APPROVAL_KEY,
+    consent.CONSENT_KEY, consent.CONSENT_DEST_KEY, consent.APPROVAL_KEY,
     CONFIRMED_ONLINE_KEY, CONFIRMED_MODEL_KEY, CONFIRMED_DEST_KEY, CORRECTIONS_KEY,
 )
 # Every task type, sorted by whether it can send anything to an online model. A new type must be
@@ -114,14 +98,14 @@ async def approval_problem(
     *, expected: Mapping[str, list[str]] | None = None,
 ) -> str | None:
     """Validate the disclosed destinations against resolved settings, including defaults."""
-    approval = approval_for(settings, tiers) if expected is None else expected
+    approval = consent.approval_for(settings, tiers) if expected is None else expected
     if not approval:
         return None
     if str(form.get("confirmed") or "") != "1":
         return NOT_CONFIRMED
-    if not approval_covers(approval, form.get(APPROVAL_KEY)):
+    if not consent.approval_covers(approval, form.get(consent.APPROVAL_KEY)):
         return CHANGED
-    from kestrel.services.setup_state import online_send_held, send_refusal
+    from kestrel.llm.consent import online_send_held, send_refusal
 
     why_not = online_send_held(settings)
     if why_not is not None:
@@ -177,7 +161,7 @@ async def online_route(
     `sends` replaces the tier's general line with exactly what this action sends, for an action
     that sends less than the tier's whole line (a story build, D-STORY-3); it must never name
     less than the action actually sends."""
-    if not tier_goes_online(settings, tier):
+    if not consent.tier_goes_online(settings, tier):
         from kestrel.services import lan_servers
 
         loc, host = lan_servers.tier_where(settings, tier)
@@ -187,15 +171,15 @@ async def online_route(
             return {"online": False, "where": netloc.label_for(loc, host)}
         return {"online": False}
     sends = sends or settings.llm.hosted_mode.disclosure_terms()["sends"][tier]
-    from kestrel.services.setup_state import online_send_held
+    from kestrel.llm.consent import online_send_held
 
     online_held = online_send_held(settings)  # the one gate for online sends (D-PRIV-798)
     return {
         "online": True,
         "hosted_active": online_held is None, "online_held": online_held,
         "tier": tier,
-        "model": configured_model(settings, tier),
-        "dest": destination_id(settings, tier),
+        "model": consent.configured_model(settings, tier),
+        "dest": consent.destination_id(settings, tier),
         "provider": _provider_label(settings, tier),
         "sends": sends[:1].upper() + sends[1:],
         "this_send": this_send,
@@ -214,11 +198,12 @@ def step_disclosures(settings: Settings, tiers: Iterable[str]) -> list[dict[str,
     tiers `approval_for` asks the operator to approve."""
     terms = settings.llm.hosted_mode.disclosure_terms()["sends"]
     out = []
-    for tier in approval_for(settings, tiers):
+    for tier in consent.approval_for(settings, tiers):
         sends = terms.get(tier, "")
         out.append({
             "tier": tier, "label": STEP_LABELS.get(tier, tier),
-            "provider": _provider_label(settings, tier), "model": configured_model(settings, tier),
+            "provider": _provider_label(settings, tier),
+            "model": consent.configured_model(settings, tier),
             "sends": sends[:1].upper() + sends[1:],
         })
     return out
@@ -232,13 +217,13 @@ def consent_problem(route: Mapping[str, Any], form: Mapping[str, Any]) -> str | 
         return None
     if str(form.get("confirmed") or "") != "1":
         return NOT_CONFIRMED
-    if not confirmation_matches(route, form):
+    if not consent.confirmation_matches(route, form):
         return CHANGED
     if not route.get("hosted_active"):
         why_not = route.get("online_held")
         if not why_not:
             return HOSTED_OFF
-        from kestrel.services.setup_state import send_refusal
+        from kestrel.llm.consent import send_refusal
 
         return send_refusal(str(why_not), HOSTED_OFF)
     if route.get("employer") == "held":
@@ -250,7 +235,7 @@ def consent_payload(route: Mapping[str, Any]) -> dict[str, Any]:
     """The task payload fragment recording what the operator confirmed (empty for a local route)."""
     if not route.get("online"):
         return {}
-    return {CONSENT_KEY: route["model"], CONSENT_DEST_KEY: route.get("dest", "")}
+    return {consent.CONSENT_KEY: route["model"], consent.CONSENT_DEST_KEY: route.get("dest", "")}
 
 
 
@@ -264,8 +249,8 @@ async def held_at_run_time(
 
     async with sm() as s:
         fresh = await load_settings_with_db(s)
-    return held_for_consent(fresh, tier, payload) or (
-        isinstance(settings, Settings) and held_for_consent(settings, tier, payload)
+    return consent.held_for_consent(fresh, tier, payload) or (
+        isinstance(settings, Settings) and consent.held_for_consent(settings, tier, payload)
     )
 
 
@@ -287,8 +272,8 @@ async def online_run_refusal(
         return None
     if str(confirmed or "") != "1":
         return RUN_UNCONFIRMED, 400
-    expected = approval_for(settings, RUN_TIERS)
-    if expected and not approval_covers(expected, approval):
+    expected = consent.approval_for(settings, RUN_TIERS)
+    if expected and not consent.approval_covers(expected, approval):
         return CHANGED, 400
     if await employer_state(session, settings) == "held":
         return RUN_HELD, 409

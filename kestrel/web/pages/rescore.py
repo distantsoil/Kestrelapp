@@ -35,13 +35,12 @@ from kestrel.config import ONLINE_CONSENT_HOW
 from kestrel.date_display import format_display
 from kestrel.db.models import Evaluation, Opportunity, Org, Quarantine
 from kestrel.learning.correction_lines import confirm_corrections
-from kestrel.pipeline._shared import derived_num_ctx
+from kestrel.llm.consent import derived_num_ctx, read_approval, switched_on, tick_current
 from kestrel.pipeline.profile import load_profile
 from kestrel.queue import row_retry
 from kestrel.queue.rescore import MAX_ROLES, enqueue_rescore, parse_ids
-from kestrel.services.online_consent import HOSTED_OFF, read_approval
+from kestrel.services.online_consent import HOSTED_OFF
 from kestrel.services.setting_overrides import load_settings_with_db
-from kestrel.services.setup_state import switched_on, tick_current
 from kestrel.web import models_view as mv
 from kestrel.web.auth import refuse_unless_local, release_credit_hold
 from kestrel.web.deps import sessionmaker, templates
@@ -62,7 +61,7 @@ def _local_models(settings) -> tuple[list[str], str | None]:
     review, and a smaller window truncates the description silently (CLAUDE.md traps). So
     kestrel-tier1 and kestrel-docsel are never offered; kestrel-tier2 and kestrel-tier3 are.
     Shared by Score again, Run now and Scan now. Sync; run it in a thread."""
-    from kestrel.services.hosted_models import context_budget
+    from kestrel.llm.consent import context_budget
     from kestrel.web.pages.documents import _local_assess_models
 
     found, note = _local_assess_models(settings)
@@ -126,7 +125,7 @@ async def _override_for(settings, pick: str) -> tuple[dict | None, str, str | No
         return override, model_label(settings, name, model_id) or model_id, None
     local, note = await asyncio.to_thread(_local_models, settings)
     if pick not in local:
-        from kestrel.services.hosted_models import context_budget
+        from kestrel.llm.consent import context_budget
 
         ctx, budget = derived_num_ctx(pick), context_budget(_TIER)
         if ctx is not None and ctx < budget:
@@ -230,8 +229,8 @@ async def _consent(session, settings) -> dict:
 
 def _approval_for_override(settings, override: dict | None) -> dict[str, list[str]]:
     """Destinations for both scoring tiers when a one-off model applies to either task type."""
-    from kestrel.pipeline._shared import settings_with_override
-    from kestrel.services.online_consent import approval_for, merge_approvals
+    from kestrel.llm.consent import approval_for, settings_with_override
+    from kestrel.services.online_consent import merge_approvals
 
     approvals = [approval_for(settings, ("tier1", "tier2"))]
     if override:
@@ -249,7 +248,7 @@ async def online_refusal(session, settings, form) -> str | None:
     unasked). Not confirmed in the ask-first step, Hosted mode off, or confidential mode with no
     current employer chosen (the send would be held, so it is refused here too, not queued).
     Shared by Score again, Run now and Scan now."""
-    from kestrel.pipeline._shared import settings_with_override
+    from kestrel.llm.consent import settings_with_override
     from kestrel.services.online_consent import CHANGED, HELD, NOT_CONFIRMED, approval_problem
 
     effective = settings
@@ -259,7 +258,7 @@ async def online_refusal(session, settings, form) -> str | None:
     if pick.startswith(HOSTED_PREFIX):
         if str(form.get("confirmed") or "") != "1":
             return "not_confirmed"
-        from kestrel.services.setup_state import ONLINE_OFF, online_send_held
+        from kestrel.llm.consent import ONLINE_OFF, online_send_held
 
         why_not = online_send_held(settings)
         if why_not == ONLINE_OFF:

@@ -5,11 +5,7 @@
 <form id="settings-tracks" hx-post="/settings/tracks" hx-target="this" hx-swap="outerHTML"
       class="panel u-mb-1" data-testid="settings-tracks">
   <h3 class="u-mt-0">Tracks I use</h3>
-  <p class="muted u-m-02-0-05">Employment is permanent roles. Consulting is
-    fractional and interim work, found through filings, contract notices and news. Turn off a
-    track you do not use and it disappears from menus, tabs and sources, and its sources stop
-    searching. Your profile, documents and pursuits for it are kept; its searches are rebuilt
-    when you turn it back on.</p>
+  <p class="muted u-m-02-0-05">Employment is permanent roles. Consulting is fractional and interim work. Turning a track off hides it and stops its searches. Its profile, documents and pursuits are kept.</p>
   <label class="u-mr-1"><input type="checkbox" name="tracks" value="employment"
          {% if 'employment' in on %}checked{% endif %}> Employment</label>
   <label><input type="checkbox" name="tracks" value="consulting"

@@ -29,6 +29,7 @@ sweep computes it), a role a rule or the quick screen set aside (`t0_reject`, `t
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from datetime import date
 from functools import partial
 from typing import Any
@@ -210,7 +211,8 @@ async def recompute(
 
 
 async def drain(
-    sessionmaker: async_sessionmaker[AsyncSession], *, settings: Settings, stop: Any = None
+    sessionmaker: async_sessionmaker[AsyncSession], *, settings: Settings, stop: Any = None,
+    halted: Callable[[], bool] | None = None,
 ) -> dict[str, int]:
     """Queue the recomputation if it never finished, then run it. Called before the Tier 0
     sweep, beside the re-check. A database, file or config failure is recorded on the task
@@ -222,6 +224,8 @@ async def drain(
     queue = TaskQueue(sessionmaker)
     wid = "pipeline-prescore"
     while stop is None or not stop.is_set():
+        if halted is not None and halted():
+            break  # stop, pause or a restore's hold: claim nothing more (#163 A3b)
         task = await queue.lease(wid, types=[TASK_TYPE], lease_seconds=600)
         if task is None:
             break

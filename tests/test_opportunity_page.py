@@ -323,7 +323,7 @@ def test_a_failed_deeper_read_hides_the_raw_exception_on_the_history_tab():
 def test_a_refused_deeper_read_on_the_history_tab_uses_the_approved_words():
     """The same row can hold the internal refusal. The person reads the approved sentence."""
     from kestrel.errors import REFUSED_OFF
-    from kestrel.pipeline._shared import SWITCHED_OFF_REFUSAL
+    from kestrel.llm.consent import SWITCHED_OFF_REFUSAL
 
     ids = asyncio.run(_seed(failed_error=SWITCHED_OFF_REFUSAL))
     with _client() as c:

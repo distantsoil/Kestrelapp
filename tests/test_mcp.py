@@ -163,3 +163,34 @@ def test_extension_javascript_parses():
             [node, "--check", str(path)], capture_output=True, text=True, timeout=30
         )
         assert proc.returncode == 0, f"{name} does not parse:\n{proc.stderr}"
+
+
+def test_get_run_status_returns_the_latest_run_as_plain_fields():
+    """The latest run leaves as plain fields a client can read, never as the database row."""
+    from fastmcp import Client
+
+    from kestrel.db.engine import get_sessionmaker
+    from kestrel.db.models import Run
+
+    async def _run():
+        await _seed()
+        async with Client(build_mcp()) as c:
+            idle = await c.call_tool("get_run_status", {}, raise_on_error=False)
+        async with get_sessionmaker()() as s:
+            s.add(Run(name="pipeline", track="employment", status="done",
+                      started_at="2026-01-05T10:00:00Z", finished_at="2026-01-05T10:04:00Z",
+                      counts={"t1": 3}))
+            await s.commit()
+        async with Client(build_mcp()) as c:
+            ran = await c.call_tool("get_run_status", {}, raise_on_error=False)
+        return idle, ran
+
+    idle, ran = asyncio.run(_run())
+    assert not idle.is_error and idle.structured_content["latest_run"] is None
+    assert not ran.is_error, ran.content
+    assert ran.structured_content["latest_run"] == {
+        "id": 1, "name": "pipeline", "track": "employment", "status": "done",
+        "started_at": "2026-01-05T10:00:00Z", "finished_at": "2026-01-05T10:04:00Z",
+        "counts": {"t1": 3},
+    }
+    assert json.loads(ran.content[0].text)["latest_run"]["status"] == "done"

@@ -22,7 +22,7 @@ import os
 import pytest
 
 from tests.browser import launch_sync
-from tests.test_layout_crawl_browser import _CRAWL_JS, CAP, MAX_STEPS
+from tests.test_layout_crawl_browser import _CRAWL_JS, CAP, MAX_STEPS, _dialog_reach
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("KESTREL_LIVE_BROWSER") != "1",
@@ -382,3 +382,87 @@ def test_rule8_a_control_a_snapping_scroller_shows_at_its_column_start_is_reacha
         for i in range(4)) + "</div>")
     found = _crawl(browser, css, body)
     assert "clipped-control" not in _rules(found), found
+
+
+# ------------------------------------------------------------- issue 300: blind spots
+_MIXED = (".sc { width: 200px; height: 43px; overflow-x: auto; overflow-y: hidden;"
+          " white-space: nowrap; } .sc span { display: inline-block; width: 600px; }")
+
+
+def test_rule8_a_mixed_axis_scroller_does_not_save_a_control_cut_off_vertically(browser):
+    css = _MIXED + " .sc button { margin-top: 30px; height: 40px; }"
+    body = "<div class='sc'><span></span><button>Far away</button></div>"
+    found = _crawl(browser, css, body)
+    assert "clipped-control" in _rules(found), found
+
+
+@pytest.mark.parametrize("top", [20, 60], ids=["partly-cut", "focus-scrolls-to-it"])
+def test_rule7_a_text_box_cut_off_in_a_mixed_axis_scroller_is_reported(browser, top):
+    css = _MIXED + f" .sc textarea {{ margin-top: {top}px; height: 90px; vertical-align: top; }}"
+    body = "<div class='sc'><textarea aria-label='Notes'></textarea><span></span></div>"
+    found = _crawl(browser, css, body)
+    assert "focused-field-hidden" in _rules(found), found
+
+
+_HEADER = (".head {{ position: sticky; top: 0; z-index: {z}; background: #fff; height: 40px; }}"
+           " .dlg {{ position: relative; z-index: 1; margin-top: -48px; height: 80px;"
+           " background: #eee; }}")
+_STACK = ("<div class='head'>Header words here</div>"
+          "<div class='dlg' role='dialog' aria-modal='true'><p>Dialog words here</p></div>")
+
+
+def test_rule3_a_sticky_header_over_a_mis_stacked_modal_is_reported(browser):
+    found = _crawl(browser, _HEADER.format(z=5), _STACK)
+    assert "overlapping-text" in _rules(found), found
+
+
+def test_rule3_a_modal_above_a_sticky_header_is_fine(browser):
+    found = _crawl(browser, _HEADER.format(z=0), _STACK)
+    assert "overlapping-text" not in _rules(found), found
+
+
+def test_rule4_text_under_the_scroll_cue_of_its_own_box_is_reported(browser):
+    """#300 spot 3 is in the unmerged crawl branch's retry; this holds main to not excusing it."""
+    css = (".step { position: relative; width: 300px; } .sc { height: 120px; overflow-y: auto; }"
+           " .cue { position: absolute; left: 0; bottom: 0; width: 200px; height: 50px;"
+           " background: #eee; }")
+    lines = "".join(f"<p>Setup step words {i}</p>" for i in range(12))
+    body = f"<div class='step'><div class='sc'>{lines}</div><div class='cue'></div></div>"
+    found = _crawl(browser, css, body)
+    assert "covered-text" in _rules(found), found
+
+
+# The dialog rule (issue 309): the collapsed "pill" of issue 306, where the body is a sliver.
+_PILL = """<style>body { margin: 0; } dialog { padding: 0; } .body { overflow: auto; %s }
+  label { display: block; height: 40px; }</style>
+<dialog id="d" open><div class="body"><label><input type="radio" name="m" checked> Invented one
+</label><label><input type="radio" name="m"> Invented two</label></div>
+<button id="a">Start</button><button id="b">Cancel</button></dialog>%s"""
+_TRAP = """<script>document.addEventListener('keydown', e => {
+  if (e.key === 'Tab' && document.activeElement.id === 'a') e.preventDefault(); });</script>"""
+
+
+@pytest.mark.parametrize("css,script,rule", [
+    ("height: 80px;", "", None),
+    ("height: 12px;", "", "dialog-mouse-unreachable"),
+    ("height: 80px;", _TRAP, "dialog-keyboard-unreachable"),
+])
+def test_the_dialog_rule_sees_a_collapsed_body_and_a_keyboard_trap(browser, css, script, rule):
+    page = browser.new_page(viewport={"width": 800, "height": 600})
+    try:
+        page.set_content(_PILL % (css, script))
+        found = _dialog_reach(page, "#d")
+    finally:
+        page.close()
+    assert any(rule in f for f in found) if rule else found == [], found
+
+
+def test_the_dialog_rule_ignores_clipping_boxes_around_a_modal_dialog(browser):
+    page = browser.new_page(viewport={"width": 800, "height": 600})
+    try:
+        page.set_content('<div style="height: 10px; overflow: hidden"><dialog id="d">'
+                         '<button>Start</button></dialog></div>')
+        page.evaluate("document.getElementById('d').showModal()")
+        assert _dialog_reach(page, "#d") == []
+    finally:
+        page.close()

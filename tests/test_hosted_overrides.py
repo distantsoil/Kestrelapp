@@ -14,6 +14,7 @@ import respx
 from httpx import Response
 
 from kestrel.config import load_settings
+from kestrel.llm import consent
 from kestrel.llm import providers as prov
 from kestrel.services import hosted_models as hm
 from tests.test_hosted_mode import _db_settings, _fresh_app
@@ -114,7 +115,7 @@ def test_context_gating_uses_each_tiers_budget():
     for tier in ("tier2", "tier3", "frontier"):
         why = hm.block_reason(gemma, tier, None)
         assert why and "8,192" in why, tier
-    assert hm.context_budget("tier3") == 20480 and hm.context_budget("docsel") == 8192
+    assert consent.context_budget("tier3") == 20480 and consent.context_budget("docsel") == 8192
 
 
 def test_free_model_is_blocked_while_the_backend_denies_data_collection():

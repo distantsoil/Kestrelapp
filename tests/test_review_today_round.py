@@ -303,7 +303,7 @@ def test_lifespan_runs_the_worker_shutdown_even_when_mcp_stop_fails(monkeypatch)
     async def bad_stop():
         raise RuntimeError("stop exploded")
 
-    async def graceful(task, stop, grace_s=None, *, also=()):
+    async def graceful(task, stop, grace_s=None, *, also=(), hand_back=True):
         calls.append("graceful")
         for t in (task, *also):  # the worker and, since D-QUEUE-6, the online lane
             if t is not None:

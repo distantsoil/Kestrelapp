@@ -171,10 +171,8 @@ async def _connect_provider(
     if not value and not prov.secret_present(env):
         return _refused(provider, "no_key", f"Paste your {label} API key.", label=label)
     if standing_consent:
-        from kestrel.services import setup_state
-
         # Before any request: with no ticked form, only online already in use may connect.
-        why_not = await setup_state.connect_refusal_now(session, settings)
+        why_not = await consent.connect_refusal_now(session, settings)
         if why_not is not None:
             return _refused(provider, "online_not_in_use", f"{why_not} Nothing was changed.",
                             label=label)

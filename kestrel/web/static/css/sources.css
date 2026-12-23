@@ -78,7 +78,9 @@
    box until its placeholder was cut. A narrow window wraps the row instead (the mockup does too). */
 .src-tools .k-select { flex: 0 1 auto; min-width: 0; max-width: 170px; }
 .src-tools .k-select select { width: 100%; min-width: 0; }
-@container kwin (max-width: 1100px) { .src-tools { flex-wrap: wrap; } }
+/* It wrapped at 1100 and under; from 1101 the full sidebar takes 163 px more and the filters
+   were 61, 48 and 41 px until the row had the room it has at 1280 (issue 195, D-UI-981). */
+@container kwin (max-width: 1279px) { .src-tools { flex-wrap: wrap; } }
 .src-tools .k-select { flex: 0 1 auto; min-width: 0; max-width: 170px; }
 .src-tools .k-select select { max-width: 100%; }
 
@@ -432,6 +434,12 @@ html[data-reduce-motion="1"] .src-sugc.is-settling > .src-sugbtns { animation: n
   .src-page .k-layout { grid-template-columns: minmax(0, 1fr); }
   .src-page .k-help-col { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
+/* From 1401 the help column takes 638 px beside the list, and the toolbar, which wraps only at
+   1100 and under, was left 763 px for one row: its three filters gave way to 43, 34 and 29 px,
+   too narrow to read, and the middle one ran under the next (issue 195, D-UI-981). Until the
+   list is as wide again as it is in a 1280 px window (at 1640), the toolbar wraps here too,
+   as it does at 1279 and under. */
+@container kwin (min-width: 1401px) and (max-width: 1640px) { .src-tools { flex-wrap: wrap; } }
 @container kwin (min-width: 1401px) and (max-width: 1520px) {
   .src-row { grid-template-columns: 32px minmax(0, 1fr) 40px 118px 112px 98px 86px; }
   .src-rl { display: none; }

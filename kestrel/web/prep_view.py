@@ -35,7 +35,7 @@ from kestrel.interview.notes import all_notes, get_notes
 from kestrel.interview.prep import live_view
 from kestrel.interview.story_grounding import suggested_themes
 from kestrel.interview.story_task import build_state, last_build
-from kestrel.pipeline._shared import tier_is_hosted
+from kestrel.llm.consent import tier_is_hosted
 from kestrel.services import pursuit_board as board
 from kestrel.web.deps import templates
 from kestrel.web.redact import confidential_once, redact_json, redact_name, redact_text
@@ -553,9 +553,8 @@ async def route_info(session: AsyncSession, settings, *, with_models: bool = Fal
     """Where the next answer would be critiqued, as the call is routed. Local, or online (Hosted
     mode on and the tier on an external backend), with what is sent and what happens to the
     current employer. Models are fetched only for the dialog (`with_models`)."""
+    from kestrel.llm.consent import destination_id, switched_on, tick_current
     from kestrel.llm.providers import is_free_variant
-    from kestrel.services.online_consent import destination_id
-    from kestrel.services.setup_state import switched_on, tick_current
     from kestrel.web.pages.needs_try import _employer_state, _offered_models, _sentence
 
     info: dict = {

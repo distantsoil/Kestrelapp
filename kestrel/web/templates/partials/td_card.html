@@ -50,8 +50,8 @@
     <div class="td-btns td-btns--center"><button type="button" class="k-btn k-btn--primary" data-td-runnow>Run a scan</button><a class="k-btn" href="/opportunities">Open Pipeline</a></div></div>
 </div>
 {% else %}
-<div class="td-empty" data-testid="td-none">
-  <div><h4>No matches yet</h4>
+<div class="td-empty" role="listitem" data-testid="td-none">
+  <div>
     <p>New {{ 'opportunities' if consulting else 'roles' }} appear here after today's run.</p>
     <div class="td-btns td-btns--center"><button type="button" class="k-btn k-btn--primary" data-td-runnow>Run a scan</button></div></div>
 </div>

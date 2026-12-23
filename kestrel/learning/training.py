@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from collections.abc import Callable
 from dataclasses import asdict
 
 import structlog
@@ -113,6 +114,7 @@ async def _heartbeat(queue: TaskQueue, task_id: int, worker_id: str) -> None:
 
 async def run_cycle(
     sm: async_sessionmaker[AsyncSession], *, stop: asyncio.Event | None = None,
+    halted: Callable[[], bool] | None = None,
 ) -> int:
     """Called by the desktop worker. Re-check the switch at execution; never use a hosted model."""
     async with sm() as s:
@@ -121,6 +123,8 @@ async def run_cycle(
     queue = TaskQueue(sm)
     done = 0
     while stop is None or not stop.is_set():
+        if halted is not None and halted():
+            break  # stop, pause or a restore's hold: claim nothing more (#163 A3b)
         task = await queue.lease("sorting-model", types=[TASK_TYPE], lease_seconds=600)
         if task is None:
             break

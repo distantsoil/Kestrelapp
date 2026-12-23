@@ -148,7 +148,7 @@ def test_a_hosted_pick_uses_its_json_mode_while_hosted_mode_is_on(app, monkeypat
     r = client.post(f"/documents/{master_id}/assess", data={"model": "hosted:vendor/json-mode"})
     assert "vendor/json-mode" in r.text and "this run only" in r.text
     assert _Fake.sent == []
-    from kestrel.services.online_consent import destination_id
+    from kestrel.llm.consent import destination_id
     from kestrel.services.setting_overrides import load_settings_with_db
 
     async def route_dest():

@@ -602,6 +602,26 @@ def test_the_page_mounts_unmounts_and_mounts_again_and_keeps_its_history(live):
         ctx.close()
 
 
+@pytest.mark.parametrize("theme,width", [("light", 390), ("dark", 390), ("light", 700)])
+def test_the_bulk_bar_stays_above_the_phone_navigation(live, theme, width):
+    """#318 follow-up (D-UI-31801): where the bottom navigation shows, the bar ends above it."""
+    ctx, page, errors = _page(live, theme, width)
+    try:
+        page.click('[data-selall="worth"]')
+        page.wait_for_selector("#pl-bulk.is-on")
+        wait_for_layout(page)
+        bar, nav = page.evaluate(
+            "() => ['#pl-bulk', '.bottombar'].map(s => {"
+            " const b = document.querySelector(s).getBoundingClientRect();"
+            " return {tp: b.top, bt: b.bottom}; })")
+        assert nav["bt"] > nav["tp"], "no bottom navigation at this width"
+        assert bar["bt"] <= nav["tp"], (bar, nav)
+        _shot(page, f"bulk-above-nav-{theme}-{width}")
+        assert errors == []
+    finally:
+        ctx.close()
+
+
 def _shot(page, name: str) -> None:
     """Screenshots for the report when KESTREL_SHOTS_DIR is set; a no-op in the suite."""
     out = os.environ.get("KESTREL_SHOTS_DIR")

@@ -80,6 +80,7 @@ def _sweep_and_restore(tmp_path) -> None:
 # over pyproject's 60 s default, whose thread method there stops the xdist worker with no
 # traceback ("worker gw2 crashed"). The sweep's size, not a wait, is the cost (D-TEST-797).
 @pytest.mark.timeout(240)
+@pytest.mark.usefixtures("no_pdf_browser")  # the sweep reaches the PDF routes (D-TEST-3338)
 def test_only_the_accessor_touches_the_identity_table(monkeypatch, tmp_path):
     _fresh_db_with_planted_id()
     with sql_row_guard.guard(monkeypatch, ROW_READERS) as seen:
@@ -720,6 +721,7 @@ def test_the_guard_sees_a_client_that_bypasses_the_recorded_ones(recorder):
 # that passes pyproject's 60 s default, whose thread timeout on Windows stops the worker. The
 # sweep's size, not a wait, is the cost; same sizing as the marked sweep above (D-TEST-860).
 @pytest.mark.timeout(240)
+@pytest.mark.usefixtures("no_pdf_browser")  # the sweep reaches the PDF routes (D-TEST-3338)
 def test_no_page_served_to_another_device_carries_the_install_id(recorder):
     """Every route in every method (route_driver: the route table decides), requested by a key
     holder on another device: the ID is in none of the responses (it is shown on this computer

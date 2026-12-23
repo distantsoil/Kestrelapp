@@ -564,6 +564,31 @@ def test_scroll_cue_and_an_edge_to_edge_scene_without_sideways_scroll(live):
         ctx.close()
 
 
+def test_the_sidebar_cue_follows_the_menu_when_the_readout_below_it_grows(live):
+    """Issue 300: the status readout loads after the cue is placed and takes room from the menu.
+    The menu's own box shrinks, so the cue moves with its foot instead of staying on the
+    readout's links."""
+    base, browser, _ = live
+    ctx = browser.new_context(viewport={"width": 1280, "height": 700})
+    page = ctx.new_page()
+    try:
+        page.goto(base + "/opportunities")
+        page.wait_for_load_state("networkidle")
+        page.wait_for_selector(".side .k-cue--down.is-show", timeout=3000)
+        gap = """(() => { const n = document.querySelector('.side .mainnav');
+          const c = n.parentElement.querySelector(':scope > .k-cue--down');
+          return n.getBoundingClientRect().bottom - c.getBoundingClientRect().bottom; })()"""
+        page.wait_for_function(f"Math.abs({gap} - 8) <= 1", timeout=5000)
+        before = page.evaluate("document.querySelector('.side .mainnav').clientHeight")
+        page.evaluate("""(() => { const d = document.createElement('div');
+          d.style.height = '60px'; d.style.flex = 'none';
+          document.querySelector('#rail').appendChild(d); })()""")
+        assert page.evaluate("document.querySelector('.side .mainnav').clientHeight") < before
+        page.wait_for_function(f"Math.abs({gap} - 8) <= 1", timeout=5000)
+    finally:
+        ctx.close()
+
+
 def test_the_desktop_window_never_keeps_a_service_worker_and_links_navigate(live):
     """Windows hardware check, round 3: a service worker left in the window's profile controlled
     the page, which then had no WebView2 bridge (no controls) and links became downloads. In the

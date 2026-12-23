@@ -369,6 +369,16 @@ def test_the_switch_is_on_settings_and_saves(builds):
     assert builds == []  # Settings never reads a role's rows
 
 
+def test_the_switch_help_names_the_role_tab_and_the_run_panel():
+    asyncio.run(_seed())
+    with _client() as c:
+        page = c.get("/settings")
+    row = BeautifulSoup(page.text, "html.parser").select_one('[data-testid="st-support"]')
+    assert row.select_one(".st-dsm").get_text(strip=True) == (
+        "Adds IDs and states to each role's Evaluation tab and each run's details panel, "
+        "on this computer only.")
+
+
 def test_the_setting_row_is_the_one_the_switch_writes():
     asyncio.run(_seed())
     _switch(True)

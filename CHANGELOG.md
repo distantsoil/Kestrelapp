@@ -2,6 +2,53 @@
 
 All notable changes to Kestrel are listed here, newest first. The format follows Keep a Changelog.
 
+## [Unreleased]
+
+### Fixed
+
+- **Saving a search's settings twice no longer undoes what the first save set.** Saving the drawer again with the same Within (miles) field could clear the miles the first save had just saved, and a save that did not carry the Include nearby towns marker could flip that switch. A replayed save now says the same thing twice: the miles stay as the first save left them, and a save that never said what the switch showed leaves it as it was saved. What you type in the settings text still stands when you leave the field alone.
+- Saving Location no longer erases or rewrites metros written by hand in your profile file. An entry the Location tab does not show (one with no name, a number, or a name followed by a list) is kept as written, and a metro you did not change keeps its state and spelling.
+- An assistant connected over MCP now gets the code MCP-001 when it asks for an organization Kestrel does not have.
+- **Model check now rates with the scoring instructions Kestrel uses.** Rating and Deeper read used an older version; they now use the current one, with lines from your resume where it uses them. With an online model, Deeper read is not checked for now, because its confirmation does not yet say it sends resume lines; nothing is sent.
+- On a narrow window, the bar for selected roles in Pipeline no longer covers the bottom navigation.
+- **Three screen notes now agree with the text beside them** (Location, Documents help, adding Adzuna).
+- Help text in Setup, Profile, Sources and the model settings is shorter and plainer.
+- A metro written as a plain name in a hand-edited or imported profile is now read as a metro: scoring names it, on-site roles there are kept, searches use it, and saving Location no longer drops it.
+- The pay of similar roles that Kestrel gives the model when it scores a role now counts only pay stated in US dollars for the same period, as the Role page does. Pay in other currencies is no longer mixed into it.
+- A restore or reset now carries on to its end when the page that started it goes away, a tray Resume during one cannot let work run against the data being replaced, and a reset refused because another restore or reset is running no longer writes a backup first.
+- A restore or reset no longer cuts other work short. It waits up to 30 seconds for the step that is running to finish, and if that step is still running it stops with nothing restored or deleted, so you can try again.
+- Background work now stops between steps as soon as a restore or reset begins, so nothing new starts against the data being replaced.
+- Quitting during a restore or reset lets it finish first, for up to 33 seconds. One that was still waiting for other work stops at once with nothing changed.
+- Background work no longer starts in the middle of a restore or reset that began in the first seconds after Kestrel opened, or while Kestrel is quitting.
+- The diagnostics file no longer says it leaves out role titles and organizations. Its roles.json has them for the newest roles, as About already listed; About, Settings and the guide now say so, and that the posting text and full links stay out.
+- After a restore or reset, if one of the steps that refresh Kestrel fails, the remaining steps still run, so less is left stale. The message you see is unchanged.
+- When a restore or reset has changed your data but a step that sets Kestrel up again fails, Kestrel now says so, with code DAT-011, instead of showing an error page or saying the reset stopped part way. A restore in this tab also drops resume drafts typed against the replaced data.
+- A pasted resume draft could come back after a restore if you left Settings while it was still running and then typed in the box.
+- The empty Today card no longer says "No matches yet" under the line that already says so.
+- In a short window, a click on a tick box mostly behind the Profile Save bar now ticks it.
+- A routine notification shows a small round "i" instead of the words "For your information".
+- A finished notification shows a small round check instead of the words "Good news".
+- **Nothing is cut off beside page titles on a narrow window.** Pipeline, Applications and Offers now put the link or button on a second line.
+- **The phone country list no longer hides behind the Save bar.** This happened on Profile after typing a phone number on a narrow window.
+- The question before an online Run now or Score again opens at its heading, so the service and model are in view, and a second press of Enter no longer sends.
+- **Dialogs stay readable in a small window or at 200% zoom.** When the window is less than about 480 points tall (for example the smallest window at 200% zoom), Run a scan, Score again, the update dialog and the first-search notice now scroll as one page with their buttons kept at the bottom, instead of squeezing their text into a two-line box. Start and Cancel never leave the screen. Taller windows look the same as before. Each of these dialogs now opens at its top with its title showing, and while there is more below, the round down arrow used elsewhere in the app sits at the start of the button row; it goes away at the end, and clicking it scrolls down.
+- **Tab stays inside Kestrel's dialogs.** Tab and Shift+Tab now move through every control of a confirmation such as Clear everything or Quit, including its buttons on a Mac, and no longer leave it for the page behind. If the window cannot open a dialog the usual way, it now shows whole over the page instead of clipped.
+- **A source is no longer queued twice when a search starts from two places at the same moment.** If two copies of Kestrel shared one data folder, a scheduled search or Scan now could queue a source that was already waiting or being searched, and the run schedule could run twice for one day or stop with an error. A source that is waiting or being searched is not queued again, and the run schedule runs once for each day or week it is set for.
+- A reset that is refused or fails now changes nothing, and Settings says nothing was deleted.
+- **The menu's scroll arrow no longer sits on the status lines under it.** It now moves when the menu changes height.
+- **Top match cards are wider on a very narrow window.** The cards beside them peek in less, so the card itself has room.
+- The log now records whether a Mac slept during a pause, and what each Run now request did.
+- **Today says when a run paused because the Mac slept.** A note under the status strip reads, for example, "This run paused for 17 minutes while this Mac was asleep."
+- Resume import: a line holding two bullets now imports as two bullets, and a bullet is no longer lost in a role's description line.
+- The warning "That did not go through, so nothing changed" now shows a code under it (APP-002, or the more exact code the answer gives), linked to its Help entry.
+- Opening a role that is not in Kestrel (from a link, a notification or the browser extension) now shows a page that says so, with a way back to Pipeline and a code, instead of a blank page that said "Not found".
+- A Score again or Try again request that arrives while a step is still running is now kept, so it is no longer lost when the step finishes.
+- An assistant connected to Kestrel over MCP can read the run status. The request failed once any run had been recorded.
+
+### Security
+
+- **PDF reading library updated** to pypdf 7.4.2, which closes a reported problem where a crafted PDF could use a lot of memory when it is read.
+
 ## [0.7.9] - 2026-12-20
 
 ### In short

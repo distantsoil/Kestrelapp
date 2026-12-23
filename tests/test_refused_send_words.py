@@ -13,8 +13,9 @@ from __future__ import annotations
 import pytest
 
 from kestrel import errors
+from kestrel.llm.consent import SWITCHED_OFF_REFUSAL
 from kestrel.llm.guard import GuardResult
-from kestrel.pipeline._shared import HOSTED_REFUSAL, SWITCHED_OFF_REFUSAL, UNREADABLE_REFUSAL
+from kestrel.pipeline._shared import HOSTED_REFUSAL, UNREADABLE_REFUSAL
 from kestrel.services import online_consent
 
 pytestmark = pytest.mark.usefixtures("_isolate_data_home")

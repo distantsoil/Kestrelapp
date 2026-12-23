@@ -60,7 +60,7 @@
     <h4>How often</h4>
     <p>Each source has its own schedule. Open Details and change How often to daily, weekly or more often.</p>
     <h4>How Kestrel stays polite</h4>
-    <p>It follows each site’s robots.txt, waits between requests and names itself in every request. If a site asks it to wait, it stops there and tries again next check. That shows as Slowed down, and the rest of the run carries on.</p>
+    <p>Kestrel goes slowly, and checks robots.txt for web pages and many job feeds, though not for every job board or API. It names itself to most sites. If a site asks it to wait, that source shows Slowed down and is tried again next check.</p>
     <h4>Check now</h4>
     <p>Details has Check now for one source, and the toolbar has Check all now. Use them after you fix an address.</p>
   {% endcall %}
@@ -89,7 +89,7 @@
     <h4>LinkedIn</h4><p>How to tell: it is not offered in Add a source. What to do: open the posting on LinkedIn, copy the text, and use Add a role I found elsewhere on {{ 'Leads' if track == 'consulting' else 'Applications' }}. Kestrel scores it like any other role.</p>
     <h4>A site that needs you to sign in</h4><p>How to tell: Check says Kestrel does not read that kind of page. What to do: copy the posting text, or save the posting as a PDF, and add it on {{ 'Leads' if track == 'consulting' else 'Applications' }}.</p>
     <h4>A board that always finds 0</h4><p>How to tell: the row shows 0 open on every check. ZipRecruiter and Google Jobs do this today. What to do: turn it off and use Indeed and Glassdoor, or add the companies you care about directly.</p>
-    <h4>A search near 1,000</h4><p>How to tell: the row shows close to 1,000 open. Boards stop there, so roles are missed. What to do: split it. For example, run “Operations Analyst” as three searches, for Austin, Dallas and Houston, instead of one for all of Texas.</p>
+    <h4>A search near 1,000</h4><p>Near 1,000 open can mean some roles were cut off. Split the search, for example by city (Austin, Dallas, Houston) instead of all of Texas.</p>
   {% endcall %}
 </div></div>
 {% endblock %}

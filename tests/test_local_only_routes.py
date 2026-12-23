@@ -477,6 +477,7 @@ def test_a_request_without_the_key_is_still_401_not_403(monkeypatch):
 # pyproject's 60 s default, whose thread timeout on Windows stops the worker. The route count,
 # not a wait, is the cost; the ceiling is raised for this test only (D-TEST-860).
 @pytest.mark.timeout(240)
+@pytest.mark.usefixtures("no_pdf_browser")  # the sweep reaches the PDF routes (D-TEST-3338)
 def test_the_operator_at_the_keyboard_is_never_refused_by_the_guard(
         route_table, monkeypatch, no_network):
     """Loopback and Host 127.0.0.1 or localhost, no key at all: not one guarded route answers with
@@ -872,12 +873,12 @@ def test_a_key_holder_view_never_shows_a_balance_or_asks_a_provider(monkeypatch,
         calls.append("reading")
         return hb.Reading(ok=True, remaining=4.2, usage=1.0)
 
-    from kestrel.services import setup_state
+    from kestrel.llm import consent
 
     async def in_use(*a, **kw):  # online models in use, so this computer's views read it
         return None
 
-    monkeypatch.setattr(setup_state, "online_not_in_use_now", in_use)
+    monkeypatch.setattr(consent, "online_not_in_use_now", in_use)
     monkeypatch.setattr(hb, "eligible_backend", lambda *a, **kw: (
         "or", types.SimpleNamespace(api_key="k", api_key_env="K", base_url="u")))
     monkeypatch.setattr(hb, "_reading", reading)
@@ -1240,6 +1241,7 @@ def local_only_writes(route_table, client) -> list[str]:
 # default, whose thread timeout on Windows stops the worker. The sweep's size, not a wait, is the
 # cost; the ceiling is raised for this test only (D-TEST-860).
 @pytest.mark.timeout(240)
+@pytest.mark.usefixtures("no_pdf_browser")  # the sweep reaches the PDF routes (D-TEST-3338)
 def test_no_request_from_a_key_holder_writes_a_local_only_setting(
         route_table, monkeypatch, no_network):
     """The runtime check the source scan cannot make: drive every non-GET route as a key holder

@@ -224,6 +224,15 @@ class FilterConfigError(ValueError):
     """A rule references a symbol outside the whitelist, or uses an unsupported construct."""
 
 
+def metro_entry(metro: Any) -> Any:
+    """A metro typed by hand as a bare name (`onsite_metros: [Fooville]`) reads as the editor
+    saves it, `{name, aliases: [name]}`, since `geo_allows` matches aliases only (issue 364).
+    Anything else is returned unchanged, so a well-formed profile renders byte-identical."""
+    if isinstance(metro, str) and metro.strip():
+        return {"name": metro.strip(), "aliases": [metro.strip()]}
+    return metro
+
+
 def geo_evaluate(opp: Any, geo_rules: Any) -> tuple[bool, bool]:
     """Name matching, never distance (SPEC.md 6.1). Returns (allowed, geo_uncertain). Order matters.
     `geo_uncertain` is True in exactly the SPEC 6.1 step-5 case: an unknown/unparsed remote type

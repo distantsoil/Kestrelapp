@@ -920,6 +920,7 @@ async def _file_world(doc_pdf: str, prep_pdf: str) -> dict[str, int]:
 def no_browser(monkeypatch):
     """Making a PDF would start a browser; the contract only cares which file is served."""
     from kestrel.docs import render as docrender
+    from kestrel.docs import service as docservice
 
     async def refuse(*a, **kw):
         raise RuntimeError("test: no browser")
@@ -1416,7 +1417,7 @@ def _sweep_form(ids, approval: str, digest: str | None) -> dict:
 def _run_sweep(c, ids, rec: SweepRecorder, routes: list[str]) -> tuple[list[str], list[str]]:
     """Post every route twice (no digest, stale digest). Returns (problems, routes that broke the
     seeded world). Routes whose names say they delete or reset run last."""
-    from kestrel.services.online_consent import approval_for
+    from kestrel.llm.consent import approval_for
     from kestrel.services.setting_overrides import load_settings_with_db
 
     async def stamp() -> tuple[str, dict]:
@@ -1535,7 +1536,7 @@ def _rogue_app(ids, body):
 
 
 async def _approval_json() -> dict:
-    from kestrel.services.online_consent import approval_for
+    from kestrel.llm.consent import approval_for
     from kestrel.services.setting_overrides import load_settings_with_db
 
     async with get_sessionmaker()() as s:

@@ -190,7 +190,17 @@ async def _evaluation_step(
     backend: str | None, gold_dir: Any,
 ) -> StepResult:
     """Rating and Deeper read: the evaluation harness (`kestrel bench`'s code) with the step's
-    tier standing in for tier2 (the harness reads that role)."""
+    tier standing in for tier2 (the harness reads that role). It runs the app's active
+    instructions (`evaluate_versions`, the prompts Tier 2 and the deeper read use), with the
+    operator's resume lines where that version places them, and post-processes as the app does;
+    `kestrel bench` keeps its v3 baseline (D-SCORE-924, D-SCORE-32)."""
+    from kestrel.config import sends_resume_lines
+    from kestrel.pipeline.resume_digest import digests_for_tracks
+    from kestrel.pipeline.tier2 import evaluate_versions
+
+    versions = list(evaluate_versions(settings).values())
+    digests = (await digests_for_tracks(_SEND_SM.get())
+               if any(sends_resume_lines(v) for v in versions) else {})
     base = settings.model_copy(deep=True)
     tier = STEP_TIER[step]
     update: dict[str, Any] = {"model": model}
@@ -198,8 +208,8 @@ async def _evaluation_step(
         update["backend"] = backend
     base.llm.tiers["tier2"] = base.llm.tiers[tier].model_copy(update=update)
     report = await harness.run_bench(
-        settings=base, models=[model], make_client=make_client, gold_dir=gold_dir,
-        sm=_SEND_SM.get(),
+        settings=base, models=[model], prompt_versions=versions, make_client=make_client,
+        gold_dir=gold_dir, sm=_SEND_SM.get(), resume_digests=digests, app_post=True,
     )
     n = sum(v.n_items for v in report.variants)
     matches = sum(
@@ -247,6 +257,34 @@ NO_PROVIDER_MESSAGE = (
 )
 # The Models page's own refusal, so Model check names the control that exists (round 8).
 NO_APPROVAL_MESSAGE = ONLINE_APPROVE_FIRST
+# Rating and Deeper read run the app's active instructions (D-SCORE-924); from v4 on they send
+# lines from the operator's resume. The confirmation names them for Rating (the tier2 line), not
+# yet for Deeper read (the tier3 line), so an online Deeper read is held until it does.
+DEEPER_READ_RESUME_HELD = (
+    "Deeper read now sends lines from your resume, and the confirmation does not name them yet. "
+    "Nothing was sent."
+)
+RESUME_LINES_UNCONFIRMED = (
+    "Kestrel's instructions now send lines from your resume, which this check's confirmation did "
+    "not name. Start the check again to confirm. Nothing was sent."
+)
+
+
+def resume_lines_refusal(settings: Settings, step: str, payload: dict[str, Any]) -> str | None:
+    """Why an ONLINE candidate for `step` may not send under the active instructions, or None.
+    Asked before every online send of a check, retries and resumed leases included: lines from
+    the resume go online only when the confirmation named them (`resume_lines_confirmed`, what the
+    Rating line said when the check was queued) and only for Rating (D-SCORE-924)."""
+    from kestrel.config import sends_resume_lines
+    from kestrel.pipeline.tier2 import evaluate_versions
+
+    if step == "quick_screen" or not any(
+        sends_resume_lines(v) for v in evaluate_versions(settings).values()
+    ):
+        return None
+    if step == "deeper_read":
+        return DEEPER_READ_RESUME_HELD
+    return None if payload.get("resume_lines_confirmed") is True else RESUME_LINES_UNCONFIRMED
 
 
 def connected_provider(settings: Settings) -> tuple[str, Any] | None:
@@ -317,7 +355,8 @@ def approval_for_candidates(
     online: dict[str, list[Any]] | None,
 ) -> dict[str, list[str]]:
     """Return destination approvals for every resolved online candidate in a check."""
-    from kestrel.services.online_consent import approval_for, merge_approvals
+    from kestrel.llm.consent import approval_for
+    from kestrel.services.online_consent import merge_approvals
 
     result: list[dict[str, list[str]]] = []
     for step in steps:
@@ -340,7 +379,8 @@ def approval_for_offered(
     """Destinations for every online model a check card offers, per step, untruncated. The card
     posts this back with the tick; `queue_check` accepts the models it actually picks only when
     this covers them, and it picks from the whole list, not just its first few entries."""
-    from kestrel.services.online_consent import approval_for, merge_approvals
+    from kestrel.llm.consent import approval_for
+    from kestrel.services.online_consent import merge_approvals
 
     result: list[dict[str, list[str]]] = []
     for step, items in offered.items():
@@ -596,7 +636,7 @@ async def queue_check(
         refusal = online_refusal(settings, models, online)
         if refusal:
             return QueueResult(False, "online_refused", message=refusal)
-        from kestrel.services.online_consent import approval_covers
+        from kestrel.llm.consent import approval_covers
 
         expected = approval_for_candidates(settings, chosen, models, online)
         if expected and not approval_covers(expected, online_approval):
@@ -634,6 +674,9 @@ async def queue_check(
             "batch": uuid.uuid4().hex[:12], "steps": chosen, "models": models or {},
             "online": online or {}, "results": [],
             "online_approval": approval,
+            # What the Rating line of the confirmation said (tier_sends, the same record): whether
+            # it named the resume lines (resume_lines_refusal, D-SCORE-924).
+            "resume_lines_confirmed": bool(settings.llm.hosted_mode.resume_lines),
             "progress": {"done": 0, "total": 0, "step": "", "model": ""},
             "requested_at": utcnow_iso(),
         },
@@ -777,7 +820,7 @@ async def run_check(
         progress = {"total": len(plan), "step": STEP_LABEL[step], "model": model}
         await _save_progress(sm, task.id, results=results,
                              progress={**progress, "done": len(results)})
-        from kestrel.services.online_consent import approval_covers, approval_for
+        from kestrel.llm.consent import approval_covers, approval_for
 
         candidate_settings = _settings_for(settings, step, model, backend)
         expected = (
@@ -790,11 +833,15 @@ async def run_check(
                 error="Model or online service changed. Confirm the destination again.",
                 ran=ran,
             )
-        send = await _send_plan(sm, settings, step, model, backend)
-        if send.refuse:
-            # Held, not sent: confidential mode is on and no current employer is chosen, so the
-            # redaction map is missing. The model is left out of the result, with the reason.
-            held.append({"step": STEP_LABEL[step], "model": model, "reason": send.refuse})
+        refuse = (resume_lines_refusal(settings, step, payload)
+                  if is_online(candidate_settings, STEP_TIER[step]) else None)
+        if refuse is None:
+            refuse = (await _send_plan(sm, settings, step, model, backend)).refuse
+        if refuse:
+            # Held, not sent: the confirmation does not name the resume lines this send carries,
+            # or confidential mode is on and no current employer is chosen, so the redaction map
+            # is missing. The model is left out of the result, with the reason.
+            held.append({"step": STEP_LABEL[step], "model": model, "reason": refuse})
             res = StepResult(step, model, True, 0, None, None, None, backend=resolved)
             res.backend = res.backend or resolved
             ran.append((step, model))
@@ -881,6 +928,7 @@ async def drain_checks(
     runner: Runner | None = None,
     installed: Callable[[Settings], Sequence[str]] | None = None,
     gold_dir: Any = None,
+    halted: Callable[[], bool] | None = None,
 ) -> int:
     """Run every queued check, one at a time, on the worker. A failed task goes back to the
     queue while attempts remain, then dead with the reason; never raises into the worker cycle."""
@@ -903,6 +951,8 @@ async def drain_checks(
     wid = "pipeline-model-check"
     done = 0
     while stop is None or not stop.is_set():
+        if halted is not None and halted():
+            break  # stop, pause or a restore's hold: claim nothing more (#163 A3b)
         if on_ollama and engine_cycle.lost():
             break  # a call this cycle could not reach Ollama: lease nothing more (round 6)
         task = await queue.lease(wid, types=[TASK_TYPE], lease_seconds=LEASE_S)

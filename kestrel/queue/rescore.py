@@ -323,7 +323,8 @@ async def _reconfirm_held(
     payload.update(extra)
     changed = await session.execute(update(Task).where(
         Task.id == task.id, Task.status == "pending", Task.last_error == APPROVAL_HOLD,
-        Task.payload == task.payload,
+        # Minified on both sides: the hold's payload is written in SQL (queue._defer, compact).
+        func.json(Task.payload) == func.json(json.dumps(task.payload)),
     ).values(payload=payload, last_error=None, updated_at=utcnow_iso(),
              priority=RESCORE_PRIORITY).execution_options(synchronize_session=False))
     return changed.rowcount == 1

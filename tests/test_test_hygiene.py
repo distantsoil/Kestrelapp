@@ -75,6 +75,45 @@ def test_the_guard_catches_a_clock_read_and_ignores_function_bodies():
     assert _import_time_clock_reads(ok) == []
 
 
+# ---- No test builds on a clock name the stress run rebinds ------------------------------------
+# tests/boundary_clock.py rebinds each test module's `date` and `datetime` names (D-CI-26). A class
+# or alias made from one of them at use time gets the stand-in, not the real class: it works only
+# while the metaclasses happen to agree. Capture the real class at module level (_REAL_DATE = date).
+
+_CLOCK_NAMES = {"date", "datetime"}
+
+
+def _builds_on_a_clock_name(tree: ast.Module) -> list[int]:
+    """Line numbers of a class based on a bare `date`/`datetime`, and of a function-level alias of
+    one that the function did not import itself (a local import is never rebound)."""
+    hits = {n.lineno for n in ast.walk(tree) if isinstance(n, ast.ClassDef)
+            and any(isinstance(b, ast.Name) and b.id in _CLOCK_NAMES for b in n.bases)}
+    for fn in ast.walk(tree):
+        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        local = {a.asname or a.name for n in ast.walk(fn) if isinstance(n, ast.ImportFrom)
+                 for a in n.names}
+        hits |= {n.lineno for n in ast.walk(fn) if isinstance(n, ast.Assign)
+                 and isinstance(n.value, ast.Name) and n.value.id in _CLOCK_NAMES - local}
+    return sorted(hits)
+
+
+def test_no_test_builds_on_a_clock_name_the_stress_run_rebinds():
+    offenders = []
+    for path in sorted(TESTS.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        offenders += [f"{path.name}:{line}" for line in _builds_on_a_clock_name(tree)]
+    assert not offenders, f"capture the real class at module level and build on that: {offenders}"
+
+
+def test_the_clock_name_guard_flags_and_clears_the_right_shapes():
+    bad = ast.parse("def f():\n    class A(date):\n        pass\n    real = datetime\n")
+    assert _builds_on_a_clock_name(bad) == [2, 4]
+    ok = ast.parse("_REAL = date\nclass A(_REAL):\n    pass\n"
+                   "def f():\n    from datetime import datetime\n    real = datetime\n")
+    assert _builds_on_a_clock_name(ok) == []
+
+
 # ---- D-TEST-3: no "now -/+ a few minutes" seeds outside clock_seed ----------------------------
 # A row seeded at `datetime.now(UTC) - timedelta(minutes=5)` and then counted as "today" or "this
 # month" fails for the first minutes of every day or month. Use `clock_seed.ago_within`.

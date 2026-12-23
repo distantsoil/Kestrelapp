@@ -70,6 +70,11 @@ function page(store, opts) {
                              '[data-imp-source]': out,
                              '[data-imp-source-field]': field })[s] || null,
   };
+  // The server stamps a real form with the epoch it was rendered from (#353).
+  if (opts.stamp !== undefined) {
+    form.stamp = opts.stamp;
+    form.getAttribute = (n) => (n === 'data-k-draft-epoch' ? form.stamp : null);
+  }
   const fold = opts.fold ? { clicked: 0, click() { this.clicked += 1; } } : null;
   const document = {
     documentElement: html,
@@ -272,6 +277,23 @@ s = storage(); s.setItem(K, stored('', D));
 p = page(s, { epoch: '' }); p.loaded();
 r.empty_epoch_box = p.ta.value;
 
+// ---- #353 (D-UI-998 amendment 7): the box saves and restores only under the epoch it was
+// rendered from, however far the tab's own <html> attribute has moved since.
+s = storage();
+p = page(s, { epoch: N1, stamp: N1 }); p.type(D);
+p.fire('kestrel-data-epoch', p.form, { detail: { value: N2 } });
+p.type(D + 'x');
+r.old_box_text = txt(s); r.old_box_epoch = ep(s);
+p.form.stamp = N2; p.type(D);  // the next page of the new data brings a new box
+r.new_box_text = txt(s); r.new_box_epoch = ep(s);
+// An old box never takes a draft of the new data either.
+s = storage(); s.setItem(K, stored(N2, D));
+p = page(s, { epoch: N2, stamp: N1 }); p.loaded();
+r.old_box_restored = p.ta.value;
+// A box rendered when the epoch could not be read keeps nothing.
+s = storage(); p = page(s, { epoch: N1, stamp: '' }); p.type(D);
+r.unstamped_keys = keys(s);
+
 console.log(JSON.stringify(r));
 """
 
@@ -414,6 +436,38 @@ def test_in_place_navigation_hands_the_fetched_epoch_to_the_one_owning_function(
     head = KHEAD.read_text(encoding="utf-8")
     assert "window.kDraftEpoch = kDraftEpoch;" in head
     assert "'kestrel-data-epoch'" in head
+
+
+# ------------------------- D-UI-998 amendment 7: the box's own epoch, stamped by the server
+def test_a_box_of_replaced_data_saves_nothing_after_the_tab_moves_on(run):
+    assert run["old_box_text"] == "" and run["old_box_epoch"] == "2" * 32
+    assert run["new_box_text"] == DRAFT and run["new_box_epoch"] == "2" * 32
+
+
+def test_a_box_of_replaced_data_is_given_no_draft(run):
+    assert run["old_box_restored"] == ""
+
+
+def test_a_box_rendered_without_an_epoch_keeps_nothing(run):
+    assert run["unstamped_keys"] == []
+
+
+@pytest.mark.usefixtures("_isolate_data_home")
+def test_every_import_form_is_stamped_with_its_pages_epoch():
+    """The script falls back to the tab's epoch for a form with no stamp, so none may lack it."""
+    from test_onboarding import _app as onboarding_app
+    from test_onboarding import _jump
+
+    templates = (ROOT / "kestrel" / "web" / "templates").rglob("*.html")
+    forms = [m for t in templates
+             for m in re.findall(r'<form id="import-form"[^>]*>', t.read_text(encoding="utf-8"))]
+    assert len(forms) == 2
+    assert all('data-k-draft-epoch="{{ draft_epoch() }}"' in f for f in forms)
+    with onboarding_app() as c:
+        _jump("resume", visited=["welcome", "models", "about"])
+        for path in ("/documents", "/onboarding"):
+            html = c.get(path).text
+            assert f'id="import-form" data-k-draft-epoch="{_epoch(html)}"' in html, path
 
 
 # ------------------------------------------------------------------ the script sends nothing

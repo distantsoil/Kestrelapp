@@ -231,7 +231,7 @@ async def model_in_use_detail(
     is never named. Otherwise the configured Tier 2 model."""
     import json
 
-    from kestrel.pipeline._shared import ModelOverrideError, settings_with_override
+    from kestrel.llm.consent import ModelOverrideError, settings_with_override
     from kestrel.services.run_model import T2_ONLY_KEY
 
     def _parse(raw: Any) -> dict | None:

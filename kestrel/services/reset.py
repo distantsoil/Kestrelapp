@@ -60,6 +60,19 @@ class ResetBackupFailed(UserFacingError, RuntimeError):
         super().__init__("The backup before the reset failed, so nothing was deleted.")
 
 
+class SetupUnfinished(UserFacingError, RuntimeError):
+    """A restore or reset changed the data, then a put-back step failed (#163 A5, design F9).
+    The step's own failure is the cause; it is logged by step name and type only, never shown.
+    `files_failed` is set by the reset when files also stayed (design F12, text M7b)."""
+
+    code = "DAT-011"
+    files_failed = False
+
+    def __init__(self) -> None:
+        super().__init__(
+            "The database change finished. Some files or setup steps could not be finished.")
+
+
 def backup_dir() -> Path:
     """Next to the data home, never inside it."""
     return paths.data_home().parent / "Kestrel-backups"
@@ -98,7 +111,9 @@ def reset_everything(*, keep_keys: bool = True, backup: bool = True) -> ResetRes
     return ResetResult(backup=zip_path, removed=removed, kept=kept)
 
 
-IDLE_WAIT_S = 90.0
+# #163 A3 (design 3, owner decision D-QUEUE-15401): one deadline for a restore or a reset to wait
+# for the worker and the lane to park and then stop, before it refuses with nothing changed.
+MAINTENANCE_WAIT_S = 30.0
 
 # Files under the config dir that are the operator's or seeded from the package. The machine's
 # hardware_profile.json and models/ (rendered Modelfiles) are not in this list and stay.
@@ -167,11 +182,50 @@ def _forget_caches() -> None:
     hosted_models.clear_cache()  # a model list fetched with a key that no longer exists
 
 
-async def _empty_tables(sessionmaker) -> int:
+async def put_back(app_mod, first=(), last=(), *, seed_config: bool = False) -> None:
+    """Put the app back into a working state after its data was replaced (a restore) or emptied
+    (a reset): the config a reset removed, the caches that would answer from the old data, and
+    the shipped sources, layouts and tracks. `first` and `last` are the caller's own steps, as
+    (name, call) pairs, run before and after these.
+
+    The rows are already written when this runs, so each step runs on its own (#163 A5): one that
+    fails is logged by its name and error type only, every later step still runs, and when all
+    have run SetupUnfinished (DAT-011) is raised from the first failure, so the caller says the
+    data changed but setup needs attention. A cancel (process teardown) is not caught. `app_mod`
+    is kestrel.web.app, handed in by the caller."""
+    import inspect
+
+    steps = list(first)
+    if seed_config:
+        steps.append(("seed_config", lambda: asyncio.to_thread(paths.seed_config)))
+    steps += [
+        ("forget_caches", lambda: _forget_caches()),
+        ("seed_shipped_sources", lambda: app_mod._seed_shipped_sources()),
+        ("seed_shipped_layouts", lambda: app_mod._seed_shipped_layouts()),
+        ("load_enabled_tracks", lambda: app_mod._load_enabled_tracks()),
+        *last,
+    ]
+    first_failure: Exception | None = None
+    for name, step in steps:
+        try:
+            out = step()
+            if inspect.isawaitable(out):
+                await out
+        except Exception as exc:  # noqa: BLE001 - one step must not cost the ones after it
+            log.warning("put_back_step_failed", step=name, error_type=type(exc).__name__)
+            if first_failure is None:
+                first_failure = exc
+    if first_failure is not None:
+        raise SetupUnfinished() from first_failure
+
+
+async def _empty_tables(sessionmaker, on_emptied=None) -> int:
     """Delete every row of every table except alembic_version, children first, in one
     transaction: either all of it goes or none of it does. The model downloads and builds this
     computer is running keep their task rows (D-QUEUE-21): the setup loop runs through a reset,
-    and its models are this computer's, not the person's data."""
+    and its models are this computer's, not the person's data. `on_emptied` is called once the
+    commit has succeeded, so a caller knows the rows are gone even if closing the session fails or
+    the reset is cancelled."""
     from kestrel.db import models as _models  # noqa: F401  (registers every table)
     from kestrel.db.base import Base
     from kestrel.services.model_tasks import TYPES as MODEL_TASK_TYPES
@@ -183,7 +237,15 @@ async def _empty_tables(sessionmaker) -> int:
                 await s.execute(table.delete().where(table.c.type.not_in(MODEL_TASK_TYPES)))
             else:
                 await s.execute(table.delete())
-        await s.commit()
+        # A cancel can land while SQLite is still committing on its own thread, so the commit is
+        # shielded and its own outcome, not the cancel, says whether the rows are gone.
+        commit = asyncio.ensure_future(s.commit())
+        try:
+            await asyncio.shield(commit)
+        finally:
+            await asyncio.wait([commit])
+            if on_emptied is not None and not commit.cancelled() and commit.exception() is None:
+                on_emptied()
     return len(tables)
 
 
@@ -192,9 +254,14 @@ async def reset_in_app(sessionmaker, *, keep_keys: bool = True) -> ResetResult:
     no backup means no reset. The worker is paused for the duration and put back the way it was;
     a unit of work already in flight when the rows go fails on its own and is logged, which is
     harmless because there is nothing left for it to finish."""
+    from kestrel.services import maintenance
     from kestrel.services.backup import create_backup
     from kestrel.web import app as app_mod
 
+    # #163 A1: the owner check comes before the backup, so a reset refused for another owner
+    # writes nothing, not even a backup zip. `begin` checks again after the backup.
+    if maintenance.owner() is not None:
+        raise ResetBusy("A restore or reset is already running. Nothing was deleted.")
     out = backup_dir()
     try:
         out.mkdir(parents=True, exist_ok=True)
@@ -203,39 +270,73 @@ async def reset_in_app(sessionmaker, *, keep_keys: bool = True) -> ResetResult:
         log.warning("reset_backup_failed", error_type=type(exc).__name__, error=str(exc))
         raise ResetBackupFailed() from exc
 
-    lock = app_mod.maintenance_lock()
-    if lock.locked():
-        raise ResetBusy("A restore or reset is already running. Nothing was deleted.")
     removed: list[str] = []
     kept: list[str] = []
     failed: list[str] = []
-    # A counted hold, not "remember whether it was paused and put that back": an overlapping
-    # restore, or a tray Resume, used to unpause the worker while the tables were being emptied.
-    # D-SEC-20: the worker and the online lane are STOPPED (the quit's bounded grace, a cancel,
-    # the lease hand-back), not only paused: a story build or a letter in flight would otherwise
-    # write drafts made from the deleted data into the emptied tables. Started again afterwards.
-    async with lock, app_mod.worker_held(), app_mod.work_loops_stopped() as stopped:
-        try:
-            # A cycle that started before the pause keeps writing until it ends (review finding
-            # 7). Wait for it; if it is still running after a minute and a half, refuse with
-            # nothing deleted rather than empty the tables under it.
-            if not stopped or not await app_mod.wait_for_idle_cycle(IDLE_WAIT_S):
+    # #163 A1 (D-QUEUE-15402): "Only `maintenance.begin` closes the hold and only `_run`'s
+    # `finally` reopens it. The request owns nothing after `begin`. Nothing in Kestrel cancels
+    # `_run`." An overlapping restore or a tray Resume cannot reopen it, and a page that goes
+    # away does not stop a reset that was admitted.
+    # D-SEC-20, #163 A3: the worker and the online lane finish the unit they hold, park, and are
+    # then stopped and awaited (never cancelled, no lease handed back), so nothing made from the
+    # deleted data is written into the emptied tables. Started again afterwards.
+    async def reset_unit() -> None:
+        nonlocal removed, kept, failed
+        async with app_mod.work_loops_stopped(MAINTENANCE_WAIT_S) as stopped:
+            # Not parked and stopped within MAINTENANCE_WAIT_S: refuse with nothing deleted. The
+            # refusal is outside the try below, so a refused reset also writes nothing: no seeded
+            # config, no shipped source brought back.
+            if (
+                not stopped
+                # A quit began during the wait: delete nothing (#163 A1, until A4).
+                or app_mod.app_stopping()
+            ):
                 raise ResetBusy(
                     "Kestrel is in the middle of a run. Nothing was deleted. Try again in a minute."
                 )
-            n_tables = await _empty_tables(sessionmaker)
-            removed.append(f"{n_tables} tables emptied")
-            r, k, f = await asyncio.to_thread(_clear_files, keep_keys)
-            removed += r
-            kept += k
-            failed += f
-        finally:
-            # Whatever happened after the backup, the app is put back into a working state: the
-            # seeded config, sources, layouts and fresh caches (review finding 5).
-            await asyncio.to_thread(paths.seed_config)
-            _forget_caches()
-            await app_mod._seed_shipped_sources()
-            await app_mod._seed_shipped_layouts()
-            await app_mod._load_enabled_tracks()
+            # Reseeding is for a reset that deleted something. The emptying is one transaction, so
+            # when it fails ("database is locked") or is cancelled before its commit, nothing was
+            # deleted and nothing is reseeded either: a shipped source the operator removed stays
+            # removed. From the commit on, every exit (a failure or cancel clearing the files
+            # included) reseeds, because the rows are gone (review finding 5).
+            emptied = False
+            cleared = False
+
+            def _mark_emptied() -> None:
+                nonlocal emptied
+                emptied = True
+
+            try:
+                n_tables = await _empty_tables(sessionmaker, _mark_emptied)
+                removed.append(f"{n_tables} tables emptied")
+                r, k, f = await asyncio.to_thread(_clear_files, keep_keys)
+                cleared = True
+                removed += r
+                kept += k
+                failed += f
+            except Exception as exc:
+                if not emptied:  # the caller reports it as such (D-DATA-32001)
+                    vars(exc)["nothing_deleted"] = True
+                raise
+            finally:
+                # Whatever happened once the rows were deleted, the app is put back into a working
+                # state: the seeded config, sources, layouts and fresh caches (review finding 5).
+                if emptied:
+                    try:
+                        await put_back(app_mod, seed_config=True)
+                    except SetupUnfinished as exc:
+                        # Files that stayed, or a clearing that stopped, make it M7b (F12).
+                        exc.files_failed = bool(failed) or not cleared
+                        raise
+
+    # The stopping check and `begin` run with no await between them.
+    if app_mod.app_stopping():
+        raise ResetBusy("A restore or reset is already running. Nothing was deleted.")
+    try:
+        op = maintenance.begin("reset", reset_unit)
+    except maintenance.Busy:
+        raise ResetBusy("A restore or reset is already running. Nothing was deleted.") from None
+    # A page that goes away cancels this await only; the reset carries on to its own end.
+    await asyncio.shield(op.task)
     log.info("reset_in_app", removed=removed, kept=kept, failed=failed, backup=str(zip_path))
     return ResetResult(backup=zip_path, removed=removed, kept=kept, failed=failed)

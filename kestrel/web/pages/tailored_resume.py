@@ -66,12 +66,8 @@ def _fragment(request: Request, part: str, ctx: dict[str, Any], events=None) -> 
 async def _route(s, settings, opp: Opportunity) -> dict[str, Any]:
     """Where the two steps go, for the dialog: online or not, and per online step the provider,
     model and destination (the approval the form carries)."""
-    from kestrel.services.online_consent import (
-        approval_for,
-        configured_model,
-        employer_state,
-        step_disclosures,
-    )
+    from kestrel.llm.consent import approval_for, configured_model
+    from kestrel.services.online_consent import employer_state, step_disclosures
 
     approval = approval_for(settings, rs.TIERS)
     if not approval:
@@ -217,7 +213,8 @@ async def tailored_generate(request: Request, opp_id: int):
     form must carry confirmed=1 and an approval covering every destination the two steps reach
     now, checked here (`approval_problem`) and again when the task runs; without it nothing is
     queued to send and the dialog is shown again. Only the worker sends."""
-    from kestrel.services.online_consent import approval_for, approval_problem
+    from kestrel.llm.consent import approval_for
+    from kestrel.services.online_consent import approval_problem
 
     form = await request.form()
     async with sessionmaker()() as s:

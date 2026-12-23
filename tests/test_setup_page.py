@@ -21,7 +21,7 @@ from kestrel import doctor as doctor_mod
 from kestrel import paths
 from kestrel.config import get_settings
 from kestrel.db.models import Setting
-from kestrel.llm import profiles
+from kestrel.llm import consent, profiles
 from kestrel.services import model_tasks as mt
 from kestrel.services import setup_state as ss
 
@@ -298,11 +298,11 @@ def test_recorded_hosted_profile_under_local_falls_back_to_a_local_plan(quiet):
 
 
 def test_run_choice_is_derived_when_no_row_exists(quiet, monkeypatch):
-    assert ss.run_choice(get_settings(), {}) == ("local", False)
-    assert ss.run_choice(get_settings(), {"llm.mode": "hosted"}) == ("hosted", False)
+    assert consent.run_choice(get_settings(), {}) == ("local", False)
+    assert consent.run_choice(get_settings(), {"llm.mode": "hosted"}) == ("hosted", False)
     both = _hosted_settings(monkeypatch)
-    assert ss.run_choice(both, {"llm.mode": "local"}) == ("both", False)
-    assert ss.run_choice(both, {"setup.run_choice": "local"}) == ("local", True)
+    assert consent.run_choice(both, {"llm.mode": "local"}) == ("both", False)
+    assert consent.run_choice(both, {"setup.run_choice": "local"}) == ("local", True)
     # Hosted chosen but not yet configured: step 6 is required and names what is missing.
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     st = ss.assess(_hosted_settings(monkeypatch, ack=False, key=False), {"llm.mode": "hosted"})
@@ -563,6 +563,8 @@ def _add_ats_source() -> None:
     asyncio.run(_go())
 
 
+@pytest.mark.fakes_leave_thread_waiting(
+    "local-ai-egress", "_mock_doctor_probes replaces the egress check that finishes the watcher")
 def test_verify_action_runs_the_real_doctor_without_touching_the_app_engine(quiet, monkeypatch):
     """The Verify action calls run_doctor() in its own thread while the app's engine lives on the
     server loop. Doctor's async probes (settings layer, ATS shapes) must open and dispose their
@@ -600,6 +602,8 @@ def test_verify_action_runs_the_real_doctor_without_touching_the_app_engine(quie
     assert "[ OK ]  needle" in body and "[ OK ]  ATS board" in body
 
 
+@pytest.mark.fakes_leave_thread_waiting(
+    "local-ai-egress", "_mock_doctor_probes replaces the egress check that finishes the watcher")
 def test_run_doctor_full_leaves_an_existing_app_engine_usable(quiet, monkeypatch):
     """Outside the page too: run_doctor(quick=False) on a thread beside a live app engine."""
     from sqlalchemy import text
@@ -697,7 +701,7 @@ def _choose_local() -> None:
         engine = make_async_engine(paths.db_path())
         try:
             async with async_sessionmaker(engine, expire_on_commit=False)() as s:
-                await s.merge(Setting(key=ss.CHOICE_KEY, value="local"))
+                await s.merge(Setting(key=consent.CHOICE_KEY, value="local"))
                 await s.commit()
         finally:
             await engine.dispose()

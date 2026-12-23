@@ -9,8 +9,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
+import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
@@ -23,6 +24,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from kestrel import paths
+from kestrel.services import app_activity, maintenance
 from kestrel.web.auth import (
     auth_response,
     current_key,
@@ -63,9 +65,13 @@ _paused = asyncio.Event()
 
 
 # Set while no worker cycle is running. reset_in_app pauses the worker, then waits on this so
-# no cycle is writing while the tables are emptied (review finding 7).
+# no cycle is writing while the tables are emptied (review finding 7). #163 A3: the cycle's span
+# runs to its housekeeping, so it covers everything the loop writes before it parks.
 _cycle_idle = asyncio.Event()
 _cycle_idle.set()
+# #163 A3: the same for the online lane, set while no lane pass is running.
+_lane_idle = asyncio.Event()
+_lane_idle.set()
 
 
 # The run the worker loop holds right now (an open cycle, or one a pause cut it short on).
@@ -113,17 +119,45 @@ def held_run_id() -> int | None:
 
 
 async def wait_for_idle_cycle(timeout: float) -> bool:
-    """True once no worker cycle is running, False if one is still running after `timeout`."""
+    """True once the worker loop and the online lane are both parked between units (no cycle and
+    no lane pass running), False if either is still running after `timeout`, or once the app's
+    quit has begun (#163 A3, design 3 step 3). Under a hold neither starts again, so once both
+    are idle they stay idle. A quit ends the wait at once (#163 A4, design 3a)."""
+    waits = {asyncio.ensure_future(e.wait()) for e in (_cycle_idle, _lane_idle) if not e.is_set()}
     try:
-        await asyncio.wait_for(_cycle_idle.wait(), timeout=timeout)
-        return True
-    except TimeoutError:
-        return False
+        pending = await _wait_unless_quit(waits, timeout)
+    finally:
+        for w in waits:
+            w.cancel()  # our own waiters on the two events, nothing else
+    return not pending and _cycle_idle.is_set() and _lane_idle.is_set() and not app_stopping()
+
+
+async def _wait_unless_quit(
+    aws: Iterable[asyncio.Future[Any]], limit_s: float
+) -> set[asyncio.Future[Any]]:
+    """Wait for every one of `aws` at most `limit_s`, ending at once when the quit begins.
+    Returns those still pending. Never cancels them (asyncio.wait, not wait_for)."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + max(0.0, limit_s)
+    pending = set(aws)
+    quit_begun = maintenance.quit_begun()
+    try:
+        while pending and not quit_begun.done():
+            left = deadline - loop.time()
+            if left <= 0:
+                break
+            done, _rest = await asyncio.wait(
+                pending | {quit_begun}, timeout=left, return_when=asyncio.FIRST_COMPLETED
+            )
+            pending -= done
+    finally:
+        quit_begun.cancel()  # the coordinator's waiter made for this call only
+    return pending
 
 
 def is_paused() -> bool:
     """Paused by the operator (the tray) OR held by a maintenance operation (restore, reset)."""
-    return _paused.is_set() or _holds["n"] > 0
+    return _paused.is_set() or maintenance.closed()
 
 
 def user_paused() -> bool:
@@ -133,37 +167,22 @@ def user_paused() -> bool:
 
 def maintenance_held() -> bool:
     """Held by a maintenance operation (a restore or a reset), which ends on its own."""
-    return _holds["n"] > 0
+    return maintenance.closed()
 
 
 def set_paused(paused: bool) -> None:
-    """The operator's pause switch. It cannot release a `worker_held` hold: a tray Resume pressed
-    in the middle of a restore must not let the worker write into data being replaced."""
+    """The operator's pause switch. It cannot reopen a restore's or reset's hold: only
+    `maintenance._run`'s `finally` does (#163 A1), so a tray Resume pressed in the middle of a
+    restore cannot let the worker write into data being replaced."""
     _paused.set() if paused else _paused.clear()
 
 
-# Holds taken by maintenance operations, counted so they nest and overlap safely. Each restore or
-# reset used to record "was it paused?" and put that back on exit; two overlapping operations (or a
-# tray Resume in between) then unpaused the worker while the other was still writing.
-_holds = {"n": 0}
-
-
-@contextlib.asynccontextmanager
-async def worker_held():
-    """Keep the worker and scheduler idle for the duration, whatever the tray does meanwhile."""
-    _holds["n"] += 1
-    try:
-        yield
-    finally:
-        _holds["n"] -= 1
-
-
-# One restore or reset at a time: both replace the data the other is working on.
-_maintenance = asyncio.Lock()
-
-
-def maintenance_lock() -> asyncio.Lock:
-    return _maintenance
+def app_stopping() -> bool:
+    """True once the app's quit has begun. A restore or reset is then refused at `begin`, and one
+    already admitted stops before its first destructive step with nothing changed (#163 A1).
+    The quit's first shutdown step (`maintenance.on_shutdown`, #163 A4) counts as begun."""
+    stop = _work_loops["app_stop"]
+    return (isinstance(stop, asyncio.Event) and stop.is_set()) or maintenance.shutting_down()
 
 
 # How long a background loop waits before retrying its own SETUP after a failure. Module-level so a
@@ -202,23 +221,53 @@ _SLOW_REQUEST_MS = 400
 _SETUP_WORK_PATHS = frozenset({
     "/onboarding/searches/start", "/api/documents/import/read", "/api/documents/import",
 })
+# On macOS the loop clock (time.monotonic) is the uptime clock and stops while the computer
+# sleeps, while CLOCK_MONOTONIC keeps counting (Darwin clock_gettime(2)). The gap between them
+# over one tick is the time the computer spent asleep. Other platforms have no second clock to
+# compare, so the field is left out there (item 125, issue #303).
+# A shorter sleep is not worth a note on Today (#303).
+_SLEEP_NOTE_MIN_S = 60.0
+_SLEEP_CLOCK = getattr(time, "CLOCK_MONOTONIC", None) if sys.platform == "darwin" else None
+
+
+def _sleep_total() -> float | None:
+    """Seconds of the sleeping clock, or None where the platform has none."""
+    if _SLEEP_CLOCK is None or sys.platform != "darwin":
+        return None
+    try:
+        return time.clock_gettime(_SLEEP_CLOCK)
+    except (OSError, ValueError):  # a platform without the clock: log without the field
+        return None
 
 
 async def _stall_monitor(stop: asyncio.Event, *, tick: float = _STALL_TICK_S) -> None:
     loop = asyncio.get_running_loop()
+    prev_mono, prev_wall = loop.time(), time.time()
+    prev_sleep = _sleep_total()
     while not stop.is_set():
-        due = loop.time() + tick
-        wall_due = time.time() + tick
+        due = prev_mono + tick
+        wall_due = prev_wall + tick
         await asyncio.sleep(tick)
-        late = loop.time() - due
-        if late > _STALL_LOG_THRESHOLD_S:
-            # wall_ms beside stalled_ms: a slept or napped computer moves the wall clock by
-            # about the same as the loop clock; a blocked call on macOS can differ (issue #303).
-            log.warning(
-                "event_loop_stall",
-                stalled_ms=int(late * 1000),
-                wall_ms=int((time.time() - wall_due) * 1000),
-            )
+        now_mono, now_wall = loop.time(), time.time()
+        now_sleep = _sleep_total()
+        late = now_mono - due
+        wall_late = now_wall - wall_due
+        if late > _STALL_LOG_THRESHOLD_S or wall_late > _STALL_LOG_THRESHOLD_S:
+            # stalled_ms is the loop clock's delay and wall_ms the wall clock's: they agree for
+            # a blocked call and differ for a slept computer. slept_ms names the sleep itself,
+            # and nap_held says whether the shell already kept App Nap off (issue #303).
+            fields: dict[str, object] = {
+                "stalled_ms": max(0, int(late * 1000)),
+                "wall_ms": max(0, int(wall_late * 1000)),
+                "nap_held": app_activity.nap_held(),
+            }
+            if now_sleep is not None and prev_sleep is not None:
+                slept = now_sleep - prev_sleep - (now_mono - prev_mono)
+                fields["slept_ms"] = max(0, int(slept * 1000))
+                if slept >= _SLEEP_NOTE_MIN_S:  # Today says the run paused while the Mac slept
+                    app_activity.note_sleep(slept, datetime.fromtimestamp(now_wall, UTC))
+            log.warning("event_loop_stall", **fields)
+        prev_mono, prev_wall, prev_sleep = now_mono, now_wall, now_sleep
 
 
 def _log_task_failure(task: asyncio.Task) -> None:
@@ -503,7 +552,7 @@ async def _housekeeping(sm: Any, stop: asyncio.Event) -> None:
     try:
         from kestrel.services.prune import prune_if_due
 
-        await prune_if_due(sm, stop=stop)
+        await prune_if_due(sm, stop=stop, halted=is_paused)  # between batches (#163 A3b)
     except Exception as exc:  # noqa: BLE001 - retention is never worth a crashed loop
         log.warning("prune_error", error=str(exc))
 
@@ -540,6 +589,7 @@ async def _worker_loop(stop: asyncio.Event) -> None:
     from kestrel.learning.reranker import check_drift
     from kestrel.learning.training import run_cycle as train_sorting_models
     from kestrel.llm.client import LLMClient
+    from kestrel.llm.consent import tier_goes_online
     from kestrel.pipeline import prescore, recheck, runlog
     from kestrel.pipeline.tier0 import run_tier0_batch
     from kestrel.pipeline.tier1 import handle_t1
@@ -554,11 +604,17 @@ async def _worker_loop(stop: asyncio.Event) -> None:
     from kestrel.queue.queue import deferred_count, release_holds
     from kestrel.research.jobs import drain as drain_research
     from kestrel.research.org_summary import drain_org_summaries, request_weekly
-    from kestrel.services.online_consent import tier_goes_online
     from kestrel.services.setting_overrides import load_settings_with_db, take_run_request
     from kestrel.services.title_suggest import drain_title_suggestions, maybe_request
 
     sm = get_sessionmaker()
+
+    def halted() -> bool:
+        # The one check every drain makes before each claim (#163 A3b, design 5a): stop, the
+        # tray's pause, or a restore's or reset's hold. The unit running when it turns true ends
+        # in its normal way; only the next claim is skipped.
+        return stop.is_set() or is_paused()
+
     async with httpx.AsyncClient() as http, httpx.AsyncClient(trust_env=False) as http_local:
         # Setup is retried, not done once. It reads settings and touches the database (reclaim),
         # and a locked file or a bad settings.yml at launch used to raise here, outside any
@@ -585,6 +641,7 @@ async def _worker_loop(stop: asyncio.Event) -> None:
                     await _wait(stop, _SETUP_RETRY_SECONDS)
                     continue
             cycle: runlog.CycleRun | None = None
+            idle = False
             try:
                 if is_paused():  # the tray paused the worker, or a restore/reset holds it
                     with contextlib.suppress(asyncio.TimeoutError):
@@ -658,9 +715,9 @@ async def _worker_loop(stop: asyncio.Event) -> None:
                 await cycle.record_scrapes(scr)
                 # Roles the rules set aside under an older profile get another look (rules
                 # only); those that now pass are sent back through the sweep below.
-                await recheck.drain(sm, settings=settings, stop=stop)
-                await prescore.drain(sm, settings=settings, stop=stop)
-                counts = await run_tier0_batch(sm, settings=settings)
+                await recheck.drain(sm, settings=settings, stop=stop, halted=halted)
+                await prescore.drain(sm, settings=settings, stop=stop, halted=halted)
+                counts = await run_tier0_batch(sm, settings=settings, halted=halted)
                 await cycle.record("tier0", counts, did_work=counts.get("seen", 0) > 0)
                 emb, t1, t2 = TierStats(), TierStats(), TierStats()
                 # Embed first: the Tier 1 reranker gate and Tier 2 few-shot both look up the
@@ -694,7 +751,7 @@ async def _worker_loop(stop: asyncio.Event) -> None:
                     # Online tiers run on the online lane, not here (D-WORKER-2); a local tier
                     # stays in its usual place.
                     if not tier_goes_online(settings, "tier2"):
-                        await drain_story_builds(sm, client, settings, stop=stop)
+                        await drain_story_builds(sm, client, settings, stop=stop, halted=halted)
                     # Cover letter and outline drafts (D-UI-239): a draft cut short by a quit or
                     # a crash is leased again here after the restart. An online one whose
                     # confirmed model or destination changed is held, not sent. An online draft
@@ -731,15 +788,16 @@ async def _worker_loop(stop: asyncio.Event) -> None:
                 if not is_paused():
                     # Likely questions for roles marked Applied (P14): the same Tier 2 model as
                     # the story build, so right after it keeps the tier drained (D-INTERVIEW-1).
-                    await drain_interview_questions(sm, client, settings, stop=stop)
+                    await drain_interview_questions(sm, client, settings, stop=stop,
+                                                    halted=halted)
                     # Suggested target titles (P15): queued after an import, weekly, or after 10
                     # newly applied roles; Tier 2 again, so it stays inside the same drain.
                     await maybe_request(sm)
-                    await drain_title_suggestions(sm, client, settings, stop=stop)
+                    await drain_title_suggestions(sm, client, settings, stop=stop, halted=halted)
                     # Company summaries (P16): Tier 2 again, queued on page open, follow, Refresh.
                     await request_weekly(sm)
-                    await drain_org_summaries(sm, client, settings, stop=stop)
-                    await drain_research(sm, stop=stop, settings=settings)
+                    await drain_org_summaries(sm, client, settings, stop=stop, halted=halted)
+                    await drain_research(sm, stop=stop, settings=settings, halted=halted)
                     # Suggested companies on Sources (D-SRC-19): a few public board lookups, a
                     # small number of companies a pass, never beside a model tier. A failure of
                     # one company is recorded on its row and never stops the cycle.
@@ -747,27 +805,30 @@ async def _worker_loop(stop: asyncio.Event) -> None:
                         drain_checks as drain_suggestion_checks,
                     )
 
-                    await drain_suggestion_checks(sm, stop=stop)
+                    await drain_suggestion_checks(sm, stop=stop, halted=halted)
                     from kestrel.services.follow_up import drain as drain_follow_ups
 
                     await drain_follow_ups(
                         sm, lambda cfg: LLMClient(cfg, http=http, http_local=http_local),
-                        stop=stop, settings=settings)
+                        stop=stop, settings=settings, halted=halted)
                     # Model check (D-DRIFT-11): its own drained step, after every tier has
                     # drained and never beside them, so it cannot swap models under the worker.
                     await drain_checks(sm, settings, make_client=lambda s: LLMClient(
                         s, http=http, http_local=http_local),
-                                       stop=stop)
+                                       stop=stop, halted=halted)
                 # Drift is a rolling window over the last 50 labels; checking it every idle
                 # cycle (5 s) loaded both reranker pickles and every Org and Source row on the
                 # UI's event loop for nothing. Once per interval, or after any Tier 1 work.
-                if t1.completed or _drift_due():
+                # Under a hold it waits like the drains (#163 A3b); is_paused comes first so a
+                # held cycle does not use up the interval.
+                if not is_paused() and (t1.completed or _drift_due()):
                     for track in ("employment", "consulting"):
                         async with sm() as s:
                             await check_drift(s, track, settings)
                 if not is_paused():
-                    await _maybe_run_liveness(sm, settings, run_liveness_cycle)
-                    await train_sorting_models(sm, stop=stop)
+                    await _maybe_run_liveness(
+                        sm, settings, functools.partial(run_liveness_cycle, halted=halted))
+                    await train_sorting_models(sm, stop=stop, halted=halted)
                 if is_paused() and cycle.run_id is not None and not stop.is_set():
                     carried = cycle  # paused mid-run: the run stays open until resumed
                 else:
@@ -818,10 +879,15 @@ async def _worker_loop(stop: asyncio.Event) -> None:
                 _open_cycle["cycle"] = None
             finally:
                 end_engine_cycle()
-                _cycle_idle.set()
+                # #163 A3: a cycle that goes on to housekeeping stays busy until that ends.
+                if not (idle and carried is None):
+                    _cycle_idle.set()
             if idle:
                 if carried is None:  # no run is open: the one moment retention may work
-                    await _housekeeping(sm, stop)
+                    try:
+                        await _housekeeping(sm, stop)
+                    finally:
+                        _cycle_idle.set()
                 await _wait(stop, 5.0)
         _held_cycle["cycle"] = None
         _release_run()
@@ -852,59 +918,70 @@ async def _online_lane(stop: asyncio.Event) -> None:
     from kestrel.db.engine import get_sessionmaker
     from kestrel.interview.story_task import drain_story_builds
     from kestrel.llm.client import LLMClient
+    from kestrel.llm.consent import tier_goes_online
     from kestrel.queue.queue import release_holds
-    from kestrel.services.online_consent import tier_goes_online
     from kestrel.services.setting_overrides import load_settings_with_db
 
     sm = get_sessionmaker()
+
+    def halted() -> bool:  # the worker loop's per-claim check (#163 A3)
+        return stop.is_set() or is_paused()
+
     async with httpx.AsyncClient() as http, httpx.AsyncClient(trust_env=False) as http_local:
         while not stop.is_set():
             if is_paused():  # the tray paused the app, or a restore/reset holds it
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(stop.wait(), timeout=2.0)
                 continue
+            # #163 A3: a pass is busy from its settings read to its last drain; the hold's wait
+            # sees the lane parked only between passes.
+            _lane_idle.clear()
             try:
-                async with sm() as s:
-                    settings = await load_settings_with_db(s)
-                client = LLMClient(settings, http=http, http_local=http_local)
-            except Exception as exc:  # noqa: BLE001 - setup retry; never die at startup
-                log.warning("online_lane_setup_error", error_type=type(exc).__name__)
-                await _wait(stop, _SETUP_RETRY_SECONDS)
-                continue
-            # The hold's owner, as in the worker loop (D-QUEUE-3): a hold that ended while the
-            # lane idled is released here, so a released task is claimed exactly once. Letters
-            # keep their own drain's release; this covers the story tasks.
-            try:  # a failed release must never take the lane down; the next pass retries
-                # The settings the worker defers under (D-QUEUE-6): a run in flight holds the
-                # settings it was confirmed on (a carried run, a one-shot run mode), so the lane
-                # releases by the same ones; the stored settings would release what the worker
-                # then defers again, every pass, for the life of the run.
-                await release_holds(sm, confirmed_run_settings() or settings)
-            except Exception as exc:  # noqa: BLE001 - the worker's own cycle is guarded the same way
-                log.warning("online_lane_release_error", error_type=type(exc).__name__)
-            active = False  # online back-off (D-WORKER-3): 2 s while a tier needs it, 15 s idle
-            try:  # isolated: a failure here never takes the letters, or the worker, with it
-                if tier_goes_online(settings, "tier2"):
-                    active = True
-                    await drain_story_builds(sm, client, settings, stop=stop)
-            except Exception as exc:  # noqa: BLE001 - the next pass retries
-                log.warning("online_lane_stories_error", error_type=type(exc).__name__)
-            try:
-                if tier_goes_online(settings, "tier3"):
-                    from kestrel.web.pages.role import run_letter_drafts
+                try:
+                    async with sm() as s:
+                        settings = await load_settings_with_db(s)
+                    client = LLMClient(settings, http=http, http_local=http_local)
+                except Exception as exc:  # noqa: BLE001 - setup retry; never die at startup
+                    log.warning("online_lane_setup_error", error_type=type(exc).__name__)
+                    await _wait(stop, _SETUP_RETRY_SECONDS)
+                    continue
+                # The hold's owner, as in the worker loop (D-QUEUE-3): a hold that ended while the
+                # lane idled is released here, so a released task is claimed exactly once. Letters
+                # keep their own drain's release; this covers the story tasks.
+                try:  # a failed release must never take the lane down; the next pass retries
+                    # The settings the worker defers under (D-QUEUE-6): a run in flight holds the
+                    # settings it was confirmed on (a carried run, a one-shot run mode), so the lane
+                    # releases by the same ones; the stored settings would release what the worker
+                    # then defers again, every pass, for the life of the run.
+                    await release_holds(sm, confirmed_run_settings() or settings)
+                except Exception as exc:  # noqa: BLE001 - the worker's own cycle is guarded the same way
+                    log.warning("online_lane_release_error", error_type=type(exc).__name__)
+                active = False  # online back-off (D-WORKER-3): 2 s while a tier needs it, 15 s idle
+                try:  # isolated: a failure here never takes the letters, or the worker, with it
+                    if tier_goes_online(settings, "tier2"):
+                        active = True
+                        await drain_story_builds(sm, client, settings, stop=stop,
+                                                 halted=halted)
+                except Exception as exc:  # noqa: BLE001 - the next pass retries
+                    log.warning("online_lane_stories_error", error_type=type(exc).__name__)
+                try:
+                    if tier_goes_online(settings, "tier3"):
+                        from kestrel.web.pages.role import run_letter_drafts
 
-                    active = True
-                    await run_letter_drafts(stop=stop, settings=settings)
-            except Exception as exc:  # noqa: BLE001 - the next pass retries
-                log.warning("online_lane_letters_error", error_type=type(exc).__name__)
-            try:  # a suggested tailored resume with an online step (#242); held until confirmed
-                if any(tier_goes_online(settings, t) for t in ("docsel", "tier3")):
-                    from kestrel.web.pages.tailored_resume import run_queued
+                        active = True
+                        await run_letter_drafts(stop=stop, settings=settings)
+                except Exception as exc:  # noqa: BLE001 - the next pass retries
+                    log.warning("online_lane_letters_error", error_type=type(exc).__name__)
+                try:  # a suggested tailored resume with an online step (#242); held until confirmed
+                    if any(tier_goes_online(settings, t) for t in ("docsel", "tier3")):
+                        from kestrel.web.pages.tailored_resume import run_queued
 
-                    active = True
-                    await run_queued(stop=stop, settings=settings)
-            except Exception as exc:  # noqa: BLE001 - the next pass retries
-                log.warning("online_lane_resume_error", error_type=type(exc).__name__)
+                        active = True
+                        await run_queued(stop=stop, settings=settings)
+                except Exception as exc:  # noqa: BLE001 - the next pass retries
+                    log.warning("online_lane_resume_error", error_type=type(exc).__name__)
+            finally:
+                _lane_idle.set()
             # With no online tier the lane drains nothing, so it waits ~15 s between settings
             # reads; the moment either tier is online it returns to 2 s so a queued draft is
             # picked up quickly.
@@ -968,6 +1045,7 @@ def _quit_grace_s() -> float:
 async def _graceful_worker_shutdown(
     task: asyncio.Task | None, stop: asyncio.Event, grace_s: float | None = None,
     *, also: tuple[asyncio.Task | None, ...] = (), keep_leases: tuple[str, ...] = (),
+    hand_back: bool = True,
 ) -> None:
     """Stop the worker (and `also`, the online lane) and RELEASE THEIR LEASES (SPEC.md 1.3,
     FINDINGS F8, D-QUEUE-5, D-QUEUE-6). Signal the stop event, give every loop the same quit grace
@@ -977,7 +1055,11 @@ async def _graceful_worker_shutdown(
     an earlier step raised. Runs on uvicorn's loop (where the DB sessions live).
 
     `keep_leases` (D-QUEUE-10): worker ids of loops this call does NOT stop, whose leases are
-    left alone. A quit passes nothing; a restore or a reset keeps the setup loop's."""
+    left alone. A quit passes nothing; a restore or a reset keeps the setup loop's.
+
+    `hand_back=False` (#163 A4, design 3a overrun): a restore or reset unit was still running at
+    the quit's bound, so the hand-back and the cut-off run close, which write into the database
+    that unit is replacing, are skipped; the next launch reclaims any lease left."""
     from kestrel.db.engine import get_sessionmaker
     from kestrel.queue.queue import TaskQueue
 
@@ -1005,6 +1087,10 @@ async def _graceful_worker_shutdown(
     finally:
         async def _release_and_close() -> int:
             from kestrel.services import model_tasks
+
+            if not hand_back:
+                log.warning("maintenance_hand_back_skipped")
+                return 0
 
             sm = get_sessionmaker()
             # The hand-back can reach the setup loop's rows (a quit keeps none), so it takes the
@@ -1054,53 +1140,83 @@ def _current_work_loops() -> tuple[asyncio.Event | None, asyncio.Task | None, as
     return (_work_loops["stop"], _work_loops["worker"], _work_loops["lane"])  # type: ignore[return-value]
 
 
-@contextlib.asynccontextmanager
-async def work_loops_stopped():
-    """Stop the worker and the online lane for a restore or a reset (D-SEC-20), and start them
-    again afterwards.
+# #163 A3: a respawn is owed once a maintenance operation has told the loops to stop. Only
+# `_respawn_when_free` spawns for maintenance, and never while a loop of the stopped generation is
+# alive (design 3 step 6a, review 3 B1).
+_respawn: dict[str, bool] = {"owed": False}
 
-    INVARIANT: a restore or a reset never leaves work running against the wrong database. The stop
-    is the quit's own bounded logic (`_graceful_worker_shutdown`): the loops get the quit grace to
-    finish, are then cancelled, and every leased task is handed back with its attempt refunded, in
-    the database being replaced. Yields True when both loops have stopped; False when one ignored
-    its cancel, and then the caller must change nothing. The loops are started again on exit
-    unless the app is shutting down (a loop that ignored its cancel is restarted once it ends).
-    Only the leases of the stopped loops are handed back (D-QUEUE-10), and a caller validates
-    what it was asked to do BEFORE entering, so a refused request stops nothing."""
-    own_stop, worker, lane = _current_work_loops()
-    running = [t for t in (worker, lane) if t is not None and not t.done()]
-    if own_stop is None or not running:
-        yield True
+
+def _respawn_when_free() -> None:
+    """Spawn the worker and the lane once, if a maintenance stop owes it: now when every loop of
+    the stopped generation has returned, otherwise from a done callback when the last one does.
+    Never after the app's quit began. A loop that ends while another operation owns maintenance
+    spawns nothing; that operation's own exit calls this again. Synchronous: no await anywhere."""
+    from kestrel.services import maintenance
+
+    app_stop = _work_loops["app_stop"]
+    if not _respawn["owed"]:
         return
-    # D-QUEUE-10: only the leases of the two loops stopped here are handed back. The setup loop
-    # (model downloads and builds) keeps running through a restore or a reset, so its lease is
-    # its own: handed back, the build in flight would fail its ownership check when it finished
-    # and be leased and run again.
-    from kestrel.services.model_tasks import WORKER_ID as SETUP_MODELS_WORKER_ID
+    if not isinstance(app_stop, asyncio.Event) or app_stopping():
+        _respawn["owed"] = False  # a quit, or no app to run loops in: nothing to start again
+        return
+    _own, worker, lane = _current_work_loops()
+    still = [t for t in (worker, lane) if t is not None and not t.done()]
+    if still:
+        def last_one_ended(_task: asyncio.Task) -> None:
+            if all(t.done() for t in still) and not maintenance.closed():
+                _respawn_when_free()
 
-    await _graceful_worker_shutdown(
-        worker, own_stop, also=(lane,), keep_leases=(SETUP_MODELS_WORKER_ID,)
-    )
-    still = [t for t in running if not t.done()]
+        for t in still:
+            t.add_done_callback(last_one_ended)
+        return
+    _respawn["owed"] = False
+    _spawn_work_loops(app_stop)
+    log.info("work_loops_restarted")
+
+
+async def stop_parked_loops(limit_s: float) -> bool:
+    """Design 3 step 5: set the parked loops' stop and await both, at most `limit_s`. Never a
+    cancel and never a lease hand-back: a parked loop holds no lease, and an exiting loop still
+    writes into the old data (the carried run's close). True when both have returned; False leaves
+    them registered in `_work_loops`, still running, and the respawn waits for them."""
+    own_stop, worker, lane = _current_work_loops()
+    running = {t for t in (worker, lane) if t is not None and not t.done()}
+    if own_stop is None or not running:
+        return True
+    _respawn["owed"] = True
+    own_stop.set()
+    # Never cancels what it waits for; a quit ends the wait at once (#163 A4).
+    pending = await _wait_unless_quit(running, limit_s)
+    return not pending and not app_stopping()
+
+
+@contextlib.asynccontextmanager
+async def work_loops_stopped(limit_s: float):
+    """The loops' part of a restore or a reset, for the body `maintenance._run` runs (never a
+    request): #163 A3, design 3 steps 3, 5 and 6a. Park, never cancel.
+
+    INVARIANT: nothing is cancelled and no lease is handed back; the work running when the hold
+    closed finishes in the old data. Waits for the worker and the lane to park between units, then
+    sets their stop and awaits them, all within one `limit_s` (MAINTENANCE_WAIT_S). Yields True
+    once both have returned (the caller may change the data), False to refuse (the caller changes
+    nothing). On exit the loops are spawned again once, never while one of the stopped generation
+    is alive, never after the quit began, and never while `_run` is unwinding a cancel (process
+    teardown)."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + limit_s
+    ok = False
+    if await wait_for_idle_cycle(limit_s):
+        ok = await stop_parked_loops(deadline - loop.time())
+    if ok:
+        maintenance.enter_unit()
     try:
-        yield not still
-    finally:
-        app_stop = _work_loops["app_stop"]
-
-        def _restart() -> None:
-            if isinstance(app_stop, asyncio.Event) and not app_stop.is_set():
-                _spawn_work_loops(app_stop)
-                log.info("work_loops_restarted")
-
-        if not still:
-            _restart()
-        else:
-            async def _restart_when_done() -> None:
-                await asyncio.gather(*still, return_exceptions=True)
-                _restart()
-
-            restarter = asyncio.create_task(_restart_when_done(), name="work-loops-restart")
-            restarter.add_done_callback(_log_task_failure)
+        yield ok
+    except asyncio.CancelledError:
+        raise  # teardown: spawn nothing
+    except BaseException:
+        _respawn_when_free()
+        raise
+    _respawn_when_free()
 
 
 _delivery_fallback_logged = False
@@ -1444,7 +1560,12 @@ def build_app(*, worker: bool = True, scheduler: bool = False) -> FastAPI:
             `spawned`."""
             nonlocal worker_task, lane_task
             await asyncio.sleep(WORKER_DELAY_S)
-            if stop.is_set():
+            # D-QUEUE-16304: the worker's setup writes to the database, so nothing is started
+            # under a restore's or reset's hold (wait for it, never cancel it), nor once the
+            # quit began (its first step may still be waiting for that operation).
+            while (op := maintenance.owner()) is not None and not maintenance.shutting_down():
+                await _wait_unless_quit({op.finished}, maintenance.MAINTENANCE_QUIT_WAIT_S)
+            if stop.is_set() or maintenance.shutting_down():
                 return
             if worker:
                 worker_task, lane_task = _spawn_work_loops(stop)
@@ -1487,6 +1608,14 @@ def build_app(*, worker: bool = True, scheduler: bool = False) -> FastAPI:
             # Each shutdown step is guarded on its own (review finding 4): a failure in one is
             # logged and never skips the next, above all the worker's graceful stop, which
             # releases its leases.
+            # Step 0 (#163 A4, design 3a): a restore or reset in its unit finishes first, at most
+            # MAINTENANCE_QUIT_WAIT_S; one still waiting for the loops refuses at once.
+            maintenance_done = True
+            try:
+                maintenance_done = await maintenance.on_shutdown()
+            except Exception as exc:  # noqa: BLE001 - one failed step must not stop the rest of the shutdown
+                log.warning("shutdown_step_failed", step="maintenance",
+                            error=f"{type(exc).__name__}: {exc}")
             stop.set()
             own_stop, current_worker, current_lane = _current_work_loops()
             if own_stop is not None:
@@ -1526,10 +1655,21 @@ def build_app(*, worker: bool = True, scheduler: bool = False) -> FastAPI:
                 # The online lane gets the same grace as the worker (D-QUEUE-6): a paid online
                 # call already running is given the chance to finish instead of being thrown away.
                 await _graceful_worker_shutdown(
-                    current_worker, own_stop or stop, also=(current_lane,)
+                    current_worker, own_stop or stop, also=(current_lane,),
+                    hand_back=maintenance_done,
                 )
                 await _release_models_on_quit()
             _work_loops.update(stop=None, worker=None, lane=None, app_stop=None)
+
+    @contextlib.asynccontextmanager
+    async def lifespan_then_end_quit(app: FastAPI):
+        """The lifespan, with the quit state ended in a `finally` (D-QUEUE-16304): a shutdown
+        step that raises or is cancelled must not leave every later restore or reset refused."""
+        try:
+            async with lifespan(app):
+                yield
+        finally:
+            maintenance.end_shutdown()
 
     # No generated API pages (/docs, /redoc, /openapi.json): nothing in Kestrel reads them, and the
     # full route list is not for a key holder to browse (D-SEC-10).
@@ -1537,7 +1677,8 @@ def build_app(*, worker: bool = True, scheduler: bool = False) -> FastAPI:
     from kestrel.web.csp import KestrelFastAPI
 
     app = KestrelFastAPI(
-        title="Kestrel", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
+        title="Kestrel", lifespan=lifespan_then_end_quit, docs_url=None, redoc_url=None,
+        openapi_url=None,
     )
 
     @app.middleware("http")

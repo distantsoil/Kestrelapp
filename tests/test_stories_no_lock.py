@@ -72,7 +72,7 @@ class _HostedHooks:
 
         engine = sm.kw["bind"].sync_engine
         event.listen(engine, "before_cursor_execute", count)
-        monkeypatch.setattr(shared, "tier_is_hosted", hosted)
+        monkeypatch.setattr("kestrel.llm.consent.tier_is_hosted", hosted)
         monkeypatch.setattr(shared, "plan_hosted_send", plan)
         self._undo = lambda: event.remove(engine, "before_cursor_execute", count)
 

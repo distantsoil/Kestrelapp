@@ -384,7 +384,7 @@ async def _checking(session: AsyncSession, *, held: bool = False) -> int:
 
 def _lane_dest(settings) -> str:
     """The destination (backend, base URL, model) the lane scores with on an online tier."""
-    from kestrel.services.online_consent import destination_id
+    from kestrel.llm.consent import destination_id
 
     tier = "tier2" if settings.llm.tiers.get("tier2") else "tier1"
     return destination_id(settings, tier)
@@ -398,7 +398,7 @@ def _lane_model(settings) -> str:
 
 
 def _lane_approval(settings) -> dict[str, list[str]]:
-    from kestrel.services.online_consent import approval_for
+    from kestrel.llm.consent import approval_for
 
     return approval_for(settings, ("tier1", "tier2"))
 
@@ -426,7 +426,7 @@ async def _lane_ctx(session: AsyncSession) -> dict:
             dest = _lane_dest(settings)
             import json
 
-            from kestrel.services.online_consent import approval_for
+            from kestrel.llm.consent import approval_for
             approval_json = json.dumps(
                 approval_for(settings, ("tier1", "tier2")), separators=(",", ":")
             )
@@ -546,7 +546,7 @@ async def _panel_ctx(
     ctx["lane"] = await _lane_ctx(session)
     import json as json_module
 
-    from kestrel.services.online_consent import approval_for
+    from kestrel.llm.consent import approval_for
     from kestrel.services.setting_overrides import load_settings_with_db
 
     current_settings = await load_settings_with_db(session)
@@ -952,17 +952,27 @@ async def _add_simple(
     return _panel(request, ctx)
 
 
-def _apply_distance(config: dict, raw: object, saved: object) -> str | None:
+def _apply_distance(config: dict, form, saved: object) -> str | None:
     """The drawer's Within (miles) field into the config; the refusal sentence, or None. Only a
-    search with a board that uses it takes the field, and only when the field changed from what
-    is saved, so a distance typed in the settings text stands when the field is left alone."""
+    search with a board that uses it takes the field, and only when the person changed it from what
+    the form showed, so a distance typed in the settings text stands when the field is left alone.
+    The form says what the field showed in `distance_was`, which makes a replayed save say the same
+    thing twice. A form without that marker is measured against what is saved, which a replay has
+    already changed, so there the text may set another distance but cannot take away the one the
+    untouched field still shows: a replayed save must not clear a saved value."""
     from kestrel.ingest.adapters.jobspy import DISTANCE_REFUSED, honors_distance, parse_distance
 
+    raw = form.get("distance")
     if raw is None or not honors_distance(config):
         return None
     text = str(raw).strip()
     was = (saved or {}).get("distance") if isinstance(saved, dict) else None
-    if text == ("" if was is None else str(was)):
+    if "distance_was" in form:
+        if text == str(form.get("distance_was") or "").strip():
+            return None
+    elif text == ("" if was is None else str(was)):
+        if was is not None and "distance" not in config:
+            config["distance"] = was
         return None
     if not text:
         config.pop("distance", None)
@@ -976,17 +986,19 @@ def _apply_distance(config: dict, raw: object, saved: object) -> str | None:
 
 def _apply_expand_places(config: dict, form, saved: object) -> None:
     """The drawer's Include nearby towns box into the config. On is the default and is saved as no
-    setting; off is `expand_places: false`. Like the distance field it counts only when it changed
-    from what the form showed, so a setting typed in the settings text stands when the box is left
-    alone, and a post without the box's marker changes nothing."""
+    setting; off is `expand_places: false`. Like the distance field it counts only when the person
+    changed it from what the form showed, which the form carries in `expand_places_was`; a replayed
+    save then says the same thing twice. A save without that marker cannot say what the box showed,
+    so the box decides nothing and what is saved stands."""
     if not form.get("expand_places_shown") or config.get("is_remote"):
         return
-    # What the box showed when the form was drawn, which is what a change is measured from; a
-    # replayed save then says the same thing twice. Without it, what is saved now.
-    if "expand_places_was" in form:
-        was_on = bool(form.get("expand_places_was"))
-    else:
-        was_on = not (isinstance(saved, dict) and saved.get("expand_places") is False)
+    if "expand_places_was" not in form:
+        if isinstance(saved, dict) and saved.get("expand_places") is False:
+            config["expand_places"] = False
+        else:
+            config.pop("expand_places", None)
+        return
+    was_on = bool(form.get("expand_places_was"))
     want_on = bool(form.get("expand_places"))
     if want_on == was_on:
         return
@@ -1023,7 +1035,7 @@ async def update_source(request: Request, source_id: int):
         if error is None:
             _refuse_remote_secret_name(request, config, src.config)
         if error is None and kind == "jobspy":
-            error = _apply_distance(config, form.get("distance"), src.config)
+            error = _apply_distance(config, form, src.config)
             if error is None:
                 _apply_expand_places(config, form, src.config)
 
@@ -1283,7 +1295,7 @@ async def run_now(request: Request, source_id: int):
             return HTMLResponse("source not found", status_code=404)
         override, label, refused = await _run_choice(s, src, form)
         if refused is None:
-            from kestrel.pipeline._shared import settings_with_override
+            from kestrel.llm.consent import settings_with_override
             from kestrel.services.online_consent import approval_problem
             from kestrel.services.setting_overrides import load_settings_with_db
             settings = await load_settings_with_db(s)
@@ -1336,12 +1348,12 @@ async def _trigger_run(
             if src is None:
                 return "source not found"
             kind = src.kind
-            from kestrel.services.online_consent import approval_covers, approval_for
+            from kestrel.llm.consent import approval_covers, approval_for
 
             tiers = ("trigger",) if kind in SIGNAL_SOURCE_KINDS else ("tier1", "tier2")
             effective = settings
             if override is not None:
-                from kestrel.pipeline._shared import settings_with_override
+                from kestrel.llm.consent import settings_with_override
 
                 effective = settings_with_override(settings, "tier2", override)
             expected = approval_for(effective, tiers)

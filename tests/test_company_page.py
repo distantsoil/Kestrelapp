@@ -224,7 +224,7 @@ def _tier2_dest() -> str:
     from tests.test_hosted_mode import _db_settings
 
     st = _db_settings()
-    from kestrel.services.online_consent import destination_id
+    from kestrel.llm.consent import destination_id
 
     return destination_id(st, "tier2")
 

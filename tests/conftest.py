@@ -19,6 +19,12 @@ import pytest  # noqa: E402
 import pytest_asyncio  # noqa: E402
 from sqlalchemy.ext.asyncio import async_sessionmaker  # noqa: E402
 
+# A thread-method timeout on an xdist worker prints its stacks to stderr, not the null device.
+from tests.timeout_stderr_plugin import (  # noqa: E402, F401
+    pytest_timeout_cancel_timer,
+    pytest_timeout_set_timer,
+)
+
 
 def _host_configuration_vars() -> list[str]:
     """The developer's own configuration in os.environ (D-TEST-572): every KESTREL_<setting>
@@ -87,6 +93,18 @@ _isolate_the_process_from_the_host()
 from tests.binding_preload import preload  # noqa: E402
 
 preload()
+
+# D-TEST-3338: a test that is not a browser test fails by name when it starts a real browser.
+# kestrel.docs.service binds render_pdf by name. Imported here, it holds the real one in every
+# test order: a test that faked kestrel.docs.render first left its fake in the service for the
+# rest of the worker, which hid a real launch in one order and not in another.
+import kestrel.docs.service  # noqa: E402, F401
+from tests import browser_launch_guard  # noqa: E402
+from tests.browser_launch_guard import (  # noqa: E402, F401
+    _no_real_browser_outside_browser_tests,
+    no_pdf_browser,
+)
+from tests.browser_launch_guard import launches_browser as _launches_browser  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -233,13 +251,15 @@ _LOOPBACK_NAMES = {"localhost", "localhost.localdomain", "testserver", "0.0.0.0"
 def _is_loopback(host: object) -> bool:
     """True for this machine only: loopback names and addresses (127.0.0.0/8, ::1)."""
     import ipaddress
+    import socket
 
     if host is None:
         return True
     if isinstance(host, bytes):
         host = host.decode("ascii", "replace")
     name = str(host).strip("[]").lower()
-    if name in _LOOPBACK_NAMES or name in _this_machine():
+    # The name is read again here: macOS renames the machine when its network drops and returns.
+    if name in _LOOPBACK_NAMES or name in _this_machine() or name == socket.gethostname().lower():
         return True
     try:
         return ipaddress.ip_address(name.split("%", 1)[0]).is_loopback
@@ -652,7 +672,71 @@ def _no_splash_update_failure_goes_unnoticed(request, monkeypatch):
         )
 
 
+_THREADS_AT_SETUP = pytest.StashKey[set]()
+
+
+def _kestrel_threads_since(before: set) -> list[threading.Thread]:
+    """Live threads running Kestrel code that did not exist when `before` was taken."""
+    found = []
+    for t in threading.enumerate():
+        target = getattr(t, "_target", None) or getattr(t, "function", None)
+        if t not in before and t.is_alive() and str(
+            getattr(target, "__module__", "")
+        ).startswith("kestrel."):
+            found.append(t)
+    return found
+
+
+@pytest.fixture(autouse=True)
+def _end_the_threads_the_test_left_waiting(request):
+    """D-TEST-3308: join what a test left running, while its own output is still in place. The
+    desktop's bridge check waits on the page's call and the egress watcher on its finish. A test
+    whose fakes replace the code that makes that call (the page, the doctor's finish) says so
+    with `fakes_leave_thread_waiting(<thread name>, <reason>)`, and only that thread is released;
+    a test that starts one itself and never ends it is a product leak and fails below. The join
+    limit only stops a hang: the teardown check fails a thread that is still alive."""
+    before = set(threading.enumerate())
+    yield
+    from kestrel.desktop import bridge_check
+
+    released = {m.args[0] for m in request.node.iter_markers("fakes_leave_thread_waiting")}
+    for t in _kestrel_threads_since(before):
+        if t.name == "bridge-check" and t.name in released:
+            bridge_check.window_reached()
+        elif t.name == "local-ai-egress" and t.name in released:
+            t._target.__self__._done.set()
+        t.join(timeout=10)
+    bridge_check.reset()
+
+
+def pytest_runtest_setup(item):
+    item.stash[_THREADS_AT_SETUP] = set(threading.enumerate())
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_teardown(item):
+    """D-TEST-3308: no thread running Kestrel code outlives the test that started it. One that
+    does logs into a later test, and on macOS a write to fd 1 while pytest swaps its capture
+    (dup2) raises "Bad file descriptor" there. Checked after every fixture has torn down."""
+    result = yield
+    left = _kestrel_threads_since(item.stash.get(_THREADS_AT_SETUP, set(threading.enumerate())))
+    if left:
+        pytest.fail(
+            f"thread(s) {sorted(t.name for t in left)} outlived this test (D-TEST-3308): "
+            "end or join them before it ends.",
+            pytrace=False,
+        )
+    return result
+
+
 def pytest_configure(config):
+    browser_launch_guard.pytest_configure(config)
+    config.addinivalue_line(
+        "markers",
+        "fakes_leave_thread_waiting(name, reason): the test's own fakes leave the named Kestrel "
+        "thread (bridge-check or local-ai-egress) waiting for a call they never make; the "
+        "end-of-test sweep releases that thread only (D-TEST-3308). State the reason",
+    )
     config.addinivalue_line(
         "markers",
         "splash_update_failed_is_the_point(reason): the test asserts a splash_update_failed "
@@ -962,29 +1046,6 @@ def pytest_collection_modifyitems(config, items):
 
 
 BROWSER_TEST_TIMEOUT_SECONDS = 180  # live browser tests; every other test gets pyproject's 60 s
-
-
-_BROWSER_LAUNCH_NAMES = {"launch_sync", "launch_async", "sync_playwright", "async_playwright"}
-
-
-def _launches_browser(path) -> bool:
-    """D-TEST-1006: the file names a browser launcher as code (an import, a call or an attribute).
-    A name only inside a string, such as a monkeypatch target, is not a launch."""
-    import ast
-
-    try:
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-    except (OSError, SyntaxError, UnicodeDecodeError):
-        return False
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Name) and node.id in _BROWSER_LAUNCH_NAMES:
-            return True
-        if isinstance(node, ast.Attribute) and node.attr in _BROWSER_LAUNCH_NAMES:
-            return True
-        if isinstance(node, (ast.Import, ast.ImportFrom)) and any(
-                a.name.split(".")[-1] in _BROWSER_LAUNCH_NAMES for a in node.names):
-            return True
-    return False
 
 
 def _timeout_for_browser_files(items) -> None:

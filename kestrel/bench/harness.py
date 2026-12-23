@@ -490,7 +490,7 @@ def _default_client_factory(settings: Settings) -> LLMClient:
 # ============================================================================= per-item run
 async def _run_item(
     client: Any, spec: PromptSpec, entry: GoldEntry, profile: Any, *, index: int,
-    digest: str = "", redaction: Any = None, plan: Any,
+    digest: str = "", redaction: Any = None, plan: Any, app_post: bool = False,
 ) -> ItemResult:
     messages = _build_messages(spec, entry, profile, client.settings, digest)
     # Confidential mode, as Tier 2 applies it: the employer's names become codes for the send
@@ -525,8 +525,9 @@ async def _run_item(
             profile=profile,
             # The blocker and legitimacy checks belong to v4 and v5 runs (v5 renders a role with
             # pay Kestrel cannot compare without the floor, and the check still refuses a pay
-            # blocker there, D-SCORE-921); a v3 run post-processes as before #208.
-            check=spec.version.rsplit("/", 1)[-1] in ("v4", "v5"),
+            # blocker there, D-SCORE-921); a v3 run post-processes as before #208. The model
+            # check (`app_post`) post-processes as the app does, which always checks (D-SCORE-924).
+            check=app_post or spec.version.rsplit("/", 1)[-1] in ("v4", "v5"),
             legitimacy=value.model_dump().get("legitimacy"),
         )
         verdict = post.verdict
@@ -599,6 +600,7 @@ async def _run_variant(
     digest: str = "",
     redaction: Any = None,
     sm: Any = None,
+    app_post: bool = False,
 ) -> VariantReport:
     settings_v = base_settings.model_copy(deep=True)
     settings_v.llm.tiers["tier2"] = settings_v.llm.tiers["tier2"].model_copy(
@@ -620,7 +622,7 @@ async def _run_variant(
     async def _bounded(i: int, entry: GoldEntry) -> ItemResult:
         async with semaphore:
             return await _run_item(client, spec, entry, profile, index=i, digest=digest,
-                                   redaction=redaction, plan=plan)
+                                   redaction=redaction, plan=plan, app_post=app_post)
 
     t0 = time.perf_counter()
     items = list(await asyncio.gather(*(_bounded(i, e) for i, e in enumerate(entries))))
@@ -640,12 +642,14 @@ async def run_bench(
     resume_digests: dict[str, str] | None = None,
     redaction: Any = None,
     sm: Any = None,
+    app_post: bool = False,
 ) -> BenchReport:
     """Run every (model, gold entry) pair for every requested track and report per-variant metrics
     (SPEC.md 8.6). Raises BenchArgError for a bad --models/--prompt-version combination (a config
     problem, surfaced before any model is called); a missing gold set for one track is recorded in
     `BenchReport.skipped_tracks` and the run continues with whatever tracks DO have a gold set.
     `resume_digests` (track to RESUME_DIGEST block, read by the caller) reaches v4 prompts only.
+    `app_post` post-processes every version as the app does (the model check, D-SCORE-924).
     """
     variants_by_track = build_variants(models, prompt_versions, tracks=tracks)
 
@@ -669,7 +673,8 @@ async def run_bench(
         for variant in variants:
             reports.append(
                 await _run_variant(make_client, settings, variant, entries, profile, concurrency,
-                                   (resume_digests or {}).get(track, ""), redaction, sm)
+                                   (resume_digests or {}).get(track, ""), redaction, sm,
+                                   app_post)
             )
     return BenchReport(variants=reports, skipped_tracks=skipped)
 
@@ -731,8 +736,8 @@ def online_bench_refusal(settings: Settings, *, allow: str | None, interactive: 
     service and confirms this run; without a terminal to ask in, only `--allow-online <service>`
     naming that same service lets it run, and the same disclosure is still shown (through `show`)
     and logged before anything is sent (round 5). The answer is never remembered."""
+    from kestrel.llm.consent import tier_goes_online
     from kestrel.llm.service_name import service_name
-    from kestrel.services.online_consent import tier_goes_online
 
     if not tier_goes_online(settings, "tier2"):
         return None

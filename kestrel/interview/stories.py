@@ -21,6 +21,7 @@ import hashlib
 import re
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -713,6 +714,7 @@ def drafts_notice(n: int) -> str:
 async def consolidate_stories(
     session: AsyncSession, client: Any, settings: Settings, *,
     pass_seconds: float | None = None, skip_ids: frozenset[int] | set[int] = frozenset(),
+    halted: Callable[[], bool] | None = None,
 ) -> ConsolidationResult:
     """Embed new sketches, cluster them, and for each cluster either attach it to an existing
     canonical story (NEVER overwriting, especially not an operator-edited one) or merge it into a
@@ -762,7 +764,8 @@ async def consolidate_stories(
     done_ids: set[int] = set()  # sketches consolidated (created or attached) in this pass
     if work:
         try:
-            await _write_clusters(session, client, settings, work, result, done_ids, pass_seconds)
+            await _write_clusters(session, client, settings, work, result, done_ids, pass_seconds,
+                                  halted=halted)
         except (Exception, asyncio.CancelledError) as exc:
             # A cancel (Quit cutting a pass off, D-STORY-4) carries the ids the same way.
             # The pass died mid-way (a model call or a commit raised). It has already recorded the
@@ -789,6 +792,7 @@ async def consolidate_stories(
 async def _write_clusters(
     session: AsyncSession, client: Any, settings: Settings, sketches: list[Sketch],
     result: ConsolidationResult, done_ids: set[int], deadline: float | None,
+    *, halted: Callable[[], bool] | None = None,
 ) -> None:
     """Cluster `sketches` and write each cluster in its own commit (D-STORY-2). No write is
     pending while a model call runs (D-DB-1): a cluster's rows are added after its call returns
@@ -822,7 +826,10 @@ async def _write_clusters(
         deadline = time.monotonic() + deadline
 
     for n, cl in enumerate(clusters):
-        if deadline is not None and n > 0 and time.monotonic() >= deadline:
+        # A hold (stop, pause, a restore) ends the pass between groups as the deadline does,
+        # after the group in flight (#163 A3).
+        if n > 0 and ((deadline is not None and time.monotonic() >= deadline)
+                      or (halted is not None and halted())):
             result.more = True
             return
         members = [sketches[i] for i in cl]

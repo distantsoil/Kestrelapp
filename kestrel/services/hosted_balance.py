@@ -88,7 +88,7 @@ def _cache_key(name: str, backend: BackendConfig) -> tuple[str, str, str]:
 # ------------------------------------------------------------------------------- who is asked
 def eligible_backend(settings: Settings, *, show_balance: bool) -> tuple[str, BackendConfig] | None:
     """The OpenRouter backend whose balance may be fetched now, else None (no network at all)."""
-    from kestrel.services.setup_state import switched_on, tick_current
+    from kestrel.llm.consent import switched_on, tick_current
 
     hosted = settings.llm.hosted_mode
     if not (switched_on(settings) and tick_current(settings)):
@@ -109,9 +109,9 @@ async def _eligible(session: AsyncSession, settings: Settings) -> tuple[str, Bac
     """`eligible_backend`, and only while online models are in use (D-REL-41): switched on, the
     disclosure ticked as it reads now, and the run card not on Local. Every read goes through
     here, so Local chosen with the online switch left on sends nothing."""
-    from kestrel.services import setup_state
+    from kestrel.llm import consent
 
-    if await setup_state.online_not_in_use_now(session, settings) is not None:
+    if await consent.online_not_in_use_now(session, settings) is not None:
         return None
     return eligible_backend(settings, show_balance=await show_balance_enabled(session))
 

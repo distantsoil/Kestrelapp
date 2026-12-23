@@ -15,9 +15,9 @@
   var doc = root.document;
   if (!doc || !root.KUI || !root.KUI.page) return;
 
-  var GAP = 16, PEEK = 60, CARD = 270, MAX_CARD = 420;
+  var GAP = 16, PEEK = 60, CARD = 270, MAX_CARD = 420, MIN_CARD = 240, MIN_PEEK = 16;
   // Per visit: mount starts each of these afresh. cx is the mounted page's context (KUI.page).
-  var S = { idx: 0, perView: 4, cw: 0, fade: null, poll: null };
+  var S = { idx: 0, perView: 4, cw: 0, peek: PEEK, fade: null, poll: null };
   var cx = null;
 
   function $(sel, scope) { return (scope || doc).querySelector(sel); }
@@ -44,7 +44,7 @@
       c.style.setProperty('--wl', lines > 1 ? 2 : 3);
     });
   }
-  function offAt(i) { return i === 0 ? 0 : i * (S.cw + GAP) - PEEK - GAP; }
+  function offAt(i) { return i === 0 ? 0 : i * (S.cw + GAP) - S.peek - GAP; }
   function layout() {
     var vp = $('#td-vp');
     if (!vp) return;
@@ -52,8 +52,9 @@
     S.perView = Math.max(1, Math.floor((vpw - 2 * PEEK - GAP) / (CARD + GAP)));
     // Cards that do not all fit keep one steady width (narrower only where the window itself is),
     // so a wider window adds cards and never shrinks the ones on screen. Width only grows, in the
-    // branch below, once every card fits.
-    S.cw = Math.min(CARD, vpw - 2 * PEEK - 2 * GAP);
+    // branch below, once every card fits. A phone-width window gives up peek before card width.
+    S.peek = Math.max(MIN_PEEK, Math.min(PEEK, (vpw - 2 * GAP - MIN_CARD) / 2));
+    S.cw = Math.min(CARD, vpw - 2 * S.peek - 2 * GAP);
     var n = count();
     if (n > 0 && n <= S.perView) {
       // Every card fits, so nothing peeks and the peek margins are not needed: share the whole
@@ -516,7 +517,7 @@
         }
         // The server's line, except over the page's own "All caught up": the done card went up
         // when the last card was actioned, and a reply already on its way may predate that. The
-        // "No matches yet" card takes the line, so it follows a run that ends with nothing new.
+        // empty matches card takes the line, so it follows a run that ends with nothing new.
         var sub = $('#td-sub');
         if (sub && d.found_line && (d.pending > 0 || !$('.td-empty[data-td-done]', tr)) &&
             sub.textContent !== d.found_line) {
@@ -720,7 +721,7 @@
   root.KUI.page.define('today', {
     mount: function (main, ctx) {
       cx = ctx;
-      S = { idx: 0, perView: 4, cw: 0, fade: null, poll: null };
+      S = { idx: 0, perView: 4, cw: 0, peek: PEEK, fade: null, poll: null };
       drag = { x0: null, y0: 0, base: 0, moved: false, pid: null };
       opening = null;
       tour = { on: false, i: 0, from: null };

@@ -15,6 +15,14 @@ from pathlib import Path
 
 import pytest
 
+
+@pytest.fixture(autouse=True)
+def _no_caller_worker_settings(monkeypatch):
+    """Worker settings exported by the caller do not reach these tests."""
+    for name in ("KESTREL_BROWSER_WORKERS", "KESTREL_TEST_WORKERS", "KESTREL_KEEP_GOING"):
+        monkeypatch.delenv(name, raising=False)
+
+
 ROOT = Path(__file__).resolve().parents[1]
 SOAK = "tests/test_layout_crawl_browser.py"
 PLAIN = "tests/test_review_backend_browser.py"

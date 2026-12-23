@@ -210,7 +210,7 @@ async def queue_run_mode(
     if online_approval is not None or not explicit:
         record: dict[str, object] = {"mode": mode}
         if online_approval is not None:
-            from kestrel.services.online_consent import read_approval
+            from kestrel.llm.consent import read_approval
 
             record["online_approval"] = read_approval(online_approval)
         if not explicit:

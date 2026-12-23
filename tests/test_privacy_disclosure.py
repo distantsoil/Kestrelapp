@@ -18,6 +18,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from kestrel.llm import consent
 from tests import test_contracts as _contracts
 from tests.test_settings_routes import _client, _db, _row
 
@@ -115,25 +116,23 @@ def test_the_disclosure_people_tick_shows_the_line(monkeypatch):
     ],
 )
 def test_the_run_card_shows_local_when_online_is_off(monkeypatch, rows, label):
-    from kestrel.services import setup_state as ss
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "invented-key-not-real")
     with _client():
         _seed(enabled=False)
         settings = _settings()
     assert not settings.llm.hosted_mode.enabled
-    assert ss.run_choice(settings, rows)[0] == "local", label
+    assert consent.run_choice(settings, rows)[0] == "local", label
 
 
 def test_the_run_card_keeps_the_choice_while_online_is_on(monkeypatch):
-    from kestrel.services import setup_state as ss
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "invented-key-not-real")
     with _client():
         _seed(enabled=True)
         settings = _settings()
-    assert ss.run_choice(settings, {"setup.run_choice": "hosted"}) == ("hosted", True)
-    assert ss.run_choice(settings, {"llm.mode": "local"})[0] == "both"
+    assert consent.run_choice(settings, {"setup.run_choice": "hosted"}) == ("hosted", True)
+    assert consent.run_choice(settings, {"llm.mode": "local"})[0] == "both"
 
 
 # ------------------------------------------------- 3. the reads run only while online is in use
@@ -281,13 +280,12 @@ def test_free_models_only_with_training_does_not_turn_online_back_on(recorder, m
 def test_the_not_in_use_messages_point_to_real_controls():
     """Each reason names a place; that place has the control (AGENT-RULES 8a item 9)."""
     from kestrel.config import ONLINE_CONSENT_HOW
-    from kestrel.services import setup_state as ss
 
-    assert ONLINE_CONSENT_HOW in ss.ONLINE_OFF
+    assert ONLINE_CONSENT_HOW in consent.ONLINE_OFF
     # Owner, round 2 (D-PRIV-796): the confirmation is made on Settings > Online models.
     assert "Settings > Online models" in ONLINE_CONSENT_HOW
     assert "Replay the walkthrough" not in ONLINE_CONSENT_HOW
-    assert "Settings > This computer" in ss.LOCAL_CHOSEN
+    assert "Settings > This computer" in consent.LOCAL_CHOSEN
     with _client() as c:
         # The place is reachable: Settings > This computer links to it ...
         card = c.get("/settings/computer/mode").text

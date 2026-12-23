@@ -10,6 +10,7 @@ import json
 from typing import Any
 
 from kestrel.config import Settings
+from kestrel.llm import consent
 from kestrel.queue.rescore import enqueue_rescore
 from kestrel.services import online_consent as oc
 from kestrel.services.profile_readiness import Readiness, load_readiness
@@ -30,7 +31,7 @@ def queued_text(n: int) -> str:
 async def ask_context(session, settings: Settings, ready: Readiness, *, problem: str | None = None,
                       ) -> dict[str, Any] | None:
     """The panel's facts, or None when scoring stays on this computer."""
-    approval = oc.approval_for(settings, TIERS)
+    approval = consent.approval_for(settings, TIERS)
     if not approval:
         return None
     tier = "tier2" if "tier2" in approval else "tier1"
@@ -60,7 +61,7 @@ async def run(session, settings: Settings, track: str, form) -> dict[str, Any]:
     ready = await load_readiness(session, track)
     if not ready.role_ids:
         return {"queued": 0}
-    approval = oc.approval_for(settings, TIERS)
+    approval = consent.approval_for(settings, TIERS)
     stamp = None
     confirmed = None
     if approval:

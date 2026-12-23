@@ -29,6 +29,18 @@ browser layer never swaps a 4xx body, kestrel-ui.js:1093-1111) or listed in KNOW
 with its file, function and lines. A new reply outside the pattern, or one more inside it, turns
 the sweep red. Slice 20 codes the listed ones with owner-approved wording (W6); no code or wording
 is added here.
+
+The rule (owner, 2026-12-17, D-ERR-17401): "A 4xx or 5xx reply needs no code if its body is empty
+or exactly 'not found' or 'source not found', and its status is 404 when it has a body. The app
+never shows that body, and it names nothing a person can fix. Any other error reply that a
+person, the extension, the local API or the MCP server can read carries a registered code." A bare
+404 sent to an API or MCP caller does not count as seen. "Exactly" is read with letter case and
+outer spaces aside ("Not found" matches), as the scan has done since D-ERR-990. HIDDEN_REPLY_COUNT
+pins how many replies the rule exempts (86 on 2026-12-17), so a new one is added on purpose. The
+press that gets such a reply shows the generic failure toast, whose fallback code is APP-002
+(D-ERR-17402). The two whole pages a plain link opened with that bare body, the Role page and
+Practice for a role Kestrel does not have, now answer a page visit with a page that carries
+APP-003 and keep the bare reply only for htmx (D-ERR-17403).
 """
 
 from __future__ import annotations
@@ -86,7 +98,7 @@ _SHOWN_WHY = (
     "a sentence a person can see or a script reads, with no code; coded in slice 20 with "
     "owner-approved wording (W6)"
 )
-HIDDEN_REPLY_COUNT = 87  # replies the pattern exempts today; a new one must be counted here
+HIDDEN_REPLY_COUNT = 86  # replies the rule exempts (D-ERR-17401, 2026-12-17); count a new one here
 SHOWN_REPLY_COUNT = 113  # the sum of KNOWN_UNCODED_SHOWN
 KNOWN_UNCODED_SHOWN: dict[tuple[str, str], int] = {  # (file, function) -> reply count; # line(s)
     ("kestrel/web/app.py", "_db_busy"): 1,  # 1682
@@ -307,9 +319,10 @@ def uncoded_json_sites(source: str, rel: str) -> dict[tuple[str, str], int]:
 RESPONSES = frozenset({"JSONResponse", "HTMLResponse", "PlainTextResponse", "Response"})
 CODE_MARKERS = frozenset({"coded", "json_error", "code_headers", "error_code", "code_html",
                           "code_tag", "shown_code"})
-# Hidden by pattern (D-ERR-990): a missing row answered 404 with no body, or with the bare token
-# below. The browser layer never swaps a 4xx body (kestrel-ui.js:1093-1111; the press shows its own
-# "That did not go through, so nothing changed."), and these name no problem a person can fix.
+# Hidden by pattern (D-ERR-990, the owner's rule D-ERR-17401): a missing row answered 404 with no
+# body, or with the bare token below. The browser layer never swaps a 4xx body (kestrel-ui.js
+# `failed`; the press shows its own "That did not go through, so nothing changed." with code
+# APP-002), and these name no problem a person can fix.
 HIDDEN_404_BODIES = frozenset({"", "not found", "source not found"})
 
 
@@ -633,6 +646,26 @@ def test_the_status_scan_hides_only_the_missing_row_pattern():
                    "e": "shown", "f": "shown", "g": "shown"}
 
 
+def test_the_scan_exempts_exactly_what_the_owner_rule_names():
+    """D-ERR-17401, case by case: an empty body is exempt at any 4xx or 5xx status; a body is
+    exempt only at 404 and only when it is the whole token, not a sentence that holds it."""
+    src = (
+        "def empty_400():\n    return HTMLResponse('', status_code=400)\n"
+        "def none_503():\n    return Response(status_code=503)\n"
+        "def upper():\n    return HTMLResponse('Not found', status_code=404)\n"
+        "def source():\n    return HTMLResponse('source not found', status_code=404)\n"
+        "def dotted():\n    return HTMLResponse('not found.', status_code=404)\n"
+        "def longer():\n    return HTMLResponse('Role not found', status_code=404)\n"
+        "def inside():\n    return HTMLResponse('That page was not found', status_code=404)\n"
+        "def gone_410():\n    return HTMLResponse('not found', status_code=410)\n"
+        "def source_500():\n    return HTMLResponse('source not found', status_code=500)\n"
+    )
+    got = {f: kind for f, _line, _status, kind in status_replies(src, "kestrel/x.py")}
+    assert got == {"empty_400": "hidden", "none_503": "hidden", "upper": "hidden",
+                   "source": "hidden", "dotted": "shown", "longer": "shown", "inside": "shown",
+                   "gone_410": "shown", "source_500": "shown"}
+
+
 def test_the_plain_status_replies_are_hidden_by_the_pattern_or_listed():
     shown: dict[tuple[str, str], int] = {}
     hidden = 0
@@ -657,12 +690,13 @@ def test_the_plain_status_replies_are_hidden_by_the_pattern_or_listed():
 
 
 def test_the_numbers_of_the_sweep_add_up():
-    """217 plain 4xx and 5xx replies in 163 functions (round 1 measurement plus the diagnostics
-    post): 87 hidden by the pattern, 113 listed as shown (81 functions), and the 17 JSON sentence
+    """216 plain 4xx and 5xx replies in 162 functions (round 1 measurement plus the diagnostics
+    post, less the Role page and Practice, which share one reply since D-ERR-17403): 86 hidden by
+    the pattern, 113 listed as shown (81 functions), and the 17 JSON sentence
     calls (9 functions)."""
     json_calls = sum(count for count, _why in KNOWN_UNCODED_JSON.values())
-    assert (HIDDEN_REPLY_COUNT, SHOWN_REPLY_COUNT, json_calls) == (87, 113, 17)
-    assert HIDDEN_REPLY_COUNT + SHOWN_REPLY_COUNT + json_calls == 217
+    assert (HIDDEN_REPLY_COUNT, SHOWN_REPLY_COUNT, json_calls) == (86, 113, 17)
+    assert HIDDEN_REPLY_COUNT + SHOWN_REPLY_COUNT + json_calls == 216
     assert len(KNOWN_UNCODED_SHOWN) == 81 and len(KNOWN_UNCODED_JSON) == 9
 
 

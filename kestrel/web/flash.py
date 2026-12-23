@@ -29,8 +29,9 @@ FLASH: dict[str, str | Notice] = {
         "The reset stopped part way. Your backup is in the Kestrel-backups folder beside your "
         "data folder."
     ),
-    # The codes of the errors these two report (kestrel.services.reset ResetBusy and
-    # ResetBackupFailed); tests/test_error_code_surfaces.py holds them equal.
+    "reset_not_run": "The reset could not run. Nothing was deleted. Try again in a minute.",
+    # The codes of the errors these report (kestrel.services.reset ResetBusy, ResetBackupFailed
+    # and SetupUnfinished); tests/test_error_code_surfaces.py holds them equal.
     "reset_busy": Notice(
         "Kestrel is busy with a run, a restore or another reset. Nothing was deleted. Try "
         "again in a minute.",
@@ -38,6 +39,18 @@ FLASH: dict[str, str | Notice] = {
     ),
     "reset_backup_failed": Notice(
         "The backup before the reset failed, so nothing was deleted.", "DAT-004"),
+    # The reset cleared the data, then a setup step (or the onboarding restart) failed: #163 A5,
+    # design F9, F11, F12. The code is kestrel.services.reset SetupUnfinished's.
+    "reset_unfinished": Notice(
+        "Your data was cleared, but Kestrel could not finish setting up again. Restart Kestrel. "
+        "Your backup is in the Kestrel-backups folder beside your data folder.",
+        "DAT-011",
+    ),
+    "reset_unfinished_files": Notice(
+        "Kestrel cleared the database, but some files or setup steps could not be finished. "
+        "Restart Kestrel. Your backup is in the Kestrel-backups folder beside your data folder.",
+        "DAT-011",
+    ),
     "reset_files_in_use": (
         "Kestrel was reset, but some files were in use and stayed. Close them and they can be "
         "deleted by hand."

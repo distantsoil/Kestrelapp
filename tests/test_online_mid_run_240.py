@@ -339,11 +339,11 @@ async def test_an_empty_approval_stamp_runs_here_and_is_never_stuck(sm, monkeypa
     from sqlalchemy import select
 
     from kestrel.db.models import Task
+    from kestrel.llm.consent import APPROVAL_KEY
     from kestrel.pipeline import worker as worker_mod
     from kestrel.pipeline.tier2 import handle_t2
     from kestrel.pipeline.worker import TierStats
     from kestrel.queue.queue import TaskQueue
-    from kestrel.services.online_consent import APPROVAL_KEY
     from tests.pipeline_fakes import _p2
     from tests.test_hosted_mode import _seed
 

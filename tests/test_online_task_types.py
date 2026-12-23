@@ -18,6 +18,7 @@ import pytest
 import kestrel
 from kestrel import paths
 from kestrel.config import get_settings
+from kestrel.llm import consent
 from kestrel.services import online_consent as oc
 from kestrel.services.backup import _strip_consent, create_backup, restore_backup
 from tests.test_backup_restore import _fresh_db
@@ -81,7 +82,7 @@ def _full_consent_payload() -> dict:
     return {
         "opportunity_id": 7,
         "keep": "me",
-        "nested": {oc.APPROVAL_KEY: {"tier2": ["d"]}},
+        "nested": {consent.APPROVAL_KEY: {"tier2": ["d"]}},
         **{k: "x" for k in oc.CONSENT_PAYLOAD_KEYS},
     }
 
@@ -99,15 +100,15 @@ def _stripped() -> dict:
 @pytest.mark.parametrize("task_type", _types("model"))
 def test_a_restored_task_that_names_a_model_is_held_for_a_fresh_click(task_type):
     tier = TIER.get(task_type, "tier2")
-    assert oc.held_for_consent(_online_settings(tier), tier, _stripped())
+    assert consent.held_for_consent(_online_settings(tier), tier, _stripped())
 
 
 @pytest.mark.parametrize("task_type", _types("approval"))
 def test_a_restored_task_that_carries_an_approval_no_longer_covers_the_send(task_type):
     tier = TIER.get(task_type, "tier2")
-    expected = oc.approval_for(_online_settings(tier), (tier,))
+    expected = consent.approval_for(_online_settings(tier), (tier,))
     assert expected
-    assert not oc.approval_covers(expected, _stripped().get(oc.APPROVAL_KEY))
+    assert not consent.approval_covers(expected, _stripped().get(consent.APPROVAL_KEY))
 
 
 @pytest.mark.parametrize("task_type", _types("online_flag"))

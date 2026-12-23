@@ -301,3 +301,7 @@
   .rn-minis, .rn-minis--4 { grid-template-columns: minmax(0, 1fr); }
   .rn-mini b, .rn-mini__s { white-space: normal; overflow-wrap: anywhere; }
 }
+
+/* issue 195 (S7): a summary tile's name and caption wrap at every width instead of ending in
+   an ellipsis (the caption was cut at 701, one pixel past the phone rule). */
+.rn-mini b, .rn-mini__s { white-space: normal; overflow-wrap: anywhere; }

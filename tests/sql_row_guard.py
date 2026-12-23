@@ -47,6 +47,7 @@ CALLERS = {
     "kestrel/web/pages/settings.py::settings_section": "one Settings section",
     "kestrel/web/app.py::_ensure_install_id": "startup writes the record once",
     "kestrel/web/app.py::lifespan": "the app's startup",
+    "kestrel/web/app.py::lifespan_then_end_quit": "the same, ending the quit state after",
     "kestrel/services/diagnostics.py::install_id_value": "the diagnostics file's ID",
     "kestrel/services/diagnostics.py::summary": "the diagnostics summary",
     "kestrel/services/diagnostics.py::build_bundle": "the diagnostics file the person saves",

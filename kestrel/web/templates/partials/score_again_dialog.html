@@ -108,7 +108,7 @@
       </div>
       {# The ask-first step for an online pick. Script shows it instead of sending; the server
          refuses an online pick without confirmed=1 whatever the page did. #}
-      <div class="sf-stack sf-confirm" data-sf-confirm data-testid="score-again-confirm" hidden>
+      <div class="sf-stack sf-confirm" data-sf-confirm tabindex="-1" data-testid="score-again-confirm" hidden>
         <div class="sf-card sf-card--warn sf-what">
           <b>Send this to {{ hosted_label or 'the online service' }}?</b>
           <div class="sf-ln">{{ kicon('check') }}<span>Model: <b data-sf-model></b>, using your own key.</span></div>

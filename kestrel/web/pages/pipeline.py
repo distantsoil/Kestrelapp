@@ -711,7 +711,7 @@ async def decide_keep_anyway(request: Request, opp_id: int):
             # An approval posted here binds only the lines a panel showed for this role, read
             # again in this session (D-PRIV-674): a stamp with no or a stale digest sends nothing.
             from kestrel.learning.correction_lines import confirm_corrections
-            from kestrel.services.online_consent import read_approval
+            from kestrel.llm.consent import read_approval
 
             approval = read_approval(form.get("online_approval"))
             confirmed = None

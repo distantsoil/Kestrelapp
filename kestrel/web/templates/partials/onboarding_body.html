@@ -105,7 +105,7 @@
   {% set chosen = connect_provider or default_provider %}
   <section class="k-card" data-testid="ob-online-card">
     {{ head('Connect an online model', 'cloud') }}
-    <p class="ob-dsm" data-testid="ob-byok"><b>Bring your own key.</b> You open an account with the service, create an API key on their site (a long password made for programs), and paste it here. Kestrel keeps the key on this computer and uses it only to call that service; the service bills you directly for what you use, often cents a day, and OpenRouter has free models. Kestrel never sees your bill and never sends the key anywhere else.</p>
+    <p class="ob-dsm" data-testid="ob-byok"><b>Bring your own key.</b> Open an account with the service, create an API key (a long password for programs) and paste it here. Kestrel keeps the key on this computer and uses it only to call that service. The service bills you directly, often cents a day, and OpenRouter has free models. Kestrel never sees your bill and never sends the key anywhere else.</p>
     {% call lo.fence(request) %}
     <form id="ob-connect" hx-post="/onboarding/models/connect" hx-target="#ob-step" hx-swap="outerHTML" autocomplete="off"
           data-busy-text="Checking the key and choosing a model for each tier…" data-ob-connect>
@@ -216,7 +216,7 @@
   {% endif %}
   <section class="k-card" id="ob-import-card">
     {{ head('Add your resume' if not masters else 'Import another resume', 'profile') }}
-    <form id="import-form" hx-post="/api/documents/import/read" hx-target="#import-proposal" hx-swap="innerHTML"
+    <form id="import-form" data-k-draft-epoch="{{ draft_epoch() }}" hx-post="/api/documents/import/read" hx-target="#import-proposal" hx-swap="innerHTML"
           hx-encoding="multipart/form-data" enctype="multipart/form-data"
           hx-disabled-elt="find button[type=submit]" data-busy-text="Uploading and reading your file…" data-ob-import>
       {# In the wizard the proposal carries the approval and the step's primary button (D-UI-65). #}

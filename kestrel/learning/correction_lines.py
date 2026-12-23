@@ -206,7 +206,8 @@ async def held_for_corrections(
 ) -> bool:
     """The release test for a corrections hold: True while the role's lines still differ from the
     confirmed ones and Tier 2 still goes online under any of `tiers_settings`."""
-    from kestrel.services.online_consent import CORRECTIONS_KEY, tier_goes_online
+    from kestrel.llm.consent import tier_goes_online
+    from kestrel.services.online_consent import CORRECTIONS_KEY
 
     got = (payload or {}).get(CORRECTIONS_KEY)
     if got is None:

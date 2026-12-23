@@ -19,6 +19,7 @@ from sqlalchemy import select
 from kestrel import doctor
 from kestrel.db.engine import get_sessionmaker
 from kestrel.db.models import Setting, Task
+from kestrel.llm import consent
 from kestrel.llm.profiles import Hardware
 from kestrel.services import model_tasks as mt
 from kestrel.services import setup_state as ss
@@ -103,7 +104,7 @@ def _text(html: str) -> str:
 def test_online_steps_with_a_stale_failed_local_check_are_not_too_small():
     client = _fresh_app()
     _stale_failed_local_report()
-    _set(ss.CHOICE_KEY, "hosted")
+    _set(consent.CHOICE_KEY, "hosted")
     page = client.get("/models").text
     assert "Too small" not in page
     assert "mo-fix-tier1" not in page and "mo-fix-tier2" not in page and "mo-fix-docsel" not in page
@@ -118,7 +119,7 @@ def test_a_local_step_with_the_same_report_still_reads_too_small():
     """The control: the label is for local steps, so the report itself was not made harmless."""
     client = _fresh_app()
     _stale_failed_local_report()
-    _set(ss.CHOICE_KEY, "local")
+    _set(consent.CHOICE_KEY, "local")
     page = client.get("/models").text
     assert "Too small: cuts long postings short" in page
     assert 'data-testid="mo-fix-tier2"' in page
@@ -126,7 +127,7 @@ def test_a_local_step_with_the_same_report_still_reads_too_small():
 
 def test_the_online_can_read_line_is_true_and_explains_itself():
     client = _fresh_app()
-    _set(ss.CHOICE_KEY, "hosted")
+    _set(consent.CHOICE_KEY, "hosted")
     page = client.get("/models").text
     tip = page.split('data-testid="mo-canread-tier2"')[0].rsplit("title=", 1)[1]
     assert "depends on the online model" in tip
@@ -136,7 +137,7 @@ def test_the_online_can_read_line_is_true_and_explains_itself():
 def test_fix_it_in_a_steps_row_answers_beside_the_click_and_updates_the_card(_world):
     client = _fresh_app()
     _stale_failed_local_report()
-    _set(ss.CHOICE_KEY, "local")
+    _set(consent.CHOICE_KEY, "local")
     page = client.get("/models").text
     assert 'hx-post="/models/health/fix?step=tier2"' in page
     assert 'hx-target="#mo-fixres-tier2"' in page and 'id="mo-fixres-tier2"' in page
@@ -160,7 +161,7 @@ def test_fix_it_in_a_steps_row_answers_beside_the_click_and_updates_the_card(_wo
 def test_online_mode_greys_both_cards_with_one_plain_line_and_no_stale_rows():
     client = _fresh_app()
     _stale_failed_local_report()
-    _set(ss.CHOICE_KEY, "hosted")
+    _set(consent.CHOICE_KEY, "hosted")
     page = client.get("/models").text
     assert _text(page).count(NOT_NEEDED) == 2  # one on each card
     health = page.split(' id="mo-health"')[1].split("</section>")[0]
@@ -180,7 +181,7 @@ def test_online_mode_greys_both_cards_with_one_plain_line_and_no_stale_rows():
 
 def test_online_mode_with_no_report_has_no_last_check_line():
     client = _fresh_app()
-    _set(ss.CHOICE_KEY, "hosted")
+    _set(consent.CHOICE_KEY, "hosted")
     health = client.get("/models/health").text
     assert NOT_NEEDED in _text(health) and "Your last local check" not in health
 
@@ -196,11 +197,11 @@ def test_mo_disabled_is_defined_from_theme_tokens():
 
 def test_both_mode_says_the_check_covers_local_steps_only():
     client = _fresh_app()
-    _set(ss.CHOICE_KEY, "both")
+    _set(consent.CHOICE_KEY, "both")
     health = client.get("/models/health").text
     assert 'data-testid="mo-health-both"' in health
     assert "steps on this computer and the matching model only" in _text(health)
-    _set(ss.CHOICE_KEY, "local")
+    _set(consent.CHOICE_KEY, "local")
     assert 'data-testid="mo-health-both"' not in client.get("/models/health").text
 
 
@@ -209,7 +210,7 @@ def test_nothing_on_the_models_page_starts_local_work_while_online(monkeypatch, 
     check, a build, a pull or any Ollama call, even when posted by hand or from a stale page."""
     client = _fresh_app()
     _stale_failed_local_report()
-    _set(ss.CHOICE_KEY, "hosted")
+    _set(consent.CHOICE_KEY, "hosted")
     started: list[str] = []
     monkeypatch.setattr(ss, "verify", lambda: started.append("verify"))
     monkeypatch.setattr(ss, "forget_ollama_probe", lambda: started.append("forget"))
@@ -233,7 +234,7 @@ async def _no_live_tasks() -> bool:
 def test_the_same_posts_do_start_work_under_the_local_choice(monkeypatch):
     """The control for the guard: it is the choice that refuses, not the routes."""
     client = _fresh_app()
-    _set(ss.CHOICE_KEY, "local")
+    _set(consent.CHOICE_KEY, "local")
     started: list[str] = []
     monkeypatch.setattr(ss, "verify", lambda: started.append("verify"))
     monkeypatch.setattr(ss, "forget_ollama_probe", lambda: None)
@@ -248,7 +249,7 @@ def _post_mode(client, mode: str):
 
 def test_switching_from_online_to_local_or_both_queues_one_new_check():
     client = _fresh_app()
-    _set(ss.CHOICE_KEY, "hosted")
+    _set(consent.CHOICE_KEY, "hosted")
     assert _row(ss.RECHECK_OWED_KEY) is None
     assert _post_mode(client, "both").status_code == 200
     assert _row(ss.RECHECK_OWED_KEY) is True
@@ -256,7 +257,7 @@ def test_switching_from_online_to_local_or_both_queues_one_new_check():
 
 def test_a_switch_that_does_not_leave_online_owes_no_check():
     client = _fresh_app()
-    _set(ss.CHOICE_KEY, "local")
+    _set(consent.CHOICE_KEY, "local")
     _post_mode(client, "both")
     assert _row(ss.RECHECK_OWED_KEY) is None
 
@@ -274,10 +275,10 @@ def test_the_owed_check_waits_while_online_then_runs_once(monkeypatch):
     monkeypatch.setattr(ss, "verify", lambda: runs.append(1))
     monkeypatch.setattr(ss, "forget_ollama_probe", lambda: None)
     _set(ss.RECHECK_OWED_KEY, True)
-    _set(ss.CHOICE_KEY, "hosted")
+    _set(consent.CHOICE_KEY, "hosted")
     assert _run_recheck() is False and runs == []  # nothing runs while online
     assert _row(ss.RECHECK_OWED_KEY) is True  # and it is still owed
-    _set(ss.CHOICE_KEY, "local")
+    _set(consent.CHOICE_KEY, "local")
     assert _run_recheck() is True and runs == [1]
     assert _row(ss.RECHECK_OWED_KEY) is False
     assert _run_recheck() is False and runs == [1]  # once, not on every idle cycle
@@ -316,7 +317,7 @@ def test_the_setup_loop_runs_the_owed_check_once_the_choice_has_left_online(monk
     monkeypatch.setattr(ss, "verify", lambda: runs.append(1))
     monkeypatch.setattr(ss, "forget_ollama_probe", lambda: None)
     _set(ss.RECHECK_OWED_KEY, True)
-    _set(ss.CHOICE_KEY, "local")
+    _set(consent.CHOICE_KEY, "local")
     _run_the_setup_loop(monkeypatch, cycles=5)
     assert runs == [1] and _row(ss.RECHECK_OWED_KEY) is False
 
@@ -327,7 +328,7 @@ def test_the_setup_loop_does_not_run_the_owed_check_while_the_choice_is_online(m
     monkeypatch.setattr(ss, "verify", lambda: runs.append(1))
     monkeypatch.setattr(ss, "forget_ollama_probe", lambda: None)
     _set(ss.RECHECK_OWED_KEY, True)
-    _set(ss.CHOICE_KEY, "hosted")
+    _set(consent.CHOICE_KEY, "hosted")
     _run_the_setup_loop(monkeypatch, cycles=3)
     assert runs == [] and _row(ss.RECHECK_OWED_KEY) is True
 
@@ -341,7 +342,7 @@ def test_the_owed_check_stays_owed_when_another_action_is_running(monkeypatch):
     monkeypatch.setattr(ss, "verify", busy)
     monkeypatch.setattr(ss, "forget_ollama_probe", lambda: None)
     _set(ss.RECHECK_OWED_KEY, True)
-    _set(ss.CHOICE_KEY, "local")
+    _set(consent.CHOICE_KEY, "local")
     assert _run_recheck() is False
     assert _row(ss.RECHECK_OWED_KEY) is True
 
@@ -352,7 +353,7 @@ def test_the_owed_check_waits_for_a_running_download(monkeypatch):
     monkeypatch.setattr(ss, "verify", lambda: runs.append(1))
     monkeypatch.setattr(ss, "forget_ollama_probe", lambda: None)
     _set(ss.RECHECK_OWED_KEY, True)
-    _set(ss.CHOICE_KEY, "local")
+    _set(consent.CHOICE_KEY, "local")
 
     async def queue():
         async with get_sessionmaker()() as s:
@@ -369,7 +370,7 @@ def _la(card: str, key: str) -> str:
 
 def test_the_local_ai_rows_show_on_the_health_card_with_their_real_states():
     client = _fresh_app()
-    _set(ss.CHOICE_KEY, "local")
+    _set(consent.CHOICE_KEY, "local")
     _save_report(
         ("Local AI: backend address", "WARN", "http://192.168.1.9:11434",
          "Your text goes to another address, not this computer."),
@@ -422,7 +423,7 @@ def test_before_any_check_the_local_ai_rows_say_not_checked_yet():
     rows = mv.local_ai_rows(None)
     assert [r["state"] for r in rows] == ["none"] * 6
     client = _fresh_app()
-    _set(ss.CHOICE_KEY, "local")
+    _set(consent.CHOICE_KEY, "local")
     assert _text(client.get("/models/health").text).count("Not checked yet") >= 12
 
 
@@ -434,7 +435,7 @@ def test_a_skipped_quick_check_is_not_a_pass():
 
 def test_the_firewall_tip_is_copyable_text_behind_details_and_changes_nothing():
     client = _fresh_app()
-    _set(ss.CHOICE_KEY, "local")
+    _set(consent.CHOICE_KEY, "local")
     card = client.get("/models/health").text
     details = card.split('<details class="mo-details">')[1]
     assert "Block Ollama from the internet" in details
@@ -636,11 +637,11 @@ def test_the_health_context_itself_has_no_stale_rows_while_online():
 
     _fresh_app()
     _stale_failed_local_report()
-    _set(ss.CHOICE_KEY, "hosted")
+    _set(consent.CHOICE_KEY, "hosted")
     ctx = asyncio.run(models_ui.health_ctx())
     assert ctx["hc_online"] is True
     assert ctx["hc_rows"] == [] and ctx["la_rows"] == []
     assert ctx["hc_failed"] is False and ctx["hc_la_warn"] is False and ctx["hc_any_fix"] is False
-    _set(ss.CHOICE_KEY, "local")
+    _set(consent.CHOICE_KEY, "local")
     local = asyncio.run(models_ui.health_ctx())
     assert local["hc_failed"] is True and local["hc_any_fix"] is True and local["la_rows"]

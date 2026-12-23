@@ -443,7 +443,7 @@ def test_every_direct_site_has_a_driver():
 
 def _mix(mix: str, site: Site):
     """(the online client that sends, the held settings) for a mix, after the site's set-up."""
-    from kestrel.pipeline._shared import tier_is_hosted
+    from kestrel.llm.consent import tier_is_hosted
 
     online = _settings()
     assert all(tier_is_hosted(online, t) for t in TIERS), "the world must be online"

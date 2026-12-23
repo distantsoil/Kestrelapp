@@ -218,20 +218,29 @@ def test_clear_everything_removes_pre_restore_snapshots():
 
 
 async def test_worker_holds_nest_and_survive_a_tray_resume():
+    from kestrel.services import maintenance
     from kestrel.web import app as app_mod
 
     app_mod.set_paused(False)
-    async with app_mod.worker_held():
-        async with app_mod.worker_held():
-            pass
+    release = asyncio.Event()
+
+    async def body() -> None:
+        await release.wait()
+
+    op = maintenance.begin("restore", body)
+    try:
+        with pytest.raises(maintenance.Busy):  # an overlapping reset is refused, not nested
+            maintenance.begin("reset", body)
         assert app_mod.is_paused(), "an inner hold ending released the outer one"
         app_mod.set_paused(False)  # the tray's Resume, mid-restore
         assert app_mod.is_paused(), "a tray Resume released a restore's hold"
+    finally:
+        release.set()
+        await op.task
     assert not app_mod.is_paused()
 
 
 def test_a_second_restore_while_one_runs_is_refused(tmp_path):
-    from kestrel.web import app as app_mod
     from kestrel.web.app import build_app
 
     asyncio.run(_seed(["Acme Robotics"]))
@@ -240,7 +249,7 @@ def test_a_second_restore_while_one_runs_is_refused(tmp_path):
 
     with TestClient(build_app(worker=False)) as c:
         try:
-            c.portal.call(app_mod.maintenance_lock().acquire)
+            c.portal.call(_hold_maintenance)
             try:
                 r = c.post(
                     "/settings/restore",
@@ -253,10 +262,25 @@ def test_a_second_restore_while_one_runs_is_refused(tmp_path):
             c.portal.call(reset_engine)
 
 
-async def _release_maintenance() -> None:
-    from kestrel.web import app as app_mod
+_held: dict[str, object] = {}
 
-    app_mod.maintenance_lock().release()
+
+async def _hold_maintenance() -> None:
+    """Another restore owns maintenance: a `begin` whose body waits until it is released."""
+    from kestrel.services import maintenance
+
+    release = asyncio.Event()
+
+    async def body() -> None:
+        await release.wait()
+
+    _held["release"] = release
+    _held["op"] = maintenance.begin("restore", body)
+
+
+async def _release_maintenance() -> None:
+    _held.pop("release").set()  # type: ignore[attr-defined]
+    await _held.pop("op").task  # type: ignore[attr-defined]
 
 
 def test_cli_restore_refuses_while_the_app_is_running(tmp_path, monkeypatch):

@@ -29,6 +29,7 @@ This page is generated from Kestrel's list of codes by `scripts/error_codes_tabl
 | <a id="dat-006"></a>DAT-006 | **Profile change not saved.** Kestrel could not save that change, so your profile stays as it was. | Check the fields the page points to, then save again. |
 | <a id="dat-007"></a>DAT-007 | **Nothing to undo.** There is no earlier version of your profile to go back to, or it could not be read. Nothing changed. | Make the change yourself on the Profile page. |
 | <a id="dat-008"></a>DAT-008 | **Data file could not be checked.** Kestrel could not read the details of its data file, so the backup did not copy it. | Check that the computer has free disk space and that Kestrel's data folder is where Kestrel made it, then try again. If it fails again, save diagnostics from Settings and report it. |
+| <a id="dat-011"></a>DAT-011 | **Data changed, but setup needs attention.** The database change finished. Some files or setup steps could not be finished. | Restart Kestrel. Your earlier data was saved before anything changed; the message where you started the change says where. |
 
 ## AI models (MDL)
 
@@ -127,7 +128,7 @@ This page is generated from Kestrel's list of codes by `scripts/error_codes_tabl
 
 | Code | What happened | What to do |
 |---|---|---|
-| <a id="mcp-001"></a>MCP-001 | **Not found.** An MCP tool asked for a role or application that is not in Kestrel. | Check the number. The item may have been removed. |
+| <a id="mcp-001"></a>MCP-001 | **Not found.** An MCP tool asked for a role, application or organization that is not in Kestrel. | Check the number. The item may have been removed. |
 | <a id="mcp-002"></a>MCP-002 | **This source does not allow sharing.** An MCP tool asked for a posting from a source whose terms do not allow passing it on, so Kestrel kept it back. | Open the role in Kestrel itself. |
 | <a id="mcp-003"></a>MCP-003 | **There was nothing to add.** An MCP tool asked Kestrel to add a role with no link and no page text. | Give the tool the role's link or the text of its page. |
 | <a id="mcp-004"></a>MCP-004 | **No search by that name.** An MCP tool named a search that Kestrel does not have. | Use the search's name as it appears on Sources. |
@@ -183,3 +184,5 @@ This page is generated from Kestrel's list of codes by `scripts/error_codes_tabl
 | Code | What happened | What to do |
 |---|---|---|
 | <a id="app-001"></a>APP-001 | **Something went wrong on this page.** Kestrel could not load a page because of a problem it did not expect. | Choose Try again. If it keeps happening, choose Show details and include those details when you ask for help. |
+| <a id="app-002"></a>APP-002 | **An action did not go through.** Kestrel could not finish what you asked, and nothing changed. The answer did not say why. | Try again. If it keeps happening, save diagnostics from Settings and report it. |
+| <a id="app-003"></a>APP-003 | **This role is not in Kestrel.** A page was opened for a role Kestrel does not have. It may have been removed, or the link may be out of date. | Choose Back to Pipeline to see the roles Kestrel has. |

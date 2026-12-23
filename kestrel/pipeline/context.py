@@ -565,20 +565,17 @@ def _same_unit(opp: Any) -> tuple:
     )
 
 
-async def comp_intel_stats(
-    session: AsyncSession, opp: Opportunity, *, same_unit: bool = True
-) -> dict[str, Any] | None:
+async def comp_intel_stats(session: AsyncSession, opp: Opportunity) -> dict[str, Any] | None:
     """The numbers behind the Role page bracket and comp_intel_summary: {"n", "lo", "hi",
     "median", "p25", "p75", "scope"} for the observed midpoints of this title (same geography when
     it has five, else all), or None when fewer than five observations exist (hard rule 6: the
-    caller then says "too few" and draws no bracket). `same_unit` pools only the floor's unit
-    (`_same_unit`); only the scoring prompt's summary passes False, because the scoring prompt's
-    inputs are changed in their own change, not this one (D-SCORE-920)."""
+    caller then says "too few" and draws no bracket). It pools only the floor's unit
+    (`_same_unit`, D-SCORE-920), for the Role page and the scoring prompts alike (D-SCORE-15801)."""
     title = (opp.title or "").lower().strip()
     if not title:
         return None
     geo_bucket = opp.state or opp.country or opp.city or "unknown"
-    pool = _same_unit(opp) if same_unit else (CompObservation.source != "inferred",)
+    pool = _same_unit(opp)
     rows = (
         (
             await session.execute(
@@ -640,9 +637,10 @@ async def comp_intel_count(session: AsyncSession, opp: Opportunity) -> int:
 async def comp_intel_summary(session: AsyncSession, opp: Opportunity) -> str | None:
     """The operator's own accumulated comp corpus for this title and geography (SPEC-MODULES 6.1),
     or None when fewer than five observations exist (hard rule 6). Prefers same-geo observations,
-    falling back to title-only if same-geo is too thin; states the sample size either way. Its pool
-    is unchanged by D-SCORE-920: the scoring prompt's inputs are changed in their own change."""
-    stats = await comp_intel_stats(session, opp, same_unit=False)
+    falling back to title-only if same-geo is too thin; states the sample size either way. It
+    pools what the Role page bracket pools (`_same_unit`), so pay in another currency, an assumed
+    or unrecorded currency, or another period never reaches its "$" figures (D-SCORE-15801)."""
+    stats = await comp_intel_stats(session, opp)
     if stats is None:
         return None
     return (

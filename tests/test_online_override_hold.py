@@ -16,9 +16,8 @@ from sqlalchemy import select
 from kestrel.config import HostedMode
 from kestrel.db.engine import get_sessionmaker
 from kestrel.db.models import Opportunity, Setting, Task
-from kestrel.pipeline._shared import settings_with_override
+from kestrel.llm.consent import destination_id, held_for_approval, settings_with_override
 from kestrel.services import run_model
-from kestrel.services.online_consent import destination_id, held_for_approval
 from kestrel.services.setting_overrides import load_settings_with_db
 from tests import role_seed
 from tests.pipeline_fakes import FakeLLM

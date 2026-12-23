@@ -19,7 +19,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.exc import StaleDataError
 
-from kestrel import __version__, netloc
+from kestrel import __version__, netloc, ui_events
 from kestrel.analytics.progress import scoring_progress
 from kestrel.analytics.run_summary import rail_line, run_summary
 from kestrel.analytics.today import failing_source_rows, latest_scan
@@ -42,7 +42,7 @@ from kestrel.services.setting_overrides import (
     queue_run_mode,
 )
 from kestrel.web.app import current_run_mode, is_paused, set_paused
-from kestrel.web.auth import LOCAL_ONLY, refuse_unless_local, request_is_local
+from kestrel.web.auth import LOCAL_ONLY, LocalOnlyRefused, refuse_unless_local, request_is_local
 from kestrel.web.deps import sessionmaker, templates
 from kestrel.web.queries import live_activity
 from kestrel.web.words import PLAIN
@@ -104,15 +104,23 @@ async def run_now(request: Request, mode: str | None = None):
         configured = (await load_settings_with_db(s)).llm.mode
         chosen = mode or configured
         if chosen in MODES and chosen != configured:
-            refuse_unless_local(request)  # a one-time route other than the configured one
+            try:
+                refuse_unless_local(request)  # a one-time route other than the configured one
+            except LocalOnlyRefused:
+                ui_events.record("run_refused", route="run_now", reason="local_only")
+                raise
         if request_is_local(request):  # a key holder never releases a hold (D-SEC-10)
             credit.clear()  # the operator asked for a run: let sends to an online key resume
         if chosen not in MODES:
+            ui_events.record("run_refused", route="run_now", reason="bad_mode")
             return JSONResponse(
                 {"queued": False, "reason": f"unknown mode {chosen!r}; use local or hosted"},
                 status_code=400,
             )
-        if chosen in ("hosted", "both") and await _confirmed(request) != "1":
+        ui_events.record("run_requested", route="run_now", mode=chosen, choice="usual")
+        # chosen is one of MODES here; anything but local sends, so it needs the confirmation.
+        if chosen != "local" and await _confirmed(request) != "1":
+            ui_events.record("run_refused", route="run_now", mode=chosen, reason="not_confirmed")
             return JSONResponse(
                 {
                     "queued": False,
@@ -128,24 +136,36 @@ async def run_now(request: Request, mode: str | None = None):
             # The reason is read again from the settings, not taken from the exception's text
             # (D-SEC-4); if they changed meanwhile it is the fixed sentence.
             problem = await hosted_run_problem(s, chosen) or HOSTED_CHANGED
+            ui_events.record(
+                "run_refused", route="run_now", mode=chosen, reason=_refusal_code(problem),
+            )
             return JSONResponse({"queued": False, "reason": problem}, status_code=400)
         refusal = await online_run_refusal(
             s, settings, mode=chosen, confirmed=await _confirmed(request),
             approval=request_form.get("online_approval")
         )
         if refusal is not None:
+            ui_events.record(
+                "run_refused", route="run_now", mode=chosen, reason=_refusal_code(refusal[0]),
+            )
             return JSONResponse({"queued": False, "reason": refusal[0]}, status_code=refusal[1])
         try:
             await queue_run_mode(s, chosen, online_approval=request_form.get("online_approval"),
                                  explicit=mode is not None)
             await s.commit()
         except HostedModeError:  # the settings changed since they were loaded above
+            ui_events.record("run_refused", route="run_now", mode=chosen, reason="changed")
             return JSONResponse({"queued": False, "reason": HOSTED_CHANGED}, status_code=400)
         except StaleDataError:  # the loop consumed the row mid-request: ask again, never a 500
+            ui_events.record("run_refused", route="run_now", mode=chosen, reason="stale")
             return JSONResponse(
                 {"queued": False, "reason": "the queue changed while queuing; try again"},
                 status_code=409,
             )
+    ui_events.record(
+        "run_accepted", route="run_now", mode=chosen, queued=1, choice="usual",
+        waits_on="worker",
+    )
     return {"queued": True, "mode": chosen}
 
 
@@ -265,13 +285,18 @@ def _refusal_code(problem: str) -> str:
     """The outcome for an approval_problem message, so the operator reads the real reason
     (a changed destination, Hosted mode off, an employer hold), not one catch-all line. Matched
     by equality with each authored sentence; anything else is "refused", which has general words
-    and no code, never a specific one (#174, D-ERR-515)."""
+    and no code, never a specific one (#174, D-ERR-515). The run routes also pass the sheet's
+    own sentences and the settings-changed sentence, so a refused Run now logs the same codes
+    wherever it was pressed (item 125)."""
     from kestrel.services import online_consent as oc
 
     return {
         oc.NOT_CONFIRMED: "not_confirmed",
+        oc.RUN_UNCONFIRMED: "not_confirmed",
         oc.CHANGED: "changed",
+        HOSTED_CHANGED: "changed",
         oc.HELD: "held",
+        oc.RUN_HELD: "held",
         oc.HOSTED_OFF: "hosted_off",
     }.get(problem, "refused")
 
@@ -334,7 +359,8 @@ async def scan_choose(request: Request):
     import json
 
     from kestrel.analytics.progress import tier2_label
-    from kestrel.services.online_consent import approval_for, merge_approvals
+    from kestrel.llm.consent import approval_for
+    from kestrel.services.online_consent import merge_approvals
     from kestrel.services.setting_overrides import load_settings_with_db
     from kestrel.services.tracks import load_enabled
     from kestrel.web.pages import rescore as rs
@@ -399,14 +425,13 @@ async def scan_start(request: Request):
     from fastapi.responses import RedirectResponse
 
     from kestrel.ingest.scheduler import enqueue_all_scrapes
-    from kestrel.pipeline._shared import settings_with_override
+    from kestrel.llm.consent import settings_with_override
     from kestrel.queue.queue import TaskQueue
     from kestrel.services.online_consent import approval_problem
     from kestrel.services.setting_overrides import load_settings_with_db
     from kestrel.web.pages.sources import _run_choice
 
     form = await request.form()
-    from kestrel import ui_events
 
     _choice = "other" if str(form.get("model_choice") or "usual") == "other" else "usual"
     if _choice == "other":

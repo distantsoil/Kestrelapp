@@ -1,6 +1,7 @@
 """#230 step 4, move the owner down: `kestrel/llm/consent.py` holds the consent rule, the reader
 of the stored consent state and the pure consent functions of design memo 2.1, and the modules
-they came from re-export each name as the very same object, so no caller changes in this step.
+they came from re-exported each name until step 9d (D-ARCH-23003), which moved every caller to
+the owner and deleted the delegates: each name now lives in the owner and nowhere else.
 
 Also held here: the model client imports nothing from kestrel.services, and the llm layer
 imports nothing from a layer above it except the listed lines, each with its reason.
@@ -18,7 +19,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# Each name the owner holds, by the module it came from (which still re-exports it).
+# Each name the owner holds, by the module it came from (which no longer has it, #230 step 9d).
 MOVED: dict[str, tuple[str, ...]] = {
     "kestrel.services.setup_state": (
         # the rule
@@ -68,13 +69,13 @@ def _inventory():
 
 
 @pytest.mark.parametrize("old", sorted(MOVED))
-def test_the_owner_holds_each_name_and_the_old_module_reexports_the_same_object(old):
+def test_the_owner_holds_each_name_and_the_old_module_no_longer_has_it(old):
     consent = importlib.import_module("kestrel.llm.consent")
     module = importlib.import_module(old)
     missing = [n for n in MOVED[old] if not hasattr(consent, n)]
     assert not missing, f"kestrel.llm.consent lacks {missing}"
-    differ = [n for n in MOVED[old] if getattr(module, n) is not getattr(consent, n)]
-    assert not differ, f"{old} does not re-export the owner's own object for {differ}"
+    left = [n for n in MOVED[old] if hasattr(module, n)]
+    assert not left, f"{old} still has {left}; read them from kestrel.llm.consent (D-ARCH-23003)"
 
 
 def test_each_moved_function_is_defined_in_the_owner():

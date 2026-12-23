@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import re
+from collections.abc import Callable
 from datetime import timedelta
 from typing import cast
 
@@ -408,7 +409,8 @@ async def check_company(name: str, track: str = "employment", *, http=None) -> s
 
 
 async def drain_checks(
-    sm: async_sessionmaker[AsyncSession], *, stop=None, cap: int = MAX_PER_PASS, http=None
+    sm: async_sessionmaker[AsyncSession], *, stop=None, cap: int = MAX_PER_PASS, http=None,
+    halted: Callable[[], bool] | None = None,
 ) -> int:
     """Run queued suggestion checks, at most `cap` companies in this pass, one at a time. A task
     cut short by a quit keeps its row and is leased again after the restart (hard rule 5)."""
@@ -419,6 +421,8 @@ async def drain_checks(
     wid = "pipeline-suggestions"
     done = 0
     while done < cap and (stop is None or not stop.is_set()):
+        if halted is not None and halted():
+            break  # stop, pause or a restore's hold: claim nothing more (#163 A3b)
         task = await queue.lease(wid, types=[TASK_TYPE], lease_seconds=LEASE_S)
         if task is None:
             break

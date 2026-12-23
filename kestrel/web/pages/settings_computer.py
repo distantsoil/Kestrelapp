@@ -27,7 +27,7 @@ from fastapi.responses import HTMLResponse, Response
 
 from kestrel.config import hosted_mode_problem
 from kestrel.db.models import Setting
-from kestrel.llm import profiles
+from kestrel.llm import consent, profiles
 from kestrel.llm import providers as prov
 from kestrel.services import autostart, keep_awake, pursuit_undo
 from kestrel.services import setup_state as ss
@@ -96,7 +96,7 @@ async def mode_ctx(*, message: str = "", ok: bool = True, key_result: dict | Non
         if await ss.apply_pending_hosted_mode(s, settings, rows):
             await s.commit()
             rows = await _rows(s)
-    choice, explicit = ss.run_choice(settings, rows)
+    choice, explicit = consent.run_choice(settings, rows)
     providers = _provider_rows(settings)
     sel = selected if any(p["id"] == selected for p in providers) else next(
         (p["id"] for p in providers if p["saved"]), providers[0]["id"])
@@ -167,13 +167,13 @@ def choice_refusal(settings, rows: dict) -> str | None:
     and what is shown cannot part. `run_choice` hides a stored choice for one reason, online
     models switched off after they were set up, and the answer is the sentence every page says
     for that. Nothing here turns online models on."""
-    stored = rows.get(ss.CHOICE_KEY)
-    if stored not in ss.CHOICES:
+    stored = rows.get(consent.CHOICE_KEY)
+    if stored not in consent.CHOICES:
         # No choice row: a stored hosted mode is what the card would have to show.
-        stored = "hosted" if rows.get(ss.MODE_KEY) == "hosted" else None
-    if stored is None or ss.run_choice(settings, rows)[0] == stored:
+        stored = "hosted" if rows.get(consent.MODE_KEY) == "hosted" else None
+    if stored is None or consent.run_choice(settings, rows)[0] == stored:
         return None
-    return ss.ONLINE_OFF
+    return consent.ONLINE_OFF
 
 
 async def _written_refusal(session) -> str | None:
@@ -194,24 +194,24 @@ async def mode_save(request: Request):
     form = await request.form()
     asked = str(form.get("mode") or "")
     choice = {m[0]: m[1] for m in MODES}.get(asked, asked)
-    if choice not in ss.CHOICES:
+    if choice not in consent.CHOICES:
         return HTMLResponse("Choose one of the three.", status_code=400)
     from kestrel.web.pages.setup import _rows
 
     async with sessionmaker()() as s:
         settings = await load_settings_with_db(s)
         rows = await _rows(s)
-        prev, explicit = ss.run_choice(settings, rows)
+        prev, explicit = consent.run_choice(settings, rows)
         if prev == choice and explicit:
             return _mode_card(request, await mode_ctx())
         # A press on the choice the card only shows by default (no stored row) is the person's
         # decision and is stored like any other (#227, D-PRIV-884): a default follows later
         # changes (a connected key reads as Both), a stored choice does not.
-        why = choice_refusal(settings, {**rows, ss.CHOICE_KEY: choice})
+        why = choice_refusal(settings, {**rows, consent.CHOICE_KEY: choice})
         if why is not None:
             # Nothing is stored and nothing says it was: the card answers with the reason.
             return _mode_card(request, await mode_ctx(message=why, ok=False))
-        before = {k: await io.read(s, k) for k in (ss.CHOICE_KEY, ss.MODE_KEY)}
+        before = {k: await io.read(s, k) for k in (consent.CHOICE_KEY, consent.MODE_KEY)}
         await ss.set_run_mode(s, choice, settings)
         why = await _written_refusal(s)
         if why is not None:

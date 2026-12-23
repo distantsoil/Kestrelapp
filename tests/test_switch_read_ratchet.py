@@ -136,7 +136,8 @@ def test_a_read_in_a_function_nobody_listed_fails_by_name(tmp_path):
                      '"kestrel/web/scratch.py" = 1\n')
     assert inv.owner_problems("switch_reads", record, root) == [
         "switch_reads: kestrel/web/scratch.py:2 in page: hosted_mode.acknowledgement_current is "
-        "not listed; ask the owner's predicates (setup_state.switched_on, tick_current) or list "
+        "not listed; ask the owner's predicates (kestrel.llm.consent.switched_on, tick_current) "
+        "or list "
         '"kestrel/web/scratch.py::page" in [switch_reads.listed] with the reason it stays.',
         "switch_reads: kestrel/web/other.py::shown is listed but has no read; remove it."]
 

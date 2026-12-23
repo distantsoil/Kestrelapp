@@ -7,10 +7,6 @@
   const cancelBtn = dlg.querySelector('[data-quit-cancel]');
   let opener = null;
 
-  function focusables() {
-    return Array.from(dlg.querySelectorAll('button, [href], input, select, textarea,'
-      + ' [tabindex]:not([tabindex="-1"])')).filter((el) => !el.disabled);
-  }
   function close() {
     if (dlg.open) dlg.close();
     if (opener && opener.focus) opener.focus();
@@ -24,7 +20,7 @@
   }
   function open(from) {
     opener = from || document.activeElement;
-    if (typeof dlg.showModal === 'function') dlg.showModal(); else dlg.setAttribute('open', '');
+    window.KDialog.showModal(dlg);
     go.focus();
   }
   go.addEventListener('click', quit);
@@ -37,14 +33,6 @@
       // Enter on Cancel cancels; anywhere else in the dialog it confirms.
       e.preventDefault();
       if (e.target === cancelBtn) close(); else quit();
-      return;
-    }
-    if (e.key === 'Tab') {
-      const els = focusables();
-      if (!els.length) return;
-      const first = els[0], last = els[els.length - 1];
-      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
-      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
     }
   });
   // A click on the backdrop (the dialog itself, outside the inner box) cancels, like Esc.

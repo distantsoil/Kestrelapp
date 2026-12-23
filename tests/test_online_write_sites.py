@@ -20,9 +20,12 @@ machine.
 
 from __future__ import annotations
 
+import ast
 import json
 import re
+from collections import Counter
 from html.parser import HTMLParser
+from pathlib import Path
 
 import httpx
 import pytest
@@ -272,3 +275,123 @@ def test_the_recorder_sees_a_write_that_turns_online_on(
     with TestClient(app, raise_server_exceptions=False) as client:
         problems = write_site_problems(client, egress_recorder, case, ids, "online-off")
     assert problems and "llm.hosted_mode.enabled" in problems[0], problems
+
+
+# ---- variable-key writers (#227 follow-up, D-TEST-8701) ---------------------------------------
+# The recorder above sees only what a POST reaches, and the ratchet in test_consent_ratchets.py
+# only a key it can read. A writer handed its key at run time could write setup.run_choice or
+# llm.mode unseen, so every such writer is listed here by file and function. Before adding one,
+# show it cannot write those rows unconfirmed (refuse the key, or take keys from a fixed list).
+
+_WRITERS = {"_set", "_unset", "_put", "write", "_write_row", "_drop_row"}
+_KEYWORD_WRITERS = {"Setting", "values"}
+_VARIABLE_KEY_WRITERS = {
+    "kestrel/interview/prep_state.py::_put": 1,
+    "kestrel/interview/stories.py::_set_setting": 1,
+    "kestrel/learning/quick.py::_put": 1,
+    "kestrel/llm/consent.py::_write_row": 1,
+    "kestrel/llm/consent.py::turn_on": 1,
+    "kestrel/llm/consent.py::assign_step": 1,
+    "kestrel/llm/consent.py::unassign_step": 1,
+    "kestrel/llm/consent.py::set_backend_option": 1,
+    "kestrel/services/hosted_connect.py::_set": 1,
+    "kestrel/services/hosted_connect.py::_connect_provider": 1,
+    "kestrel/services/hosted_models.py::_put": 1,
+    "kestrel/services/run_schedule.py::_set": 1,
+    "kestrel/services/setup_state.py::_set": 1,
+    "kestrel/services/setup_state.py::set_run_mode": 1,
+    "kestrel/services/source_suggestions.py::_put": 1,
+    "kestrel/services/ui_state.py::set_value": 1,
+    "kestrel/setup.py::_write_rows": 1,
+    "kestrel/web/app.py::_turn_mcp_off_after_failed_start": 1,
+    "kestrel/web/pages/models_ui.py::undo_tier": 1,
+    "kestrel/web/pages/pursuits.py::save_board_prefs": 1,
+    "kestrel/web/pages/settings.py::_set": 1,
+    "kestrel/web/pages/settings.py::save_settings": 3,
+    "kestrel/web/pages/settings_computer.py::mode_undo": 1,
+    "kestrel/web/pages/settings_prefs.py::undo_setting": 1,
+    "kestrel/web/pages/updates.py::_set_row": 1,
+    "kestrel/web/settings_io.py::write": 1,
+}
+
+
+def _fixed(node: ast.AST | None, local: dict, seen: frozenset = frozenset()) -> bool:
+    """Whether the source says which rows a key expression can name. A call is a key builder
+    (``key_for(x)``); shortcut: a builder that returns its argument would pass."""
+    if isinstance(node, (ast.Constant, ast.Call)):
+        return True
+    if isinstance(node, ast.JoinedStr):
+        head = node.values[0]
+        return isinstance(head, ast.Constant) or _fixed(head.value, local, seen)
+    if isinstance(node, ast.BinOp):
+        return _fixed(node.left, local, seen)
+    if isinstance(node, ast.IfExp):
+        return _fixed(node.body, local, seen) and _fixed(node.orelse, local, seen)
+    name = getattr(node, "attr", None) or getattr(node, "id", "")
+    if name.isupper():
+        return True
+    values = local.get(name, []) if isinstance(node, ast.Name) and name not in seen else []
+    return bool(values) and all(_fixed(v, local, seen | {name}) for v in values)
+
+
+def variable_key_writers(tree: ast.AST) -> Counter:
+    """Function name -> setting writes in it whose key the source does not fix."""
+    found: Counter = Counter()
+
+    def walk(node: ast.AST, where: str, local: dict) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            where, local = node.name, {}
+            for n in ast.walk(node):
+                # A parameter or loop name is never fixed, whatever else is assigned to it.
+                if isinstance(n, ast.arg):
+                    local.setdefault(n.arg, []).append(None)
+                if isinstance(n, (ast.For, ast.AsyncFor, ast.comprehension)):
+                    for t in ast.walk(n.target):
+                        if isinstance(t, ast.Name):
+                            local.setdefault(t.id, []).append(None)
+                if isinstance(n, ast.Assign):
+                    for t in n.targets:
+                        if isinstance(t, ast.Name):
+                            local.setdefault(t.id, []).append(n.value)
+        if isinstance(node, ast.Call):
+            name = getattr(node.func, "attr", None) or getattr(node.func, "id", "")
+            key = None
+            if name in _KEYWORD_WRITERS:
+                key = next((k.value for k in node.keywords if k.arg == "key"), None)
+            elif name in _WRITERS and len(node.args) >= 2:
+                key = node.args[1]
+            if key is not None and not _fixed(key, local):
+                found[where] += 1
+        for child in ast.iter_child_nodes(node):
+            walk(child, where, local)
+
+    walk(tree, "<module>", {})
+    return found
+
+
+def test_every_variable_key_writer_is_listed():
+    root = Path(__file__).resolve().parents[1]
+    fresh = {
+        f"{path.relative_to(root).as_posix()}::{function}": n
+        for path in sorted((root / "kestrel").rglob("*.py"))
+        for function, n in variable_key_writers(ast.parse(path.read_text(encoding="utf-8"))).items()
+    }
+    assert fresh == _VARIABLE_KEY_WRITERS, (
+        "a setting writer with a run-time key was added or removed; it could write "
+        "setup.run_choice or llm.mode unseen. See the note above _VARIABLE_KEY_WRITERS"
+    )
+
+
+@pytest.mark.parametrize(("source", "count"), [
+    ("async def f(s, key, v):\n    await io.write(s, key, v)\n", 1),
+    ("def f(s, key):\n    s.add(Setting(key=key, value=1))\n", 1),
+    ("def f(s, rows):\n    for k in rows:\n        insert(Setting).values(key=k)\n", 1),
+    ("def f(s, form):\n    key = form['k']\n    _put(s, key, 1)\n", 1),
+    ("def f(s, p, k):\n    s.add(Setting(key=p + k, value=1))\n", 1),
+    ("def f(s, key):\n    key = key or 'x'\n    _put(s, key, 1)\n", 1),
+    ("def f(s, i):\n    key = f'story.{i}'\n    s.add(Setting(key=key, value=1))\n", 0),
+    ("def f(s):\n    s.add(Setting(key=STAMP_KEY, value=1))\n", 0),
+    ("def f(fh, data):\n    fh.write(data)\n", 0),
+])
+def test_the_variable_key_count_on_invented_source(source, count):
+    assert sum(variable_key_writers(ast.parse(source)).values()) == count

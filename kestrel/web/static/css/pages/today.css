@@ -128,6 +128,12 @@
 .td-finish .k-badge { width: 30px; height: 30px; }
 .td-finish .k-grow { min-width: 220px; }
 .td-retry b { color: var(--ink); }
+/* The run paused while the Mac slept (#303): information, not a problem. */
+.td-slept { display: flex; align-items: center; gap: 12px; padding: 8px 14px;
+  border: 1px solid var(--tint-info-line); background: var(--tint-info); border-radius: 12px;
+  font-size: 13.5px; color: var(--muted); animation: td-in-up .45s ease backwards; }
+.td-slept .k-badge { width: 28px; height: 28px; }
+.td-slept .k-badge .k-ic { width: 15px; height: 15px; }
 
 @container kwin (max-width: 1300px) {
   .td-strip { grid-template-columns: minmax(0, 1fr); }
@@ -388,7 +394,7 @@
 .td-launch .td-seg:nth-child(1) { animation-delay: 260ms; }
 .td-launch .td-seg:nth-child(2) { animation-delay: 330ms; }
 .td-launch .td-seg:nth-child(3) { animation-delay: 400ms; }
-.td-launch .td-retry, .td-launch .td-finish { animation: td-in-up .45s 480ms ease backwards; }
+.td-launch .td-retry, .td-launch .td-slept, .td-launch .td-finish { animation: td-in-up .45s 480ms ease backwards; }
 .td-launch .td-matches > .td-head { animation: td-in-up .45s .33s ease backwards; }
 .td-launch .td-matches > .td-desc { animation: td-in-up .45s .36s ease backwards; }
 .td-launch .td-dots { animation: td-fade .5s .7s ease backwards; }
@@ -473,3 +479,11 @@
 /* issue 195 cause 12: the model segment's detail (model name and where it runs) wraps rather than
    losing its end when the three segments share a wide row. It is not in a fader. */
 .td-seg[data-seg="model"] .td-v { white-space: normal; overflow-wrap: anywhere; }
+
+/* issue 195 (S7): a list row's role and company wrap at every width instead of ending in an
+   ellipsis (a long title was cut in the side lists from 701 px up); the row's cap is the taller
+   one the phone rule already uses, so its leave animation still has a height to close from. */
+.td-item { max-height: 260px; }
+.td-item__t, .td-item .td-o { white-space: normal; overflow-wrap: anywhere; }
+/* A status pill wider than a narrow column wraps inside it rather than being cut at its edge. */
+.td-item .td-o .k-pill { white-space: normal; }

@@ -292,7 +292,7 @@ def test_every_extension_word_maps_to_a_registered_code_and_refused_has_none():
 
 
 # ------------------------------------------------------------------------- the MCP server
-def test_mcp_tool_refusals_carry_their_codes_and_an_organization_has_none(db):
+def test_mcp_tool_refusals_carry_their_codes_and_an_organization_has_one_too(db):
     from fastmcp import Client
 
     from kestrel.mcp.server import build_mcp
@@ -318,7 +318,12 @@ def test_mcp_tool_refusals_carry_their_codes_and_an_organization_has_none(db):
     assert got["ingest"] == {"error": "provide a url or text", "code": "MCP-003"}
     assert got["scan"] == {"error": "no source named 'Nowhere'", "code": "MCP-004"}
     assert got["eval"] == got["status"] == got["note"] == {"error": "not found", "code": "MCP-001"}
-    assert got["org"] == {"error": "not found"}
+    assert got["org"] == {"error": "not found", "code": "MCP-001"}
+    from kestrel import error_codes
+
+    assert error_codes.get("MCP-001").meaning == (
+        "An MCP tool asked for a role, application or organization that is not in Kestrel."
+    )
 
 
 def test_the_mcp_key_check_codes_both_of_its_refusals():
@@ -490,10 +495,6 @@ SWEPT = [
 ]
 # A dict with an "error" or "detail" key outside coded(...): each with its reason.
 UNCODED = {
-    (
-        "kestrel/mcp/server.py",
-        "get_org",
-    ): "MCP-001 means a role or an application, not an organization (D-ERR-984)",
     (
         "kestrel/web/pages/extension_api.py",
         "_error",

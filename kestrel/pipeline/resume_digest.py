@@ -9,6 +9,8 @@ places the block in the prompt, and an online send is covered by the hosted disc
 
 from __future__ import annotations
 
+from typing import Any
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -99,15 +101,15 @@ async def resume_digest(session: AsyncSession, track: str, profile_block: str) -
     return resume_digest_block(lines)
 
 
-async def digests_for_tracks() -> dict[str, str]:
-    """Each track's digest from the app database, for `kestrel bench` (the harness itself never
-    opens the database)."""
+async def digests_for_tracks(sm: Any = None) -> dict[str, str]:
+    """Each track's digest from the app database (`sm`, else the app's own), for `kestrel bench`
+    and the model check (the harness itself never opens the database)."""
     from kestrel.db.engine import get_sessionmaker
     from kestrel.pipeline.context import profile_full_v4
     from kestrel.pipeline.profile import load_profile
 
     out: dict[str, str] = {}
-    async with get_sessionmaker()() as session:
+    async with (sm or get_sessionmaker())() as session:
         for track in _KINDS:
             out[track] = await resume_digest(session, track, profile_full_v4(load_profile(track)))
     return out

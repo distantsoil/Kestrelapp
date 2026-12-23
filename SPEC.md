@@ -1055,15 +1055,22 @@ touches a task the operator asked for (Score this role anyway, Score again, a re
 operator did something with (`kestrel.services.person_touched`: a pursuit, a label, a Save,
 notes, a hide and every other mark; D-SCORE-919). In the lane sweep and the worker, and only
 there, the recheck decides from the task row and the role as stored at its own write
-(`lane.settle_recheck`, a compare on status, owner and payload); the request side
-(`enqueue_rescore`) and four older payload writes in `queue.py` and `rescore.py` do not have
-that guard yet (D-SCORE-919, amendment of 2026-11-25 on scope).
+(`lane.settle_recheck`, a compare on status, owner and payload). The queue's fail, engine
+wait, defer and give back edit the stored payload in SQL at their own write, so a request
+stamp that lands after their read is kept; the Score anyway upgrade in `rescore.py` runs after
+its own request stamp has taken the database's write lock (D-QUEUE-8301). The request side's
+read of the stage (`enqueue_rescore`) does not have that guard yet (D-SCORE-919, amendment of
+2026-11-25 on scope).
+The filter also applies to a posting of a stored role seen again after it changed (owner,
+2026-12-17, D-SCORE-917 amendment): the posting is dropped and the stored role, its text, stage,
+pursuit and marks stay as they were; nothing is queued for it.
 **Dropped-title sample (D-SRC-17, amends D-SRC-13).** The first 25 postings a run skips for an
 unrelated title are recorded, in the order seen, in that scrape run's `counts` as
 `dropped_title_sample`: a list of `{"title", "org"}`, each string cut at 200 characters. No
 posting text, URLs or other fields; no migration. The sample is written only to the stored
 counts, never to the run outcome the CLI, Run now and the worker progress line print, so it never
-reaches a log. Diagnostics bundles strip it (they never carry opportunity titles). The filter
+reaches a log. Diagnostics bundles strip it (the postings it names were skipped, not kept; the
+bundle's roles.json lists kept roles only, D-UI-205). The filter
 rule itself is unchanged; it is tuned only after the operator reviews real samples. Signal
 sources have no title drop and keep no sample.
 The country check runs first, so a posting skipped for both reasons is counted outside the area
@@ -1934,8 +1941,11 @@ is an empirical question and this is how it gets answered.
   this computer (`SPEC-MODULES.md` §2.3, D-UI-115).
 - The operator's profile photo (the avatar, D-UI-112) stays on this computer and never reaches a
   resume, an export or a diagnostics file. A diagnostics file (D-UI-114) holds the app version,
-  recent logs, settings without keys and health check results; it is made only on request, never
-  holds the profile, resumes, keys, roles or applications, and is never sent by Kestrel.
+  recent logs, settings without keys, health check results and the newest 500 roles (title,
+  organization, location, stage, the posting's site and scores, D-UI-205; titles and organizations
+  withheld when confidential mode cannot be honored); it is made only on request, never holds the
+  profile, resumes, keys, posting descriptions, full posting links or applications, and is never
+  sent by Kestrel.
 - **Local backup:** a `kestrel backup` command and a UI button produce a single timestamped zip
   of the database, config, and generated documents. Restore from the setup window. A restore is
   an import (D-SEC-20): a new database is built from Kestrel's own migrations and only the rows of

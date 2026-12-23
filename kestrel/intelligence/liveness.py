@@ -11,6 +11,7 @@ operator's behalf; it reads a public page and records what it finds."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -199,7 +200,8 @@ async def due_for_liveness(
 
 
 async def run_liveness_cycle(
-    sessionmaker: async_sessionmaker[AsyncSession], settings: Any, http: Any
+    sessionmaker: async_sessionmaker[AsyncSession], settings: Any, http: Any, *,
+    halted: Callable[[], bool] | None = None,
 ) -> dict:
     """One liveness pass for the serve loop: re-check everything due (per
     settings.liveness.cadence_days, or settings.liveness.recheck_hours for a row with one expired
@@ -216,6 +218,8 @@ async def run_liveness_cycle(
         )]
     counts["due"] = len(due_ids)
     for opp_id in due_ids:
+        if halted is not None and halted():
+            break  # stop, pause or a restore's hold: the rest stay due (#163 A3b)
         try:
             async with sessionmaker() as session:
                 opp = await session.get(Opportunity, opp_id)

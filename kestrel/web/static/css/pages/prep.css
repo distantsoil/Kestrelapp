@@ -147,6 +147,14 @@
 .pp-q__from { font-size: 12px; color: var(--muted); margin-top: 2px; }
 .pp-q__btns { display: flex; gap: 6px; flex-wrap: nowrap; }
 .pp-q__btns .k-btn { white-space: nowrap; }
+/* In a narrow page the buttons go under the question. Beside it they keep their own width
+   (about 176 px), which left the question and its story chip a column 47 px wide at a 360 px
+   window: a word to a line, and a chip taller than the window, its foot under the bottom bar
+   (issue 195, D-UI-980). */
+@container (max-width: 520px) {
+  .pp-q { grid-template-columns: 28px minmax(0, 1fr); }
+  .pp-q__btns { grid-column: 2; flex-wrap: wrap; }
+}
 .pp-story { display: inline-flex; align-items: center; gap: 6px; margin-top: 7px; font: inherit;
   font-size: 12.5px; font-weight: 700; border: 0; border-radius: var(--r-sm); padding: 4px 9px;
   background: var(--good-bg); color: var(--good-ink); cursor: pointer; max-width: 100%; }
@@ -273,6 +281,15 @@
 .pp-tools .k-btn { white-space: nowrap; }
 .pp-status { margin: 8px 0 0; font-size: 13px; }
 .pp-cov { font-weight: 600; font-size: 12.5px; }
+/* A Story bank card's heading shares its row with a count or with buttons. components.css keeps
+   every card heading on one line (.k-card h3), so in a narrow card the heading ran on under what
+   is beside it ("Coverage of common questions" over the themes count from 640 to 701, issue 195,
+   D-UI-978). The row may wrap: what is beside the heading goes under it first, and the heading
+   itself breaks only in a card narrower than its one line. The heading's box is never wider
+   than the row less the 38 px badge and the gap, so it stays beside the badge when it breaks. */
+.pp-bankgrid .k-sec-head { flex-wrap: wrap; }
+.pp-bankgrid .k-sec-head .k-grow { flex: 1 1 auto; max-width: calc(100% - 38px - var(--sp-3)); }
+.pp-bankgrid .k-sec-head h3 { white-space: normal; }
 /* The column count is set above, before the narrow-window container rule (issue 195): declared here,
    after it, the four columns won over the two and squeezed the theme names at phone width. */
 .pp-themes { margin-bottom: 12px; display: grid; gap: 10px; }
@@ -375,3 +392,7 @@ button.pp-th:hover { border-color: var(--brand); transform: translateY(-1px); }
 @media (prefers-reduced-motion: reduce) { .pp-star, .pp-bub, .pp-crit { animation: none; } }
 
 /* "More about this" reads with a chevron (mockup help links). */
+
+/* issue 195 (S7): the role picker under "Add notes for a role" is as wide as its longest role
+   name; it may not be wider than its form (at 360 it ran 3 px past the window's edge). */
+.pp-addnotes .k-select { max-width: 100%; min-width: 0; }

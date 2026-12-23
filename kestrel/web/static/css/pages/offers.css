@@ -337,3 +337,9 @@
   .of-cell b, .of-src, .of-cmp__who b, .of-cmp__who span, .of-card__role {
     white-space: normal; overflow-wrap: anywhere; }
 }
+
+/* issue 195 (S7): the company and role on an offer card and in the comparison's column heads
+   wrap at every width instead of ending in an ellipsis (they were cut at 360, from 699 to 768
+   and at 1301, where a card or a column is narrow). */
+.of-card__who b, .of-card__role, .of-cmp__who b, .of-cmp__who span {
+  white-space: normal; overflow-wrap: anywhere; }

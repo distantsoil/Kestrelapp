@@ -753,16 +753,56 @@ async def test_too_few_in_one_unit_reads_too_few(sm):
         assert await comp_intel_count(s, opp) == 3
 
 
-async def test_the_scoring_prompt_summary_keeps_its_pool_for_its_own_change(sm):
-    """The scoring paths (the model's prompts among them) are changed in their own change, not
-    this one (owner, 2026-12-07): the prompt's corpus summary still pools every observation that
-    is not an estimate, as before, so its rendered text does not move here."""
+async def test_the_scoring_prompt_summary_pools_only_dollars_a_year_for_a_role(sm):
+    """The scoring prompts' corpus line (comp_intel_summary) pools what the Role page bracket
+    pools: of the mixed corpus only the five stated dollars a year, never the pounds, the day
+    rates or the assumed and unrecorded currencies (D-SCORE-15801; before it, n=39 and a
+    $22,000 median mixed all of them)."""
     await _seed_mixed(sm)
     opp = SimpleNamespace(title="Operations Analyst", track="employment", state=None,
                           country=None, city=None)
     async with sm() as s:
         assert await comp_intel_summary(s, opp) == (
-            "median $22,000 (n=39, unknown; range $100-$240,000), from the "
+            "median $80,000 (n=5, unknown; range $70,000-$90,000), from the "
+            "operator's own observed corpus")
+
+
+async def test_the_scoring_prompt_summary_pools_only_a_stated_dollar_day_for_a_lead(sm):
+    await _seed_mixed(sm)
+    opp = SimpleNamespace(title="Operations Analyst", track="consulting", state=None,
+                          country=None, city=None)
+    async with sm() as s:
+        assert await comp_intel_summary(s, opp) == (
+            "median $700 (n=5, unknown; range $600-$800), from the "
+            "operator's own observed corpus")
+
+
+async def test_the_scoring_prompt_summary_reads_too_few_when_only_other_currencies_make_five(sm):
+    """Three dollars and three pounds are six observations but never five of one unit, so the
+    prompt gets no figure (hard rule 6) rather than a pooled one."""
+    t = "operations analyst"
+    async with sm() as s:
+        s.add_all(_obs(t, [70_000, 75_000, 80_000], "USD", "year"))
+        s.add_all(_obs(t, [40_000, 42_000, 44_000], "GBP", "year"))
+        await s.commit()
+    opp = SimpleNamespace(title="Operations Analyst", track="employment", state=None,
+                          country=None, city=None)
+    async with sm() as s:
+        assert await comp_intel_summary(s, opp) is None
+
+
+async def test_the_scoring_prompt_summary_is_unchanged_on_a_dollar_only_corpus(sm):
+    """A corpus holding only stated dollars a year renders the line it always did, so the
+    prompt is byte for byte as before for that role (D-SCORE-6)."""
+    async with sm() as s:
+        s.add_all(_obs("operations analyst", [70_000, 75_000, 80_000, 85_000, 90_000],
+                       "USD", "year"))
+        await s.commit()
+    opp = SimpleNamespace(title="Operations Analyst", track="employment", state=None,
+                          country=None, city=None)
+    async with sm() as s:
+        assert await comp_intel_summary(s, opp) == (
+            "median $80,000 (n=5, unknown; range $70,000-$90,000), from the "
             "operator's own observed corpus")
 
 

@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from kestrel.llm import consent
 from tests.browser import (
     LINES_JS,
     TIMER_PROBE_JS,
@@ -58,7 +59,6 @@ def _seed() -> None:
     from kestrel.db.models import DocMaster
     from kestrel.services import onboarding as ob
     from kestrel.services import profile_edit as pe
-    from kestrel.services import setup_state as ss
     from kestrel.services import tracks as tracks_svc
 
     migrate.run_migrations(paths.db_path())
@@ -87,8 +87,8 @@ def _seed() -> None:
                 await ob.save(s, state)
                 from kestrel.db.models import Setting
 
-                s.add(Setting(key=ss.MODE_KEY, value="local"))
-                s.add(Setting(key=ss.CHOICE_KEY, value="both"))
+                s.add(Setting(key=consent.MODE_KEY, value="local"))
+                s.add(Setting(key=consent.CHOICE_KEY, value="both"))
                 await s.commit()
         finally:
             await engine.dispose()

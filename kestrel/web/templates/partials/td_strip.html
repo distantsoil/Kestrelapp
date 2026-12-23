@@ -8,7 +8,8 @@
    2. New roles found, with the live counts.
    3. The model: on this computer, the online model with the operator's own key, or both. The run
       is global: one figure for every track.
-   The retry note follows, only when something needs it, never on the first-run Today. Styles:
+   The retry note follows, only when something needs it, never on the first-run Today, then
+   the note that the run paused while the Mac slept (#303), only when the monitor measured one. Styles:
    static/css/pages/today.css. #}
 {% from "ui/macros.html" import icon %}
 {% set st = strip %}{% set r = st.run %}{% set w = words(track) %}
@@ -118,6 +119,12 @@
     <span class="k-badge k-badge--warn">{{ icon('scan') }}</span>
     <span class="k-grow"><b>{{ retry.n }} {{ 'item needs' if retry.n == 1 else 'items need' }} another try.</b> The AI could not read its own answer. See them on Needs another try.</span>
     <a class="k-link" href="/quarantine" data-testid="td-retry-review">Review</a>
+  </div>
+  {% endif %}
+  {% if slept %}
+  <div class="td-slept" id="td-slept" data-testid="td-slept" role="status">
+    <span class="k-badge">{{ icon('moon') }}</span>
+    <span class="k-grow">{{ slept }}</span>
   </div>
   {% endif %}
 </div>

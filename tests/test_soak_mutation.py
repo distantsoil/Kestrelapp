@@ -8,6 +8,8 @@ import importlib.util
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 _spec = importlib.util.spec_from_file_location(
@@ -154,6 +156,7 @@ def _kill_rate(project: Path) -> tuple[int, int]:
     return killed, total
 
 
+@pytest.mark.timeout(240)  # one child pytest per mutant, in turn: 22 s idle, over 60 s loaded
 def test_a_strong_test_kills_more_mutants_than_a_weak_one(tmp_path):
     (tmp_path / "s").mkdir()
     (tmp_path / "w").mkdir()

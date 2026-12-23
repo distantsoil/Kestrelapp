@@ -13,7 +13,9 @@
    with the page's data epoch (<html data-k-epoch>) and put back only on a page of the same
    epoch. A reset or a restore writes a new epoch; once a page of the new data has loaded
    (k-head.js keeps only the new epoch under the key), a tab still showing the old data stops
-   saving, told by the storage event or by its own check before each save. */
+   saving, told by the storage event or by its own check before each save.
+   A box belongs to the epoch its form was rendered with (data-k-draft-epoch, amendment 7), not to
+   the tab's: a restore's answer can move the tab on while an old box is still on screen. */
 (function () {
   if (window.kImportSource) return;
   window.kImportSource = true;
@@ -28,14 +30,20 @@
 
   // The local draft. Storage may be off (a private window): then nothing is kept, nothing breaks.
   var DRAFT = 'kestrel-import-draft';
-  // The epoch this tab learned is replaced (a reset or a restore ran elsewhere). Kept per epoch:
-  // an in-place navigation to a page of the new data moves the tab on (D-UI-998 amendment 3).
+  // The epoch this tab learned is replaced (a reset or a restore). Kept per epoch: a box of the
+  // new data, on a later in-place page, is not stale (D-UI-998 amendment 3).
   var staleAt = null;
-  function stale() { return staleAt !== null && staleAt === epoch(); }
+  function stale() { return staleAt !== null && staleAt === boxEpoch(); }
   function store() { try { return window.localStorage || null; } catch (e) { return null; } }
   function epoch() {
     var h = doc.documentElement;
     return (h && h.getAttribute('data-k-epoch')) || '';
+  }
+  // Every import form is stamped by the server (a test holds that); no stamp means the tab's.
+  function boxEpoch() {
+    var f = form();
+    var own = f && f.getAttribute ? f.getAttribute('data-k-draft-epoch') : null;
+    return own === null ? epoch() : own;
   }
   // What is under the key: { epoch, text } (text absent once k-head kept only the epoch).
   function held(raw) {
@@ -47,12 +55,13 @@
     return { epoch: null };
   }
   function keepDraft() {
-    var s = store(), t = box();
-    if (!s || !t || stale() || !epoch()) return;  // no epoch: keep nothing (amendment 3)
+    var s = store(), t = box(), own = boxEpoch();
+    if (!s || !t || stale() || !own) return;  // no epoch: keep nothing (amendment 3)
+    if (own !== epoch()) { staleAt = own; return; }
     try {
       var o = held(s.getItem(DRAFT));
-      if (o && o.epoch !== epoch()) { staleAt = epoch(); return; }
-      if (t.value.trim()) s.setItem(DRAFT, JSON.stringify({ epoch: epoch(), text: t.value }));
+      if (o && o.epoch !== own) { staleAt = own; return; }
+      if (t.value.trim()) s.setItem(DRAFT, JSON.stringify({ epoch: own, text: t.value }));
       else s.removeItem(DRAFT);
     } catch (e) { /* storage full or off: the box still works */ }
   }
@@ -63,10 +72,10 @@
   // Only into an empty box, and only a draft of this page's data: an old draft never replaces
   // what the person has typed, and a draft of replaced data never comes back.
   function restoreDraft() {
-    var s = store(), t = box(), o = null;
-    if (!s || !t || stale() || !epoch() || t.value.trim()) return;
+    var s = store(), t = box(), o = null, own = boxEpoch();
+    if (!s || !t || stale() || !own || own !== epoch() || t.value.trim()) return;
     try { o = held(s.getItem(DRAFT)); } catch (e) { return; }
-    if (!o || o.epoch !== epoch() || typeof o.text !== 'string' || !o.text.trim()) return;
+    if (!o || o.epoch !== own || typeof o.text !== 'string' || !o.text.trim()) return;
     var fold = doc.querySelector('[data-ob-fold="ob-paste"][aria-expanded="false"]');
     if (fold) fold.click();  // the setup wizard keeps the box in a closed fold
     t.value = o.text;
@@ -75,7 +84,7 @@
   window.addEventListener('storage', function (e) {
     if (!e || e.key !== DRAFT || e.newValue === null || e.newValue === undefined) return;
     var o = held(e.newValue);
-    if (o && o.epoch !== epoch()) staleAt = epoch();
+    if (o && o.epoch !== boxEpoch()) staleAt = boxEpoch();
   });
 
   function clearFile() {

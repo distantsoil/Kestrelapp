@@ -11,7 +11,7 @@ every draft by script (kestrel.docs.story_lines) and (5) stores what is left as 
 `story_line_draft` rows. Nothing reaches the resume until the person presses Use this line.
 
 INVARIANT (consent, the same as #240): nothing is sent to an online model unless, at that moment,
-online models are in use (setup_state.online_send_held) AND the person confirmed THIS send in the
+online models are in use (consent.online_send_held) AND the person confirmed THIS send in the
 ask-first dialog, the confirmation covering the configured model and destination of both steps,
 including retries, repairs and resume after a restart. On this computer the task runs by itself.
 On an online model it is queued HELD and never leased until confirmed. A confirmed task whose send
@@ -45,13 +45,9 @@ from kestrel.db.models import (
     StoryLineDraft,
     Task,
 )
+from kestrel.llm.consent import APPROVAL_KEY, approval_covers, approval_for
 from kestrel.queue.queue import TaskQueue
-from kestrel.services.online_consent import (
-    APPROVAL_HOLD,
-    APPROVAL_KEY,
-    approval_covers,
-    approval_for,
-)
+from kestrel.services.online_consent import APPROVAL_HOLD
 
 log = structlog.get_logger()
 
@@ -101,7 +97,7 @@ def hold_reason(settings: Settings, payload: dict[str, Any] | None) -> str | Non
     covers every destination the steps would reach now. When the steps are local now, it is held,
     never moved to this computer by itself. Unconfirmed task: it runs only when no step would
     leave this computer."""
-    from kestrel.services.setup_state import online_send_held
+    from kestrel.llm.consent import online_send_held
 
     expected = approval_for(settings, TIERS)
     stamped = (payload or {}).get(APPROVAL_KEY)

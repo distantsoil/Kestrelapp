@@ -57,6 +57,7 @@ ISSUED: tuple[str, ...] = (
     "DAT-006",
     "DAT-007",
     "DAT-008",
+    "DAT-011",
     # ---- MDL
     "MDL-001",
     "MDL-002",
@@ -172,6 +173,8 @@ ISSUED: tuple[str, ...] = (
     "CHK-031",
     # ---- APP
     "APP-001",
+    "APP-002",
+    "APP-003",
 )
 
 # Every code ever retired. Append only: a retired code never comes back to CODES with a new
@@ -208,6 +211,7 @@ FROZEN_TITLES: dict[str, str] = {
     "DAT-006": "Profile change not saved",
     "DAT-007": "Nothing to undo",
     "DAT-008": "Data file could not be checked",
+    "DAT-011": "Data changed, but setup needs attention",
     # ---- MDL
     "MDL-001": "The AI request did not finish",
     "MDL-002": "The local AI stopped while loading",
@@ -323,6 +327,8 @@ FROZEN_TITLES: dict[str, str] = {
     "CHK-031": "Your data needs updating",
     # ---- APP
     "APP-001": "Something went wrong on this page",
+    "APP-002": "An action did not go through",
+    "APP-003": "This role is not in Kestrel",
 }
 
 FROZEN_AREAS = {

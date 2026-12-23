@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Callable
 from typing import Any
 
 import structlog
@@ -181,16 +182,20 @@ def _set_aside_on_pay_with_no_read(opp: Any) -> bool:
 
 
 async def drain(
-    sessionmaker: async_sessionmaker[AsyncSession], *, settings: Settings, stop: Any = None
+    sessionmaker: async_sessionmaker[AsyncSession], *, settings: Settings, stop: Any = None,
+    halted: Callable[[], bool] | None = None,
 ) -> dict[str, int]:
     """Run every pending re-check task. Called before the Tier 0 sweep, which then carries the
-    released roles on. A failure is recorded on the task (retried), never raised."""
+    released roles on. A failure is recorded on the task (retried), never raised. `halted` (stop,
+    pause or a restore's hold) is checked before each claim (#163 A3b)."""
     from kestrel.queue.queue import TaskQueue
 
     queue = TaskQueue(sessionmaker)
     total = {"seen": 0, "released": 0}
     wid = "pipeline-recheck"
     while stop is None or not stop.is_set():
+        if halted is not None and halted():
+            break
         task = await queue.lease(wid, types=[TASK_TYPE], lease_seconds=600)
         if task is None:
             break

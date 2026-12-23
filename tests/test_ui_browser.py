@@ -67,7 +67,7 @@ def page(browser, tmp_path):
 
     env = deps.templates().env
     html = env.from_string(_PAGE).render(
-        sheets=_sheet_order(), base=_STATIC.as_uri(), scripts=["kestrel-ui.js"])
+        sheets=_sheet_order(), base=_STATIC.as_uri(), scripts=["k-head.js", "kestrel-ui.js"])
     f = tmp_path / "page.html"
     f.write_text(html, encoding="utf-8")
     ctx = browser.new_context(viewport={"width": 1280, "height": 800})

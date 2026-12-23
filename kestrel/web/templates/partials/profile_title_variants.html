@@ -13,9 +13,7 @@
   {% elif not variants.used and not variants.removed and not variants.dropped %}
     <p class="pf-hint" data-testid="title-variants-none">No variants for your current target titles yet.</p>
   {% else %}
-    <p class="pf-hint pf-var__lead">Kestrel also searches close versions of your titles, on every board. Remove any that miss.
-      Each title gets up to {{ variants.per_title }} versions and the list stops at {{ variants.cap }}; abbreviations and spelled-out forms (such as VP and Vice President) are searched first.
-      Each chip shows the title it came from. Remove a searched one to let a left-out one in.</p>
+    <p class="pf-hint pf-var__lead">Kestrel also searches close versions of your titles, such as VP for Vice President: up to {{ variants.per_title }} per title, {{ variants.cap }} in all. Remove any that miss to make room for others.</p>
     <div class="pf-var" data-testid="title-variants-list">
     {% if variants.used %}
     <ul class="pf-chips" data-testid="title-variants-used" aria-label="Searched">

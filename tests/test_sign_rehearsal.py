@@ -17,6 +17,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.sign_guard import block_builds_and_downloads
+
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "packaging" / "sign_rehearsal.ps1"
 SIGN_CALL = ROOT / "packaging" / "sign_call.ps1"
@@ -30,6 +32,16 @@ pytestmark = pytest.mark.skipif(
     reason="the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, "
     "and Windows runs all of them (D-TEST-1023)",
 )
+
+
+
+@pytest.fixture(autouse=True)
+def _never_build_or_download(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """A regressed script must fail here, not start a real build or download (D-TEST-20201)."""
+    block_builds_and_downloads(monkeypatch, tmp_path_factory.mktemp("no-build"))
+
 
 _USER = '{"tenantId":"tenant-1","user":{"name":"owner@example","type":"user"}}'
 _SERVICE_PRINCIPAL = (

@@ -90,7 +90,7 @@ def _go_local(tier: str) -> None:
 
 def _consent(tier: str) -> dict:
     """The ask-first confirmation for the model and destination configured now."""
-    from kestrel.services.online_consent import configured_model, destination_id
+    from kestrel.llm.consent import configured_model, destination_id
     from kestrel.services.setting_overrides import load_settings_with_db
 
     async def go() -> dict:

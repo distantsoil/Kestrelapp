@@ -20,6 +20,7 @@ from tests.browser import (
     TIMER_PROBE_JS,
     assert_page_remounts_clean,
     launch_sync,
+    wait_for_app_ready,
     wait_for_layout,
 )
 from tests.browser_plugin import browser_artifacts  # noqa: F401
@@ -231,6 +232,29 @@ def test_the_error_page(live, monkeypatch, theme, width):
                # a long title may wrap on a phone; it must still not overlap or clip
                lines=([".sf-err h1"] if width >= 480 else []) + [".sf-err .k-btn", ".sf-err-code"],
                groups=[".sf-err-actions", ".sf-head"])
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("width", [390, 1280])
+@pytest.mark.parametrize("path", ["/opportunities/987654", "/mock/987654"])
+def test_a_role_that_is_not_there_gets_a_page_in_the_app(live, theme, width, path):
+    """D-ERR-17403: the Role page and Practice for a missing role show a page inside the app
+    frame, with code APP-003 under the sentence and the way back, nothing clipped or overlapping."""
+    from tests.error_code_layout import assert_code_under, shot
+
+    ctx, page, errors = _open(live, theme, width, path, '[data-testid="gone-page"]')
+    try:
+        assert page.inner_text('[data-testid="gone-code"]') == "Code APP-003"
+        assert page.get_attribute('[data-testid="gone-code"]', "href") == "/help#app-003"
+        assert page.get_attribute('[data-testid="gone-back"]', "href") == "/opportunities"
+        assert page.locator("aside.side, nav.bottombar").count() >= 1  # inside the app frame
+        _clean(page, errors, theme, width,
+               lines=([".sf-err h1"] if width >= 480 else []) + [".sf-err .k-btn", ".sf-err-code"],
+               groups=[".sf-err-actions", ".sf-head"])
+        assert_code_under(page, ".sf-err .sf-body", "APP-003", '[data-testid="gone-code"]')
+        shot(page, f"role-gone-{path.split('/')[1]}-{theme}-{width}")
     finally:
         ctx.close()
 
@@ -491,5 +515,143 @@ def test_the_update_dialog_does_not_animate_under_reduced_motion(live):
           '[data-testid="update-dialog"]'); return [getComputedStyle(d).animationName,
           getComputedStyle(d, '::backdrop').animationName]; }""")
         assert dialog_anim == "none" and backdrop_anim == "none", (dialog_anim, backdrop_anim)
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize("page_name", ["pipeline", "applications", "offers"])
+def test_a_page_title_row_wraps_instead_of_cutting_its_controls_at_390(page_name, monkeypatch):
+    """Issue 362: the band clips what runs past it, so its title row wraps at phone width."""
+    from playwright.sync_api import sync_playwright
+
+    from kestrel.web.serve import running_server
+    from tests import apps_seed, offers_seed, today_seed
+    from tests.test_layout_crawl_browser import _pipeline_seed
+
+    seed, path = {
+        "pipeline": (_pipeline_seed, "/opportunities"),
+        "applications": (lambda: apps_seed.seed("employment"), "/pursuits?view=table"),
+        "offers": (offers_seed.seed, "/offers"),
+    }[page_name]
+    today_seed.pin_today(monkeypatch)
+    seed()
+    with running_server(worker=False) as base, sync_playwright() as p:
+        browser = launch_sync(p)
+        page = browser.new_page(viewport={"width": 390, "height": 844})
+        page.goto(f"{base}{path}")
+        wait_for_app_ready(page)
+        wait_for_layout(page)
+        controls, cut = page.evaluate("""() => {
+          const band = document.querySelector('.k-scene').getBoundingClientRect();
+          const all = [...document.querySelectorAll('.k-scene__title :is(a, button)')]
+            .filter(e => e.getClientRects().length);
+          return [all.length, all.filter(e => { const r = e.getBoundingClientRect();
+            return r.left < band.left - 1 || r.right > band.right + 1; })
+            .map(e => e.textContent.trim())]; }""")
+        browser.close()
+    assert controls, "no control in the title row"
+    assert not cut, cut
+
+
+# --- every sf-dialog form in a short window (#306, D-UI-3306) -----------------------------------
+# The 960x640 minimum window (kestrel/desktop/shell.py MIN_SIZE) at 200% zoom is 480x320 CSS px.
+# The rule holds for every dialog.sf-dialog built on .sf-form: the dialog stays in the viewport,
+# nothing in it is cut off without a way to scroll to it, its buttons stay visible and on top at
+# every scroll position, and it leaves a readable region of SHORT_READABLE px (both dialogs
+# here hold more than fits at 320 px, so neither can show whole).
+# The Run now dialog is covered in both engines and the fallback by test_dialog_fallback_browser.py.
+SHORT_READABLE = 160
+_SHORT_JS = """(sel) => {
+  const d = document.querySelector(sel);
+  const body = d.querySelector('.sf-body'), foot = d.querySelector('.sf-foot');
+  const r = d.getBoundingClientRect(), f = foot.getBoundingClientRect();
+  const scrolls = ['auto', 'scroll'].includes(getComputedStyle(d).overflowY)
+    && d.scrollHeight > d.clientHeight + 1;
+  const buttons = [...foot.querySelectorAll('.k-btn')].filter(e => e.getClientRects().length)
+    .map(e => { const b = e.getBoundingClientRect();
+      const hit = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+      return {t: (e.textContent || '').trim(), in: b.top >= r.top && b.bottom <= r.bottom + 1
+                && b.left >= r.left && b.right <= r.right + 1,
+              hit: !!hit && (hit === e || e.contains(hit))}; });
+  return {inside: r.top >= 0 && r.left >= 0 && r.bottom <= innerHeight && r.right <= innerWidth,
+          scrolls, clipped: !scrolls && d.scrollHeight > d.clientHeight + 1,
+          readable: scrolls ? d.clientHeight - f.height : body.clientHeight,
+          atEnd: d.scrollTop >= d.scrollHeight - d.clientHeight - 1,
+          last: body.lastElementChild.getBoundingClientRect().bottom, footTop: f.top, buttons}; }"""
+_SHORT_SETTLED = """(sel) => { const t = document.querySelector(sel).scrollTop;
+  const w = window.__kSettle || (window.__kSettle = {t: NaN, n: 0});
+  if (t === w.t) { w.n += 1; } else { w.t = t; w.n = 0; }
+  return w.n >= 5; }"""
+
+
+def _open_score_again(page, oid) -> None:
+    """Score again's dialog the way test_the_score_again_dialog_opened_twice... opens it: the slot
+    the Score again button fills, the same request, the same swap."""
+    page.evaluate("""oid => {
+      let box = document.getElementById('g4-slot');
+      if (!box) {
+        box = document.createElement('span');
+        box.className = 'score-again';
+        box.innerHTML = '<button class="score-again-btn" type="button">Score again</button>'
+          + '<span class="score-again-slot" id="g4-slot"></span>';
+        document.body.appendChild(box);
+      }
+      htmx.ajax('GET', '/rescore/choose?opp_ids=' + oid, { target: '#g4-slot', swap: 'innerHTML' });
+    }""", oid)
+
+
+def _short_settled(page, sel) -> None:
+    page.evaluate("window.__kSettle = null")
+    page.wait_for_function(_SHORT_SETTLED, arg=sel, polling="raf")
+    wait_for_layout(page)
+
+
+def _open_update_dialog_short(page) -> None:
+    page.get_by_test_id("update-details-toggle").click()
+    page.get_by_test_id("update-whats-new").click()
+    page.wait_for_selector(_DIALOG)
+    wait_for_layout(page)
+
+
+SHORT_DIALOGS = {
+    "score-again": ("/", '[data-testid="scan-now"]', '[data-testid="score-again-dialog"]'),
+    "update": ("/help", '[data-testid="update-banner"]', '[data-testid="update-dialog"]'),
+}
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("which", sorted(SHORT_DIALOGS))
+def test_every_form_dialog_stays_readable_in_the_smallest_window_at_200_percent(live, which,
+                                                                                 theme):
+    base, browser, oid = live
+    path, ready, sel = SHORT_DIALOGS[which]
+    ctx = browser.new_context(viewport={"width": 480, "height": 320}, device_scale_factor=2,
+                              color_scheme=theme)
+    page = ctx.new_page()
+    try:
+        page.goto(f"{base}{path}")
+        page.wait_for_selector(ready)
+        wait_for_layout(page)
+        if which == "score-again":
+            _open_score_again(page, oid)
+            page.wait_for_selector(f"{sel}[open]")
+            wait_for_layout(page)
+        else:
+            _open_update_dialog_short(page)
+        page.mouse.move(240, 120)
+        seen = []
+        for at in ("top", "end"):
+            if at == "end":
+                for _ in range(15):
+                    page.mouse.wheel(0, 400)
+            _short_settled(page, sel)
+            m = page.evaluate(_SHORT_JS, sel)
+            seen.append(m)
+            assert m["inside"] and not m["clipped"], (which, at, m)
+            assert m["readable"] >= SHORT_READABLE, (which, at, m)
+            assert len(m["buttons"]) >= 2, (which, at, m)
+            assert all(b["in"] and b["hit"] for b in m["buttons"]), (which, at, m)
+        assert seen[-1]["atEnd"], (which, seen[-1])
+        assert seen[-1]["last"] <= seen[-1]["footTop"] + 1, (which, seen[-1])
     finally:
         ctx.close()

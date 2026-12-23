@@ -26,11 +26,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kestrel.db.models import Org, OrgResearch
+from kestrel.llm.consent import destination_id, online_send_held, send_refusal
 from kestrel.research import org_summary as osum
 from kestrel.services import hidden_orgs
-from kestrel.services.online_consent import HOSTED_OFF, destination_id
+from kestrel.services.online_consent import HOSTED_OFF
 from kestrel.services.setting_overrides import load_settings_with_db
-from kestrel.services.setup_state import online_send_held, send_refusal
 from kestrel.web import company_view as cv
 from kestrel.web.deps import sessionmaker, templates
 from kestrel.web.redact import redact_name, redaction_map

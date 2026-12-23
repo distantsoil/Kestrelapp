@@ -185,7 +185,7 @@ async def test_a_build_held_between_passes_sends_nothing_more_and_still_announce
                                                                                  monkeypatch):
     # INVARIANT: nothing goes online without a confirmation matching the model configured at the
     # send, on every pass. The confirmation rides in the payload through give_back.
-    from kestrel.services.online_consent import CONSENT_KEY
+    from kestrel.llm.consent import CONSENT_KEY
     from tests.test_privacy_review import MODEL
     from tests.test_privacy_review import _online as online_everywhere
 

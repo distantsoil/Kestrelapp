@@ -47,6 +47,8 @@ The run details panel opens with **Loading…**, then shows the status, counts, 
 
 For the full record, choose **Open the full page**. Kestrel does not link searches and scores to a run by ID, so it matches them by start time. Treat the searches and scores on that page as a best-effort view. A missing run opens a **Not found** page.
 
+With **Show details for support** on in [Settings](settings.md), the run details panel also has a **Details for support** section with IDs and states and a **Copy** button, on this computer only. Tasks are matched to the run by time, and read **hidden** when the run times cannot be trusted.
+
 ## Set a schedule
 
 The **Schedule** card offers **Off**, **Daily**, and **Weekly**. Choose a time, and a weekday for a weekly schedule. Changes save automatically, and the card shows **Saved** with the schedule. Scheduled runs only start while Kestrel is open, either in the window or the tray. **Keep computer awake during runs** stops the computer sleeping while Kestrel is open, so a scheduled run can start; it is available on Windows only. **Runs use** shows the saved model choice; choose **Change in Models** to update it. If online credit runs out, scheduled runs using an online model wait until it is topped up.

@@ -136,7 +136,7 @@ def test_a_approval_held_task_runs_the_moment_the_confirmation_covers(monkeypatc
     claimable immediately, and it is leased exactly once."""
     from kestrel.db import migrate
     from kestrel.db.engine import get_sessionmaker
-    from kestrel.services.online_consent import approval_for
+    from kestrel.llm.consent import approval_for
 
     s = _settings(monkeypatch)
 
@@ -242,7 +242,8 @@ def test_an_approval_hold_keeps_a_task_whose_override_destination_is_unconfirmed
     mark. Stamping the override's destination (as the worker stamps its own) ends the hold."""
     from kestrel.db import migrate
     from kestrel.db.engine import get_sessionmaker
-    from kestrel.services.online_consent import approval_for, merge_approvals
+    from kestrel.llm.consent import approval_for
+    from kestrel.services.online_consent import merge_approvals
 
     s = _settings(monkeypatch)
     s.llm.backends["frontier2"] = BackendConfig(

@@ -29,13 +29,19 @@ from kestrel.interview.mock import (
     submit_answer,
 )
 from kestrel.interview.prep import live_view
-from kestrel.pipeline._shared import settings_with_override, tier_is_hosted
-from kestrel.services.online_consent import HOSTED_OFF, confirmation_matches
+from kestrel.llm.consent import (
+    confirmation_matches,
+    online_send_held,
+    send_refusal,
+    settings_with_override,
+    tier_is_hosted,
+)
+from kestrel.services.online_consent import HOSTED_OFF
 from kestrel.services.setting_overrides import load_settings_with_db
-from kestrel.services.setup_state import online_send_held, send_refusal
 from kestrel.web import prep_view as pv
 from kestrel.web.auth import LOCAL_ONLY
 from kestrel.web.deps import sessionmaker, templates
+from kestrel.web.error_page import role_gone
 from kestrel.web.errors import plain_error
 from kestrel.web.pages.prep import events, page_response, toast
 
@@ -75,7 +81,7 @@ async def _client_settings(session: AsyncSession, form) -> tuple[object | None, 
         if route["employer"] == "held":
             return None, _HELD, ""
         effective = settings_with_override(settings, TIER, override)
-        from kestrel.services.online_consent import approval_covers, approval_for
+        from kestrel.llm.consent import approval_covers, approval_for
 
         if not approval_covers(approval_for(effective, (TIER,)), form.get("online_approval")):
             return None, "Nothing was sent. The online service changed. Open the dialog again.", ""
@@ -127,7 +133,7 @@ async def _chat(request: Request, opportunity_id: int, **kw):
 async def page(request: Request, opportunity_id: int):
     async with sessionmaker()() as s:
         if await s.get(Opportunity, opportunity_id) is None:
-            return HTMLResponse("Not found", status_code=404)
+            return role_gone(request)
     return await page_response(request, opportunity_id, "practice")
 
 
@@ -307,7 +313,7 @@ async def set_route(request: Request, opportunity_id: int):
             problem = "Nothing was sent. That model is not on the online list."
         label = ""
         if not problem and pick:
-            from kestrel.services.online_consent import approval_covers, approval_for
+            from kestrel.llm.consent import approval_covers, approval_for
             from kestrel.web.pages.rescore import _override_for
 
             override, _label, why = await _override_for(settings, pick)

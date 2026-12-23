@@ -84,7 +84,7 @@ def _online_gate(
         *(models or {}).keys(), *(online or {}).keys(), *check.DEFAULT_STEPS
     ]))
     expected = check.approval_for_candidates(settings, selected_steps, models, online)
-    from kestrel.services.online_consent import approval_covers
+    from kestrel.llm.consent import approval_covers
 
     if expected and not approval_covers(expected, approval):
         return APPROVAL_NEEDED
@@ -193,7 +193,8 @@ async def _page_ctx(request: Request) -> dict:
         for step in check.DEFAULT_STEPS + ("deeper_read",)
     } if provider else {}
     approval = check.approval_for_offered(settings, offered)
-    from kestrel.services.online_consent import approval_for, merge_approvals
+    from kestrel.llm.consent import approval_for
+    from kestrel.services.online_consent import merge_approvals
 
     approval = merge_approvals(approval, approval_for(settings, ("tier1", "tier2", "tier3")))
     return {
@@ -400,7 +401,7 @@ def _approves_provider(settings, value: object) -> bool:
     """True when the posted approval names at least one destination at the connected provider
     (its backend and address). The card discloses every model it offers there; without such an
     approval nothing, not even the model list, is requested."""
-    from kestrel.services.online_consent import read_approval
+    from kestrel.llm.consent import read_approval
 
     found = models_ui.connected_backend(settings)
     if found is None:

@@ -16,6 +16,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, Response
 from sqlalchemy.orm.exc import StaleDataError
 
+from kestrel import ui_events
 from kestrel.date_display import format_display
 from kestrel.db.enums import ARCHIVE_REASONS
 from kestrel.pipeline import lane
@@ -23,7 +24,7 @@ from kestrel.services import tier0_override
 from kestrel.services.setting_overrides import load_settings_with_db
 from kestrel.urls import safe_web_url
 from kestrel.web import posting_format
-from kestrel.web.auth import LOCAL_ONLY, refuse_unless_local, request_is_local
+from kestrel.web.auth import LOCAL_ONLY, LocalOnlyRefused, refuse_unless_local, request_is_local
 from kestrel.web.deps import active_track, sessionmaker, templates
 from kestrel.web.fit import (
     FAILED_NOTE,
@@ -1095,6 +1096,7 @@ async def runs_now(request: Request):
         hosted_run_problem,
         queue_run_mode,
     )
+    from kestrel.web.routes_control import _refusal_code  # one sentence-to-code table
 
     form = await request.form()
     mode = str(form.get("mode") or "")
@@ -1102,11 +1104,17 @@ async def runs_now(request: Request):
         if mode not in MODES:
             mode = (await load_settings_with_db(s)).llm.mode
         elif not request_is_local(request) and mode != (await load_settings_with_db(s)).llm.mode:
-            refuse_unless_local(request)  # a one-time route other than the configured one
+            try:
+                refuse_unless_local(request)  # a one-time route other than the configured one
+            except LocalOnlyRefused:
+                ui_events.record("run_refused", route="run_now", reason="local_only")
+                raise
     if request_is_local(request):  # a key holder never releases a hold on the online key (D-SEC-10)
         credit.clear()  # the operator asked for a run: let sends to an online key resume (D-LLM-8)
+    ui_events.record("run_requested", route="run_now", mode=mode, choice="usual")
     async with sessionmaker()() as s:
         if mode in ("hosted", "both") and str(form.get("confirmed") or "") != "1":
+            ui_events.record("run_refused", route="run_now", mode=mode, reason="not_confirmed")
             return HTMLResponse(
                 '<span class="warnbox">Nothing was sent. Please confirm the online send '
                 'first.</span>',
@@ -1118,6 +1126,9 @@ async def runs_now(request: Request):
             # The reason is read again from the settings, not taken from the exception's text
             # (D-SEC-4); if they changed meanwhile it is the fixed sentence.
             problem = await hosted_run_problem(s, mode) or HOSTED_CHANGED
+            ui_events.record(
+                "run_refused", route="run_now", mode=mode, reason=_refusal_code(problem),
+            )
             return HTMLResponse(
                 f'<span class="warnbox">Not queued: {html.escape(problem)}.</span>',
                 status_code=400,
@@ -1127,6 +1138,9 @@ async def runs_now(request: Request):
             approval=form.get("online_approval")
         )
         if refusal is not None:
+            ui_events.record(
+                "run_refused", route="run_now", mode=mode, reason=_refusal_code(refusal[0]),
+            )
             return HTMLResponse(
                 f'<span class="warnbox">{html.escape(refusal[0])}</span>', status_code=refusal[1]
             )
@@ -1134,15 +1148,20 @@ async def runs_now(request: Request):
             await queue_run_mode(s, mode, online_approval=form.get("online_approval"))
             await s.commit()
         except HostedModeError:  # the settings changed since they were loaded above
+            ui_events.record("run_refused", route="run_now", mode=mode, reason="changed")
             return HTMLResponse(
                 f'<span class="warnbox">Not queued: {html.escape(HOSTED_CHANGED)}.</span>'
             )
         except StaleDataError:  # the loop consumed the row mid-request: ask again, never a 500
+            ui_events.record("run_refused", route="run_now", mode=mode, reason="stale")
             return HTMLResponse(
                 '<span class="warnbox">Not queued: the queue changed while queuing; try '
                 "again.</span>",
                 status_code=409,
             )
+    ui_events.record(
+        "run_accepted", route="run_now", mode=mode, queued=1, choice="usual", waits_on="worker",
+    )
     return HTMLResponse(
         f"Queued: the next worker cycle runs on <b>{mode}</b> models. Later cycles return to "
         "the Settings choice."

@@ -109,14 +109,26 @@ def test_failed_health_check_stops_the_server_and_releases_the_lock(monkeypatch)
 
 
 def test_release_single_instance_forgets_the_handle_even_if_the_os_call_fails(monkeypatch):
-    # On a non-Windows host ctypes.WinDLL does not exist; the release must still clear the handle
-    # and never raise, because it runs on a path that is already failing.
+    # The release must clear the handle and never raise, because it runs on a path that is already
+    # failing. The OS call is a stand-in: the real one closed whatever this process held as 1232
+    # (Windows ignores a handle's two low bits), once pytest's own capture file (D-TEST-20205).
+    import ctypes
+
     from kestrel.desktop import shell
 
+    asked = []
+
+    def refuse(name, *args, **kwargs):
+        asked.append(name)
+        raise OSError("the OS call failed")
+
+    monkeypatch.setattr(ctypes, "WinDLL", refuse, raising=False)
     monkeypatch.setattr(shell, "_mutex_handle", 1234)
     shell.release_single_instance()
+    assert asked == ["kernel32"]
     assert shell._mutex_handle is None
     shell.release_single_instance()  # idempotent
+    assert asked == ["kernel32"]
 
 
 def test_focus_bridge_raises_the_window():

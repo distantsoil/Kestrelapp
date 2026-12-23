@@ -376,6 +376,7 @@ async def finish_owed_rebuild(sm: async_sessionmaker[AsyncSession]) -> bool:
     one cheap row read when nothing is owed. When the pulls are present, queue the builds (a
     clean Modelfile from render_modelfile each) and clear the row; while they are not, leave it.
     Returns True when the builds were queued."""
+    from kestrel.llm import consent
     from kestrel.services import setup_state as ss
     from kestrel.services.setting_overrides import load_settings_with_db
 
@@ -386,7 +387,8 @@ async def finish_owed_rebuild(sm: async_sessionmaker[AsyncSession]) -> bool:
             return False  # still pulling or building
         settings = await load_settings_with_db(s)
         found = await s.execute(
-            select(Setting.key, Setting.value).where(Setting.key.in_((ss.MODE_KEY, ss.CHOICE_KEY)))
+            select(Setting.key, Setting.value)
+            .where(Setting.key.in_((consent.MODE_KEY, consent.CHOICE_KEY)))
         )
         rows = dict(found.all())
     state = await asyncio.to_thread(ss.assess, settings, rows)
@@ -406,6 +408,7 @@ async def finish_owed_recheck(sm: async_sessionmaker[AsyncSession]) -> bool:
     flag stays until they switch back), nor while a download, a build or another check runs.
     Returns True when the check was started. The flag lives in the database, so a restart keeps it;
     it is cleared as the check starts, and the report is only a display."""
+    from kestrel.llm import consent
     from kestrel.services import setup_state as ss
     from kestrel.services.setting_overrides import load_settings_with_db
 
@@ -417,8 +420,9 @@ async def finish_owed_recheck(sm: async_sessionmaker[AsyncSession]) -> bool:
             return False
         settings = await load_settings_with_db(s)
         found = await s.execute(
-            select(Setting.key, Setting.value).where(Setting.key.in_((ss.MODE_KEY, ss.CHOICE_KEY))))
-        if ss.run_choice(settings, {k: v for k, v in found.all()})[0] == "hosted":
+            select(Setting.key, Setting.value)
+            .where(Setting.key.in_((consent.MODE_KEY, consent.CHOICE_KEY))))
+        if consent.run_choice(settings, {k: v for k, v in found.all()})[0] == "hosted":
             return False
     try:
         await asyncio.to_thread(ss.forget_ollama_probe)

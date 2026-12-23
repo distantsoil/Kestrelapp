@@ -39,7 +39,7 @@ from kestrel.analytics.summary import honest_summary
 from kestrel.db.base import utcnow_iso
 from kestrel.db.models import Opportunity, Pursuit, Setting, StatusEvent
 from kestrel.llm import client as llm_client
-from kestrel.pipeline._shared import tier_is_hosted
+from kestrel.llm.consent import tier_is_hosted
 from kestrel.services import kestrel_ids
 from kestrel.services.setting_overrides import load_settings_with_db
 from kestrel.web.auth import LOCAL_DOWNLOAD
@@ -214,7 +214,7 @@ async def analytics_online_dialog(request: Request):
     """The ask-first dialog for Rewrite summary on an online model: what is sent (the Tier 2 line
     of the Hosted mode disclosure the operator acknowledged, plus what this call carries), what is
     not, and what confidential mode does. Nothing leaves this computer until Send and rewrite."""
-    from kestrel.services.online_consent import destination_id
+    from kestrel.llm.consent import destination_id
 
     track = _track(request)
     range_key = rpt.normalize_range(request.query_params.get("range"))

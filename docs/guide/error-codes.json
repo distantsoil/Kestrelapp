@@ -128,6 +128,13 @@
       "what_to_do": "Check that the computer has free disk space and that Kestrel's data folder is where Kestrel made it, then try again. If it fails again, save diagnostics from Settings and report it."
     },
     {
+      "code": "DAT-011",
+      "area": "DAT",
+      "title": "Data changed, but setup needs attention",
+      "what_happened": "The database change finished. Some files or setup steps could not be finished.",
+      "what_to_do": "Restart Kestrel. Your earlier data was saved before anything changed; the message where you started the change says where."
+    },
+    {
       "code": "MDL-001",
       "area": "MDL",
       "title": "The AI request did not finish",
@@ -572,7 +579,7 @@
       "code": "MCP-001",
       "area": "MCP",
       "title": "Not found",
-      "what_happened": "An MCP tool asked for a role or application that is not in Kestrel.",
+      "what_happened": "An MCP tool asked for a role, application or organization that is not in Kestrel.",
       "what_to_do": "Check the number. The item may have been removed."
     },
     {
@@ -854,6 +861,20 @@
       "title": "Something went wrong on this page",
       "what_happened": "Kestrel could not load a page because of a problem it did not expect.",
       "what_to_do": "Choose Try again. If it keeps happening, choose Show details and include those details when you ask for help."
+    },
+    {
+      "code": "APP-002",
+      "area": "APP",
+      "title": "An action did not go through",
+      "what_happened": "Kestrel could not finish what you asked, and nothing changed. The answer did not say why.",
+      "what_to_do": "Try again. If it keeps happening, save diagnostics from Settings and report it."
+    },
+    {
+      "code": "APP-003",
+      "area": "APP",
+      "title": "This role is not in Kestrel",
+      "what_happened": "A page was opened for a role Kestrel does not have. It may have been removed, or the link may be out of date.",
+      "what_to_do": "Choose Back to Pipeline to see the roles Kestrel has."
     }
   ],
   "retired": []

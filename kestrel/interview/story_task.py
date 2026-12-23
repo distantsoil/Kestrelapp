@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from collections.abc import Callable
 from typing import Any
 
 import structlog
@@ -76,7 +77,7 @@ async def request_build(
     the model configured now, nothing is queued: a build never goes online without a click.
     `commit=False` adds the task to the caller's transaction and leaves the commit to the caller,
     so another write (the first run's flag, D-STORY-700) lands atomically with it."""
-    from kestrel.services.online_consent import held_for_consent
+    from kestrel.llm.consent import held_for_consent
     from kestrel.services.setting_overrides import load_settings_with_db
 
     if held_for_consent(await load_settings_with_db(session), TIER, consent):
@@ -152,7 +153,8 @@ async def _record_failed_ids(sm: async_sessionmaker[AsyncSession], task_id: int,
 
 
 async def drain_story_builds(
-    sm: async_sessionmaker[AsyncSession], client: Any, settings: Settings, *, stop: Any = None
+    sm: async_sessionmaker[AsyncSession], client: Any, settings: Settings, *, stop: Any = None,
+    halted: Callable[[], bool] | None = None,
 ) -> int:
     """Run every queued build, one at a time. A failure goes back to the queue while attempts
     remain (the page shows it as building) and is recorded once the task is dead (the page
@@ -168,6 +170,8 @@ async def drain_story_builds(
     wid = "pipeline-stories"
     done = 0
     while stop is None or not stop.is_set():
+        if halted is not None and halted():
+            break  # stop, pause or a restore's hold: claim nothing more (#163 A3)
         if engine_lost_for(settings, TIER):
             break  # a call this cycle could not reach Ollama: lease nothing more (round 6)
         task = await queue.lease(wid, types=[TASK_TYPE], lease_seconds=LEASE_S)
@@ -194,6 +198,7 @@ async def drain_story_builds(
                 res = await consolidate_stories(
                     s, client, settings, skip_ids=skip,
                     pass_seconds=PASS_SECONDS if _use_passes(settings) else None,
+                    halted=halted,
                 )
         except asyncio.CancelledError as exc:
             # Quit cut the pass off (D-STORY-4). The groups this pass already failed are kept in
@@ -264,7 +269,7 @@ async def drain_story_builds(
 def _use_passes(settings: Settings) -> bool:
     """Whether a build runs in passes that give the worker back (D-STORY-2): only when Tier 2 is
     online, so a local model is never swapped out between groups."""
-    from kestrel.services.online_consent import tier_goes_online
+    from kestrel.llm.consent import tier_goes_online
 
     return isinstance(settings, Settings) and tier_goes_online(settings, TIER)
 

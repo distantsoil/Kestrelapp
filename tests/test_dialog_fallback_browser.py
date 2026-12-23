@@ -152,7 +152,10 @@ def _fallback_whole(live_pair, mode, size):
         page.wait_for_function("!document.querySelector('[data-testid=run-now-dialog]')")
         # Opening twice never stacks two; a scrim click closes it.
         _open(page)
-        page.evaluate("document.querySelector('[data-testid=scan-now]').click()")
+        # The second answer must be in before the close, or it opens a dialog after it.
+        with page.expect_response(lambda r: "/scan/choose" in r.url) as second:
+            page.evaluate("document.querySelector('[data-testid=scan-now]').click()")
+        second.value.finished()
         page.wait_for_timeout(300)
         assert page.locator(DLG).count() == 1
         page.mouse.click(2, 2)
@@ -548,3 +551,123 @@ def test_an_in_flight_refresh_spares_an_open_dialog_chromium(live, mode, kind):
 @pytest.mark.parametrize("mode", [None, "missing"])
 def test_an_in_flight_refresh_spares_an_open_dialog_webkit(live_webkit, mode, kind):
     assert _in_flight_refresh_spares_the_dialog(live_webkit, mode, kind)
+
+
+# Issue #306, the short-window half: the 960x640 minimum window (kestrel/desktop/shell.py MIN_SIZE)
+# at 200% zoom is 480x320 CSS px. On 400cd260 the fixed head, sub and foot left the body a 43 px
+# scroll box there. The readable region must be at least this tall (D-UI-3306).
+READABLE_MIN = 160
+SHORT_JS = """() => {
+  const d = document.querySelector('[data-testid=run-now-dialog]');
+  const body = d.querySelector('.sf-body'), foot = d.querySelector('.sf-foot');
+  const r = d.getBoundingClientRect(), f = foot.getBoundingClientRect();
+  // Only a real scroll container counts: overflow hidden clips, it does not scroll.
+  const scrolls = ['auto', 'scroll'].includes(getComputedStyle(d).overflowY)
+    && d.scrollHeight > d.clientHeight + 1;
+  const btn = (sel) => { const e = foot.querySelector(sel), b = e.getBoundingClientRect();
+    const hit = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+    return {top: b.top, bottom: b.bottom, left: b.left, right: b.right,
+            hit: !!hit && (hit === e || e.contains(hit))}; };
+  return {top: r.top, left: r.left, bottom: r.bottom, right: r.right, vh: innerHeight,
+          vw: innerWidth, scrolls, clipped: !scrolls && d.scrollHeight > d.clientHeight + 1,
+          dlgTop: d.scrollTop, dlgMax: d.scrollHeight - d.clientHeight,
+          readable: scrolls ? d.clientHeight - f.height : body.clientHeight,
+          footTop: f.top, last: body.lastElementChild.getBoundingClientRect().bottom,
+          start: btn('button[type=submit]:not([hidden])'),
+          cancel: btn('[data-score-again-cancel]')}; }"""
+DLG_TOP_JS = "document.querySelector('[data-testid=run-now-dialog]').scrollTop"
+# A wheel scroll animates in Chromium, so it can still be moving after the wheel call returns.
+# Settled: the dialog's scrollTop held still for five frames in a row.
+SETTLED_JS = """() => { const t = document.querySelector('[data-testid=run-now-dialog]').scrollTop;
+  const w = window.__kSettle || (window.__kSettle = {t: NaN, n: 0});
+  if (t === w.t) { w.n += 1; } else { w.t = t; w.n = 0; }
+  return w.n >= 5; }"""
+
+
+def _scroll_settled(page) -> None:
+    page.evaluate("window.__kSettle = null")
+    page.wait_for_function(SETTLED_JS, polling="raf")
+    wait_for_layout(page)
+# Where the focused control sits against the button row: a control in the body is never hidden
+# under the pinned row.
+FOCUS_BOX_JS = """() => { const a = document.activeElement;
+  const d = document.querySelector('[data-testid=run-now-dialog]');
+  const foot = d.querySelector('.sf-foot'), r = a.getBoundingClientRect();
+  return {inFoot: foot.contains(a), top: r.top, bottom: r.bottom,
+          footTop: foot.getBoundingClientRect().top, dlgTop: d.getBoundingClientRect().top}; }"""
+
+
+def _short_window(live_pair, mode):
+    """At 480x320 with device_scale_factor 2: the whole dialog is in the viewport, Start and Cancel
+    are inside it, visible and on top at every scroll position, the readable region is at least
+    READABLE_MIN px, the last option scrolls clear of the button row, Tab reaches Start without
+    hiding a control under the row, Escape closes and focus returns to scan-now."""
+    base, browser = live_pair
+    ctx = browser.new_context(viewport={"width": 480, "height": 320}, device_scale_factor=2)
+    try:
+        page = ctx.new_page()
+        if mode:
+            page.add_init_script(STUBS[mode])
+        page.goto(f"{base}/")
+        page.wait_for_selector("[data-testid=scan-now]")
+        _open(page)
+        # Scrolled the way a person scrolls (the wheel over the dialog), never by setting
+        # scrollTop: a box with overflow hidden takes a scripted scroll but not a wheel.
+        page.mouse.move(240, 120)
+        for at in ("top", "wheel", "end"):
+            if at == "wheel":
+                page.mouse.wheel(0, 120)
+            elif at == "end":
+                for _ in range(15):
+                    page.mouse.wheel(0, 400)
+            _scroll_settled(page)
+            m = page.evaluate(SHORT_JS)
+            assert not m["clipped"], (at, m)  # nothing is cut off without a way to scroll to it
+            if at == "wheel":
+                assert m["dlgTop"] > 0, m  # the wheel scrolls the dialog itself
+            assert m["top"] >= 0 and m["left"] >= 0, (at, m)
+            assert m["bottom"] <= m["vh"] and m["right"] <= m["vw"], (at, m)
+            for name in ("start", "cancel"):
+                b = m[name]
+                assert b["top"] >= m["top"] and b["bottom"] <= m["bottom"], (at, name, m)
+                assert b["left"] >= m["left"] and b["right"] <= m["right"], (at, name, m)
+                assert b["hit"], (at, name, m)
+            assert m["readable"] >= READABLE_MIN, (at, m)
+        assert m["dlgTop"] >= m["dlgMax"] - 1, m  # scrolled to the end
+        assert m["last"] <= m["footTop"] + 1, m  # the last option is not under the button row
+        assert page.locator(f"{DLG} button[type=submit]").first.is_visible()
+        assert page.locator(f"{DLG} .sf-foot [data-score-again-cancel]").first.is_visible()
+        page.evaluate(f"{DLG_TOP_JS} = 0")
+        _scroll_settled(page)
+        page.evaluate("document.querySelector('[data-testid=run-now-dialog] .sf-x').focus()")
+        reached = False
+        for _ in range(12):
+            page.keyboard.press("Tab")
+            _scroll_settled(page)
+            here = page.evaluate(FOCUS_JS)
+            assert here["inside"], here
+            box = page.evaluate(FOCUS_BOX_JS)
+            if not box["inFoot"]:
+                assert box["bottom"] <= box["footTop"] + 1, (here, box)
+                assert box["top"] >= box["dlgTop"] - 1, (here, box)
+            if here["submit"]:
+                reached = True
+                break
+        assert reached
+        page.keyboard.press("Escape")
+        page.wait_for_function("!document.querySelector('[data-testid=run-now-dialog]')")
+        wait_for_layout(page)
+        assert page.evaluate(OPENER_JS) == "scan-now"
+        return True
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize("mode", [None, "missing"])
+def test_short_window_at_200_percent_keeps_the_dialog_readable_chromium(live, mode):
+    assert _short_window(live, mode)
+
+
+@pytest.mark.parametrize("mode", [None, "missing"])
+def test_short_window_at_200_percent_keeps_the_dialog_readable_webkit(live_webkit, mode):
+    assert _short_window(live_webkit, mode)

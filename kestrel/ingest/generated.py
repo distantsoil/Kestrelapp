@@ -42,6 +42,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from kestrel.db.models import Source
 from kestrel.ingest.adapters.jobspy import DEFAULT_SITES
+from kestrel.rules.helpers import metro_entry
 
 log = structlog.get_logger()
 
@@ -345,7 +346,7 @@ def _build(
     if "employment" in tracks and emp is not None and titles:
         geo = _get(emp, "geo_rules") or {}
         queries = title_groups([*titles, *variants], [])
-        for metro in _get(geo, "onsite_metros") or []:
+        for metro in map(metro_entry, _get(geo, "onsite_metros") or []):
             mname = str(_get(metro, "name") or "").strip()
             if not mname:
                 continue
@@ -393,7 +394,7 @@ def _build(
         if not variants:
             variants = ["fractional consultant", "interim consultant"]
         geo = _get(con, "geo_rules") or _get(emp, "geo_rules") or {}
-        metros = [str(_get(m, "name")) for m in (_get(geo, "onsite_metros") or [])]
+        metros = [str(_get(metro_entry(m), "name")) for m in (_get(geo, "onsite_metros") or [])]
         where = metros[0] if metros else "United States"
         cqueries = title_groups(variants, [])
         for i, q in enumerate(cqueries):

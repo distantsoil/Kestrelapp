@@ -183,6 +183,14 @@ _ALL: tuple[ErrorCode, ...] = (
         "and report it.",
         "0.7.8",
     ),
+    _code(
+        "DAT-011",
+        "Data changed, but setup needs attention",
+        "The database change finished. Some files or setup steps could not be finished.",
+        "Restart Kestrel. Your earlier data was saved before anything changed; the message where "
+        "you started the change says where.",
+        "0.7.8",
+    ),
     # ---- MDL, AI models.
     _code(
         "MDL-001",
@@ -642,7 +650,7 @@ _ALL: tuple[ErrorCode, ...] = (
     _code(
         "MCP-001",
         "Not found",
-        "An MCP tool asked for a role or application that is not in Kestrel.",
+        "An MCP tool asked for a role, application or organization that is not in Kestrel.",
         "Check the number. The item may have been removed.",
         "0.7.8",
     ),
@@ -913,6 +921,22 @@ _ALL: tuple[ErrorCode, ...] = (
         "Kestrel could not load a page because of a problem it did not expect.",
         "Choose Try again. If it keeps happening, choose Show details and include those details "
         "when you ask for help.",
+    ),
+    _code(
+        "APP-002",
+        "An action did not go through",
+        "Kestrel could not finish what you asked, and nothing changed. The answer did not say "
+        "why.",
+        "Try again. If it keeps happening, save diagnostics from Settings and report it.",
+        since="0.7.9",
+    ),
+    _code(
+        "APP-003",
+        "This role is not in Kestrel",
+        "A page was opened for a role Kestrel does not have. It may have been removed, or the "
+        "link may be out of date.",
+        "Choose Back to Pipeline to see the roles Kestrel has.",
+        since="0.7.9",
     ),
 )
 

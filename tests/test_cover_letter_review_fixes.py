@@ -25,7 +25,8 @@ from sqlalchemy import select
 from kestrel.db.engine import get_sessionmaker
 from kestrel.db.models import DocRender, DocSection, Opportunity, Setting, Task
 from kestrel.docs import render as docrender
-from kestrel.services.online_consent import APPROVAL_HOLD, CONSENT_DEST_KEY, CONSENT_KEY
+from kestrel.llm.consent import CONSENT_DEST_KEY, CONSENT_KEY
+from kestrel.services.online_consent import APPROVAL_HOLD
 from tests import role_seed
 from tests.letter_helpers import form_fields, generate, letter_body
 from tests.test_cover_letter_draft import (
@@ -325,8 +326,10 @@ def test_a_change_after_the_lease_holds_the_task_before_the_send(ids, monkeypatc
 
     async def main():
         gate = asyncio.Event()
+        at_send = asyncio.Event()  # the worker leased the task, passed its check, marked the send
 
         async def slow(opp_id):
+            at_send.set()
             await gate.wait()
             return await real(opp_id)
 
@@ -337,7 +340,7 @@ def test_a_change_after_the_lease_holds_the_task_before_the_send(ids, monkeypatc
             form = form_fields(html)
             await c.post(GEN.format(ids["strong"]), data=form)  # queues the draft
             worker = asyncio.create_task(role_page.run_letter_drafts())
-            await asyncio.sleep(0.6)
+            await asyncio.wait_for(at_send.wait(), timeout=60)
             async with get_sessionmaker()() as s:
                 (await s.get(Setting, "llm.tiers.tier3.model")).value = OTHER_MODEL
                 await s.commit()
@@ -364,8 +367,10 @@ def test_joining_a_draft_in_flight_queues_no_second_task_and_no_second_call(ids,
 
     async def main():
         gate = asyncio.Event()
+        in_flight = asyncio.Event()  # the worker leased the task and is inside the draft
 
         async def slow(opp_id):
+            in_flight.set()
             await gate.wait()
             return await real(opp_id)
 
@@ -375,7 +380,7 @@ def test_joining_a_draft_in_flight_queues_no_second_task_and_no_second_call(ids,
             url = GEN.format(ids["strong"])
             await c.post(url, data={})  # queues the draft
             worker = asyncio.create_task(role_page.run_letter_drafts())  # the serve worker
-            await asyncio.sleep(0.6)
+            await asyncio.wait_for(in_flight.wait(), timeout=60)
             sheet = await c.get(f"/opportunities/{ids['strong']}/role/cover-letter")
             seen.append(sheet.text)  # reopening while drafting: the drafting state, not a start
             second = await c.post(url, data={})
@@ -414,8 +419,10 @@ def test_an_online_join_with_a_different_confirmation_is_refused(ids, monkeypatc
 
     async def main():
         gate = asyncio.Event()
+        at_send = asyncio.Event()  # the worker leased the task, passed its check, marked the send
 
         async def slow(opp_id):
+            at_send.set()
             await gate.wait()
             return await real(opp_id)
 
@@ -425,7 +432,7 @@ def test_an_online_join_with_a_different_confirmation_is_refused(ids, monkeypatc
             form = await form_for(c)
             await c.post(GEN.format(ids["strong"]), data=form)  # queues the draft
             worker = asyncio.create_task(role_page.run_letter_drafts())
-            await asyncio.sleep(0.6)
+            await asyncio.wait_for(at_send.wait(), timeout=60)
             async with get_sessionmaker()() as s:  # the person changes the model, confirms again
                 (await s.get(Setting, "llm.tiers.tier3.model")).value = OTHER_MODEL
                 await s.commit()
@@ -799,7 +806,10 @@ def test_an_online_draft_cut_off_mid_send_is_failed_after_the_restart(ids, monke
     real = role_page._make_draft
 
     async def life():
+        sending = asyncio.Event()  # the send is marked on the row and the draft has begun
+
         async def hang(opp_id):
+            sending.set()
             await asyncio.Event().wait()
 
         monkeypatch.setattr(role_page, "_make_draft", hang)
@@ -814,12 +824,8 @@ def test_an_online_draft_cut_off_mid_send_is_failed_after_the_restart(ids, monke
             worker = asyncio.create_task(role_page.run_letter_drafts())
             # The worker leases the task, then marks the send as started, then sends. Quit only
             # once the mark is written: between the two, nothing has gone out yet (a slow Windows
-            # runner stopped there once).
-            for _ in range(100):
-                await asyncio.sleep(0.1)
-                if any(t.status == "leased" and (t.payload or {}).get(SENDING_KEY)
-                       for t in await _poll()):
-                    break
+            # runner stopped there once). The draft begins after the mark, so wait for that.
+            await asyncio.wait_for(sending.wait(), timeout=60)
             worker.cancel()
 
     asyncio.run(life())
@@ -1014,7 +1020,10 @@ def test_an_online_draft_quit_cuts_off_ends_failed_with_a_try_again_that_asks_ag
     monkeypatch.setattr(app_mod, "RELEASE_WAIT_S", 30.0)
 
     async def life():
+        sending = asyncio.Event()  # the send is marked on the row and the draft has begun
+
         async def hang(opp_id):
+            sending.set()
             await asyncio.Event().wait()
 
         monkeypatch.setattr(role_page, "_make_draft", hang)
@@ -1026,11 +1035,7 @@ def test_an_online_draft_quit_cuts_off_ends_failed_with_a_try_again_that_asks_ag
             await c.post(GEN.format(ids["strong"]), data=form_fields(html))
         stop = asyncio.Event()
         lane = asyncio.create_task(role_page.run_letter_drafts(stop=stop))
-        for _ in range(100):
-            await asyncio.sleep(0.05)
-            if any(t.status == "leased" and (t.payload or {}).get(SENDING_KEY)
-                   for t in await _poll()):
-                break
+        await asyncio.wait_for(sending.wait(), timeout=60)
         await app_mod._graceful_worker_shutdown(None, stop, grace_s=0.2, also=(lane,))
         assert lane.done()
 

@@ -108,6 +108,7 @@ async def page_context(s, request: Request, track: str, settings) -> dict:
         "first_stories": await ob_svc.first_run_stories_expected(s, settings),
         "strip": await strip_context(s, track, settings, panel, first_run=first_run),
         "retry": retry_note(panel, first_run=first_run),
+        "slept": sleep_note(panel, first_run=first_run),
         "quick": await quick_offer(
             s, track, settings, busy=bool(panel["run"]["active"] or panel["run"]["paused"]),
             tour=_tour_wanted(request)),
@@ -135,6 +136,30 @@ def retry_note(panel: dict, *, first_run: bool) -> dict | None:
     if first_run or n < 1:
         return None
     return {"n": n}
+
+
+def sleep_note(panel: dict, *, first_run: bool) -> str | None:
+    """"This run paused for N minutes while this Mac was asleep." when the stall monitor measured
+    a sleep that woke inside the latest run's time span (#303). Only a Mac records one (its second
+    clock is what tells a sleep from a blocked loop), so the sentence can name the Mac. Never on
+    the first-run Today."""
+    from kestrel.analytics.run_summary import _parse
+    from kestrel.services import app_activity
+
+    run = panel["run"]
+    start = _parse(run.get("started_at"))
+    if first_run or start is None:
+        return None
+    seconds = app_activity.slept_between(start, _parse(run.get("ended_at")))
+    if seconds <= 0:
+        return None
+    minutes = max(1, round(seconds / 60))
+    if minutes < 60:
+        span = f"{minutes} minute{'s' if minutes != 1 else ''}"
+    else:
+        hours = round(minutes / 60)
+        span = f"about {hours} hour{'s' if hours != 1 else ''}"
+    return f"This run paused for {span} while this Mac was asleep."
 
 
 def run_state(run: dict) -> str:
@@ -366,6 +391,7 @@ async def today_strip(request: Request):
             "track": track,
             "strip": await strip_context(s, track, settings, panel, first_run=first_run),
             "retry": retry_note(panel, first_run=first_run),
+            "slept": sleep_note(panel, first_run=first_run),
             "scan_state": await scan_state(s),
             "scan_msg": None,
             "tour": request.query_params.get("tour") == "1",

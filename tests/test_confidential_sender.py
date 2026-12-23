@@ -44,8 +44,8 @@ def _db(fn):
 def _run_task(task_type: str, opp_id: int, stage: str) -> object:
     """Settings as they are now (online), the posting naming the employer, and one task stamped
     by a run's approval, as Tier 0's run pick and the scheduler stamp it: no digest."""
+    from kestrel.llm.consent import approval_for
     from kestrel.pipeline.tasks import enqueue_once
-    from kestrel.services.online_consent import approval_for
     from kestrel.services.setting_overrides import load_settings_with_db
 
     async def go(s):

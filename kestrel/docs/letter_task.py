@@ -52,7 +52,7 @@ _OPP = func.json_extract(Task.payload, "$.opportunity_id")
 
 def is_online(task: Task | None) -> bool:
     """A draft the person confirmed for an online model (its payload carries the confirmation)."""
-    from kestrel.services.online_consent import CONSENT_KEY
+    from kestrel.llm.consent import CONSENT_KEY
 
     return bool(task is not None and (task.payload or {}).get(CONSENT_KEY))
 
