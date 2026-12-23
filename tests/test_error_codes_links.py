@@ -114,6 +114,30 @@ def test_the_script_sites_link_to_the_help_entry():
     assert "opts.href ? 'span' : 'a'" in toast  # never a link inside a link
 
 
+JS_CODE = re.compile(r"""['"]([A-Z]{3}-\d{3})['"]""")
+
+
+def test_every_code_a_script_names_is_a_registered_live_code():
+    """A code written into a script (the generic failure toast's fallback, D-ERR-17402) is one the
+    registry defines, so its Help link resolves; the registry stays the only place codes live."""
+    named = {}
+    for path in (ROOT / "kestrel/web/static/js").rglob("*.js"):
+        for code in JS_CODE.findall(path.read_text(encoding="utf-8")):
+            named.setdefault(code, path.name)
+    assert named, "no script names a code: the generic failure toast lost its fallback"
+    assert {c: f for c, f in named.items() if c not in CODES} == {}
+
+
+def test_the_generic_failure_toast_falls_back_to_its_own_code():
+    """D-ERR-17402: an error answer with no code of its own shows APP-002 under the generic
+    sentence, and a code the answer names wins. The browser proof is
+    tests/test_toast_undo_browser.py; this is the offline pin."""
+    toast = (ROOT / "kestrel/web/static/js/kestrel-ui.js").read_text(encoding="utf-8")
+    assert "var FAILED_CODE = 'APP-002';" in toast
+    assert "answerCode(d.xhr) || FAILED_CODE" in toast
+    assert CODES["APP-002"].title == "An action did not go through"
+
+
 def test_markup_escapes_what_it_is_given():
     out = str(code_tag("A<b>", 'c"x', "t<i>"))
     assert "<b>" not in out and "<i>" not in out and 'c"x' not in out

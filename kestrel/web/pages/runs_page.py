@@ -834,11 +834,8 @@ async def start_choose(request: Request):
         settings = await load_settings_with_db(s)
         import json
 
-        from kestrel.services.online_consent import (
-            RUN_TIERS,
-            approval_for,
-            online_route,
-        )
+        from kestrel.llm.consent import approval_for
+        from kestrel.services.online_consent import RUN_TIERS, online_route
 
         try:
             hosted_settings = await load_settings_with_db(s, mode="hosted")
@@ -917,7 +914,8 @@ async def start(request: Request):
         online_choice = chosen in ("hosted", "both")
         if online_choice and str(form.get("confirmed") or "") != "1":
             return _note("Not started. Nothing was sent: confirm in the sheet first.", status=400)
-        from kestrel.services.online_consent import RUN_TIERS, approval_for, approval_problem
+        from kestrel.llm.consent import approval_for
+        from kestrel.services.online_consent import RUN_TIERS, approval_problem
 
         try:
             effective = await load_settings_with_db(s, mode=chosen)

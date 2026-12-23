@@ -90,7 +90,7 @@
         {% if can_pick and hosted_note %}<p class="score-again-note sf-small sf-muted">{{ hosted_note }}</p>{% endif %}
         <p class="score-again-note sf-small sf-muted">Free models are often much slower and less reliable than paid ones. Local models depend on your hardware.</p>
       </div>
-      <div class="sf-stack sf-confirm" data-sf-confirm data-testid="run-now-confirm" hidden>
+      <div class="sf-stack sf-confirm" data-sf-confirm tabindex="-1" data-testid="run-now-confirm" hidden>
         <div class="sf-card sf-card--warn sf-what">
           <b>Send this to {{ hosted_label or 'the online service' }}?</b>
           <div class="sf-ln">{{ kicon('check') }}<span>Model: <b data-sf-model></b>, using your own key.</span></div>

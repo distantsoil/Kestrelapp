@@ -143,8 +143,12 @@
         name.textContent = (usual && usual.checked) ? USUAL_NAME
                                                      : ((label && label.value) || (sel && sel.value) || '');
       }
-      const send = dlg.querySelector('[data-sf-send]');
-      if (send) send.focus();
+      // Open at the heading, not on Send: a second Enter must not confirm, and in a short
+      // window what is sent comes into view first (#306).
+      const body = dlg.querySelector('.sf-body');
+      if (body) body.scrollTop = 0;
+      confirmStep.focus({ preventScroll: true });
+      dlg.scrollTop += confirmStep.getBoundingClientRect().top - dlg.getBoundingClientRect().top;
     }
     if (confirmed) confirmed.disabled = true;
   }
@@ -183,7 +187,7 @@
   dlg.addEventListener('click', (e) => { if (e.target === dlg) close(); }, sig);
   // Never clipped, never stuck: when showModal is missing or throws, the dialog moves to <body>
   // and shows fixed in the viewport over a scrim of its own; one at a time.
-  document.querySelectorAll('dialog[data-kfallback], .k-dlg-scrim').forEach((n) => {
+  document.querySelectorAll('dialog.score-again-dialog[data-kfallback], .k-dlg-scrim').forEach((n) => {
     if (n === dlg) return;
     if (n.kBound) n.kBound.abort();
     n.remove();

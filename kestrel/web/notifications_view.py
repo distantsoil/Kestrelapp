@@ -15,8 +15,8 @@ NOTIF_DISMISSED_EMPTY = "No dismissed notifications."
 
 # A raw severity is never shown (D-UI-94): (word, pill tone, needs attention?).
 SEVERITY: dict[str, tuple[str, str, bool]] = {
-    "info": ("For your information", "info", False),
-    "success": ("Good news", "good", False),
+    "info": ("Info", "info", False),
+    "success": ("Complete", "good", False),
     "warning": ("Needs attention", "warn", True),
     "error": ("Problem", "bad", True),
 }

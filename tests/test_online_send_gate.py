@@ -26,17 +26,19 @@ from sqlalchemy import select
 from kestrel.config import ONLINE_CONSENT_HOW, HostedMode
 from kestrel.db.engine import get_sessionmaker
 from kestrel.db.models import Setting, Task
+from kestrel.llm import consent
 from kestrel.llm.client import ExternalBackendError, LLMClient
-from kestrel.pipeline._shared import ModelOverrideError, settings_with_override, tier_is_hosted
-from kestrel.queue.queue import DEFER_REASON_KEY, DEFERRED_KEY, REASON_APPROVAL, release_holds
-from kestrel.services import setup_state
-from kestrel.services.online_consent import (
-    HOSTED_OFF,
+from kestrel.llm.consent import (
+    ModelOverrideError,
     approval_for,
-    approval_problem,
     destination_id,
     held_for_approval,
+    settings_with_override,
+    tier_is_hosted,
 )
+from kestrel.queue.queue import DEFER_REASON_KEY, DEFERRED_KEY, REASON_APPROVAL, release_holds
+from kestrel.services import setup_state
+from kestrel.services.online_consent import HOSTED_OFF, approval_problem
 from kestrel.services.setting_overrides import load_settings_with_db
 from tests import role_seed
 from tests._crawl_support import stale_terms
@@ -134,7 +136,7 @@ async def _probe(state: str | None):
     async with sm() as s:
         await _put(s, **IN_USE)
     cycle = await _load(sm)
-    assert setup_state.online_send_held(cycle) is None
+    assert consent.online_send_held(cycle) is None
     assert cycle.llm.backends[cycle.llm.tiers["tier2"].backend].external
     payload = {"opportunity_id": 1, "online_approval": approval_for(cycle, ("tier2",))}
     assert payload["online_approval"] == {"tier2": [destination_id(cycle, "tier2")]}
@@ -151,7 +153,7 @@ async def _probe(state: str | None):
         await client.complete(tier="tier2", messages=ASK)
     except (ExternalBackendError, httpx.HTTPError, RuntimeError) as exc:
         error = exc
-    return held, error, setup_state.online_send_held(settings)
+    return held, error, consent.online_send_held(settings)
 
 
 def test_the_probe_can_fail_work_confirmed_while_online_is_in_use_is_sent(wire, key):
@@ -169,7 +171,7 @@ def test_queued_confirmed_online_work_sends_nothing_once_online_is_not_in_use(st
     assert _online(wire) == [], state
     assert held is True, state
     assert isinstance(error, ExternalBackendError), (state, error)
-    expected = setup_state.LOCAL_CHOSEN if state == "local" else setup_state.ONLINE_OFF
+    expected = consent.LOCAL_CHOSEN if state == "local" else consent.ONLINE_OFF
     assert why_not == expected, state
 
 
@@ -341,7 +343,7 @@ def test_a_signal_search_in_a_running_cycle_follows_the_choice_made_since(
     ran: list[tuple[int, bool]] = []
 
     async def run(_sm, source_id, *, client, settings, **_kw):
-        ran.append((source_id, setup_state.online_send_held(client.settings) is None))
+        ran.append((source_id, consent.online_send_held(client.settings) is None))
         return SimpleNamespace(status="ok", counts={})
 
     monkeypatch.setattr(signal_runner, "run_signal_source", run)
@@ -412,19 +414,19 @@ def test_the_route_gates_refuse_while_online_is_not_in_use(state, wire, key):
             )
 
     with _client():
-        approval, ok, consent, draft, job, held, now = asyncio.run(go())
+        approval, ok, checked, draft, job, held, now = asyncio.run(go())
     assert approval and ok is None  # in use and confirmed: the consent check passes
-    assert consent and draft and job and held is True, state
+    assert checked and draft and job and held is True, state
     assert job == "Online approval is needed. Start again to confirm the send."
     # The words match the cause: each route's own sentence for switched off or a stale tick,
     # and the run card's sentence when On this computer is chosen.
-    local = f"Nothing was sent. {setup_state.LOCAL_CHOSEN}"
+    local = f"Nothing was sent. {consent.LOCAL_CHOSEN}"
     words = {
         "local": (local, local),
         "off": (HOSTED_OFF, f"Nothing was sent. First, {ONLINE_CONSENT_HOW}."),
         "stale": (HOSTED_OFF, f"Nothing was sent. First, {ONLINE_CONSENT_HOW}."),
     }[state]
-    assert (consent, draft) == words
+    assert (checked, draft) == words
     with pytest.raises(ExternalBackendError):
         asyncio.run(LLMClient(now).complete(tier="tier3", messages=ASK))
     assert _online(wire) == []
@@ -449,7 +451,7 @@ def test_a_mock_interview_already_routed_online_sends_nothing(state, wire, key):
         settings, why_not, where = asyncio.run(go())
     assert settings is None and where == ""
     expected = {
-        "local": f"Nothing was sent. {setup_state.LOCAL_CHOSEN}",
+        "local": f"Nothing was sent. {consent.LOCAL_CHOSEN}",
         "off": mock._HOSTED_OFF,
         "stale": mock._HOSTED_OFF,
     }[state]
@@ -493,10 +495,10 @@ def test_settings_loaded_from_the_rows_carry_the_card_and_copies_keep_it(key):
         first, second = asyncio.run(go())
     assert first.llm.hosted_mode._run_card == {"setup.run_choice": "both", "llm.mode": "local"}
     assert second.llm.hosted_mode._run_card == {"setup.run_choice": "local", "llm.mode": "local"}
-    assert setup_state.online_send_held(first) is None
-    assert setup_state.online_send_held(second) == setup_state.LOCAL_CHOSEN
+    assert consent.online_send_held(first) is None
+    assert consent.online_send_held(second) == consent.LOCAL_CHOSEN
     copy = second.model_copy(deep=True)
-    assert setup_state.online_send_held(copy) == setup_state.LOCAL_CHOSEN
+    assert consent.online_send_held(copy) == consent.LOCAL_CHOSEN
     assert "_run_card" not in second.llm.hosted_mode.model_dump()
 
 
@@ -516,10 +518,10 @@ def test_a_default_shown_on_the_card_is_not_a_choice():
     with _client():
         default, chosen = asyncio.run(go())
     assert default.llm.hosted_mode._run_card == {}
-    assert setup_state.run_choice(default, {}) == ("local", False)
-    assert setup_state.online_not_in_use(default, {}) == setup_state.LOCAL_CHOSEN  # the reads
-    assert setup_state.online_send_held(default) is None
-    assert setup_state.online_send_held(chosen) == setup_state.LOCAL_CHOSEN
+    assert consent.run_choice(default, {}) == ("local", False)
+    assert consent.online_not_in_use(default, {}) == consent.LOCAL_CHOSEN  # the reads
+    assert consent.online_send_held(default) is None
+    assert consent.online_send_held(chosen) == consent.LOCAL_CHOSEN
 
 
 def test_a_stored_row_or_a_yaml_key_cannot_supply_the_card(key):
@@ -537,7 +539,7 @@ def test_a_stored_row_or_a_yaml_key_cannot_supply_the_card(key):
     with _client():
         settings = asyncio.run(go())
     assert settings.llm.hosted_mode._run_card == {"setup.run_choice": "local", "llm.mode": "local"}
-    assert setup_state.online_send_held(settings) == setup_state.LOCAL_CHOSEN
+    assert consent.online_send_held(settings) == consent.LOCAL_CHOSEN
 
 
 # ----------------------------------------------------------------- one owner, by construction
@@ -569,7 +571,7 @@ def test_only_the_owning_function_decides_from_the_switch_and_tick():
     walk(root)
     assert found == ACTIVE_READS, (
         "a new read of hosted_mode.active: if it decides whether something is sent online, "
-        "ask setup_state.online_send_held(settings) instead (D-PRIV-798)"
+        "ask kestrel.llm.consent.online_send_held(settings) instead (D-PRIV-798)"
     )
 
 
@@ -676,8 +678,8 @@ def test_a_second_call_on_the_same_client_is_refused_after_the_local_choice(wire
         async with sm() as s:
             await setup_state.set_run_mode(s, "local", settings)
             await s.commit()
-        assert setup_state.online_send_held(client.settings) is None  # the snapshot still says go
-        assert await setup_state.online_send_held_now(client.settings) == setup_state.LOCAL_CHOSEN
+        assert consent.online_send_held(client.settings) is None  # the snapshot still says go
+        assert await consent.online_send_held_now(client.settings) == consent.LOCAL_CHOSEN
         await client.complete(tier="tier2", messages=ASK)
 
     with _client(), pytest.raises(ExternalBackendError, match="On this computer is chosen"):
@@ -697,7 +699,7 @@ def test_a_state_that_cannot_be_read_holds_the_send(wire, key, monkeypatch):
             await _put(s, **IN_USE)
         settings = await _load(sm)
         monkeypatch.setattr("kestrel.llm.consent._stored_online_rows", broken)
-        assert await setup_state.online_send_held_now(settings) == setup_state.STATE_UNREADABLE
+        assert await consent.online_send_held_now(settings) == consent.STATE_UNREADABLE
         await LLMClient(settings).complete(tier="tier2", messages=ASK)
 
     with _client(), pytest.raises(ExternalBackendError):

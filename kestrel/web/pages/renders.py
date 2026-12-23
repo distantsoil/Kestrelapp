@@ -59,7 +59,7 @@ from kestrel.docs.catalog import (
 )
 from kestrel.docs.render import render_html
 from kestrel.learning.capture import choice_texts
-from kestrel.pipeline._shared import tier_is_hosted
+from kestrel.llm.consent import tier_is_hosted
 from kestrel.services import pursuit_undo
 from kestrel.services.setting_overrides import load_settings_with_db
 from kestrel.web import tailor_view as tv
@@ -293,7 +293,7 @@ async def _pick_route(
     acknowledged) and what happens to the current employer. The server checks it again."""
     if not tier_is_hosted(settings, PICK_TIER):
         return {"online": False}
-    from kestrel.services.online_consent import destination_id
+    from kestrel.llm.consent import destination_id
     from kestrel.web.pages.needs_try import _hosted_models
 
     tcfg = settings.llm.tiers[PICK_TIER]
@@ -1170,7 +1170,7 @@ async def pick_again(request: Request, render_id: int):
         ctx = await _page_response(request, s, render)
         if route["online"]:
             confirmed = str(form.get("confirmed") or "") == "1"
-            from kestrel.services.online_consent import confirmation_matches
+            from kestrel.llm.consent import confirmation_matches
 
             if not confirmed or not confirmation_matches(route, form):
                 return _pick_error(

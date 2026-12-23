@@ -28,6 +28,24 @@ dialog.sf-dialog :focus-visible { outline: 2px solid var(--brand); outline-offse
   background: var(--bg); }
 .sf-foot .sf-l { margin-right: auto; color: var(--muted); font-size: 13px; white-space: nowrap; }
 .sf-foot .k-btn { flex: none; padding: 8px 18px; }
+/* Outside a short window the dialog does not scroll as one column, so its cue never shows. */
+dialog.sf-dialog .sf-foot > .k-cue--inline { display: none; }
+/* D-UI-3306 (#306): in a short window (the 960x640 minimum at 200% zoom is 480x320 CSS px) the
+   fixed head, sub and foot left the body a two-line scroll box. There the dialog itself scrolls as
+   one column and the button row stays pinned to its bottom edge, so Start and Cancel never leave
+   the screen; scroll-padding keeps a focused control clear of that row. Tall windows unchanged. */
+@media (max-height: 480px) {
+  dialog.sf-dialog[open] { overflow-y: auto; scroll-padding-bottom: 88px; scrollbar-width: thin;
+    scrollbar-color: var(--line) transparent; }
+  dialog.sf-dialog .sf-form { flex: none; }
+  dialog.sf-dialog .sf-foot { position: sticky; bottom: 0; }
+  /* D-UI-3307: the app's scroll cue (components.css .k-cue, placed by KUI.cue) leads the pinned
+     button row while there is more below, so the dialog reads as "scroll on", not "cut off". It
+     keeps its place when it fades at the end, so the buttons never move. */
+  dialog.sf-dialog .sf-foot > .k-cue--inline { display: grid; position: static; flex: none;
+    margin: 0 auto 0 0; }
+  dialog.sf-dialog .sf-foot > .k-cue--inline:has(+ .sf-l) { margin-right: 0; }
+}
 .sf-ic { width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center;
   flex: none; background: var(--soft); color: var(--brand); }
 .sf-ic .k-ic { width: 20px; height: 20px; }
@@ -135,6 +153,12 @@ a.sf-a:hover { text-decoration: underline; }
 .sf-note .sf-ic .k-ic { width: 15px; height: 15px; }
 .sf-note .sf-tx > b { font-weight: 700; }
 .sf-note-when { color: var(--muted); font-size: 12px; white-space: nowrap; }
+/* #354 Info and success ask nothing: a small round "i" or check instead of a word. */
+.sf-info { flex: none; width: 16px; height: 16px; border-radius: 50%; display: grid;
+  place-items: center; background: var(--info-mark-bg); color: var(--info-mark-ink);
+  font: 800 11px/1 var(--font, inherit); }
+.sf-info--good { background: var(--good-mark-bg); }
+.sf-info svg { width: 11px; height: 11px; stroke-width: 3.5; }
 .sf-note-open { margin-top: 4px; align-self: flex-start; }
 .sf-empty { color: var(--muted); padding: 10px 6px; margin: 0; }
 
@@ -186,6 +210,9 @@ dialog.sf-upd[open]::backdrop { animation: sf-upd-scrim var(--dur-2) ease both; 
   .sf-upd .sf-head h2 { white-space: normal; overflow-wrap: anywhere; }
   .sf-upd .sf-foot .k-btn { flex: 1 1 100%; }
 }
+/* D-UI-3306: narrow AND short, one button per row made the pinned row too tall to leave a
+   readable body, so there the buttons share rows. */
+@media (max-width: 480px) and (max-height: 480px) { .sf-upd .sf-foot .k-btn { flex: 1 1 auto; } }
 
 @media (prefers-reduced-motion: reduce) {
   .sf-choice { transition: none; }
@@ -298,10 +325,5 @@ html[data-reduce-motion="1"] .sf-fra-steam path { opacity: .6; }
 @keyframes sf-fra-bob { 50% { transform: translateY(-4px); } }
 @keyframes sf-fra-sweep { from { transform: translateX(-18px); } to { transform: translateX(34px); } }
 
-/* Dialog fallback (no showModal, or it threw): fixed in the viewport over its own scrim, so no
-   ancestor (the Today strip clips) can cut it. */
-.k-dlg-scrim { position: fixed; inset: 0; z-index: 1000; background: var(--scrim); }
-dialog.sf-dialog[data-kfallback][open] { position: fixed; z-index: 1001; inset: 0; margin: auto;
-  height: fit-content; max-height: calc(100vh - 32px); }
 /* The page behind a run-choice dialog holds still while it is open (run-now-dialog.js holdScroll). */
 html.k-dlg-held, html.k-dlg-held body, html.k-dlg-held .k-win > .k-main { overflow: hidden; }

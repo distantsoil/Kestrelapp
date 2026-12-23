@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from kestrel.llm import consent
 from tests import today_seed
 from tests.browser import launch_sync, wait_for_layout
 from tests.browser_plugin import browser_artifacts  # noqa: F401
@@ -89,9 +90,8 @@ def _jump_to_models() -> None:
                 state.step = "models"
                 await ob.save(s, state)
                 from kestrel.db.models import Setting
-                from kestrel.services import setup_state as ss
 
-                for key in (ss.MODE_KEY, ss.CHOICE_KEY):
+                for key in (consent.MODE_KEY, consent.CHOICE_KEY):
                     await s.merge(Setting(key=key, value="local"))
                 await s.commit()
         finally:

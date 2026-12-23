@@ -109,7 +109,7 @@ def test_form_explains_memory_tier_draining_and_ollama_environment(models_client
     text = form.get_text(" ", strip=True)
     for phrase in ("more memory", "before starting the next", "share a model",
                    "OLLAMA_NUM_PARALLEL", "at least 4", "restart Ollama",
-                   "separate Ollama process", "OLLAMA_KEEP_ALIVE=2h"):
+                   "requests wait in line", "OLLAMA_KEEP_ALIVE=2h"):
         assert phrase in text
 
 

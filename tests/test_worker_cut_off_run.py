@@ -105,21 +105,28 @@ async def _closed_as_interrupted(state: dict) -> None:
     await reset_engine()
 
 
-def test_a_restore_cut_off_cycle_ends_at_once_and_its_row_is_closed_as_interrupted(monkeypatch):
+def test_a_restore_never_cuts_a_running_cycle_off_and_a_quit_then_closes_its_row(monkeypatch):
+    """#163 A3 (I2): a restore or reset no longer cancels the cycle; it waits, then refuses, and
+    the cycle in its unit keeps its run and its held settings. A quit that follows still cuts it
+    off at once and closes its row as interrupted (D-QUEUE-20, D-QUEUE-22)."""
     state = _stuck_cycle(monkeypatch)
 
     async def go() -> None:
         app_stop, worker = await _start(state)
+        async with app_mod.work_loops_stopped(0.2) as stopped:
+            assert stopped is False
+            assert not worker.done()
+            assert app_mod.confirmed_run_settings() is not None
+            assert app_mod._run_confirmed["online_approval"] == {"approval": "invented"}
+        own_stop, w, la = app_mod._current_work_loops()
+        assert w is worker, "the loop was replaced while it still ran"
+        app_stop.set()
         lock = _lock_the_database()
         try:
-            async with app_mod.work_loops_stopped() as stopped:
-                # The D-QUEUE-20 failure: the loop's exit waited behind the lock, outlasted the
-                # cancel wait, and the restore was refused with the loops stopped.
-                assert stopped is True
-                assert worker.done()
-                assert app_mod.confirmed_run_settings() is None
-                assert app_mod._run_confirmed["online_approval"] is None
-                app_stop.set()  # no restart after the body
+            await app_mod._graceful_worker_shutdown(w, own_stop, also=(la,))
+            assert worker.done()
+            assert app_mod.confirmed_run_settings() is None
+            assert app_mod._run_confirmed["online_approval"] is None
         finally:
             lock.rollback()
             lock.close()

@@ -601,6 +601,13 @@ to bottom:
   not read its own answer. They are kept in Pipeline." with Review, which opens Needs another try
   (§2.1 `/quarantine`). It is not shown on the first-run Today that carries the walkthrough
   (D-UI-116), and it never shows a past run's problems.
+- **The sleep note** (issue 303, D-UI-30301), below the retry note, in the same strip family with
+  the info tint: "This run paused for 17 minutes while this Mac was asleep." ("1 minute"; an
+  hour or more reads "about N hours"). It shows only when the stall monitor measured a sleep of a
+  minute or more from the Mac's second clock (`slept_ms`) and the wake falls inside the latest
+  run's time span; a stall with no measured sleep is never called one. Other systems record no
+  sleep, so it never shows there. Kept in memory: a restart forgets it. Not on the first-run
+  Today.
 - **The quick-round strip** (issue 171, D-UI-272), below the retry note and above Top matches, in the
   retry note's strip family with the info tint. It offers "N roles to sort, yes or no. About a
   minute." (the real N, up to 10) and shows after the first finished run, then after every 3rd
@@ -638,7 +645,10 @@ to bottom:
   (it fades, collapses, and the shortlisted
   role appears in Decisions waiting); Review alone does not. When every card is actioned a single
   dashed card says "You're done for now! Run another scan or check out your pipeline." with Run a
-  scan and Open Pipeline. With nothing yet, one dashed card says "No matches yet" with Run a scan.
+  scan and Open Pipeline. With nothing yet, one dashed card shows "New roles appear here after
+  today's run." (or "New opportunities appear here after today's run." in Consulting) with Run a
+  scan. The card has no heading and is an item in the matches list. The status stays in the
+  subtitle beside Top matches today.
   A new match during a scan opens a gap at its ranked position and the card rises in with a brief
   brand ring and a NEW tag; if the operator has scrolled the carousel the view stays anchored.
   Review opens the role in a slide-over panel on the right (§2.4) with "Open full role".
@@ -2068,9 +2078,22 @@ below the list becomes a top bar so the help cards stay on the right. Each secti
    the operator presses Add. *Your contacts*: the LinkedIn connections import (below).
    *Diagnostics* (D-UI-114): **Download a diagnostics file** (a zip through the Save dialog) made
    only when asked, containing the app version, the install ID (full value, in `summary.json`; D-INST-4), recent
-   logs, settings (with no keys; keys are never in settings) and health check results, and never the profile or resumes, online model
-   keys, roles or applications; Kestrel never sends it, and the text says to attach it to a
-   message to support if the operator chooses. *Danger zone*: **Restart setup** (walks through
+   logs, settings (with no keys; keys are never in settings), health check results and the newest
+   500 roles (title, organization, location, stage, the posting's site and scores, D-UI-205; titles
+   and organizations withheld when confidential mode cannot be honored), and never the profile or
+   resumes, online model keys, posting descriptions, full posting links or applications; Kestrel
+   never sends it, and the text says to attach it to a
+   message to support if the operator chooses. *Show details for support* (#214, D-PRIV-953 to
+   D-PRIV-959): a switch, off by default (`ui.support_details`), that only this computer can
+   change; it is left out of backups and the diagnostics file, and a restore keeps this
+   computer's value. When on, a closed **Details for support** fold appears on a role's
+   Evaluation tab and in the Runs page's run drawer. The fold shows IDs and states from a fixed
+   list of fields, with **Copy** for exactly the lines shown: never posting, resume or profile
+   text, prompts, model replies, error messages or keys. A value that fails its field's check
+   reads "hidden", and Confidential mode applies. Its rows are served to this computer only
+   (another device reads "Shown on this computer only."), and nothing is sent. A run's tasks and
+   quarantine rows are matched to it by time, which the fold says; when run times cannot be
+   trusted they read "hidden". *Danger zone*: **Restart setup** (walks through
    first-run setup again, keeping the profile, documents and roles: it reopens step 1 of
    onboarding with every form prefilled) and **Clear everything** (needs RESET typed, offers "keep
    my API keys" on by default, writes a backup zip beside the data home first and never deletes
@@ -2466,7 +2489,7 @@ wiggles when a new one arrives; the new item drops into the list. Tabs: **All**,
 attention** (with a count) and **Dismissed**. Items are grouped Today, Yesterday and Earlier, each
 with an unread dot, a track label whenever both tracks are enabled (every kind appears for both
 tracks), a plain relative time (not a raw timestamp), a human severity (never a raw severity
-word), and one context action chosen by kind (for example Go to results or View run details for a
+word; an info item shows a small round "i" named Info and a success item a small round check named Complete, each instead of a word), and one context action chosen by kind (for example Go to results or View run details for a
 finished scan, Go to job detail for a recorded application, Draft follow-up for a due follow-up,
 opening its draft dialog on Applications).
 A problem that is not yet fixed carries an **Unresolved** badge and stays in Needs attention until

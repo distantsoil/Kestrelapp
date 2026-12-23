@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -173,7 +174,7 @@ async def _approval_error(
     target = destination(settings)
     if payload.get("destination") != target:
         return "Model or service changed. Start again to confirm where this runs."
-    from kestrel.services.setup_state import online_send_held
+    from kestrel.llm.consent import online_send_held
 
     if target["external"] and (
         online_send_held(settings) is not None or not payload.get(CONFIRMED_ONLINE_KEY)
@@ -286,7 +287,7 @@ async def _hold(sm: async_sessionmaker[AsyncSession], task: Task, reason: str) -
 
 async def drain(
     sm: async_sessionmaker[AsyncSession], *, stop: asyncio.Event | None = None,
-    settings: Settings | None = None,
+    settings: Settings | None = None, halted: Callable[[], bool] | None = None,
 ) -> int:
     from kestrel.pipeline.worker import (
         _TASK_LEASE_S,
@@ -307,6 +308,9 @@ async def drain(
     worker_id = "pipeline-research"
     done = 0
     while stop is None or not stop.is_set():
+        # Before each claim only: a hold lets the task running now finish (#163 A3b).
+        if halted is not None and halted():
+            break
         if engine_lost_for(settings, "tier3"):
             break  # a call this cycle could not reach Ollama: lease nothing more (round 6)
         task = await queue.lease(worker_id, types=list(TYPES), lease_seconds=_TASK_LEASE_S)

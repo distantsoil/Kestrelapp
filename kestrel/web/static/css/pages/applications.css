@@ -356,3 +356,8 @@
   .ap-fu { flex-wrap: wrap; }
   .ap-fu .k-grow { flex: 1 1 60%; }
 }
+
+/* issue 195 (S7): a follow-up's role and an interview's role wrap in the side rail at every
+   width instead of ending in an ellipsis. The 700 px rule above stopped at 700; the rail is
+   also narrow from 859 to 901 and at 1680 and wider, where the lines were cut. */
+.ap-fu .ap-v, .ap-clip { white-space: normal; overflow-wrap: anywhere; }

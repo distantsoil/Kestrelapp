@@ -221,3 +221,32 @@
 @media (prefers-reduced-motion: reduce) { .co-body > section:not(#co-sum) { animation: none; } }
 
 /* "More about this" reads with a chevron (mockup help links). */
+
+/* Words wrap instead of being cut off (issue 195): a role, a place, a source, a person and a
+   pay range are read whole at every width; a row grows a line instead of ending in an ellipsis. */
+.co-rt b, .co-rs > span:first-child, .co-hist .co-rt span, .co-ab3 b, .co-stats b, .co-tx,
+.co-src, .co-src span, .co-pn b, .co-pn span, .co-abt {
+  white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
+/* Narrow page (issue 195): the fixed columns left the role no room at phone width (0 px at 360,
+   with Open over the check chip). The role takes the row; its status, fit and Open follow on
+   the next. The facts tables put their source and date under the fact. */
+@container (max-width: 700px) {
+  .co-role { grid-template-columns: minmax(0, 1fr) auto auto; row-gap: 6px; }
+  .co-hist { grid-template-columns: minmax(0, 1fr) auto; row-gap: 6px; }
+  .co-role > .co-rt, .co-hist > .co-rt { grid-column: 1 / -1; }
+  .co-rs { flex-wrap: wrap; row-gap: 4px; }
+  .co-fh, .co-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .co-fh > :first-child, .co-row > .co-tx { grid-column: 1 / -1; }
+  /* A card's sub-line goes under its title instead of being squeezed to a word a line beside
+     it, and a long check chip wraps inside the card instead of running past its edge. */
+  .co-body .k-sec-head > .k-grow { flex-wrap: wrap; row-gap: 2px; }
+  .co-body .k-sec-head > .k-grow > p { flex: 1 1 100%; text-align: left; }
+  .co-chk { white-space: normal; border-radius: 12px; max-width: 100%; min-width: 0; }
+  .co-chk > * { white-space: normal; min-width: 0; }
+  /* Three tiles side by side leave about 70 px each at phone width and break words in the
+     middle; they stack. */
+  .co-ab3, .co-stats { grid-template-columns: minmax(0, 1fr); }
+  /* The summary's foot: its sentence takes the row and its two actions follow under it. */
+  .co-abf { flex-wrap: wrap; row-gap: 6px; white-space: normal; }
+  .co-abt { flex: 1 1 100%; }
+}

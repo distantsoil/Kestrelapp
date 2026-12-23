@@ -62,6 +62,13 @@ def test_this_machines_own_name_is_allowed():
     socket.getaddrinfo(socket.gethostname(), None)
 
 
+def test_a_name_the_machine_got_after_the_run_began_is_allowed(monkeypatch):
+    assert not _is_loopback("Renamed-Mac.example.com")
+    monkeypatch.setattr(socket, "gethostname", lambda: "Renamed-Mac.example.com")
+    assert _is_loopback("Renamed-Mac.example.com")
+    assert not _is_loopback("boards.example.com")
+
+
 
 def test_the_served_app_cannot_reach_a_public_host():
     """D-TEST-792: the app a browser test drives runs on the loop uvicorn picks for it

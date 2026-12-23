@@ -28,6 +28,13 @@ KEYS = {"version", "tier", "sha_start", "sha_end", "dirty_start", "dirty_end", "
         "last_line", "passed", "started", "ended", "platform"}
 
 
+@pytest.fixture(autouse=True)
+def _no_caller_worker_settings(monkeypatch):
+    """Worker settings exported by the caller do not reach these tests."""
+    for name in ("KESTREL_BROWSER_WORKERS", "KESTREL_TEST_WORKERS", "KESTREL_KEEP_GOING"):
+        monkeypatch.delenv(name, raising=False)
+
+
 def _load_check():
     spec = importlib.util.spec_from_file_location("check_quick_before_full",
                                                   ROOT / "scripts" / "check.py")
@@ -37,6 +44,7 @@ def _load_check():
 
 
 check = _load_check()
+PREREQUISITES = check.__dict__.get("prerequisite_problems")
 
 SETTINGS = ("KESTREL_FROZEN_AT", "KESTREL_CLOCK_RATE", "KESTREL_BROWSER_WORKERS")
 SETTING_RULE = "RULE full gate settings: "
@@ -47,6 +55,12 @@ def _no_inherited_settings(monkeypatch):
     """A stress run sets the clock settings; each test here sets the ones it asserts on."""
     for name in SETTINGS:
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _prerequisites_met(monkeypatch):
+    """Whether this machine has Node and the bundled model is not what these tests are about."""
+    monkeypatch.setattr(check, "prerequisite_problems", lambda: [], raising=False)
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -389,3 +403,34 @@ def test_verify_full_is_refused_with_a_tier(repo, monkeypatch, capsys, tier):
         check._cli(["--verify-full", tier], root=repo)
     assert (stopped.value.code, gate.calls) == (2, [])
     assert "--verify-full takes no tier" in capsys.readouterr().err
+
+
+NODE_PROBLEM = ("RULE full gate prerequisites: Node.js is not on PATH, so the script tests would "
+                "be skipped; install it from https://nodejs.org and launch again")
+MODEL_PROBLEM = ("RULE full gate prerequisites: the bundled embedding model is missing "
+                 "(model.onnx), so its offline test would be skipped; run uv run python "
+                 "scripts/fetch_embed_model.py and launch again")
+
+
+@pytest.mark.parametrize("node, missing, problems", [
+    ("node", [], []),
+    (None, [], [NODE_PROBLEM]),
+    ("node", ["model.onnx"], [MODEL_PROBLEM]),
+    (None, ["model.onnx"], [NODE_PROBLEM, MODEL_PROBLEM]),
+])
+def test_each_missing_prerequisite_is_named_with_its_fix(monkeypatch, node, missing, problems):
+    monkeypatch.setattr(check.shutil, "which", lambda name: node)
+    monkeypatch.setattr(check, "_missing_model_files", lambda: missing)
+    assert PREREQUISITES() == problems
+
+
+def test_the_full_gate_does_not_start_without_a_prerequisite(repo, monkeypatch, capsys):
+    _write(repo)
+    monkeypatch.setattr(check, "prerequisite_problems", lambda: [NODE_PROBLEM])
+    assert _full(repo, monkeypatch, capsys) == _stopped(NODE_PROBLEM)
+
+
+def test_quick_does_not_ask_for_the_prerequisites(repo, monkeypatch):
+    monkeypatch.setattr(check, "prerequisite_problems", lambda: pytest.fail("asked"))
+    _stub(monkeypatch)
+    assert check._cli(["--quick"], root=repo) == 0

@@ -124,8 +124,9 @@ async def enqueue_due_scrapes(
     async with _enqueue_lock():
         for source in await due_sources(session, now=now):
             if await _has_pending_scrape(session, source.id):
-                continue
-            await queue.enqueue("scrape", {"source_id": source.id})
+                continue  # the usual case: a cheap read, no write lock taken
+            if await queue.enqueue_scrape_once({"source_id": source.id}) is None:
+                continue  # another writer queued it after our check (#308)
             enqueued += 1
     return enqueued
 
@@ -184,7 +185,8 @@ async def enqueue_all_scrapes(
                 continue
         if await _has_pending_scrape(session, src.id):
             continue
-        await queue.enqueue("scrape", payload)
+        if await queue.enqueue_scrape_once(payload) is None:
+            continue  # another writer queued it after our check (#308)
         enqueued += 1
     return enqueued
 

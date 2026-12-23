@@ -20,7 +20,7 @@ import pytest
 
 from kestrel import paths
 from kestrel.config import BackendConfig, Settings, get_settings
-from kestrel.llm import profiles
+from kestrel.llm import consent, profiles
 from kestrel.services import setup_state as ss
 
 HW_4080 = profiles.Hardware(os="windows", gpu_vendor="nvidia", vram_gb=16.0, ram_gb=128.0)
@@ -214,13 +214,13 @@ def setup_env(monkeypatch):
 def test_assess_warns_when_local_is_chosen_where_hosted_is_recommended(setup_env):
     setup_env(HW_SMALL_MAC)
     for choice in ("local", "both"):
-        st = ss.assess(get_settings(), {ss.CHOICE_KEY: choice})
+        st = ss.assess(get_settings(), {consent.CHOICE_KEY: choice})
         assert st.recommended == "hosted_only"
         assert st.low_spec_warning == ss.LOW_SPEC_WARNING
-    assert ss.assess(get_settings(), {ss.CHOICE_KEY: "hosted"}).low_spec_warning is None
+    assert ss.assess(get_settings(), {consent.CHOICE_KEY: "hosted"}).low_spec_warning is None
     setup_env(HW_4080)
-    for choice in ss.CHOICES:
-        assert ss.assess(get_settings(), {ss.CHOICE_KEY: choice}).low_spec_warning is None
+    for choice in consent.CHOICES:
+        assert ss.assess(get_settings(), {consent.CHOICE_KEY: choice}).low_spec_warning is None
 
 
 def test_warning_copy_leads_with_the_decision():

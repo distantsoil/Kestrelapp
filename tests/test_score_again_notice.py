@@ -16,6 +16,7 @@ from sqlalchemy import func, select
 from kestrel.config import get_settings
 from kestrel.db.engine import get_sessionmaker
 from kestrel.db.models import Task
+from kestrel.llm import consent
 from kestrel.services import online_consent as oc
 from tests.test_proof_points_import import (  # noqa: F401
     COST,
@@ -79,7 +80,7 @@ def stale(fresh):  # noqa: F811
 
 
 def _approval(s) -> str:
-    return json.dumps(oc.approval_for(s, ("tier1", "tier2")), separators=(",", ":"))
+    return json.dumps(consent.approval_for(s, ("tier1", "tier2")), separators=(",", ":"))
 
 
 def test_online_press_without_consent_asks_in_place_and_queues_nothing(stale, online):
@@ -173,7 +174,7 @@ def test_confirmed_online_press_queues_the_readiness_selection_once(stale, onlin
                 select(Task).where(Task.type == "t2"))).scalars()]
     pay = asyncio.run(payloads())
     assert sorted(p["opportunity_id"] for p in pay) == sorted(stale)
-    assert all(p.get("online_approval") == oc.approval_for(online, ("tier1", "tier2"))
+    assert all(p.get("online_approval") == consent.approval_for(online, ("tier1", "tier2"))
                for p in pay)
 
 

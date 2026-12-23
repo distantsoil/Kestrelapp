@@ -88,7 +88,7 @@ async def _count(sm, model, *where) -> int:
 
 async def _confirm_online(sm, settings) -> None:
     """Stamp every queued question task as the ask-first panel does for an online Tier 2."""
-    from kestrel.services.online_consent import destination_id
+    from kestrel.llm.consent import destination_id
 
     async with sm() as s:
         for task in (await s.execute(select(Task).where(Task.type == qt.TASK_TYPE))).scalars():

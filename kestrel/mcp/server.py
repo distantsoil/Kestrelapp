@@ -235,9 +235,7 @@ def build_mcp() -> FastMCP:
         async with sm()() as s:
             org = await s.get(Org, org_id)
             if org is None:
-                # No code: MCP-001's approved meaning names a role or an application, not an
-                # organization, and no code is better than a wrong one (D-ERR-973, D-ERR-984).
-                return {"error": "not found"}
+                return coded({"error": "not found"}, "MCP-001", "get_org")
             research = (
                 await s.execute(
                     select(OrgResearch).where(OrgResearch.org_id == org_id)
@@ -320,7 +318,12 @@ def build_mcp() -> FastMCP:
         from kestrel.web.queries import live_activity
 
         async with sm()() as s:
-            return await live_activity(s)
+            activity = await live_activity(s)
+        run = activity["latest_run"]  # a database row: sent as the fields GET /api/runs gives
+        return {**activity, "latest_run": run and {
+            "id": run.id, "name": run.name, "track": run.track, "status": run.status,
+            "started_at": run.started_at, "finished_at": run.finished_at, "counts": run.counts,
+        }}
 
     # ------------------------------------------------------------ action tools (none external)
     @tool

@@ -61,3 +61,29 @@ def test_no_test_module_saves_screenshots_straight_into_the_shared_temp_folder()
         if SHARED_TEMP.search(line)
     ]
     assert hits == []
+
+
+class _Page:
+    def __init__(self, engine):
+        self.shots = []
+        self.context = type("C", (), {"browser": type("B", (), {
+            "browser_type": type("T", (), {"name": engine})()})()})()
+
+    def screenshot(self, **kw):
+        self.shots.append(kw)
+
+
+@pytest.mark.parametrize(("engine", "taken"), [("chromium", 1), ("webkit", 0)])
+def test_a_webkit_screenshot_is_not_taken_its_injected_style_breaks_the_policy_watch(
+        tmp_path, monkeypatch, engine, taken):
+    monkeypatch.setenv("KESTREL_SHOT_DIR", str(tmp_path))
+    page = _Page(engine)
+    shot_dir.save_shot(page, "x", full_page=False)
+    assert page.shots == [{"path": str(tmp_path / "x.png"), "full_page": False}] * taken
+
+
+def test_without_a_named_folder_no_screenshot_is_taken(monkeypatch):
+    monkeypatch.delenv("KESTREL_SHOT_DIR", raising=False)
+    page = _Page("chromium")
+    shot_dir.save_shot(page, "x")
+    assert page.shots == []

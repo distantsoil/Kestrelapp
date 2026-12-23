@@ -416,6 +416,56 @@ def test_an_in_place_page_of_restored_data_never_restores_the_old_draft(page, li
     assert _held_text(page) is None
 
 
+def test_leaving_settings_mid_restore_and_typing_cannot_re_save_the_old_draft(page, live,
+                                                                             tmp_path,
+                                                                             monkeypatch):
+    """#353: the restore's answer moves the tab to the new epoch while a box filled from the old
+    data is still on screen; a keystroke there must not re-label the old text as new."""
+    import asyncio
+    import threading
+
+    from kestrel.services import backup as backup_mod
+    from kestrel.services.backup import create_backup
+
+    # The server holds the restore until we say (not page.route: WebKit does not hand this
+    # upload to it).
+    go, real = threading.Event(), backup_mod.restore_while_running
+
+    async def held_restore(path):
+        await asyncio.to_thread(go.wait, 30)
+        return await real(path)
+
+    monkeypatch.setattr(backup_mod, "restore_while_running", held_restore)
+    base, _browser, master_id = live
+    archive = create_backup(tmp_path)
+    page.fill(_BOX, _DRAFT)
+    before = page.get_attribute("html", "data-k-epoch")
+    page.goto(f"{base}/settings#data")
+    page.wait_for_selector('[data-testid="st-nav-data"]')
+    wait_for_layout(page)
+    page.set_input_files("#st-restore-file", str(archive))
+    page.wait_for_selector('#st-restore-dialog[aria-hidden="false"]')
+    wait_for_layout(page)
+    page.click('[data-testid="st-restore-go"]')
+    _documents_in_place(page, base, master_id)  # this page belongs to the old data
+    assert page.input_value(_BOX).replace("\r\n", "\n") == _DRAFT
+    assert page.get_attribute("html", "data-k-epoch") == before  # still unanswered
+    go.set()
+    page.wait_for_function(
+        f"() => document.documentElement.getAttribute('data-k-epoch') !== '{before}'")
+    page.click(_BOX)
+    page.keyboard.press("End")
+    page.keyboard.type("x")
+    assert _held_text(page) is None  # nothing is saved under the new epoch
+    _documents_in_place(page, base, master_id)
+    assert page.input_value(_BOX) == ""
+    page.fill(_BOX, _DRAFT)  # a box of the current data still keeps its draft in this tab
+    assert _held_text(page) == _DRAFT
+    page.goto(f"{base}/documents")
+    page.wait_for_selector("#import-form")
+    assert page.input_value(_BOX).replace("\r\n", "\n") == _DRAFT
+
+
 def test_after_a_reload_the_status_describes_the_box_it_finds(page):
     page.fill(_BOX, _DRAFT)
     _edit_after_read(page)

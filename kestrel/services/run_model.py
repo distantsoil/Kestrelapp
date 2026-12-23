@@ -93,7 +93,7 @@ async def attach(
         return
     value = dict(override)
     if online_approval is not None:
-        from kestrel.services.online_consent import read_approval
+        from kestrel.llm.consent import read_approval
 
         value[_APPROVAL] = read_approval(online_approval)
     row = await session.get(Setting, _pending_key(opportunity_id))

@@ -1397,8 +1397,8 @@ async def _hosted_assess_models(settings) -> tuple[str, list, list, dict, str | 
     """(provider label, the provider's models, their picker rows, block reasons, note) for the
     popup's hosted group. Empty unless Hosted mode is on and a key is saved."""
     from kestrel.llm import providers as prov
+    from kestrel.llm.consent import switched_on, tick_current
     from kestrel.services import hosted_models as hm
-    from kestrel.services.setup_state import switched_on, tick_current
 
     found = hm.catalog_backend(settings)
     if found is None:
@@ -1913,7 +1913,7 @@ async def _import_confidential_send(markdown: str = "", settings=None) -> dict |
     shown = sorted({e.shown_as for e in plan.mapping.employers})
     # D-PRIV-1: ALWAYS confirmed under confidential mode on an online model: the resume may name
     # an employer nothing marks yet (the one being imported). Marked names still go coded.
-    from kestrel.services.online_consent import destination_id
+    from kestrel.llm.consent import destination_id
 
     dest = destination_id(settings, tier)
     return {"provider": provider, "mapping": plan.mapping, "needs_confirm": True,

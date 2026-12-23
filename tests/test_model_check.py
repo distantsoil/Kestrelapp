@@ -30,6 +30,15 @@ def settings():
     return s
 
 
+@pytest.fixture
+def app_db():
+    """The app database, migrated: a check reads the resume lines its instructions place from
+    it (D-SCORE-924), as the worker does."""
+    from kestrel.db import migrate
+
+    migrate.run_migrations()
+
+
 async def _rate(sm, n: int) -> None:
     async with sm() as s:
         for i in range(n):
@@ -281,7 +290,7 @@ def test_candidates_are_current_first_without_embedding_models(settings):
 
 
 # ---------------------------------------------------------------------------- the real steps
-async def test_default_runner_measures_both_steps_with_a_mocked_model(tmp_path, settings):
+async def test_default_runner_measures_both_steps_with_a_mocked_model(tmp_path, settings, app_db):
     _write_goldset(tmp_path, "employment", _employment_rows())
     _write_goldset(tmp_path, "consulting", _consulting_rows())
 
@@ -353,7 +362,9 @@ def _with_hosted_backend(settings):
     return s
 
 
-async def test_each_candidate_runs_on_its_own_backend_and_is_labeled_by_it(tmp_path, settings):
+async def test_each_candidate_runs_on_its_own_backend_and_is_labeled_by_it(
+    tmp_path, settings, app_db
+):
     """An online candidate is sent to its own backend, never the tier's local one."""
     settings = _with_hosted_backend(settings)
     _write_goldset(tmp_path, "employment", _employment_rows())
@@ -424,7 +435,7 @@ async def test_a_quarantined_quick_screen_counts_as_keep(tmp_path, settings):
     assert out.n == 4 and out.quarantined == 4 and out.agreement == keeps / 4
 
 
-async def test_rating_agreement_is_over_every_role_not_only_parsed_ones(tmp_path, settings):
+async def test_rating_agreement_is_over_every_role_not_only_parsed_ones(tmp_path, settings, app_db):
     from tests.test_bench import BAD_MODEL
 
     _write_goldset(tmp_path, "employment", _employment_rows())

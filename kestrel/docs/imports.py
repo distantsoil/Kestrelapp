@@ -144,6 +144,9 @@ def flag_proposal(value, source_markdown: str) -> ImportFlags:
 # on demand (suggest_variants), and reviewed one at a time.
 # A year that starts a line ("2019. Promoted") is text, not a list number: one or two digits only.
 _BULLET_RE = re.compile(r"^\s*(?:[-*+\u2022\u25aa\u25e6\u2023\u2013]|\d{1,2}[.)])\s+")
+# A second bullet glyph inside a bullet line (#304). Hyphens and dashes are left alone: prose
+# and date ranges use them. Zero-width on purpose: a leading \s+ is quadratic on a long gap.
+_INNER_BULLET_RE = re.compile(r"(?<=\s)(?=[•▪◦‣]\s)")
 _KEY_RE = re.compile(r"[^a-z0-9]+")
 _LINE_LIST_FIELDS = frozenset({"lines", "header_lines", "context_lines"})
 _LINE_FIELDS = frozenset({"first_line", "last_line"})
@@ -155,11 +158,17 @@ _LABEL_MAX = 160
 
 def number_lines(markdown: str) -> dict[int, str]:
     """1-based numbers for the non-blank lines of the source, in order. The numbers are the only
-    vocabulary the model may answer in."""
+    vocabulary the model may answer in. A bullet line holding a second bullet mark ("- A • B")
+    is two lines, split before the mark (#304); a line without a list mark is never split."""
     out: dict[int, str] = {}
     for raw in markdown.splitlines():
-        if raw.strip():
-            out[len(out) + 1] = raw.rstrip()
+        if not raw.strip():
+            continue
+        body = raw.lstrip()
+        parts = _INNER_BULLET_RE.split(body) if _BULLET_RE.match(raw) else [body]
+        parts[0] = raw[: len(raw) - len(body)] + parts[0]  # the indent stays with the first mark
+        for part in parts:
+            out[len(out) + 1] = part.rstrip()
     return out
 
 
@@ -977,6 +986,7 @@ async def propose_import(
         P7ProofPoint,
         P7ResumeImport,
         P7Role,
+        P7RoleBullet,
         P7RoleMap,
         P7Slot,
         P7SummaryVariant,
@@ -1132,7 +1142,16 @@ async def propose_import(
         where = f"role {i + 1}"
 
         def check(rmap):
-            _check_refs(rmap.context_lines, inside, f"{where} context")
+            ctx = sorted(set(_check_refs(rmap.context_lines, inside, f"{where} context")))
+            # A context line with a list mark is a bullet; the review does not show the context
+            # line, so left there it would be lost (#304). It and its wrapped lines become bullets.
+            cut = next((k for k, n in enumerate(ctx) if _BULLET_RE.match(lines[n])), len(ctx))
+            rmap.context_lines = ctx[:cut]
+            in_bullet = {n for b in rmap.bullets for n in b.lines}
+            moved = [n for n in ctx[cut:] if n not in in_bullet]
+            rmap.bullets = list(rmap.bullets) + [
+                P7RoleBullet(key=f"context_{g[0]}", lines=g, optional=False, tags=[])
+                for g in _split_joined(lines, moved)]
             seen: set[int] = set()
             splits = 0
             bullets = []

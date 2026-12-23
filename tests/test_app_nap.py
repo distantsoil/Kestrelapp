@@ -21,8 +21,26 @@ class FakeInfo:
 
 
 def setup_function(_fn) -> None:
+    from kestrel.services import app_activity
+
     app_nap._token = None
     app_nap._failures = 0
+    app_activity.set_nap_held(False)
+
+
+teardown_function = setup_function  # the flag is process-wide: a hold left on reaches later tests
+
+
+def test_the_hold_is_visible_to_the_web_layer():
+    """The event_loop_stall line is written by the web layer, which may not import the desktop
+    layer; the state crosses through one service module (item 125)."""
+    from kestrel.services import app_activity
+
+    info = FakeInfo()
+    app_nap.sync(True, platform="darwin", info=info)
+    assert app_activity.nap_held() is True
+    app_nap.sync(False, platform="darwin", info=info)
+    assert app_activity.nap_held() is False
 
 
 def test_busy_status_holds_once_and_idle_releases():

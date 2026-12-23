@@ -13,7 +13,7 @@ from typing import Any
 
 from kestrel.llm import providers as prov
 from kestrel.llm.client import tier_credit_hold
-from kestrel.pipeline._shared import tier_is_hosted
+from kestrel.llm.consent import tier_is_hosted
 
 
 def steps_sending(settings: Any) -> list[str]:
@@ -50,10 +50,10 @@ def facts(settings: Any) -> dict[str, Any]:
     computer). The Online models panel decides the same names from the same values in its own
     template (hosted_status.html); a test renders both pages in every state and holds them
     equal."""
-    from kestrel.services import setup_state
+    from kestrel.llm import consent
 
-    held_by = setup_state.online_send_held(settings)
-    online_on = setup_state.switched_on(settings) and setup_state.tick_current(settings)
+    held_by = consent.online_send_held(settings)
+    online_on = consent.switched_on(settings) and consent.tick_current(settings)
     sending = steps_sending(settings)
     rows = prov.assignment_status(settings)
     return {
@@ -61,7 +61,7 @@ def facts(settings: Any) -> dict[str, Any]:
         "online_on": online_on,
         "sending": online_on and not held_by,
         "held": online_on and bool(held_by),
-        "paused": setup_state.switched_on(settings) and setup_state.tick_stale(settings),
+        "paused": consent.switched_on(settings) and consent.tick_stale(settings),
         "has_provider": any(
             r.external and r.tier in ("tier1", "tier2") and r.model for r in rows),
         "steps_sending": sending,

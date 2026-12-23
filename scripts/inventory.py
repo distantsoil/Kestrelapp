@@ -860,7 +860,7 @@ def listed_problems(kind: str, listed: dict[str, str], sites: Iterable[Site]) ->
     sites = list(sites)
     present = {outbound_key(s) for s in sites}
     problems = [f"{kind}: {s.render()} is not listed; ask the owner's predicates "
-                f"(setup_state.switched_on, tick_current) or list \"{outbound_key(s)}\" in "
+                f"(kestrel.llm.consent.switched_on, tick_current) or list \"{outbound_key(s)}\" in "
                 f"[{kind}.listed] with the reason it stays."
                 for s in sites if outbound_key(s) not in listed]
     problems += [f"{kind}: {k} is listed but has no read; remove it." for k in sorted(listed)

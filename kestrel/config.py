@@ -430,10 +430,10 @@ class HostedMode(BaseModel):
     acknowledged_terms: dict[str, Any] | None = None
     # The run card's stored rows (`setup.run_choice` and the stored `llm.mode`) as the setting
     # table held them when these settings were loaded, so the one rule for online sends
-    # (setup_state.online_send_held, D-PRIV-798) can be asked of a Settings object alone. Not a
-    # setting: no YAML key or row can supply it (load_settings sets it from RUN_CARD_OVERRIDE,
-    # which only setting_overrides.overrides_from_rows writes). None means these settings were
-    # not built from the setting rows at all.
+    # (kestrel.llm.consent.online_send_held, D-PRIV-798) can be asked of a Settings object
+    # alone. Not a setting: no YAML key or row can supply it (load_settings sets it from
+    # RUN_CARD_OVERRIDE, which only setting_overrides.overrides_from_rows writes). None means
+    # these settings were not built from the setting rows at all.
     _run_card: dict[str, Any] | None = PrivateAttr(default=None)
 
     def disclosure_terms(self) -> dict[str, Any]:
@@ -462,8 +462,8 @@ class HostedMode(BaseModel):
 
 
 RunMode = Literal["local", "hosted", "both"]
-# The rows the run card is read from (setup_state.CHOICE_KEY, MODE_KEY) and the reserved entry
-# the setting-table layer carries them under (HostedMode._run_card, D-PRIV-798).
+# The rows the run card is read from (kestrel.llm.consent.CHOICE_KEY, MODE_KEY) and the reserved
+# entry the setting-table layer carries them under (HostedMode._run_card, D-PRIV-798).
 RUN_CARD_KEYS: tuple[str, ...] = ("setup.run_choice", "llm.mode")
 RUN_CARD_OVERRIDE = "__run_card__"
 MODES: tuple[str, ...] = ("local", "hosted")

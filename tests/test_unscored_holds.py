@@ -175,7 +175,9 @@ def test_a_role_the_sweep_already_requeued_says_nothing_will_score_it(unpaused):
 def test_a_restore_or_reset_hold_never_says_resume(unpaused, monkeypatch):
     """A maintenance hold ends on its own; Resume cannot end it, so it is never offered."""
     oid = _setup({"type": "t1", "status": "pending"})
-    monkeypatch.setitem(app_module._holds, "n", 1)
+    from kestrel.services import maintenance
+
+    monkeypatch.setattr(maintenance, "_owner", object())  # a restore or reset owns maintenance
     row = _row(oid)
     assert 'data-scoring="maintenance"' in row
     assert "Resume on Runs" not in row and 'href="/runs"' not in row

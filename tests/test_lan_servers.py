@@ -17,10 +17,11 @@ import pytest
 from kestrel import netloc
 from kestrel.db.engine import get_sessionmaker
 from kestrel.db.models import Setting
+from kestrel.llm.consent import tier_goes_online
 from kestrel.llm.profiles import Hardware
 from kestrel.services import lan_servers as lan
 from kestrel.services import setup_state as ss
-from kestrel.services.online_consent import online_route, tier_goes_online
+from kestrel.services.online_consent import online_route
 from tests.test_hosted_mode import _db_settings, _fresh_app
 
 GPU = Hardware(os="windows", gpu_vendor="nvidia", vram_gb=12.0, ram_gb=32.0)

@@ -228,7 +228,7 @@ async def first_run_stories_expected(session: AsyncSession, settings: Any) -> bo
     """Whether the notice may say stories are coming (D-STORY-701): the build is due AND Tier 2
     is local. With Tier 2 online `request_build` queues nothing without a confirmed dialog, so
     the notice must not promise it. One decision for the copy and for the queueing."""
-    from kestrel.services.online_consent import held_for_consent
+    from kestrel.llm.consent import held_for_consent
 
     if not await first_run_stories_due(session):
         return False

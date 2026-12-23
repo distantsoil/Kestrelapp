@@ -46,9 +46,10 @@ The ZIP contains:
 - **settings.redacted.yml**: effective settings with secret values replaced and backend addresses hidden.
 - **logs/**: the last 2,000 lines from each log file.
 - **quarantine.json**: up to 20 recent quarantined responses, with each raw response cut to 500 characters.
+- **roles.json**: the newest 500 roles by role ID, with each role's title, organization, location, stage, the posting's site, and its scores. Never the posting text.
 - **packages.txt**: installed Python packages and their versions.
 
-Every text file masks bearer and API tokens. When confidential mode is on, the current employer is replaced by your placeholder in logs and quarantine text. Apart from the quarantine excerpts described below, the bundle never includes `.env` or secret values, `profile.yml`, resume or other document text, opportunity titles, descriptions or URLs, organization names, contacts, outreach drafts, or the database file itself. The summary does include system details, counts, backend names and model names, and the data-folder path.
+Every text file masks bearer and API tokens. When confidential mode is on, your employer is replaced by your placeholder in logs, quarantine text and roles.json. If that can't be done, roles.json leaves the role details out. Apart from the quarantine excerpts described below, the bundle never includes `.env` or secret values, `profile.yml`, resume or other document text, posting descriptions or full posting links, contacts, outreach drafts, or the database file itself. The summary does include system details, counts, backend names and model names, and the data-folder path.
 
 Review the ZIP before sharing it. A quarantined model response can repeat part of a posting, so **quarantine.json** may contain up to 500 characters of raw response text. Delete that file from the ZIP if you do not want to share those excerpts. The bundle is saved or downloaded locally; Kestrel does not send it. You choose whether to attach it to a GitHub issue or give it to a reviewer. The [Help guide](help.md) covers common problems, and [Settings](settings.md) describes the diagnostics option under **Your data**.
 

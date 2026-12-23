@@ -433,7 +433,7 @@ def test_web_import_uses_the_setting_table_layer_so_hosted_rows_resolve(monkeypa
     r = client.post("/api/documents/import", data={"track": "employment", "text": md})
     assert r.status_code == 200 and 'data-testid="doc-online-send"' in r.text
     from kestrel.db.engine import get_sessionmaker
-    from kestrel.services.online_consent import destination_id
+    from kestrel.llm.consent import destination_id
     from kestrel.services.setting_overrides import load_settings_with_db
 
     async def route_dest():

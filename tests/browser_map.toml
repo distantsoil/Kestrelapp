@@ -102,6 +102,7 @@ files = ["@shell"]
 [[rule]]
 patterns = [
   "kestrel/web/templates/error.html",
+  "kestrel/web/templates/gone.html",
   "kestrel/web/static/js/error.js",
   "kestrel/web/templates/partials/update_*.html",
   "kestrel/web/templates/partials/run_now_dialog.html",
@@ -586,6 +587,15 @@ files = ["test_import_dead_end_browser.py", "test_import_progress_browser.py", "
 patterns = ["kestrel/web/import_draft.py"]
 files = ["test_import_dead_end_browser.py", "test_settings_browser.py", "test_onboarding_browser.py"]
 
+# ---- A restore or reset that could not finish setting up (#163 A5) ---------------------------
+[[rule]]
+patterns = [
+  "kestrel/web/pages/settings.py",
+  "kestrel/web/pages/onboarding.py",
+  "kestrel/web/flash.py",
+]
+files = ["test_restore_reset_outcome_browser.py"]
+
 # ---- Help and About ----------------------------------------------------------------------------
 [[rule]]
 patterns = [
@@ -609,10 +619,41 @@ files = [
   "test_install_history_specblind_browser.py",
 ]
 
+# The scroll cue in a short-window dialog (#306, D-UI-3307): the cue and the dialog watcher in
+# kestrel-ui.js, the short-window rule in surfaces.css, and the five dialogs it covers.
+[[rule]]
+patterns = [
+  "kestrel/web/static/js/kestrel-ui.js",
+  "kestrel/web/static/css/components.css",
+  "kestrel/web/static/css/pages/surfaces.css",
+  "kestrel/web/templates/partials/run_now_dialog.html",
+  "kestrel/web/templates/partials/score_again_dialog.html",
+  "kestrel/web/templates/partials/update_details.html",
+  "kestrel/web/templates/partials/update_whats_new.html",
+  "kestrel/web/templates/partials/first_run_break.html",
+  "kestrel/web/static/js/partials/run-now-dialog.js",
+  "kestrel/web/static/js/partials/score-again-dialog.js",
+  "kestrel/web/static/js/first-run-break.js",
+]
+files = ["test_dialog_scroll_cue_browser.py"]
+
+# Keyboard focus and the no-showModal fallback for every dialog (#311).
+[[rule]]
+patterns = [
+  "kestrel/web/static/js/kestrel-ui.js",
+  "kestrel/web/static/js/k-head.js",
+  "kestrel/web/static/css/components.css",
+  "kestrel/web/static/js/first-run-break.js",
+  "kestrel/web/static/js/partials/quit-confirm.js",
+  "kestrel/web/static/js/partials/assess-model.js",
+]
+files = ["test_dialog_focus_browser.py"]
+
 # ---- Shared page style sheets ------------------------------------------------------------------
 [[rule]]
 patterns = ["kestrel/web/static/css/pages/surfaces.css"]
-files = ["test_surfaces_browser.py", "test_deferred_schemes_browser.py"]
+files = ["test_surfaces_browser.py", "test_deferred_schemes_browser.py",
+         "test_dialog_fallback_browser.py"]
 
 # tests/test_layout_crawl_browser.py is a soak-tier file (D-TEST-8): it runs only with
 # KESTREL_LAYOUT_CRAWL=1 (nightly or on demand) and is deliberately not mapped into the gate.
@@ -626,6 +667,23 @@ files = [
   "test_layout_crawl_cases_browser.py", "test_layout_crawl_precision_browser.py",
   "test_layout_crawl_rules_browser.py",
 ]
+
+# ---- Words that wrap and controls that stay inside a narrow window (issue 195, DIS-53, D-UI-19501)
+[[rule]]
+patterns = [
+  "tests/test_wrap_fixes_browser.py",
+  "kestrel/web/static/css/kestrel.css",
+  "kestrel/web/static/css/pages/applications.css",
+  "kestrel/web/static/css/pages/company.css",
+  "kestrel/web/static/css/pages/offers.css",
+  "kestrel/web/static/css/pages/pipeline.css",
+  "kestrel/web/static/css/pages/prep.css",
+  "kestrel/web/static/css/pages/role.css",
+  "kestrel/web/static/css/pages/runs.css",
+  "kestrel/web/static/css/pages/today.css",
+  "kestrel/web/static/css/sources.css",
+]
+files = ["test_wrap_fixes_browser.py"]
 
 # ---- The install ID (D-INST-1): shared by About and Settings > Your data ------------------------
 [[rule]]

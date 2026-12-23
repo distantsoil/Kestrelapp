@@ -31,7 +31,7 @@
         <b>{% if n.unread %}<span class="sf-dot" aria-label="Unread"></span>{% endif %}{{ n.title }}</b>
         {% if n.body %}<span>{{ n.body }}</span>{% endif %}
         <span class="sf-note-meta">
-          <span class="k-pill k-pill--{{ n.tone }}">{{ n.severity_word }}</span>
+          {% if n.tone in ('info', 'good') %}<span class="sf-info{% if n.tone == 'good' %} sf-info--good{% endif %}" role="img" aria-label="{{ n.severity_word }}" title="{{ n.severity_word }}">{% if n.tone == 'good' %}{{ icon('check') }}{% else %}i{% endif %}</span>{% else %}<span class="k-pill k-pill--{{ n.tone }}">{{ n.severity_word }}</span>{% endif %}
           {% if n.unresolved %}<span class="k-pill k-pill--warn" data-testid="notif-unresolved">Unresolved</span>{% endif %}
           {% if n.track %}<span class="k-pill">{{ n.track }}</span>{% endif %}
           <span class="sf-note-when">{{ n.when }}</span>

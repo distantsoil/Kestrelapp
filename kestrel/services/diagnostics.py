@@ -139,7 +139,7 @@ EXCLUDED: tuple[str, ...] = (
     ".env and every API key, shared secret or token value, under any name",
     "profile.yml and anything in it",
     "document masters, slots and variants (your resume text)",
-    "opportunity titles, descriptions, URLs and organization names",
+    "posting descriptions and full posting links",
     "contacts, outreach drafts and interactions",
     "the database file itself",
 )
@@ -759,7 +759,8 @@ def recent_scrape_runs(conn: sqlite3.Connection, scrub: Scrubber) -> list[dict[s
     for r in rows:
         loaded = _loads(r["counts"])
         counts = loaded if isinstance(loaded, dict) else {}
-        # D-SRC-17: the dropped-title sample holds opportunity titles; a bundle never does.
+        # D-SRC-17: the sample names postings that were skipped, not kept; the bundle's titles
+        # and organizations are those of kept roles (roles.json, D-UI-205).
         counts = {k: v for k, v in counts.items() if k != _TITLE_SAMPLE_KEY}
         out.append({
             "id": r["id"],

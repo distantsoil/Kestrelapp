@@ -35,13 +35,11 @@ from kestrel.config import BackendConfig, HostedModelCaps, Settings
 from kestrel.db.base import utcnow_iso
 from kestrel.db.models import Setting
 from kestrel.errors import UserFacingError
+from kestrel.llm import consent
 from kestrel.llm import providers as prov
-from kestrel.llm.consent import (  # noqa: F401  re-exported: the owner since #230 step 4
-    _CTX_FALLBACK,
-    _CTX_TIER,
+from kestrel.llm.consent import (
     assign_step,
     assign_step_rows,
-    context_budget,
     step_keys,
     unassign_step,
 )
@@ -159,7 +157,7 @@ def block_reason(
     with "No endpoints found matching your data policy" (D-UI-32). Unknown context is allowed:
     OpenAI lists none, and refusing every model would leave nothing to pick."""
     if tier is not None and model.context_length is not None:
-        budget = context_budget(tier)
+        budget = consent.context_budget(tier)
         if model.context_length < budget:
             return f"context {model.context_length:,} is below this tier's {budget:,} tokens"
     free = model.free if isinstance(model, PickerModel) else is_free(model)
@@ -213,13 +211,12 @@ def clear_cache() -> None:
 
 
 async def _online_not_in_use() -> str | None:
-    """setup_state.online_not_in_use, read from the database for this call (D-REL-41)."""
+    """consent.online_not_in_use, read from the database for this call (D-REL-41)."""
     from kestrel.db.engine import get_sessionmaker
-    from kestrel.services import setup_state
     from kestrel.services.setting_overrides import load_settings_with_db
 
     async with get_sessionmaker()() as s:
-        return await setup_state.online_not_in_use_now(s, await load_settings_with_db(s))
+        return await consent.online_not_in_use_now(s, await load_settings_with_db(s))
 
 
 async def fetch_models(
@@ -310,7 +307,7 @@ async def tier_rows(session: AsyncSession, settings: Settings) -> list[TierRow]:
                 assigned=st.external,
                 override=is_override,
                 default_model=dflt.get("model") if isinstance(dflt, dict) else None,
-                budget=context_budget(st.tier),
+                budget=consent.context_budget(st.tier),
                 paid=is_override and _override_paid(ov),
             )
         )

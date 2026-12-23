@@ -10,6 +10,13 @@ from pathlib import Path
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _no_caller_worker_settings(monkeypatch):
+    """Worker settings exported by the caller do not reach these tests."""
+    for name in ("KESTREL_BROWSER_WORKERS", "KESTREL_TEST_WORKERS", "KESTREL_KEEP_GOING"):
+        monkeypatch.delenv(name, raising=False)
+
+
 def _load_check():
     path = Path(__file__).resolve().parents[1] / "scripts" / "check.py"
     spec = importlib.util.spec_from_file_location("check_runner_raw", path)

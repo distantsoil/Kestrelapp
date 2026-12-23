@@ -296,12 +296,13 @@ def test_a_revealed_page_catches_its_transition_promises(live):
 
 
 def test_a_reply_that_is_not_a_kestrel_page_is_loaded_the_classic_way(live):
-    """A missing role answers with a bare 404 page, not a page of the app: the window loads it
-    as a new document rather than swapping half a page in."""
+    """A missing source drawer answers with a bare HTML 404, not a page of the app: the window
+    loads it as a new document rather than swapping half a page in. (A missing role answers a
+    page visit with a page of the app since D-ERR-17403, so it no longer serves this case.)"""
     ctx, page, errors = _open(live, "/")
     try:
-        page.evaluate("window.KUI.go('/opportunities/987654321')")
-        page.wait_for_url("**/opportunities/987654321")
+        page.evaluate("window.KUI.go('/sources/987654321/drawer')")
+        page.wait_for_url("**/sources/987654321/drawer")
         page.wait_for_load_state("load")
         assert page.evaluate("() => window.__doc || null") is None
         assert not errors, errors

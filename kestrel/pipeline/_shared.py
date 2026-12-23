@@ -24,13 +24,6 @@ from kestrel.db.engine import make_sync_engine
 from kestrel.db.models import Quarantine, Setting
 from kestrel.errors import STOP_EMPLOYER_CHANGED, STOP_TURNED_ON, STOP_UNREADABLE
 from kestrel.llm import consent
-from kestrel.llm.consent import (  # noqa: F401  re-exported: the owner since #230 step 4
-    LOCAL_DERIVED_PREFIX,
-    ModelOverrideError,
-    derived_num_ctx,
-    settings_with_override,
-    tier_is_hosted,
-)
 from kestrel.llm.failure_kind import kind_of, tag
 from kestrel.llm.guard import GuardResult, QuarantineHook, run_prompt
 from kestrel.llm.prompts import PromptSpec, load_prompt
@@ -194,8 +187,6 @@ def _sender_settings(sender: object) -> Settings | None:
 # database session to read it from (D-PRIV-801). One refusal, which the pages already put into
 # plain words ("Kestrel could not read your privacy setting, so nothing was sent").
 UNREADABLE_REFUSAL = errors.UNREADABLE_REFUSAL
-# Online switched off, or its tick gone stale, since the client was built (#282).
-SWITCHED_OFF_REFUSAL = consent.SWITCHED_OFF_REFUSAL
 NO_SESSION_REFUSAL = UNREADABLE_REFUSAL
 
 
@@ -227,7 +218,7 @@ async def plan_hosted_send(
     With no session there is nothing to read confidential mode or the employer from: a send that
     would go online is refused (NO_SESSION_REFUSAL), never sent as written (D-PRIV-801)."""
     both = [s for s in (settings, _sender_settings(sender)) if s is not None]
-    if not escalation and not any(tier_is_hosted(s, tier) for s in both):
+    if not escalation and not any(consent.tier_is_hosted(s, tier) for s in both):
         return HostedPlan()
     if session is None or not both:
         return HostedPlan(external=True, refuse=NO_SESSION_REFUSAL)
@@ -237,7 +228,7 @@ async def plan_hosted_send(
         # A stale tick is refused here in the same words as the switch turned off, as every
         # route does (consent.send_refusal), never left to the client, whose refusal the
         # guard reported as a failed connection (#282).
-        return HostedPlan(external=True, refuse=SWITCHED_OFF_REFUSAL)
+        return HostedPlan(external=True, refuse=consent.SWITCHED_OFF_REFUSAL)
     status, mapping = await employer_hiding(session, both[0], master_id=master_id,
                                             also=both[-1], always=escalation)
     if status == "invalid":
@@ -519,7 +510,7 @@ def jd_budget(settings: Settings, tier: str, default: int, *, external: bool | N
     a slice past the window is truncated or refused by the provider. With the context unknown,
     the local budget, at least the floor and at most the ceiling. Tier 1 (head only) keeps the
     smaller of its head and the floor."""
-    hosted = tier_is_hosted(settings, tier) if external is None else external
+    hosted = consent.tier_is_hosted(settings, tier) if external is None else external
     if not hosted:
         return default
     hm = settings.llm.hosted_mode

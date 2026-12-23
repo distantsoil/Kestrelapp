@@ -13,6 +13,7 @@ import os
 
 import pytest
 
+from kestrel.llm import consent
 from tests.browser import (
     LINES_JS,
     TIMER_PROBE_JS,
@@ -183,6 +184,7 @@ def test_the_change_model_drawer_opens_centered_on_the_right_and_loads_in_place(
     try:
         page.get_by_test_id("mo-change-tier2").click()
         page.wait_for_selector("#mo-change-form")
+        wait_for_layout(page)  # htmx wires swapped-in buttons when it settles, not on insert
         box = page.evaluate(_FIXED)
         win = page.evaluate("({w: innerWidth, h: innerHeight})")
         assert box["r"] >= win["w"] - 4, box  # on the right edge
@@ -203,6 +205,7 @@ def test_model_check_runs_in_place_with_progress_and_cancel(live):
     try:
         page.get_by_test_id("ck-run").click()
         page.wait_for_selector("[data-testid='ck-live']")
+        wait_for_layout(page)  # Cancel does nothing until htmx has settled the swapped card
         assert page.get_by_test_id("ck-cancel").is_visible()
         assert page.evaluate("location.pathname") == "/bench"  # nothing navigated
         page.get_by_test_id("ck-cancel").click()
@@ -374,9 +377,9 @@ def _seed_stale_report_and_choice(choice: str) -> None:
 
     async def go():
         async with get_sessionmaker()() as s:
-            row = await s.get(Setting, ss.CHOICE_KEY)
+            row = await s.get(Setting, consent.CHOICE_KEY)
             if row is None:
-                s.add(Setting(key=ss.CHOICE_KEY, value=choice))
+                s.add(Setting(key=consent.CHOICE_KEY, value=choice))
             else:
                 row.value = choice
             await s.commit()

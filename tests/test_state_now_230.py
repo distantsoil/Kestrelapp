@@ -18,8 +18,9 @@ from kestrel.config import HostedMode, get_settings
 from kestrel.db import migrate
 from kestrel.db.engine import get_sessionmaker
 from kestrel.db.models import Setting
+from kestrel.llm import consent
 from kestrel.pipeline import _shared
-from kestrel.services import hosted_models, setup_state
+from kestrel.services import hosted_models
 
 pytestmark = pytest.mark.usefixtures("_isolate_data_home")
 
@@ -65,13 +66,12 @@ def _online_rows(**card: str) -> dict[str, object]:
 def calls(monkeypatch) -> list[str]:
     """Each call of the one reader, recorded; it still reads."""
     seen: list[str] = []
-    real = setup_state.state_now
+    real = consent.state_now
 
     def spy(conn, keys=None):
         seen.append(type(conn).__name__)
         return real(conn, keys)
 
-    monkeypatch.setattr(setup_state, "state_now", spy)
     monkeypatch.setattr("kestrel.llm.consent.state_now", spy)
     return seen
 
@@ -80,7 +80,6 @@ def _unreadable(monkeypatch) -> None:
     def broken(conn, keys=None):
         raise OperationalError("select", {}, Exception("database is locked"))
 
-    monkeypatch.setattr(setup_state, "state_now", broken)
     monkeypatch.setattr("kestrel.llm.consent.state_now", broken)
 
 
@@ -91,20 +90,20 @@ async def test_state_now_reads_the_switch_rows_and_the_card_rows_and_nothing_els
         {**rows, "llm.hosted_tiers.tier2.model": "vendor/invented-model", "confidential_mode": True}
     )
     async with sm() as s:
-        found = await s.run_sync(setup_state.state_now)
+        found = await s.run_sync(consent.state_now)
     assert found == rows
 
 
 async def test_state_now_leaves_out_a_row_that_is_not_stored():
     sm = await _db({"llm.hosted_mode.enabled": False})
     async with sm() as s:
-        assert await s.run_sync(setup_state.state_now) == {"llm.hosted_mode.enabled": False}
+        assert await s.run_sync(consent.state_now) == {"llm.hosted_mode.enabled": False}
 
 
 # --------------------------------------------------------------------- 1. the client's reader
 async def test_the_client_reads_through_state_now(calls):
     await _db(_online_rows(choice="local", mode="local"))
-    assert await setup_state.online_send_held_now(_active_settings()) == setup_state.LOCAL_CHOSEN
+    assert await consent.online_send_held_now(_active_settings()) == consent.LOCAL_CHOSEN
     assert calls == ["Connection"]
 
 
@@ -112,13 +111,13 @@ async def test_the_client_says_could_not_read_when_the_database_fails(monkeypatc
     await _db(_online_rows(choice="hosted", mode="hosted"))
     _unreadable(monkeypatch)
     assert (
-        await setup_state.online_send_held_now(_active_settings()) == setup_state.STATE_UNREADABLE
+        await consent.online_send_held_now(_active_settings()) == consent.STATE_UNREADABLE
     )
 
 
 async def test_the_client_judges_its_own_settings_when_nothing_is_stored():
     assert not paths.db_path().exists()
-    assert await setup_state.online_send_held_now(_active_settings()) is None
+    assert await consent.online_send_held_now(_active_settings()) is None
 
 
 # --------------------------------------------------------------------- 2. the worker's reader
@@ -183,8 +182,8 @@ async def test_the_send_plan_raises_when_the_database_fails(monkeypatch):
 async def test_online_not_in_use_now_reads_through_state_now(calls):
     sm = await _db(_online_rows(choice="local", mode="local"))
     async with sm() as s:
-        why = await setup_state.online_not_in_use_now(s, _active_settings())
-    assert why == setup_state.LOCAL_CHOSEN
+        why = await consent.online_not_in_use_now(s, _active_settings())
+    assert why == consent.LOCAL_CHOSEN
     assert calls == ["Session"]
 
 
@@ -193,7 +192,7 @@ async def test_online_not_in_use_now_judges_the_card_rows_only():
     the two card rows only)."""
     sm = await _db({"llm.hosted_mode.enabled": False, "setup.run_choice": "hosted"})
     async with sm() as s:
-        assert await setup_state.online_not_in_use_now(s, _active_settings()) is None
+        assert await consent.online_not_in_use_now(s, _active_settings()) is None
 
 
 async def test_online_not_in_use_now_raises_when_the_database_fails(monkeypatch):
@@ -201,13 +200,13 @@ async def test_online_not_in_use_now_raises_when_the_database_fails(monkeypatch)
     _unreadable(monkeypatch)
     async with sm() as s:
         with pytest.raises(OperationalError):
-            await setup_state.online_not_in_use_now(s, _active_settings())
+            await consent.online_not_in_use_now(s, _active_settings())
 
 
 # --------------------------------------------------------------- 5. the model list's reader
 async def test_the_model_list_reads_through_state_now(calls):
     await _db(_online_rows(choice="local", mode="local"))
-    assert await hosted_models._online_not_in_use() == setup_state.LOCAL_CHOSEN
+    assert await hosted_models._online_not_in_use() == consent.LOCAL_CHOSEN
     assert calls == ["Session"]
 
 
@@ -243,5 +242,5 @@ async def test_the_send_plan_ignores_a_broken_row_it_does_not_read():
 async def test_the_provider_reads_ignore_a_broken_row_they_do_not_read():
     sm = await _broken_terms_and({"llm.hosted_mode.enabled": False, "setup.run_choice": "local"})
     async with sm() as s:
-        why = await setup_state.online_not_in_use_now(s, _active_settings())
-    assert why == setup_state.LOCAL_CHOSEN
+        why = await consent.online_not_in_use_now(s, _active_settings())
+    assert why == consent.LOCAL_CHOSEN

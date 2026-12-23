@@ -377,7 +377,7 @@ def test_run_now_routes_queue_a_one_shot_mode(monkeypatch):
     _app_db(seed)
 
     async def approval(s):
-        from kestrel.services.online_consent import approval_for
+        from kestrel.llm.consent import approval_for
 
         return approval_for(await load_settings_with_db(s, mode="hosted"), ("tier1", "tier2"))
 
@@ -410,6 +410,25 @@ def test_run_now_routes_queue_a_one_shot_mode(monkeypatch):
     page = client.get("/runs/history?all=1").text
     assert 'rn-md is-online' in page and ">Online</span>" in page  # a hosted run carries its tag
     assert page.count('data-testid="rn-run"') == 2  # a run with no recorded mode has no tag
+
+
+def test_api_run_now_answers_each_mode_the_same_with_and_without_the_confirmation(monkeypatch):
+    """POST /api/run/now takes local or hosted. Both is not one of its modes, so it is refused
+    as unknown before the confirmation is looked at; hosted is refused without the
+    confirmation; local needs none. Nothing is queued by a refusal."""
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    client = _fresh_app()
+    unconfirmed = "Nothing was sent. Please confirm the online send first."
+    for query in ("mode=hosted", "mode=hosted&confirmed=0"):
+        r = client.post(f"/api/run/now?{query}")
+        assert (r.status_code, r.json()) == (400, {"queued": False, "reason": unconfirmed})
+    for query in ("mode=both", "mode=both&confirmed=1"):
+        r = client.post(f"/api/run/now?{query}")
+        assert r.status_code == 400 and r.json() == {
+            "queued": False, "reason": "unknown mode 'both'; use local or hosted"}
+    assert client.get("/api/status").json()["pending_mode"] is None
+    r = client.post("/api/run/now?mode=local")
+    assert r.status_code == 200 and r.json() == {"queued": True, "mode": "local"}
 
 
 # --------------------------------------------------------------------------------------- 6. CLI

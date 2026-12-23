@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import re
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -203,7 +203,7 @@ def test_pending_only_matches_keep_the_found_heading():
     assert "1 new role found today" in html
     assert "1 more being reviewed" in html
     assert 'data-testid="td-card"' not in html
-    assert "No matches yet" in html
+    assert 'data-testid="td-none"' in html and "No matches yet" not in html
 
 
 @pytest.mark.parametrize("stage", ["new", "t1_pass", "t2_done"])
@@ -340,7 +340,7 @@ def test_top_matches_empty_and_done_states():
     with _client() as c:
         empty = c.get("/").text
     track = empty.split('id="td-track"')[1].split("</div>")[0]
-    assert "No matches yet" in track and "Run a scan" in track
+    assert "No matches yet" not in track and "<h4" not in track and "Run a scan" in track
     assert "appear here after today" in track
     # No run has happened, so the line makes no claim about one (item 126).
     assert _sub(empty) == "No new roles today yet"
@@ -850,7 +850,7 @@ def test_the_line_on_both_sides_of_local_midnight(monkeypatch, side, found, line
         await _last_run(found=found)(s)
         if found:
             (await s.get(Opportunity, ids["strong"])).first_seen_at = iso(
-                midnight - timedelta(minutes=1))
+                (midnight - timedelta(minutes=1)).astimezone(UTC))
 
     _nothing_today(late)
     real = queries.local_day_start_iso

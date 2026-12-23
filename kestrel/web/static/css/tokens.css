@@ -46,6 +46,10 @@
   color-scheme:light;
   --bg:#F5F7FC;--paper:#FFFFFF;--side:#FFFFFF;--ink:#141A33;--muted:#454C69;--line:#E3E7F1;--soft:#EEF1FD;
   --brand:#4F5BD5;--brand-ink:#FFFFFF;--brand-2:#9AA3F5;
+  /* The info notification mark (#354): a white "i" on the scheme's LIGHT accent in both modes, so
+     no dark block sets these (white on the dark-mode accents is as low as 1.9:1). */
+  --info-mark-bg:#4F5BD5;--info-mark-ink:#FFFFFF;
+  --good-mark-bg:#1E8E5A;  /* the success check, same rule */
   --good:#1E8E5A;--good-bg:#E4F6EC;--warn:#B26A00;--warn-bg:#FFF2D9;--bad:#C2413B;--bad-bg:#FDE9E7;
   --good-ink:#14683F;--warn-ink:#7A4800;--bad-ink:#A32D28;
   --tint-warn:#FFF8EA;--tint-warn-line:#F6E2B8;--tint-info:#F1F4FF;--tint-info-line:#DCE2FB;
@@ -109,6 +113,7 @@
 }
 /* Paper and Teal (brand darkened from the mockup 0E7C74 so brand text on --soft clears 4.5:1) */
 :root:root:root[data-scheme="teal"] {
+  --info-mark-bg:#0B726B;
   --brand:#0B726B;
   --soft:#E2F4F2;
   --tint-info:#EFF9F8;
@@ -119,7 +124,8 @@
 }
 /* Paper and Plum */
 :root:root:root[data-scheme="plum"] {
-  --good:#14683F;--warn:#7A4800;--bad:#A32D28;
+  --info-mark-bg:#8A3A8F;
+  --good:#14683F;--warn:#7A4800;--bad:#A32D28;--good-mark-bg:#14683F;
   --brand:#8A3A8F;--brand-2:#8A3A8F;
   --soft:#F5E8F6;
   --tint-info:#FAF1FA;
@@ -130,7 +136,8 @@
 }
 /* Paper and Graphite */
 :root:root:root[data-scheme="graphite"] {
-  --good:#14683F;--warn:#7A4800;--bad:#A32D28;
+  --info-mark-bg:#3F4660;
+  --good:#14683F;--warn:#7A4800;--bad:#A32D28;--good-mark-bg:#14683F;
   --brand:#3F4660;--brand-2:#3F4660;
   --soft:#ECEEF4;
   --tint-info:#F3F4F8;
@@ -218,6 +225,7 @@
 /* High contrast: plain surfaces, full-strength ink and no subtle status tints.
    Aliases cover the remaining legacy pages as well as the design system. */
 :root:root:root[data-scheme="contrast"] {
+  --info-mark-bg:#000066;--good-mark-bg:#000000;
   --bg:#FFFFFF;--paper:#FFFFFF;--ink:#000000;--brand:#000066;--brand-ink:#FFFFFF;
   --side:var(--paper);--muted:var(--ink);--line:var(--ink);--soft:var(--paper);
   --brand-2:var(--brand);--link-ink:var(--brand);--focus-ring:var(--ink);

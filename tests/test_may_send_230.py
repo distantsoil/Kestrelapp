@@ -20,7 +20,7 @@ import inspect
 import pytest
 
 from kestrel.config import HostedMode, get_settings
-from kestrel.services import setup_state as ss
+from kestrel.llm import consent
 
 pytestmark = pytest.mark.usefixtures("_isolate_data_home")
 
@@ -42,7 +42,7 @@ def _settings(*, enabled=True, ticked=True, stale=False, card=None):
 
 
 def _state(**kw):
-    return ss.OnlineState(**{"switch_on": True, "tick_current": True, "tick_stale": False,
+    return consent.OnlineState(**{"switch_on": True, "tick_current": True, "tick_stale": False,
                              "card_choice": "both", "card_is_stored": True, **kw})
 
 
@@ -60,19 +60,20 @@ def _state(**kw):
     (_state(switch_on=False), "switched_off", "switched_off"),
     (_state(tick_current=False, tick_stale=True), "tick_stale", "tick_stale"),
     (_state(tick_current=False), "not_ticked", "not_ticked"),
-    (ss.UNREADABLE_STATE, "unreadable", "unreadable"),
+    (consent.UNREADABLE_STATE, "unreadable", "unreadable"),
 ])
 def test_each_state_answers_per_purpose(state, inference, provider_read):
-    assert ss.may_send(state, "inference").reason == inference
-    assert ss.may_send(state, "provider_read").reason == provider_read
-    assert ss.may_send(state, "inference").allowed is (inference is None)
-    assert ss.may_send(state, "provider_read").allowed is (provider_read is None)
+    assert consent.may_send(state, "inference").reason == inference
+    assert consent.may_send(state, "provider_read").reason == provider_read
+    assert consent.may_send(state, "inference").allowed is (inference is None)
+    assert consent.may_send(state, "provider_read").allowed is (provider_read is None)
 
 
 @pytest.mark.parametrize(("reason", "sentence"), [
-    ("switched_off", ss.ONLINE_OFF), ("tick_stale", ss.ONLINE_OFF), ("not_ticked", ss.ONLINE_OFF),
-    ("local_chosen", ss.LOCAL_CHOSEN), ("no_card", ss.NO_CARD),
-    ("unreadable", ss.STATE_UNREADABLE),
+    ("switched_off", consent.ONLINE_OFF), ("tick_stale", consent.ONLINE_OFF),
+    ("not_ticked", consent.ONLINE_OFF),
+    ("local_chosen", consent.LOCAL_CHOSEN), ("no_card", consent.NO_CARD),
+    ("unreadable", consent.STATE_UNREADABLE),
 ])
 def test_the_sentence_is_chosen_with_the_reason(reason, sentence):
     states = {"switched_off": _state(switch_on=False),
@@ -80,8 +81,8 @@ def test_the_sentence_is_chosen_with_the_reason(reason, sentence):
               "not_ticked": _state(tick_current=False),
               "local_chosen": _state(card_choice="local"),
               "no_card": _state(card_is_stored=False),
-              "unreadable": ss.UNREADABLE_STATE}
-    decision = ss.may_send(states[reason], "provider_read")
+              "unreadable": consent.UNREADABLE_STATE}
+    decision = consent.may_send(states[reason], "provider_read")
     assert (decision.reason, decision.sentence) == (reason, sentence)
 
 
@@ -93,62 +94,63 @@ def test_the_sentence_is_chosen_with_the_reason(reason, sentence):
     (_state(card_choice="local", card_is_stored=False), "local_chosen"),
     (_state(switch_on=False), "switched_off"),
     (_state(tick_current=False, tick_stale=True), "tick_stale"),
-    (ss.UNREADABLE_STATE, "unreadable"),
+    (consent.UNREADABLE_STATE, "unreadable"),
 ])
 def test_connect_keeps_the_rule_it_had_before_283(state, reason):
     """#283 changed the provider reads only. The person's own Connect press under standing
     consent still runs on a card with no saved choice, and still stops for Local, the switch,
     the tick and an unreadable state."""
-    assert ss.may_send(state, "connect").reason == reason
+    assert consent.may_send(state, "connect").reason == reason
 
 
 def test_the_no_card_sentence_is_the_one_the_owner_approved():
     """Owner, item 88, 2026-12-01: "Approve as written" (D-ARCH-11 amendment)."""
-    assert ss.NO_CARD == (
+    assert consent.NO_CARD == (
         "No choice is saved under Settings > This computer, so online models are not in use. "
         "Choose Online model or Both there to use them.")
 
 
 def test_key_checks_and_local_calls_are_always_allowed():
-    for state in (ss.UNREADABLE_STATE, _state(switch_on=False), _state(card_is_stored=False)):
-        assert ss.may_send(state, "key_check").allowed
-        assert ss.may_send(state, "local").allowed
+    for state in (consent.UNREADABLE_STATE, _state(switch_on=False), _state(card_is_stored=False)):
+        assert consent.may_send(state, "key_check").allowed
+        assert consent.may_send(state, "local").allowed
 
 
 def test_an_escalation_needs_its_approval():
-    refused = ss.may_send(_state(switch_on=False), "escalation")
+    refused = consent.may_send(_state(switch_on=False), "escalation")
     assert (refused.allowed, refused.reason) == (False, "not_confirmed")
-    assert ss.may_send(_state(switch_on=False), "escalation", approval=object()).allowed
+    assert consent.may_send(_state(switch_on=False), "escalation", approval=object()).allowed
 
 
 def test_an_unknown_purpose_is_an_error():
     with pytest.raises(ValueError):
-        ss.may_send(_state(), "inferance")
+        consent.may_send(_state(), "inferance")
 
 
 # ---------------------------------------------------------------------- reading OnlineState
 def test_state_of_reads_the_switch_the_tick_and_the_card():
-    s = ss.state_of(_settings(card={"setup.run_choice": "hosted", "llm.mode": "hosted"}))
-    assert s == ss.OnlineState(True, True, False, "hosted", True)
+    s = consent.state_of(_settings(card={"setup.run_choice": "hosted", "llm.mode": "hosted"}))
+    assert s == consent.OnlineState(True, True, False, "hosted", True)
 
 
 def test_state_of_judges_rows_given_for_this_call_over_the_loaded_card():
-    s = ss.state_of(_settings(card={"setup.run_choice": "hosted"}), {"setup.run_choice": "local"})
+    s = consent.state_of(_settings(card={"setup.run_choice": "hosted"}),
+                         {"setup.run_choice": "local"})
     assert (s.card_choice, s.card_is_stored) == ("local", True)
 
 
 def test_state_of_marks_a_stale_tick():
-    s = ss.state_of(_settings(stale=True, card={}))
+    s = consent.state_of(_settings(stale=True, card={}))
     assert (s.switch_on, s.tick_current, s.tick_stale) == (True, False, True)
 
 
 def test_state_of_reads_no_card_while_online_is_off():
-    s = ss.state_of(_settings(enabled=False, card={"setup.run_choice": "hosted"}))
+    s = consent.state_of(_settings(enabled=False, card={"setup.run_choice": "hosted"}))
     assert (s.card_choice, s.card_is_stored) == (None, False)
 
 
 # --------------------------------------------------- the two old rules are one-line delegates
-@pytest.mark.parametrize("fn", [ss.online_send_held, ss.online_not_in_use])
+@pytest.mark.parametrize("fn", [consent.online_send_held, consent.online_not_in_use])
 def test_the_old_rules_are_one_line_delegates(fn):
     import ast
     import textwrap
@@ -166,21 +168,21 @@ def test_the_default_card_answers_differently_per_purpose():
     """Owner question 1: on a default card (ticked, switched on, no choice saved) a confirmed
     send goes and the provider reads stay off. #283."""
     settings = _settings(card={})
-    assert ss.online_send_held(settings) is None
-    assert ss.online_not_in_use(settings, {}) in (ss.NO_CARD, ss.LOCAL_CHOSEN)
+    assert consent.online_send_held(settings) is None
+    assert consent.online_not_in_use(settings, {}) in (consent.NO_CARD, consent.LOCAL_CHOSEN)
     # With a key saved the default card shows Both, and still no read.
     with_key = _settings(card={})
     with_key.llm.backends["frontier"].api_key = "sk-invented-0000"
-    assert ss.run_choice(with_key, {}) == ("both", False)
-    assert ss.online_not_in_use(with_key, {}) == ss.NO_CARD
-    assert ss.online_send_held(with_key) is None
+    assert consent.run_choice(with_key, {}) == ("both", False)
+    assert consent.online_not_in_use(with_key, {}) == consent.NO_CARD
+    assert consent.online_send_held(with_key) is None
 
 
 def test_a_saved_choice_keeps_the_reads_on():
     settings = _settings(card={})
     settings.llm.backends["frontier"].api_key = "sk-invented-0000"
     for choice in ("both", "hosted"):
-        assert ss.online_not_in_use(settings, {"setup.run_choice": choice}) is None
+        assert consent.online_not_in_use(settings, {"setup.run_choice": choice}) is None
 
 
 # --------------------------------------------------------------- #282: a stale tick, the plan

@@ -278,7 +278,7 @@ async def test_a_model_build_in_flight_is_not_run_twice_across_a_maintenance_sto
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
         build = asyncio.create_task(mt.drain_once(sm, "http://127.0.0.1:11434", http=http))
         await asyncio.wait_for(started.wait(), 5)
-        async with app_mod.work_loops_stopped() as stopped:
+        async with app_mod.work_loops_stopped(30.0) as stopped:
             assert stopped is True
         finish.set()
         assert await build is True

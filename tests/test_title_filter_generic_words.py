@@ -348,6 +348,56 @@ async def test_a_stored_role_seen_again_under_a_title_the_rule_drops_is_left_as_
     assert tasks_after == tasks_before
 
 
+async def test_a_pursued_and_saved_role_seen_again_changed_under_a_dropped_title_keeps_everything(
+        sm, monkeypatch):
+    """DIS-82, owner 2026-12-17: the title filter applies to a posting seen again after it
+    changed, also for a role the person pursues and saved. The posting is dropped; the role, its
+    pursuit and its Save stay exactly as they were: nothing hidden, deleted or re-statused."""
+    from kestrel.db.models import Pursuit, Setting, Task
+    from kestrel.services import saved_roles
+
+    _write_filters({**_shipped(), "title_filter": {"generic_words": []}})  # the rule as it was
+    await _source_run(sm, monkeypatch, "greenhouse", ["Operations Analyst"])
+    async with sm() as s:
+        opp = (await s.execute(select(Opportunity))).scalar_one()
+        opp.stage, opp.stage_reason = "t3_done", "seeded"
+        s.add(Pursuit(opportunity_id=opp.id, track="employment", status="interviewing"))
+        await saved_roles.save(s, opp.id)
+        await s.commit()
+        oid, sid = opp.id, opp.source_id
+        before = (opp.title, opp.description_md, opp.version, opp.seen_count, opp.last_seen_at)
+        tasks_before = len((await s.execute(select(Task))).scalars().all())
+    paths.config_dir().joinpath("filters.yml").unlink()  # back to the shipped list
+
+    posting = RawPosting(external_id="0", title="Operations Analyst", org_name="Fictional Org",
+                         description_md="A rewritten invented posting with new duties.",
+                         location_raw="Remote", url="https://example.test/jobs/0")
+
+    class Again:
+        def validate_config(self, config: dict) -> None:
+            pass
+
+        async def fetch(self, config: dict, http: HttpClient) -> list[RawPosting]:
+            return [posting]
+
+    monkeypatch.setattr(runner, "get_adapter", lambda _kind: Again())
+    async with HttpClient(user_agent="test", respect_robots=False) as http:
+        outcome = await runner.run_source(sm, sid, http=http)
+    assert outcome.counts["dropped_unrelated_title"] == 1
+    assert outcome.counts["changed"] == 0
+    async with sm() as s:
+        opp = await s.get(Opportunity, oid)
+        pursuits = (await s.execute(select(Pursuit))).scalars().all()
+        saved = await s.get(Setting, saved_roles.key_for(oid))
+        tasks_after = len((await s.execute(select(Task))).scalars().all())
+    assert (opp.title, opp.description_md, opp.version, opp.seen_count,
+            opp.last_seen_at) == before
+    assert (opp.stage, opp.stage_reason, opp.archived_at) == ("t3_done", "seeded", None)
+    assert [(p.opportunity_id, p.status) for p in pursuits] == [(oid, "interviewing")]
+    assert saved is not None
+    assert tasks_after == tasks_before
+
+
 async def test_a_stored_role_is_not_changed_by_the_rule(sm, monkeypatch):
     async with sm() as s:
         o = Opportunity(track="employment", opp_type="job_posting", title="Operations Analyst",

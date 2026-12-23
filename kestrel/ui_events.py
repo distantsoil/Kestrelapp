@@ -49,7 +49,7 @@ RUN_MODES = frozenset({"form", "local", "hosted", "both"})
 RUN_CHOICES = frozenset({"usual", "other"})
 RUN_REFUSALS = frozenset({
     "no_pick", "signal", "bad_model", "not_confirmed", "changed", "held", "hosted_off", "refused",
-    "local_only", "none",
+    "local_only", "none", "bad_mode", "stale",
 })
 RUN_WAITS = frozenset({"already_scanning", "worker"})
 IMPORT_STAGES = frozenset({"read", "propose"})
@@ -86,10 +86,13 @@ EVENTS: dict[str, dict[str, Any]] = {
         "choice": ("enum", RUN_CHOICES),
     },
     "run_accepted": {
-        "route": ("enum", RUN_ROUTES), "queued": _I, "choice": ("enum", RUN_CHOICES),
-        "waits_on": ("enum", RUN_WAITS),
+        "route": ("enum", RUN_ROUTES), "mode": ("enum", RUN_MODES), "queued": _I,
+        "choice": ("enum", RUN_CHOICES), "waits_on": ("enum", RUN_WAITS),
     },
-    "run_refused": {"route": ("enum", RUN_ROUTES), "reason": ("enum", RUN_REFUSALS)},
+    "run_refused": {
+        "route": ("enum", RUN_ROUTES), "mode": ("enum", RUN_MODES),
+        "reason": ("enum", RUN_REFUSALS),
+    },
     "import_stage": {
         "stage": ("enum", IMPORT_STAGES), "outcome": ("enum", IMPORT_OUTCOMES),
         "reason": ("enum", IMPORT_REASONS), "ms": _I, "model": "model",

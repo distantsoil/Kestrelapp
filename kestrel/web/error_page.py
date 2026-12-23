@@ -86,6 +86,26 @@ def render(request: Request, exc: BaseException) -> Response:
         return HTMLResponse(body, status_code=500)
 
 
+# A page visit to a role Kestrel does not have (D-ERR-17403): the Role page, its tabs, Practice.
+ROLE_GONE_CODE = "APP-003"
+
+
+def role_gone(request: Request) -> Response:
+    """The answer for a role that is not there, status 404. A page visit gets a page inside the
+    app frame whose heading is the code's own title, with the code and the way back to Pipeline;
+    htmx and a caller that does not ask for HTML keep the bare reply, so no whole page is swapped
+    into a fragment."""
+    if wants_page(request):
+        from kestrel.web.deps import templates
+
+        entry = error_codes.get(ROLE_GONE_CODE)
+        return templates().TemplateResponse(
+            request, "gone.html", {"title": entry.title, "error_code": entry.code},
+            status_code=404,
+        )
+    return HTMLResponse("Not found", status_code=404)
+
+
 async def handle(request: Request, exc: Exception) -> Response:
     log.error(
         "unhandled_error", path=route_of(request) or "unmatched", error_type=type(exc).__name__,

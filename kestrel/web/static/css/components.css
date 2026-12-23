@@ -573,6 +573,10 @@ html.k-leaving .k-win { transform: scale(.97); opacity: 0; transition: transform
 .k-scene__title { position: relative; z-index: 1; display: flex; align-items: center; gap: 14px; }
 .k-scene__title h1 { margin: 0; font-size: var(--fs-2xl); letter-spacing: -.01em; white-space: nowrap; }
 .k-scene__sub { color: var(--muted); font-size: var(--fs-md); }
+/* At phone width the title row wraps: the band clips, so what runs past it was cut (#362). */
+@media (max-width: 700px) {
+  .k-scene__title { flex-wrap: wrap; row-gap: 8px; }
+}
 .k-scene[data-animate="0"] svg, .k-scene[data-animate="0"] svg * { animation: none !important; }
 .sc-night { display: none; }
 [data-theme="dark"] .sc-night { display: inline; }
@@ -1068,6 +1072,8 @@ html.k-going, html.k-going * { cursor: progress; }
   box-shadow: var(--shadow); display: grid; place-items: center; color: var(--brand); padding: 0;
   opacity: 0; pointer-events: none; transition: opacity .25s; cursor: pointer; }
 .k-cue.is-show { opacity: .95; pointer-events: auto; }
+/* A box's cue glides to its new place when the box changes size. */
+.k-cue.is-show:not(.k-cue--fixed) { transition: opacity .25s, top .25s; }
 .k-cue svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2.4;
   stroke-linecap: round; stroke-linejoin: round; }
 .k-cue--down.is-show svg { animation: k-cue-down 1.6s ease-in-out infinite; }
@@ -1310,3 +1316,9 @@ html[data-reduce-motion="1"] .k-consent__hint.is-on { animation: none; opacity: 
 .k-key-mac { display: none; }
 .k-mac .k-key-mac { display: inline; }
 .k-mac .k-key-pc { display: none; }
+
+/* Dialog fallback (no showModal, or it threw): fixed in the viewport over its own scrim, so no
+   ancestor (the Today strip clips) can cut it. Here so every page has it (#311). */
+.k-dlg-scrim { position: fixed; inset: 0; z-index: 1000; background: var(--scrim); }
+dialog[data-kfallback][open] { position: fixed; z-index: 1001; inset: 0; margin: auto;
+  height: fit-content; max-height: calc(100vh - 32px); }

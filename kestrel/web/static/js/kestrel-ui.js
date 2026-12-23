@@ -623,13 +623,8 @@
     var t = topmost();
     if (!t) return;
     if (e.key === 'Escape') { e.preventDefault(); close(t); return; }
-    if (e.key === 'Tab' && t.kind !== 'flyout') {
-      var items = focusable(t.el);
-      if (!items.length) { e.preventDefault(); return; }
-      var first = items[0], last = items[items.length - 1];
-      if (e.shiftKey && doc.activeElement === first) { e.preventDefault(); last.focus(); }
-      else if (!e.shiftKey && doc.activeElement === last) { e.preventDefault(); first.focus(); }
-    }
+    // Already moved by a dialog or widget on top: leave it.
+    if (e.key === 'Tab' && t.kind !== 'flyout' && !e.defaultPrevented) root.KDialog.tab(t.el, e);
   }
   function onOutside(e) {
     var t = topmost();
@@ -1095,6 +1090,7 @@
     // Only a press, a submit, a change or a key counts: polls, lazy loads and background
     // htmx.ajax calls stay quiet. A page that explains its own failure sets detail.kHandled.
     var PERSON = /^(click|submit|change|input|search|keyup|keydown)$/;
+    var FAILED_CODE = 'APP-002';  // kestrel/error_codes.py: "An action did not go through"
     var failed = function (e) {
       var d = e.detail || {};
       var ev = d.requestConfig && d.requestConfig.triggeringEvent;
@@ -1105,10 +1101,13 @@
       if (hdr && hdr.indexOf('k-toast') >= 0) d.kHandled = true;
       setTimeout(function () {
         if (d.kHandled) return;
-        toast(e.type === 'htmx:sendError'
-          ? 'Kestrel did not answer, so nothing changed. Try again in a moment.'
-          : 'That did not go through, so nothing changed. Try again; if it keeps happening, report it with a diagnostics file from Settings.',
-          { tone: 'warn', code: answerCode(d.xhr) });
+        if (e.type === 'htmx:sendError') {
+          toast('Kestrel did not answer, so nothing changed. Try again in a moment.', { tone: 'warn' });
+          return;
+        }
+        // The answer's own code, or this toast's own (D-ERR-17402): it always shows one.
+        toast('That did not go through, so nothing changed. Try again; if it keeps happening, report it with a diagnostics file from Settings.',
+          { tone: 'warn', code: answerCode(d.xhr) || FAILED_CODE });
       }, 0);
     };
     doc.addEventListener('htmx:responseError', failed);
@@ -1506,15 +1505,19 @@
       if (!main) return;
       var r = main.getBoundingClientRect();
       cs.up.style.left = cs.down.style.left = (r.left + r.width / 2) + 'px';
-    } else {
-      if (!cs.el.isConnected) { cs.up.remove(); cs.down.remove(); return; }
+    } else if (!cs.el.isConnected) {
+      cs.up.remove(); cs.down.remove(); return;
+    } else if (!cs.inline) {
       var er = cs.el.getBoundingClientRect(), hr = cs.host.getBoundingClientRect();
       cs.up.style.left = cs.down.style.left = (er.left - hr.left + er.width / 2) + 'px';
       cs.up.style.top = (er.top - hr.top + 8) + 'px';
       cs.down.style.top = (er.bottom - hr.top - 42) + 'px';
     }
-    var showUp = !cs.moving && more > 4 && top > 8;
-    var showDown = !cs.moving && more > 4 && top < more - 8;
+    // The row cue covers nothing, so it stays put while the dialog scrolls; the floating ones
+    // step aside while their scroller moves.
+    var still = cs.inline || !cs.moving;
+    var showUp = still && more > 4 && top > 8;
+    var showDown = still && more > 4 && top < more - 8;
     if (page) {
       var m = doc.querySelector('.k-main').getBoundingClientRect();
       var lo = Math.max(m.left, 0) + 24, hi = Math.min(m.right, root.innerWidth) - 24;
@@ -1534,16 +1537,32 @@
     }
     cs.up.classList.toggle('is-show', showUp);
     cs.down.classList.toggle('is-show', showDown);
+    // Tests read "checked at rest, no cue" from this count instead of sleeping.
+    if (cs.el && !cs.moving) cs.el.dataset.kCueChecked = (+(cs.el.dataset.kCueChecked || 0) + 1);
   }
-  function cue(el) {
+  /* opts.host (D-UI-3307): the down cue alone goes inside that element, as the first item of
+     its row, instead of floating over the scroller. A short-window dialog uses its pinned button
+     row, so the cue sits beside the buttons and never over the text it scrolls. */
+  function cue(el, opts) {
     el = el ? el$(el) : null;
     if (el && el._kCues) return el._kCues;
     if (!el && cueSets.some(function (c) { return !c.el; })) return null;
-    var host = el ? el.parentElement : doc.body;
-    if (el && root.getComputedStyle(host).position === 'static') host.style.position = 'relative';
-    var cs = { el: el, host: host, up: cueEl('up', !el), down: cueEl('down', !el), moving: false, t: 0 };
-    host.appendChild(cs.up);
-    host.appendChild(cs.down);
+    var inline = !!(el && opts && opts.host);
+    var host = inline ? opts.host : el ? el.parentElement : doc.body;
+    if (el && !inline && root.getComputedStyle(host).position === 'static') {
+      host.style.position = 'relative';
+    }
+    var cs = { el: el, host: host, up: cueEl('up', !el), down: cueEl('down', !el), moving: false,
+               t: 0, inline: inline };
+    if (inline) {
+      cs.down.classList.add('k-cue--inline');
+      // A press pages the dialog and leaves focus on the control the person was using.
+      cs.down.addEventListener('mousedown', function (e) { e.preventDefault(); });
+      host.insertBefore(cs.down, host.firstChild);
+    } else {
+      host.appendChild(cs.up);
+      host.appendChild(cs.down);
+    }
     var scroller = el || root;
     [['up', -1], ['down', 1]].forEach(function (p) {
       cs[p[0]].addEventListener('click', function () {
@@ -1556,9 +1575,65 @@
       cs.t = setTimeout(function () { cs.moving = false; cueUpdate(cs); }, 650);
     }, { passive: true });
     if (el) el._kCues = cs;
+    // A neighbor that grows (the sidebar's status readout, loading late) resizes this box and
+    // nothing else cueWatch sees, so each box is watched too.
+    if (el && root.ResizeObserver) new root.ResizeObserver(cueContentChanged).observe(el);
     cueSets.push(cs);
+    if (inline && root.ResizeObserver) {  // content that grows or a window that changes size
+      var ro = new root.ResizeObserver(function () { cueUpdate(cs); });
+      ro.observe(el);
+      if (el.firstElementChild) ro.observe(el.firstElementChild);
+    }
     cueUpdate(cs);
     return cs;
+  }
+
+  /* Short-window dialogs (#306, D-UI-3306, D-UI-3307). Under 480 px tall a dialog.sf-dialog
+     scrolls as one column with its button row pinned (surfaces.css). Every one of them, however
+     it was opened (showModal, the open attribute, the no-showModal fallback):
+     - opens at the top with its title in view. Opening focuses a control (Run now its chosen
+       option, the first-run break its button in the pinned row) and the browser scrolled to it;
+       focus stays where it was, only the scroll goes back to the top;
+     - gets the down cue in its button row while there is more below. */
+  function dialogOpened(d) {
+    if (d.__kOpenSeen) return;
+    d.__kOpenSeen = true;
+    var foot = d.querySelector('.sf-foot');
+    d.scrollTop = 0;
+    d.__kHeld = true;
+    // WebKit scrolls the focused control into view a rendering update later, so the top is held
+    // until the person first acts on the dialog (wheel, touch, key, press), never by a timer.
+    if (!d.__kHoldWired) {
+      d.__kHoldWired = true;
+      var free = function () { d.__kHeld = false; };
+      ['wheel', 'touchstart', 'keydown', 'pointerdown'].forEach(function (t) {
+        d.addEventListener(t, free, { passive: true, capture: true });
+      });
+      d.addEventListener('scroll', function () {
+        if (d.__kHeld && d.scrollTop !== 0) d.scrollTop = 0;
+      }, { passive: true });
+    }
+    if (foot && !d._kCues) cue(d, { host: foot });
+  }
+  function dialogClosed(d) { d.__kOpenSeen = false; d.__kHeld = false; }
+  function watchDialogs() {
+    var check = function (d) {
+      if (!d.matches || !d.matches('dialog.sf-dialog')) return;
+      if (d.open) dialogOpened(d); else dialogClosed(d);
+    };
+    Array.prototype.forEach.call(doc.querySelectorAll('dialog.sf-dialog'), check);
+    if (!root.MutationObserver) return;
+    new root.MutationObserver(function (list) {
+      list.forEach(function (m) {
+        if (m.type === 'attributes') { check(m.target); return; }
+        Array.prototype.forEach.call(m.addedNodes, function (n) {
+          if (n.nodeType !== 1) return;
+          check(n);
+          if (n.querySelectorAll) Array.prototype.forEach.call(n.querySelectorAll('dialog.sf-dialog'), check);
+        });
+      });
+    }).observe(doc.documentElement, { attributes: true, attributeFilter: ['open'], childList: true,
+                                       subtree: true });
   }
   function refreshCues() { cueSets.forEach(cueUpdate); }
   // The content changed (htmx swap, late load, something opened): scan again once it settles.
@@ -2575,6 +2650,7 @@
     });
     var ready = function () {
       applyStored(); motionTargets(); topTips(); init(doc); watchCenter(); frameInit();
+      watchDialogs();
       if (doc.querySelector('.k-main')) {
         cue(null);
         var nav = doc.querySelector('.side .mainnav');

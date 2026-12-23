@@ -40,6 +40,7 @@ from kestrel import paths
 from kestrel.db import migrate
 from kestrel.db.engine import forget_engine, make_async_engine
 from kestrel.db.models import Setting
+from kestrel.llm import consent
 
 pytestmark = pytest.mark.usefixtures("_isolate_data_home")
 
@@ -130,11 +131,10 @@ def _gate() -> str | None:
     """What the one send gate says now, from the stored rows (None: a send may go). The client
     asks exactly this before every request to an online provider, and the worker asks the same
     rule of the same rows for each task of a run that is going."""
-    from kestrel.services import setup_state as ss
     from kestrel.services.setting_overrides import load_settings_with_db
 
     async def f(s):
-        return await ss.online_send_held_now(await load_settings_with_db(s))
+        return await consent.online_send_held_now(await load_settings_with_db(s))
 
     return _db(f)
 
@@ -237,7 +237,6 @@ def test_the_online_models_switch_moves_the_run_card_with_it(start, to, want):
     panel said Kestrel runs on online models while the card still showed On this computer and
     the gate held every send; or it said local while the card kept Online model and the next
     visit to the card wrote the online mode back."""
-    from kestrel.services import setup_state as ss
 
     with _client() as c:
         _online_rows(enabled=True, choice=start, mode="hosted" if start == "hosted" else "local")
@@ -247,7 +246,7 @@ def test_the_online_models_switch_moves_the_run_card_with_it(start, to, want):
         want_mode = "hosted" if want == "hosted" else "local"
         assert _stored() == {CHOICE: want, MODE: want_mode, ENABLED: True}
         assert _agree(c, f"{start} switched to {to}") == want
-        assert _gate() == (ss.LOCAL_CHOSEN if want == "local" else None)
+        assert _gate() == (consent.LOCAL_CHOSEN if want == "local" else None)
 
 
 @pytest.mark.parametrize("start", ["local", "both", "hosted"])
@@ -266,13 +265,12 @@ def test_the_run_card_moves_the_online_models_panel_with_it(start, to):
 def test_rows_left_by_the_old_switch_read_the_same_on_both_pages():
     """An install that used the old switch holds On this computer on the card and hosted in the
     mode row. Both pages now say this computer, as the send gate does."""
-    from kestrel.services import setup_state as ss
 
     with _client() as c:
         _online_rows(enabled=True, choice="local", mode="hosted")
         card = _card(c.get("/settings/computer/mode").text)
         panel = c.get("/settings/hosted").text
-        assert card == "local" and _gate() == ss.LOCAL_CHOSEN
+        assert card == "local" and _gate() == consent.LOCAL_CHOSEN
         assert not _panel_says_online(panel)
         # Pressing the legacy fix or the card settles the rows.
         _switch(c, "local")
@@ -309,11 +307,10 @@ def test_rows_left_by_the_old_switch_say_sending_nowhere_on_the_panel():
     """The held state: On this computer on the card, hosted in the mode row, online models on.
     The gate holds every send, so no part of the panel may say one is under way. The per-step
     chips used to read "online, sending" under a status line that said nothing is sent."""
-    from kestrel.services import setup_state as ss
 
     with _client() as c:
         _online_rows(enabled=True, choice="local", mode="hosted")
-        assert _gate() == ss.LOCAL_CHOSEN
+        assert _gate() == consent.LOCAL_CHOSEN
         panel = c.get("/settings/hosted").text
         assert _said(panel) == set()
         # The two scoring steps keep their assignment, said in the words for a step that is
@@ -532,7 +529,6 @@ def test_a_deeper_read_is_sent_on_its_confirmation_with_online_models_off(monkey
     import httpx
 
     from kestrel.llm.client import ExternalBackendError, LLMClient
-    from kestrel.services import setup_state as ss
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-invented")
     schema = {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"]}
@@ -556,7 +552,7 @@ def test_a_deeper_read_is_sent_on_its_confirmation_with_online_models_off(monkey
     with _client():
         _online_rows(enabled=False, choice="local", mode="local")
         settings = _settings()
-        assert ss.online_send_held(settings) == ss.ONLINE_OFF
+        assert consent.online_send_held(settings) == consent.ONLINE_OFF
         assert asyncio.run(call(settings)) == 0
         assert asyncio.run(call(settings, allow_external=True)) == 1
 
@@ -741,7 +737,7 @@ def _legacy_warning(panel: str) -> list[str]:
 @pytest.mark.parametrize("combination", sorted(LEGACY_ROW_SAYS, key=repr), ids=repr)
 def test_with_a_row_from_before_the_choice_the_panel_says_what_each_step_does(
         combination, monkeypatch):
-    from kestrel.pipeline._shared import tier_is_hosted
+    from kestrel.llm.consent import tier_is_hosted
 
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     enabled, choice, mode = combination
@@ -853,7 +849,7 @@ def test_a_step_with_no_online_assignment_and_a_row_from_before_the_choice(
     first fix it still read that when the gate closed, and this test pinned it: wrong, because
     a held call to an online backend is refused by the client, it is not run on this computer.
     And its node was drawn in the This computer lane beside a chip that said sending."""
-    from kestrel.pipeline._shared import tier_is_hosted
+    from kestrel.llm.consent import tier_is_hosted
 
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     enabled, choice, mode = combination
@@ -912,7 +908,7 @@ def test_an_old_row_on_research_or_signals_reads_like_any_other_step(case, monke
     """Sending and held: the chip and the lane follow the rule every other step follows. The
     panel used to read an own row only for Quick screen, Full review and Document selection, so
     when held these two read "no online assignment; stays local" in the This computer lane."""
-    from kestrel.pipeline._shared import tier_is_hosted
+    from kestrel.llm.consent import tier_is_hosted
 
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     tier, name, short, enabled, choice, mode, sends, chip, lane = case
@@ -1010,7 +1006,7 @@ def test_a_provider_held_as_out_of_credit_is_not_shown_as_sending(case, monkeypa
     from kestrel.llm import credit
     from kestrel.llm import providers as prov
     from kestrel.llm.client import LLMClient, tier_credit_hold
-    from kestrel.pipeline._shared import tier_is_hosted
+    from kestrel.llm.consent import tier_is_hosted
     from kestrel.services.setting_overrides import load_settings_with_db
 
     keys = {"frontier": "sk-or-invented", "anthropic": "sk-ant-invented"}
@@ -1171,7 +1167,7 @@ def test_cannot_switch_yet_is_said_whenever_switching_is_impossible(choice, send
     chosen, and the page says "Cannot switch yet" with the reason. A row from before the choice
     that makes Full review send does not hide that note."""
     from kestrel.config import hosted_mode_problem
-    from kestrel.pipeline._shared import tier_is_hosted
+    from kestrel.llm.consent import tier_is_hosted
 
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     with _client() as c:
@@ -1228,13 +1224,12 @@ def test_choosing_online_then_turning_online_models_on_needs_no_second_page_view
     """Case 2. Online model chosen on the card before online models were ever turned on is the
     pending setup. Turning them on with the tick used to leave the mode row on local until some
     page happened to be opened; a page view then wrote it."""
-    from kestrel.services import setup_state as ss
 
     with _client() as c:
         _put(_assigned_rows())
         assert "online model" in _press(c, "online").headers["HX-Trigger"]
         assert _stored() == {CHOICE: "hosted", MODE: None, ENABLED: None}
-        assert _agree(c, "pending") == "hosted" and _gate() == ss.ONLINE_OFF
+        assert _agree(c, "pending") == "hosted" and _gate() == consent.ONLINE_OFF
         # Without the tick nothing is recorded and nothing moves.
         _toggle(c, action="on")
         assert _stored() == {CHOICE: "hosted", MODE: None, ENABLED: None}
@@ -1248,20 +1243,19 @@ def test_choosing_online_then_turning_online_models_on_needs_no_second_page_view
 def test_turning_online_models_on_never_chooses_online_for_the_person():
     """Case 2, the other way round: online models turned on while the card is on this computer
     changes neither card row, and the gate still holds every send."""
-    from kestrel.services import setup_state as ss
 
     with _client() as c:
         _online_rows(enabled=False, choice="local", mode="local")
         _toggle(c, action="on", ack="on")
         assert _stored() == {CHOICE: "local", MODE: "local", ENABLED: True}
-        assert _agree(c, "on, card local") == "local" and _gate() == ss.LOCAL_CHOSEN
+        assert _agree(c, "on, card local") == "local" and _gate() == consent.LOCAL_CHOSEN
         # The switch to online is refused while online models are off, and stores nothing.
         _toggle(c, action="off")
         before = _stored()
         r = _switch(c, "hosted")
         assert "Still on local models" in r.text
         assert _stored() == before == {CHOICE: "local", MODE: "local", ENABLED: False}
-        assert _agree(c, "refused while off") == "local" and _gate() == ss.ONLINE_OFF
+        assert _agree(c, "refused while off") == "local" and _gate() == consent.ONLINE_OFF
 
 
 def test_neither_switch_writes_a_consent_row():
@@ -1284,16 +1278,15 @@ def test_turning_either_one_off_holds_the_next_send_of_a_run_that_is_going(off):
     gate, on the stored rows, before each role. Whichever control says this computer, the gate
     holds the next send. The Online models switch used to leave the card on Online model, so
     the gate let the rest of the run go online after the page said local."""
-    from kestrel.services import setup_state as ss
 
     with _client() as c:
         _online_rows(enabled=True, choice="hosted", mode="hosted")
         began = _settings()  # what the run holds: loaded while online
-        assert began.llm.mode == "hosted" and ss.online_send_held(began) is None
+        assert began.llm.mode == "hosted" and consent.online_send_held(began) is None
 
         def held_for_the_run() -> str | None:
             async def f(_s):
-                return await ss.online_send_held_now(began)
+                return await consent.online_send_held_now(began)
 
             return _db(f)
 
@@ -1304,13 +1297,13 @@ def test_turning_either_one_off_holds_the_next_send_of_a_run_that_is_going(off):
             _switch(c, "local")
         else:
             _toggle(c, action="off")
-        want = ss.ONLINE_OFF if off == "turn off" else ss.LOCAL_CHOSEN
+        want = consent.ONLINE_OFF if off == "turn off" else consent.LOCAL_CHOSEN
         assert held_for_the_run() == want
         # The worker's own per-task read is the same rule on the same rows.
         rows = _db(lambda s: _online_state_rows(s))
-        live = ss.hosted_mode_from_rows(began.llm.hosted_mode, rows)
+        live = consent.hosted_mode_from_rows(began.llm.hosted_mode, rows)
         now = began.model_copy(update={"llm": began.llm.model_copy(update={"hosted_mode": live})})
-        assert ss.online_send_held(now) == want
+        assert consent.online_send_held(now) == want
         assert _agree(c, f"off by {off}") == "local"
 
 
@@ -1327,16 +1320,15 @@ async def _online_state_rows(s) -> dict:
 
 def test_turning_online_models_off_and_on_again_stays_on_this_computer():
     """Turn off writes the card choice through the same owner as the card does."""
-    from kestrel.services import setup_state as ss
 
     with _client() as c:
         _online_rows(enabled=True, choice="both", mode="local")
         _toggle(c, action="off")
         assert _stored() == {CHOICE: "local", MODE: "local", ENABLED: False}
-        assert _agree(c, "off") == "local" and _gate() == ss.ONLINE_OFF
+        assert _agree(c, "off") == "local" and _gate() == consent.ONLINE_OFF
         _toggle(c, action="on", ack="on")
         assert _stored() == {CHOICE: "local", MODE: "local", ENABLED: True}
-        assert _agree(c, "on again") == "local" and _gate() == ss.LOCAL_CHOSEN
+        assert _agree(c, "on again") == "local" and _gate() == consent.LOCAL_CHOSEN
 
 
 # ------------------------------------------------------------------- Connect and the CLI
@@ -1391,7 +1383,6 @@ def test_a_press_on_the_choice_shown_by_default_is_stored_and_survives_connect(m
     """A fresh install shows On this computer with nothing stored. Pressing it used to store
     nothing, so connecting a provider later turned the card to Both with no press on the card.
     The press is the person's choice: it is stored once, and a second press says nothing."""
-    from kestrel.services import setup_state as ss
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-invented")
     with _client() as c:
@@ -1403,7 +1394,7 @@ def test_a_press_on_the_choice_shown_by_default_is_stored_and_survives_connect(m
         assert "Connected" in _connect(c, ack="on").text
         assert _stored() == {CHOICE: "local", MODE: "local", ENABLED: True}
         assert _agree(c, "connected after choosing this computer") == "local"
-        assert _gate() == ss.LOCAL_CHOSEN
+        assert _gate() == consent.LOCAL_CHOSEN
 
 
 def test_connect_without_the_tick_changes_no_owned_field(monkeypatch):
@@ -1449,7 +1440,6 @@ def test_a_choice_the_card_cannot_show_is_still_refused_and_stores_nothing():
     the card with the reason, and neither the card nor the Online models switch stores them."""
     import html
 
-    from kestrel.services import setup_state as ss
 
     with _client() as c:
         _online_rows(enabled=False, choice="local", mode="local")
@@ -1459,11 +1449,11 @@ def test_a_choice_the_card_cannot_show_is_still_refused_and_stores_nothing():
             assert r.status_code == 200
             assert "k-toast" not in r.headers.get("HX-Trigger", "")
             said = re.findall(r'data-testid="st-mode-message"[^>]*>([^<]+)<', r.text)
-            assert [html.unescape(t) for t in said] == [ss.ONLINE_OFF]
+            assert [html.unescape(t) for t in said] == [consent.ONLINE_OFF]
             assert _stored() == before
         assert "Still on local models" in _switch(c, "hosted").text
         assert _stored() == before
-        assert _agree(c, "refused") == "local" and _gate() == ss.ONLINE_OFF
+        assert _agree(c, "refused") == "local" and _gate() == consent.ONLINE_OFF
 
 
 def test_online_switched_off_between_the_switch_check_and_its_write_stores_no_online_choice(
@@ -1489,7 +1479,7 @@ def test_online_switched_off_between_the_switch_check_and_its_write_stores_no_on
         assert r.status_code == 200 and fired == ["hosted"]
         assert _stored() == {CHOICE: "local", MODE: "local", ENABLED: False}
         assert "Kestrel now runs on hosted models" not in r.text
-        assert _agree(c, "off in between") == "local" and _gate() == ss.ONLINE_OFF
+        assert _agree(c, "off in between") == "local" and _gate() == consent.ONLINE_OFF
 
 
 # --------------------------------------------------------------- case 6: two requests together

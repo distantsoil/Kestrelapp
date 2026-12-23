@@ -24,6 +24,10 @@
   white-space: nowrap; }
 .rl-page .k-scene__title { align-items: center; justify-content: flex-start; gap: 14px; }
 .rl-page .k-scene__title h1 { white-space: normal; min-width: 0; }
+/* A title that is one long unbroken word breaks inside the band instead of pushing the Open
+   posting button out past its clipped edge (issue 195). */
+.rl-page .k-scene__title h1 { overflow-wrap: anywhere; }
+.rl-page .k-scene__stack, .rl-page .k-scene__title { min-width: 0; max-width: 100%; }
 .rl-postbtn { flex: none; text-decoration: none; }
 .rl-postbtn.is-off { opacity: .55; cursor: not-allowed; }
 .rl-facts { display: flex; flex-wrap: wrap; gap: 4px 18px; color: var(--ink); font-size: 14px; margin-top: 6px; }
@@ -41,8 +45,10 @@
   border-radius: 9px; padding: 1px 7px; }
 .rl-tabs a.is-on { color: var(--ink); }
 .rl-tabs a:hover { color: var(--ink); }
+/* The ink line is drawn over the foot of the active tab; it takes no pointer, so a press on the
+   tab's lowest 3 px still reaches the tab (issue 195). */
 .rl-tabs__ink { position: absolute; bottom: -1px; height: 3px; border-radius: 3px; background: var(--brand);
-  left: 0; width: 0; transition: left .35s var(--ease), width .35s var(--ease); }
+  left: 0; width: 0; transition: left .35s var(--ease), width .35s var(--ease); pointer-events: none; }
 .rl-pane { min-width: 0; }
 
 /* ---------------------------------------------------------------------- the grid and its cards */

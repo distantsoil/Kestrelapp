@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import hashlib
 import json
+from collections.abc import Callable
 from datetime import date, timedelta
 from typing import Any
 
@@ -18,6 +19,7 @@ from kestrel.config import Settings
 from kestrel.db.base import utcnow_iso
 from kestrel.db.models import Opportunity, Org, Pursuit, Task
 from kestrel.docs.current_employer import load_employer_map
+from kestrel.llm.consent import CONSENT_KEY
 from kestrel.llm.engine_cycle import EngineWaitError, engine_unreachable
 from kestrel.llm.plain_repair import enforce
 from kestrel.llm.prompts import load_prompt
@@ -25,7 +27,7 @@ from kestrel.llm.service_name import service_name
 from kestrel.pipeline._shared import run_prompt_hosted
 from kestrel.queue.queue import TaskQueue
 from kestrel.services import pursuit_board
-from kestrel.services.online_consent import CONSENT_KEY, consent_payload
+from kestrel.services.online_consent import consent_payload
 from kestrel.services.setting_overrides import load_settings_with_db
 
 TASK_TYPE = "follow_up"
@@ -83,7 +85,7 @@ def routing(settings: Settings) -> dict[str, Any]:
 async def send_problem(session: AsyncSession, settings: Settings) -> str | None:
     if not routing(settings)["online"]:
         return None
-    from kestrel.services.setup_state import online_send_held, send_refusal
+    from kestrel.llm.consent import online_send_held, send_refusal
 
     why_not = online_send_held(settings)
     if why_not is not None:
@@ -199,7 +201,7 @@ async def _write(session: AsyncSession, client: Any, task: Task) -> dict[str, An
 
 async def drain(
     sm: async_sessionmaker[AsyncSession], make_client: Any, *, stop: Any = None,
-    settings: Any = None,
+    settings: Any = None, halted: Callable[[], bool] | None = None,
 ) -> int:
     from kestrel.pipeline.worker import _renew_lease, engine_lost_for, local_engine_ready
 
@@ -212,6 +214,8 @@ async def drain(
     worker_id = "follow-up-drafts"
     count = 0
     while stop is None or not stop.is_set():
+        if halted is not None and halted():
+            break  # stop, pause or a restore's hold: claim nothing more (#163 A3b)
         if engine_lost_for(settings, TIER):
             break  # a call this cycle could not reach Ollama: lease nothing more (round 6)
         task = await queue.lease(worker_id, types=[TASK_TYPE], lease_seconds=900)

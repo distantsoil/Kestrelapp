@@ -62,7 +62,7 @@
         <small data-testid="usajobs-sent">{{ usajobs_sent }}</small>
       </div>
       <div class="src-keypanel" id="src-adzuna" data-testid="adzuna-panel"{% if not values.get('board_adzuna') %} hidden{% endif %}>
-        <p class="src-intro">Adzuna needs a free app ID and app key of your own. <a class="k-link" href="{{ adzuna_signup }}" target="_blank" rel="noopener noreferrer" data-testid="adzuna-signup">Get a free Adzuna key</a>, then paste both here. A check uses up to 8 of your free calls (about 250 a day).</p>
+        <p class="src-intro">Adzuna needs a free app ID and app key of your own. <a class="k-link" href="{{ adzuna_signup }}" target="_blank" rel="noopener noreferrer" data-testid="adzuna-signup">Get a free Adzuna key</a>, then paste both here. A check uses up to 8 of about 250 free calls a day.</p>
         <div class="k-field"><label for="sh-azid">Adzuna app ID</label><input id="sh-azid" class="k-input" type="password" name="adzuna_id" autocomplete="off" placeholder="{{ 'App ID saved' if adzuna and adzuna.id_present else 'Paste your app ID' }}"></div>
         <div class="k-field"><label for="sh-azkey">Adzuna app key</label><input id="sh-azkey" class="k-input" type="password" name="adzuna_key" autocomplete="off" placeholder="{{ 'Key saved: ' ~ adzuna.masked if adzuna and adzuna.key_present else 'Paste your app key' }}"></div>
         <small data-testid="adzuna-sent">{{ adzuna_sent }}</small>

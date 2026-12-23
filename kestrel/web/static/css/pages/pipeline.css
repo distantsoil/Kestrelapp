@@ -10,6 +10,8 @@
 .pl-page, .pl-page * { box-sizing: border-box; }
 .pl-page .k-scene { margin: 0; padding: 4px 0 10px; }
 .pl-counts { color: var(--muted); font-size: var(--fs-md); white-space: nowrap; }
+/* Narrow window (issue 195): the counts wrap under the title instead of being cut off. */
+@container kwin (max-width: 700px) { .pl-counts { white-space: normal; min-width: 0; } }
 .pl-counts a { color: var(--link-ink); font-weight: 700; text-decoration: none; }
 .pl-counts a:hover { text-decoration: underline; }
 .pl-note { font-size: var(--fs-sm); color: var(--muted); text-align: right; }
@@ -397,4 +399,16 @@
   .pl-end { grid-column: 3; justify-self: start; }
   .pl-meta { white-space: normal; overflow-wrap: anywhere; }
   .pl-chip { white-space: normal; }
+  /* The bulk bar sits above the bottom navigation, not over it (issue 318, D-UI-31801). */
+  .pl-bulk { bottom: calc(72px + env(safe-area-inset-bottom)); }
+}
+
+/* issue 195 (S7): the meta line (company, place, work mode) wraps at every width instead of
+   ending in an ellipsis; the 700 px rule above left it cut from 701 to about 1100, where the
+   list is still narrow beside the rail. */
+.pl-meta { white-space: normal; overflow-wrap: anywhere; }
+/* Narrow page: the chips take the whole row and the Sort control goes under them. Beside it
+   the chips were squeezed into a 49 px column at 320, with Sort over "New today". */
+@container (max-width: 760px) {
+  .pl-chips { flex: 1 1 100%; }
 }

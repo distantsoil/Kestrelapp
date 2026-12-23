@@ -18,6 +18,7 @@ signing secrets exist.
    export checks the real ship runs, on a scratch export of HEAD, with nothing synced or pushed. It
    prints file paths and counts only and ends with `Ship preflight passed.` or
    `Ship preflight FAILED: <check names>`. The public tree has no such script and skips it.
+   Before the tag, also do the "Packaged Mac dialog check" below on the commit you will tag.
 3. Tag and push:
 
    ```bash
@@ -50,6 +51,29 @@ signing secrets exist.
 
 5. Check the Release page, download one installer and launch it on a machine that is not the build
    machine. The window opening and `<kestrel> doctor` running are the acceptance test.
+6. On the final (stable) tag, open the workflow run and confirm the `website` and `homebrew-tap`
+   jobs ran on the tag and were not skipped. A skipped job does not turn the run red.
+
+### Packaged Mac dialog check
+
+Done on a real Mac with the packaged app, because the browser tests do not show what the app's own
+window does. The bug: in the released 0.7.7 Mac app, "Run a scan" on Today can show the run choice
+as a one-row box with a scrollbar, the Run button out of reach and Tab only selecting the box.
+It was reported on macOS 26.6.2.
+
+1. Freeze the candidate: note the commit. Build its disk image from that commit (see "Building
+   locally"; unsigned is fine) and keep the released 0.7.7 disk image beside it.
+2. Unlock the screen and keep it unlocked. Run each app's binary with a new, empty data folder
+   (`KESTREL_DATA_HOME=<folder> <app>/Contents/MacOS/<binary>`), never your own data, one app at a
+   time. Send nothing online.
+3. In 0.7.7, press "Run a scan" and record the symptom with a screenshot.
+4. In the candidate, do the same: the whole dialog shows, and Tab reaches Run. Screenshot it.
+5. Report the macOS version and chip, the candidate commit, both screenshots, the gate results
+   already recorded for that commit, and which release approvals are still open.
+
+The check passes only when 0.7.7 shows the symptom and the candidate does not. If 0.7.7 does not
+show it, or the app window cannot be seen or driven, the check is not done: say which, and do not
+substitute a browser.
 
 ### Dry run
 

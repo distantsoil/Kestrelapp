@@ -279,7 +279,7 @@ def _patch_loop(monkeypatch, stop: asyncio.Event, *, scrape_work: bool):
         stats.completed = 1
         return stats
 
-    async def _tier0(sm, *, settings, track=None, limit=None):
+    async def _tier0(sm, *, settings, track=None, limit=None, halted=None):
         return {"seen": 0, "pass": 0, "reject": 0, "geo_uncertain": 0}
 
     async def _drain_embed(self, stats):
@@ -838,7 +838,7 @@ def _work_with(monkeypatch, *, fail_role: bool = False, stop_event=None, boom: b
             stop_event.set()  # the person quits mid-cycle
         return stats
 
-    async def _tier0_boom(sm, *, settings, track=None, limit=None):
+    async def _tier0_boom(sm, *, settings, track=None, limit=None, halted=None):
         raise RuntimeError("the sweep broke")
 
     monkeypatch.setattr(Worker, "drain_scrapes", _drain_scrapes)
@@ -1050,14 +1050,14 @@ def test_two_first_search_starts_at_once_enqueue_one_scrape_per_source():
     async def go(sm):
         q = TaskQueue(sm)
         calls: list[int] = []
-        real = q.enqueue
+        real = q.enqueue_scrape_once  # the scheduler's one scrape insert (#308)
 
         async def slow(*a, **k):
             calls.append(1)
             await asyncio.sleep(0.05)  # lets the other start run its check before this commits
             return await real(*a, **k)
 
-        q.enqueue = slow
+        q.enqueue_scrape_once = slow
 
         async def one():
             async with sm() as s:

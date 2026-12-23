@@ -20,12 +20,14 @@ operator's file."""
 
 from __future__ import annotations
 
+import math
 import os
 import shutil
 import tempfile
 import threading
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from itertools import permutations, product
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +37,7 @@ import yaml
 from kestrel import paths
 from kestrel.db.enums import TRACKS
 from kestrel.errors import UserFacingError, plain_os_reason, yaml_where
+from kestrel.rules.helpers import metro_entry
 from kestrel.rules.margin import MARGIN_STOPS
 from kestrel.services import names
 
@@ -405,15 +408,130 @@ def parse_metros(value: str | None) -> list[dict]:
     return out
 
 
+def _stored_metros(geo: dict) -> list:
+    """The stored metros as a list; a single hand-written entry is a list of one."""
+    raw = geo.get("onsite_metros")
+    return raw if isinstance(raw, list) else [] if raw is None else [raw]
+
+
+def _metro_line(metro: Any) -> str | None:
+    """The Location textarea line for one stored metro, or None for an entry the app does not
+    read as a metro (no name, a number, a `{name: [aliases]}` mapping)."""
+    m = metro_entry(metro)
+    if not isinstance(m, dict) or not m.get("name"):
+        return None
+    name, raw = str(m["name"]), m.get("aliases") or []
+    aliases = [str(a) for a in (raw if isinstance(raw, list) else [raw]) if str(a) != name]
+    line = f"{name}: {', '.join(aliases)}" if aliases else name
+    # A line break would show as several lines and save back as other metros: keep it unshown.
+    return line if len(line.splitlines()) == 1 else None
+
+
+def _metro_key(metro: Any) -> str | None:
+    """The line as a save would read it back, so equal-looking lines compare equal."""
+    line = _metro_line(metro)
+    parsed = parse_metros(line) if line is not None else []
+    return _metro_line(parsed[0]) if parsed else None
+
+
+def _align(stored: list, posted: list) -> dict[int, int]:
+    """Posted index to stored index for the lines still in their stored order (the longest
+    in-order match), so a line deleted or added above never moves a metro onto a same-looking
+    one. A changed line gives up its own stored entry, not a neighbor's (D-PROF-36501)."""
+    n, m = len(stored), len(posted)
+    best = [[0] * (m + 1) for _ in range(n + 1)]
+    for i in range(n - 1, -1, -1):
+        for j in range(m - 1, -1, -1):
+            hit = best[i + 1][j + 1] + 1 if stored[i] == posted[j] else 0
+            best[i][j] = max(best[i + 1][j], best[i][j + 1], hit)
+    pairs: dict[int, int] = {}
+    i = j = 0
+    while i < n and j < m:
+        if stored[i] == posted[j] and best[i][j] == best[i + 1][j + 1] + 1:
+            pairs[j] = i
+            i, j = i + 1, j + 1
+        elif best[i][j] == best[i + 1][j]:
+            i += 1
+        else:
+            j += 1
+    return pairs
+
+
+_MAX_READINGS = 1000  # pairings of same-looking lines with stored metros tried in one save
+
+
+def _fewest_edits(stored: list, posted: list) -> dict[int, int] | None:
+    """Posted index to stored index by the reading of the save that takes the fewest edits (a
+    line deleted, added, retyped or moved). Every line that reads as a stored metro keeps one;
+    which one only matters for same-looking metros, and equal readings keep the earliest. None
+    when same-looking lines allow more than _MAX_READINGS pairings (D-PROF-36501)."""
+    n, m = len(stored), len(posted)
+    groups = []
+    for key in dict.fromkeys(posted):
+        was = [i for i in range(n) if stored[i] == key]
+        now = [j for j in range(m) if posted[j] == key]
+        if was:
+            groups.append((was, now))
+    sizes = [sorted((len(was), len(now))) for was, now in groups]
+    if math.prod(math.perm(big, small) for small, big in sizes) > _MAX_READINGS:
+        return None
+    choices = [[list(zip(now, c, strict=False)) for c in permutations(was, len(now))]
+               if len(was) >= len(now)
+               else [list(zip(c, was, strict=False)) for c in permutations(now, len(was))]
+               for was, now in groups]
+
+    def edits(pairs: list[tuple[int, int]]) -> int:
+        """Kept lines out of order are moves; between two lines that stayed in order, the
+        stored entries dropped and the lines typed new pair up as retyped lines."""
+        kept_now, kept_was = {j for j, _ in pairs}, {i for _, i in pairs}
+        points = [(-1, -1), *sorted(pairs), (m, n)]
+        best = [0] * len(points)
+        for t in range(1, len(points)):
+            j, i = points[t]
+            best[t] = min(
+                best[u] + (t - u - 1) + max(
+                    sum(x not in kept_was for x in range(points[u][1] + 1, i)),
+                    sum(x not in kept_now for x in range(points[u][0] + 1, j)))
+                for u in range(t) if points[u][1] < i)
+        return best[-1]
+
+    # min keeps the first of equal readings, and the choices list the earliest entries first.
+    return dict(min(([p for part in combo for p in part] for combo in product(*choices)),
+                    key=edits))
+
+
+def keep_metros(stored: list, posted: list[dict]) -> list:
+    """A Location save never drops or rewrites a metro the person did not edit: a posted line
+    that reads as a stored metro keeps that entry as stored (its state and spelling included),
+    and an entry the textarea does not show stays in its place. A line is matched to its stored
+    entry by the fewest edits that explain the save, not by its row number (issue 365)."""
+    shown = [m for m in stored if _metro_key(m) is not None]
+    keys, posted_keys = [_metro_key(m) for m in shown], [_metro_key(p) for p in posted]
+    pairs = _fewest_edits(keys, posted_keys)
+    if pairs is None:
+        # shortcut: past _MAX_READINGS only the in-order match is tried, so two edits in one
+        # save can keep the other of two same-looking metros; raise the cap if lists get there.
+        pairs = _align(keys, posted_keys)
+        free = [j for j in range(len(shown)) if j not in pairs.values()]
+        for i, key in enumerate(posted_keys):  # a line moved out of order keeps its entry too
+            j = None if i in pairs else next((f for f in free if keys[f] == key), None)
+            if j is not None:
+                free.remove(j)
+                pairs[i] = j
+    kept = [shown[pairs[i]] if i in pairs else p for i, p in enumerate(posted)]
+    out, rest = [], iter(kept)
+    for m in stored:
+        if _metro_key(m) is None:
+            out.append(m)
+        elif (nxt := next(rest, None)) is not None:
+            out.append(nxt)
+    return out + list(rest)
+
+
 def metros_text(block: dict) -> str:
-    geo = block.get("geo_rules") if isinstance(block.get("geo_rules"), dict) else {}
-    out = []
-    for m in geo.get("onsite_metros") or []:
-        if not isinstance(m, dict) or not m.get("name"):
-            continue
-        aliases = [a for a in (m.get("aliases") or []) if a != m["name"]]
-        out.append(f"{m['name']}: {', '.join(aliases)}" if aliases else str(m["name"]))
-    return "\n".join(out)
+    raw = block.get("geo_rules")
+    geo: dict = raw if isinstance(raw, dict) else {}
+    return "\n".join(ln for ln in map(_metro_line, _stored_metros(geo)) if ln is not None)
 
 
 class PhoneState:
@@ -568,6 +686,14 @@ def _save_section(track: str, section: str, values: dict, keep_undo: bool) -> Pa
     paths.ensure_dirs()
     target = profile_path()
     data = _read(target)  # raises on an unreadable file: never overwrite what cannot be read
+    stored = data.get(track)
+    before: dict = stored if isinstance(stored, dict) else {}
+    posted_geo = values.get("geo_rules")
+    if section == "location" and isinstance(posted_geo, dict) and "onsite_metros" in posted_geo:
+        old_geo = before.get("geo_rules")
+        kept = keep_metros(_stored_metros(old_geo if isinstance(old_geo, dict) else {}),
+                           posted_geo["onsite_metros"] or [])
+        values = {**values, "geo_rules": {**posted_geo, "onsite_metros": kept}}
     block = data.get(track) if isinstance(data.get(track), dict) else {"track": track}
     block = dict(block)
     block.setdefault("track", track)
@@ -579,8 +705,7 @@ def _save_section(track: str, section: str, values: dict, keep_undo: bool) -> Pa
             block[key] = merged
         else:
             block[key] = val
-    _reconcile(data.get(track) if isinstance(data.get(track), dict) else {}, block, track,
-               section)
+    _reconcile(before, block, track, section)
     data[track] = block
 
     text = yaml.safe_dump(data, sort_keys=False, allow_unicode=True, width=100)

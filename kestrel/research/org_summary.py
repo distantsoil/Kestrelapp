@@ -489,8 +489,8 @@ async def _runs_online(session: AsyncSession) -> bool:
 
 async def _configured_dest(session: AsyncSession) -> str:
     """The destination (backend, base URL, model) the summary tier points at now."""
+    from kestrel.llm.consent import destination_id
     from kestrel.llm.prompts import load_prompt
-    from kestrel.services.online_consent import destination_id
     from kestrel.services.setting_overrides import load_settings_with_db
 
     return destination_id(await load_settings_with_db(session), load_prompt(PROMPT).tier)
@@ -498,8 +498,8 @@ async def _configured_dest(session: AsyncSession) -> str:
 
 async def _configured_model(session: AsyncSession) -> str:
     """The model the summary tier is configured with now."""
+    from kestrel.llm.consent import configured_model
     from kestrel.llm.prompts import load_prompt
-    from kestrel.services.online_consent import configured_model
     from kestrel.services.setting_overrides import load_settings_with_db
 
     return configured_model(await load_settings_with_db(session), load_prompt(PROMPT).tier)
@@ -685,6 +685,7 @@ async def drain_org_summaries(
     *,
     stop: Any = None,
     acquire: Acquire | None = None,
+    halted: Callable[[], bool] | None = None,
 ) -> int:
     """Run every queued summary task, one at a time, on the Tier 2 model. A transport error or
     unexpected failure goes back to the queue while attempts remain; a quarantined reply completes
@@ -701,6 +702,8 @@ async def drain_org_summaries(
     wid = "pipeline-org-summary"
     done = 0
     while stop is None or not stop.is_set():
+        if halted is not None and halted():
+            break  # stop, pause or a restore's hold: claim nothing more (#163 A3b)
         if engine_lost_for(settings, "tier2"):
             break  # a call this cycle could not reach Ollama: lease nothing more (round 6)
         task = await queue.lease(wid, types=[TASK_TYPE], lease_seconds=LEASE_S)
@@ -712,13 +715,13 @@ async def drain_org_summaries(
             org_id = int(payload.get("org_id") or 0)
             async with sm() as s:
                 org = await s.get(Org, org_id)
-                from kestrel.services.online_consent import (
+                from kestrel.llm.consent import (
                     destination_id,
                     held_for_approval,
+                    online_send_held,
                     tier_goes_online,
                 )
                 from kestrel.services.setting_overrides import load_settings_with_db
-                from kestrel.services.setup_state import online_send_held
 
                 live_settings = await load_settings_with_db(s)
                 live_dest = destination_id(live_settings, "tier2")

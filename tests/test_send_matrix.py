@@ -380,7 +380,7 @@ async def _settings():
 async def _claim(ctx: Ctx) -> None:
     """The worker's own claim of a Tier 2 task: its settings and client for the task, then the
     hold check it makes before running the handler (pipeline/worker.py)."""
-    from kestrel.services.online_consent import held_for_approval
+    from kestrel.llm.consent import held_for_approval
 
     worker = ctx.data["worker"]
     payload = ctx.data["payload"]
@@ -414,8 +414,8 @@ async def _confirm(ctx: Ctx) -> None:
     """A Tier 2 task stamped with the run's approval in the state it was confirmed in, and the
     worker of the cycle that was running then."""
     from kestrel.llm.client import LLMClient
+    from kestrel.llm.consent import approval_for
     from kestrel.pipeline.worker import Worker
-    from kestrel.services.online_consent import approval_for
 
     cycle = await _settings()
     ctx.data["payload"] = {"opportunity_id": 1,
@@ -792,8 +792,21 @@ CELLS = [
 ]
 
 
+@pytest.fixture
+def fake_pdf_render(monkeypatch):
+    # The page sweep reaches the PDF routes and the golden records them as served, so the fake
+    # renders instead of failing; nothing starts a browser (D-TEST-3338).
+    from kestrel.docs import render, service
+
+    async def fake(*args, **kwargs):
+        return render.RenderedPdf(pdf=b"%PDF-1.4 fake", page_count=1)
+
+    monkeypatch.setattr(render, "render_pdf", fake)
+    monkeypatch.setattr(service, "render_pdf", fake)
+
+
 @pytest.mark.parametrize(("case", "state"), CELLS)
-def test_send_matrix_cell(case, state, wire, confidential):
+def test_send_matrix_cell(case, state, wire, confidential, fake_pdf_render):
     from tests.test_settings_routes import _client
 
     with _client() as tc:

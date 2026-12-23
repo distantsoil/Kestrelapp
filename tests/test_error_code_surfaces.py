@@ -398,8 +398,11 @@ def test_a_failure_notice_carries_the_code_of_the_error_it_reports():
 
     assert flash.flash_code("reset_busy") == reset.ResetBusy.code == "DAT-003"
     assert flash.flash_code("reset_backup_failed") == reset.ResetBackupFailed.code == "DAT-004"
+    assert flash.flash_code("reset_unfinished") == reset.SetupUnfinished.code == "DAT-011"
+    assert flash.flash_code("reset_unfinished_files") == reset.SetupUnfinished.code
     coded = {k for k in flash.FLASH_MESSAGES if flash.flash_code(k)}
-    assert coded == {"reset_busy", "reset_backup_failed"}
+    assert coded == {"reset_busy", "reset_backup_failed", "reset_unfinished",
+                     "reset_unfinished_files"}
     assert flash.flash_code("not-a-notice") is None and flash.flash_code(None) is None
 
 

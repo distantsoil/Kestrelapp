@@ -758,7 +758,9 @@ async def render_page(request: Request, opp_id: int, tab: str) -> Response:
     for Previous and Next. A history restore (Back) always gets the whole page."""
     ctx = await page_context(request, opp_id, tab)
     if ctx is None:
-        return HTMLResponse("Not found", status_code=404)
+        from kestrel.web.error_page import role_gone
+
+        return role_gone(request)
     htmx = request.headers.get("HX-Request") == "true"
     restore = request.headers.get("HX-History-Restore-Request") == "true"
     if htmx and not restore:
@@ -1420,7 +1422,7 @@ async def add_story(request: Request, opp_id: int):
         settings = await load_settings_with_db(s)
         route = await online_route(s, settings, "tier2") if rescore else None
         if route is not None:
-            from kestrel.services.online_consent import approval_for
+            from kestrel.llm.consent import approval_for
 
             route["approval"] = json.dumps(
                 approval_for(settings, ("tier1", "tier2")), separators=(",", ":")
@@ -1436,7 +1438,7 @@ async def add_story(request: Request, opp_id: int):
             route["corrections_digest"] = await dialog_digest(s, [opp_id])
         verdict = gate(route, form)
         if verdict is None and route is not None:
-            from kestrel.services.online_consent import approval_covers, approval_for
+            from kestrel.llm.consent import approval_covers, approval_for
 
             expected = approval_for(settings, ("tier1", "tier2"))
             if expected and not approval_covers(expected, form.get("online_approval")):
@@ -1468,7 +1470,7 @@ async def add_story(request: Request, opp_id: int):
             return _answer({"k-toast": _toast(verdict, tone="warn")})
         # The lines the dialog listed, read again in this session, which queues (D-PRIV-674).
         from kestrel.learning.correction_lines import confirm_corrections
-        from kestrel.services.online_consent import read_approval
+        from kestrel.llm.consent import read_approval
 
         approval = read_approval(form.get("online_approval")) if rescore else None
         confirmed = None
@@ -1759,7 +1761,8 @@ async def _letter_check(task) -> str | None:
     online one must still match the model and destination the person confirmed, with Hosted mode
     on and, in confidential mode, an employer chosen; else the task is held and nothing is sent
     (on the first run, a retry and a resume after a restart alike)."""
-    from kestrel.services.online_consent import CONSENT_DEST_KEY, CONSENT_KEY, consent_problem
+    from kestrel.llm.consent import CONSENT_DEST_KEY, CONSENT_KEY
+    from kestrel.services.online_consent import consent_problem
 
     payload = task.payload or {}
     async with sessionmaker()() as s:
@@ -1790,7 +1793,7 @@ _TASK_REPLACE: contextvars.ContextVar[int | None] = contextvars.ContextVar(
 
 async def _run_letter_task(task) -> dict[str, Any]:
     """Make the draft a task asks for; a redraft then replaces the draft it names."""
-    from kestrel.services.online_consent import CONSENT_DEST_KEY, CONSENT_KEY
+    from kestrel.llm.consent import CONSENT_DEST_KEY, CONSENT_KEY
 
     payload = task.payload or {}
     opp_id = int(payload["opportunity_id"])
@@ -2035,11 +2038,8 @@ async def _make_draft(opp_id: int) -> dict[str, Any]:
             master, cfg, doc = found
             confirmed = _TASK_CONSENT.get()
             if confirmed is not None:  # a queued draft: still the model and place that were OK'd
-                from kestrel.services.online_consent import (
-                    CONSENT_DEST_KEY,
-                    CONSENT_KEY,
-                    consent_problem,
-                )
+                from kestrel.llm.consent import CONSENT_DEST_KEY, CONSENT_KEY
+                from kestrel.services.online_consent import consent_problem
 
                 held = consent_problem(await _letter_route(s, settings, opp), {
                     "confirmed": "1" if confirmed.get(CONSENT_KEY) else "",

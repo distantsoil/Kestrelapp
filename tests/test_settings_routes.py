@@ -29,6 +29,7 @@ from kestrel.db.models import (
     Pursuit,
     Setting,
 )
+from kestrel.llm import consent
 from kestrel.web.app import build_app
 
 pytestmark = pytest.mark.usefixtures("_isolate_data_home")
@@ -905,11 +906,10 @@ def _undo_tokens() -> int:
 
 def _gate() -> str | None:
     """What the one send gate says now, from the stored rows (None: a send may go)."""
-    from kestrel.services import setup_state as ss
     from kestrel.services.setting_overrides import load_settings_with_db
 
     async def f(s):
-        return await ss.online_send_held_now(await load_settings_with_db(s))
+        return await consent.online_send_held_now(await load_settings_with_db(s))
 
     return _db(f)
 
@@ -937,7 +937,6 @@ def test_a_choice_the_run_card_cannot_show_is_refused_and_nothing_is_stored():
     show On this computer again; every further press stacked another message."""
     import html
 
-    from kestrel.services import setup_state as ss
 
     with _client() as c:
         _online_rows(enabled=False, choice="local", mode="local")
@@ -949,7 +948,7 @@ def test_a_choice_the_run_card_cannot_show_is_refused_and_nothing_is_stored():
             assert _undo_tokens() == 0, asked
             assert _shown(r.text) == "local", asked
             said = re.findall(r'data-testid="st-mode-message"[^>]*>([^<]+)<', r.text)
-            assert [html.unescape(t) for t in said] == [ss.ONLINE_OFF], asked
+            assert [html.unescape(t) for t in said] == [consent.ONLINE_OFF], asked
             assert 'href="/settings/hosted/review"' in r.text, asked  # the place it names
         # A reload shows the same card, without the message.
         again = c.get("/settings/computer/mode").text
@@ -957,7 +956,7 @@ def test_a_choice_the_run_card_cannot_show_is_refused_and_nothing_is_stored():
         # Turning online on later does not bring back a choice the card never showed.
         c.post("/settings/hosted/mode", data={"action": "on", "ack": "on"})
         assert _seen_matches_stored(c, "on after a refused choice") == "local"
-        assert _gate() == ss.LOCAL_CHOSEN
+        assert _gate() == consent.LOCAL_CHOSEN
 
 
 def test_the_refusal_reason_is_true_whenever_the_card_refuses():
@@ -965,7 +964,6 @@ def test_the_refusal_reason_is_true_whenever_the_card_refuses():
     refusal says that sentence. A second reason added to run_choice fails here, so it gets its
     own sentence instead of this one."""
     from kestrel.config import HostedMode, load_settings
-    from kestrel.services import setup_state as ss
     from kestrel.web.pages import settings_computer as sc
 
     base = load_settings()  # the packaged defaults: this test's data home holds no settings
@@ -980,20 +978,21 @@ def test_the_refusal_reason_is_true_whenever_the_card_refuses():
                         settings.llm.hosted_mode = HostedMode(
                             enabled=enabled, acknowledged_at=ack,
                             acknowledged_terms=accepted if ack else None)
-                        rows = {k: v for k, v in ((ss.CHOICE_KEY, stored), (ss.MODE_KEY, mode))
+                        rows = {k: v for k, v in ((consent.CHOICE_KEY, stored),
+                                                  (consent.MODE_KEY, mode))
                                 if v is not None}
-                        for choice in ss.CHOICES:
-                            after = {**rows, ss.CHOICE_KEY: choice}
+                        for choice in consent.CHOICES:
+                            after = {**rows, consent.CHOICE_KEY: choice}
                             why = sc.choice_refusal(settings, after)
-                            shown = ss.run_choice(settings, after)[0]
+                            shown = consent.run_choice(settings, after)[0]
                             assert (why is None) == (shown == choice), (after, shown)
                             if why is None:
                                 kept += 1
                                 continue
                             refused += 1
-                            assert why == ss.ONLINE_OFF
+                            assert why == consent.ONLINE_OFF
                             assert not settings.llm.hosted_mode.active, after
-                            assert ss.online_not_in_use(settings, after) == ss.ONLINE_OFF
+                            assert consent.online_not_in_use(settings, after) == consent.ONLINE_OFF
     assert refused and kept  # both happen in this matrix
 
 
@@ -1026,7 +1025,6 @@ def test_undo_still_puts_back_a_run_choice_the_card_can_show():
 
 
 def test_seen_and_stored_agree_and_sends_need_recorded_consent_across_the_named_cases():
-    from kestrel.services import setup_state as ss
 
     def press(mode: str):
         return c.post("/settings/computer/mode", data={"mode": mode})
@@ -1036,11 +1034,11 @@ def test_seen_and_stored_agree_and_sends_need_recorded_consent_across_the_named_
 
     with _client() as c:
         assert _seen_matches_stored(c, "never set up") == "local"
-        assert _gate() == ss.ONLINE_OFF
+        assert _gate() == consent.ONLINE_OFF
         # Case 2, before online was ever set up: the choice is kept as the pending setup, and
         # nothing can be sent on it.
         assert "online model" in _toast(press("online"))["message"]
-        assert _seen_matches_stored(c, "pending") == "hosted" and _gate() == ss.ONLINE_OFF
+        assert _seen_matches_stored(c, "pending") == "hosted" and _gate() == consent.ONLINE_OFF
         press("local")
         # Case 1: turning online on from Settings > Online models needs the tick.
         _online_rows(enabled=False, choice="local", mode="local")
@@ -1049,10 +1047,10 @@ def test_seen_and_stored_agree_and_sends_need_recorded_consent_across_the_named_
         assert _seen_matches_stored(c, "on without the tick") == "local"
         switch(action="on", ack="on")
         assert _row("llm.hosted_mode.enabled") is True
-        assert _seen_matches_stored(c, "on") == "local" and _gate() == ss.LOCAL_CHOSEN
+        assert _seen_matches_stored(c, "on") == "local" and _gate() == consent.LOCAL_CHOSEN
         # Case 3: a second submit of the same thing changes nothing more.
         switch(action="on", ack="on")
-        assert _seen_matches_stored(c, "on twice") == "local" and _gate() == ss.LOCAL_CHOSEN
+        assert _seen_matches_stored(c, "on twice") == "local" and _gate() == consent.LOCAL_CHOSEN
         # Case 2, online on: the card keeps the choice, says so once, and sends may go.
         assert "online model" in _toast(press("online"))["message"]
         assert _seen_matches_stored(c, "online chosen") == "hosted" and _gate() is None
@@ -1061,16 +1059,17 @@ def test_seen_and_stored_agree_and_sends_need_recorded_consent_across_the_named_
         assert _undo_tokens() == tokens
         # Case 5: turning it off on the card, then on Settings > Online models.
         assert _toast(press("local"))["message"] == "Kestrel will run on this computer."
-        assert _seen_matches_stored(c, "local chosen") == "local" and _gate() == ss.LOCAL_CHOSEN
+        assert _seen_matches_stored(c, "local chosen") == "local"
+        assert _gate() == consent.LOCAL_CHOSEN
         press("both")
         assert _seen_matches_stored(c, "both chosen") == "both" and _gate() is None
         switch(action="off")
         assert _row("llm.hosted_mode.enabled") is False
-        assert _seen_matches_stored(c, "off") == "local" and _gate() == ss.ONLINE_OFF
+        assert _seen_matches_stored(c, "off") == "local" and _gate() == consent.ONLINE_OFF
         # Case 4: a choice refused while off, then a reload: nothing was stored.
         assert "HX-Trigger" not in press("online").headers
         assert _seen_matches_stored(c, "refused while off") == "local"
-        assert _gate() == ss.ONLINE_OFF
+        assert _gate() == consent.ONLINE_OFF
 
 
 # Named cases 6 and 7: online models are switched off between the card's check and its write.
@@ -1117,7 +1116,6 @@ def test_online_switched_off_between_the_check_and_the_write_stores_no_online_ch
     it writes. It used to store Online model and say so, with the card on On this computer."""
     import html
 
-    from kestrel.services import setup_state as ss
 
     with _client() as c:
         _online_rows(enabled=True, choice="local", mode="local")
@@ -1131,9 +1129,9 @@ def test_online_switched_off_between_the_check_and_the_write_stores_no_online_ch
         assert _undo_tokens() == 0
         assert _shown(r.text) == "local"
         said = re.findall(r'data-testid="st-mode-message"[^>]*>([^<]+)<', r.text)
-        assert [html.unescape(t) for t in said] == [ss.ONLINE_OFF]
+        assert [html.unescape(t) for t in said] == [consent.ONLINE_OFF]
         assert _seen_matches_stored(c, "off between the check and the write") == "local"
-        assert _gate() == ss.ONLINE_OFF
+        assert _gate() == consent.ONLINE_OFF
 
 
 def test_online_switched_off_between_the_undo_check_and_its_write_puts_nothing_back(

@@ -390,7 +390,8 @@ async def _online_ctx(s, opps: list[Opportunity]) -> dict:
     import json
 
     from kestrel.learning.correction_lines import dialog_digest, lines_for
-    from kestrel.services.online_consent import approval_for, merge_approvals
+    from kestrel.llm.consent import approval_for
+    from kestrel.services.online_consent import merge_approvals
 
     settings = await load_settings_with_db(s)
     credit_row = await hosted_balance.rail_row(s, settings)
@@ -459,8 +460,8 @@ async def _pick_problem(form: Any, pick: str) -> str | None:
             return "Nothing was sent. Confirm in the dialog first."
         async with sessionmaker()() as s:
             settings = await load_settings_with_db(s)
+        from kestrel.llm.consent import online_send_held, send_refusal
         from kestrel.services.online_consent import HOSTED_OFF
-        from kestrel.services.setup_state import online_send_held, send_refusal
 
         why_not = online_send_held(settings)
         if why_not is not None:
@@ -529,7 +530,7 @@ async def _online_handoff(request: Request, quarantine_id: int) -> Response | No
 
     from fastapi.responses import RedirectResponse
 
-    from kestrel.services.online_consent import approval_for
+    from kestrel.llm.consent import approval_for
 
     async with sessionmaker()() as s:
         settings = await load_settings_with_db(s)
@@ -612,7 +613,7 @@ async def _enqueue(
     effective = settings
     expected = None
     if override is not None:
-        from kestrel.pipeline._shared import settings_with_override
+        from kestrel.llm.consent import settings_with_override
         try:
             effective = settings_with_override(settings, "tier2", override)
         except ValueError:
@@ -629,7 +630,7 @@ async def _enqueue(
     # (D-PRIV-674): an approval with no or a stale digest sends nothing. For a group the lines are
     # those of exactly the roles being queued, the ones its dialog showed.
     from kestrel.learning.correction_lines import confirm_corrections
-    from kestrel.services.online_consent import read_approval
+    from kestrel.llm.consent import read_approval
 
     approval = read_approval((form or {}).get("online_approval"))
     confirmed = None

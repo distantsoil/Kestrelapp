@@ -25,6 +25,7 @@ a cycle is idle and no run is open, and yields between batches."""
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import timedelta
 
@@ -208,8 +209,24 @@ def _remove_raw(stored: object) -> None:
         log.warning("prune_raw_file_failed", error=str(exc))
 
 
-async def prune(sm: async_sessionmaker, *, stop: asyncio.Event | None = None) -> PruneResult:
-    """One pass. Safe to run at any time, to stop at any time, and to run twice."""
+class _StopOrHalted:
+    """`stop` set or `halted()` true, read through the one `is_set()` every batch checks."""
+
+    def __init__(self, stop: asyncio.Event | None, halted: Callable[[], bool]) -> None:
+        self._stop, self._halted = stop, halted
+
+    def is_set(self) -> bool:
+        return (self._stop is not None and self._stop.is_set()) or self._halted()
+
+
+async def prune(
+    sm: async_sessionmaker, *, stop: asyncio.Event | None = None,
+    halted: Callable[[], bool] | None = None,
+) -> PruneResult:
+    """One pass. Safe to run at any time, to stop at any time, and to run twice. `halted` (a pause
+    or a restore's hold) ends it between batches like `stop` (#163 A3b)."""
+    if halted is not None:
+        stop = _StopOrHalted(stop, halted)  # type: ignore[assignment]
     now = _now()
     tasks_cut = iso(now - timedelta(days=TASK_KEEP_DAYS))
     hist_cut = iso(now - timedelta(days=HISTORY_KEEP_DAYS))
@@ -240,7 +257,8 @@ async def prune(sm: async_sessionmaker, *, stop: asyncio.Event | None = None) ->
 
 
 async def prune_if_due(
-    sm: async_sessionmaker, *, stop: asyncio.Event | None = None
+    sm: async_sessionmaker, *, stop: asyncio.Event | None = None,
+    halted: Callable[[], bool] | None = None,
 ) -> PruneResult | None:
     """prune() when the last complete pass was a day or more ago; None when not due. The stamp is
     written only after a pass that ran to the end, so an interrupted one is retried."""
@@ -250,7 +268,7 @@ async def prune_if_due(
         last = row.value if row is not None and isinstance(row.value, str) else None
     if last and last > iso(now - INTERVAL):
         return None
-    out = await prune(sm, stop=stop)
+    out = await prune(sm, stop=stop, halted=halted)
     if out.stopped:
         return out
     async with sm() as s:

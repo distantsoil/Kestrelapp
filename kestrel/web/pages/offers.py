@@ -53,10 +53,10 @@ from kestrel.db.models import (
 )
 from kestrel.intelligence.comp import MIN_OBSERVATIONS, comp_range
 from kestrel.llm import client as llm_client
+from kestrel.llm.consent import tier_is_hosted
 from kestrel.negotiation.benchmark import benchmark_offer
 from kestrel.negotiation.compare import QUAL_AXES
 from kestrel.negotiation.scripts import ScriptResult, _pp, draft_scripts
-from kestrel.pipeline._shared import tier_is_hosted
 from kestrel.pipeline.profile import load_profile
 from kestrel.privacy import EmployerMap
 from kestrel.rules.margin import floor_comparable
@@ -500,7 +500,7 @@ async def _negotiate_route(session: AsyncSession, settings: Any) -> dict[str, An
     if not tier_is_hosted(settings, NEGOTIATE_TIER):
         return {"online": False}
     tcfg = settings.llm.tiers[NEGOTIATE_TIER]
-    from kestrel.services.online_consent import destination_id
+    from kestrel.llm.consent import destination_id
     from kestrel.web.pages.needs_try import _employer_state, _hosted_models
 
     label = (await _hosted_models(settings))[0]
@@ -1057,7 +1057,7 @@ async def _write_draft(request: Request, pursuit_id: int | None):
         # An online model writes this draft: it needs the operator's confirmation of THIS send,
         # for the configured model, checked here and not trusted from the page.
         confirmed = str(form.get("confirmed") or "") == "1"
-        from kestrel.services.online_consent import confirmation_matches
+        from kestrel.llm.consent import confirmation_matches
 
         if not confirmed or not confirmation_matches(route, form):
             return _draft_panel(

@@ -1,0 +1,27 @@
+{# A page visit to a role Kestrel does not have (D-ERR-17403): the Role page, its tabs and
+   Practice. Built by web/error_page.role_gone with status 404. Context: `title` (the code's own
+   registry title, so the heading and the code are one decision) and `error_code`. The layout and
+   styles are the page-failed screen's (error.html, static/css/pages/surfaces.css). #}
+{% extends "base.html" %}
+{% import "ui/macros.html" as ui %}
+{% block title %}{{ title }}{% endblock %}
+{% block legacy_css %}<link rel="stylesheet" href="{{ static_url('css/shell.css') }}">{% endblock %}
+{% block head_extra %}<link rel="stylesheet" href="{{ static_url('css/pages/surfaces.css') }}">{% endblock %}
+{% block page_name %}gone{% endblock %}
+{% block content %}
+<div class="sf-err-wrap">
+  <div class="sf-err" data-testid="gone-page">
+    <div class="sf-head">
+      <span class="sf-ic sf-ic--warn" aria-hidden="true">{{ ui.icon('info') }}</span>
+      <h1 class="sf-err-title">{{ title }}</h1>
+    </div>
+    <div class="sf-body">
+      <span>There is no role at this address. It may have been removed, or the link may be out of date.</span>
+      {{ code_tag(error_code, "sf-err-code", "gone-code", "span") }}
+      <div class="sf-err-actions">
+        <a class="k-btn k-btn--primary" href="/opportunities" data-testid="gone-back">Back to Pipeline</a>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}

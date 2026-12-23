@@ -188,6 +188,26 @@ def test_the_carousel_shows_whole_cards_with_the_next_one_peeking(live, width):
         ctx.close()
 
 
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_a_card_on_a_320_window_is_wide_enough_and_the_next_still_peeks(live, theme):
+    """Issue 300: the fixed 60 px peek on each side left a 136 px card at 320."""
+    ctx, page, errors = _page(live, theme, 320, height=900)
+    try:
+        _shot(page, f"today-{theme}-320")
+        vp = page.evaluate(_BOXES, "#td-vp")[0]
+        first, second = page.evaluate(_BOXES, ".td-card")[:2]
+        assert first["w"] >= 220, (first, vp)
+        assert first["r"] <= vp["r"] + 1 and second["l"] < vp["r"] - 8, (first, second, vp)
+        page.get_by_test_id("td-next").click()
+        wait_for_layout(page)
+        one, two, three = page.evaluate(_BOXES, ".td-card")[:3]
+        assert two["l"] >= vp["l"] - 1 and two["r"] <= vp["r"] + 1, (two, vp)
+        assert one["r"] > vp["l"] + 8 and three["l"] < vp["r"] - 8, (one, three, vp)
+        assert errors == []
+    finally:
+        ctx.close()
+
+
 @pytest.mark.parametrize("width", [1920, 2200, 2560])
 def test_a_wide_window_shares_its_width_between_the_cards_it_has(live, width):
     """#128: when every card fits, no peek margin is held back and no wide empty strip is left
@@ -490,6 +510,49 @@ def test_the_card_press_shows_briefly_and_not_at_all_under_reduced_motion(live):
             ctx.close()
 
 
+# What the glide check below catches, and how. Each case was run as a product mutation (#325).
+# - Any script call or write on the glide or its effect (finish, cancel, pause, play, reverse,
+#   playback rate, current or start time, effect, timeline, timing, keyframes, target, composite):
+#   recorded when it is made, whatever the machine's load.
+# - A cancel by style, class, stylesheet, display or tree change before the glide has the allowed
+#   jump left: found by the test's own timer, without waiting for the cancel event.
+# - A move the timeline does not explain (margin, max height, another animation): the frames.
+# Not an end or a change, so not failed: a new transition duration or timing function while the
+# glide runs (it keeps its own), a class that styles nothing, commitStyles() and persist().
+# Limits: a style cancel made after the test's timer on a machine so stalled that the glide has
+# not got that far looks like the page's own 460 ms cleanup and passes if no frame records the
+# jump (the frame-step check before #325 failed that stall with or without the cancel).
+# Frames are the only guard against a move that is not the glide's, so one shorter than a frame
+# can be missed.
+def _assert_the_move_is_height_glides(frames, glides):
+    """The lower panels move only as the track's height transitions say, at every recorded frame,
+    and no transition is cut while much of its distance is left. A late frame is not a fault: it
+    is compared with where the transition stood at that frame's own time."""
+    assert glides, "the track's height changed without a transition"
+    for glide in glides:
+        tops = glide["tops"]  # 97 points over the transition's own timeline
+        eighths = tops[::12]
+        steps = [abs(b - a) for a, b in zip(eighths, eighths[1:], strict=False)]
+        assert glide["duration"] >= 150, glide
+        assert max(steps) <= 0.4 * abs(tops[-1] - tops[0]) + 0.5, glide
+        assert not glide["cut"], "the glide was cut with most of its distance left"
+        assert not glide["driven"], ("a script drove the glide", glide["driven"])
+    off = []
+    for frame in frames:
+        number, at = frame[3], frame[4]
+        glide = glides[max(number, 0)]
+        tops = glide["tops"]
+        if at is None:  # no transition running: not started yet, or over
+            expected = tops[0] if number < 0 else tops[-1]
+        else:
+            x = min(max(at / glide["end"], 0), 1) * (len(tops) - 1)
+            i = min(int(x), len(tops) - 2)
+            expected = tops[i] + (tops[i + 1] - tops[i]) * (x - i)
+        if abs(frame[1] - expected) >= 1:
+            off.append((frame, expected))
+    assert not off, off
+
+
 @pytest.mark.parametrize("theme,width", [("light", 1680), ("dark", 1680), ("light", 1280)])
 @pytest.mark.parametrize("only_pending,batch", [
     (False, False), (False, True), (True, False), (True, True),
@@ -551,12 +614,66 @@ def test_a_finished_review_arrives_at_its_ranked_position_without_page_jumps(
         page.evaluate("""() => {
           window.reviewFrames = [];
           window.recordReview = true;
+          window.heightGlides = [];
+          const tr = document.getElementById('td-track');
+          const lower = document.querySelector('.td-lower');
+          const found = [], effects = [];
+          // The page leaves the glide to CSS: any scripted call or write on it is recorded.
+          const watch = (type, names, list) => names.forEach(name => {
+            const own = Object.getOwnPropertyDescriptor(type.prototype, name);
+            const key = own.set ? 'set' : 'value', real = own[key];
+            Object.defineProperty(type.prototype, name, {...own, [key]: function (...args) {
+              const i = list.indexOf(this);
+              if (i >= 0) window.heightGlides[i].driven.push(name);
+              return real.apply(this, args);
+            }});
+          });
+          watch(Animation, ['cancel', 'finish', 'pause', 'play', 'reverse', 'updatePlaybackRate',
+            'currentTime', 'startTime', 'playbackRate', 'effect', 'timeline'], found);
+          watch(AnimationEffect, ['updateTiming'], effects);
+          watch(KeyframeEffect, ['setKeyframes', 'target', 'composite', 'pseudoElement'], effects);
           function sample() {
+            const running = found.findIndex(a => !['idle', 'finished'].includes(a.playState));
             window.reviewFrames.push(['#td-vp', '.td-lower'].map(selector =>
-              document.querySelector(selector).getBoundingClientRect().top).concat(performance.now()));
+              document.querySelector(selector).getBoundingClientRect().top).concat(
+                performance.now(), running < 0 ? found.length - 1 : running,
+                running < 0 ? null : found[running].currentTime));
             if (window.recordReview) requestAnimationFrame(sample);
           }
           sample();
+          // Read each height glide of the track off its own timeline, not off frame cadence:
+          // the observer runs right after the script that set the height, so the transition is
+          // seeked through and put back in the same task, before a paint or a timer.
+          // "Cut too early" is decided by timer order, which load cannot change: a test timer
+          // comes due when the glide has no more than the allowed jump left, so anything the
+          // page does to end the glide on a shorter timer runs before it. A glide that is
+          // cancelled when that timer runs was cut.
+          new MutationObserver(() => {
+            for (const a of tr.getAnimations()) {
+              if (a.transitionProperty !== 'height' || found.includes(a)) continue;
+              const started = performance.now(), held = a.currentTime;
+              const timing = a.effect.getComputedTiming();
+              const tops = [];
+              for (let k = 0; k <= 96; k++) {
+                a.currentTime = timing.endTime * k / 96;
+                tops.push(lower.getBoundingClientRect().top);
+              }
+              a.currentTime = held;
+              const glide = {duration: timing.duration, end: timing.endTime, tops,
+                             cut: false, due: false, driven: []};
+              found.push(a);
+              effects.push(a.effect);
+              window.heightGlides.push(glide);
+              const allowed = 0.4 * Math.abs(tops[96] - tops[0]) + 0.5;
+              const near = tops.findIndex(t => Math.abs(tops[96] - t) <= allowed);
+              const safe = timing.endTime * near / 96;
+              setTimeout(() => {
+                document.getAnimations();  // flushes styles, so a pending cancel has happened
+                glide.cut = a.playState === 'idle';
+                glide.due = true;
+              }, safe - (performance.now() - started));
+            }
+          }).observe(tr, {attributes: true, attributeFilter: ['style', 'class']});
         }""")
         # The card at the viewport's left edge is the one the operator is looking at.
         anchor = None if only_pending else page.evaluate(
@@ -601,17 +718,15 @@ def test_a_finished_review_arrives_at_its_ranked_position_without_page_jumps(
         assert page.get_by_test_id("td-pending").inner_text() == ""
         frames = page.evaluate("window.recordReview = false; window.reviewFrames")
         assert len(frames) > 2
+        page.wait_for_function("window.heightGlides.every(g => g.due)", timeout=SETTLE_MS)
         ranges = [max(frame[column] for frame in frames) - min(frame[column] for frame in frames)
                   for column in (0, 1)]
         assert ranges[0] < 1, ranges
-        # Replacing the empty state can change height, but it must glide, not snap. One late
-        # frame moves further in one step even when the motion is smooth, so the rule is about
-        # distance, not speed: no single frame may cover most of the total change.
-        total = abs(frames[-1][1] - frames[0][1])
-        steps = [abs(b[1] - a[1]) for a, b in zip(frames, frames[1:], strict=False)]
-        glides = (max(steps) <= 0.4 * total + 0.5
-                  and len({round(frame[1], 1) for frame in frames}) > 3)
-        assert glides or not only_pending, (frames[0], frames[-1], max(steps), total)
+        # Replacing the empty state can change height, but it must glide, not snap. Frame
+        # steps are not the measure (a busy machine delivers one late frame that covers half the
+        # glide), so each frame is held to the height transition's own timeline.
+        if only_pending:
+            _assert_the_move_is_height_glides(frames, page.evaluate("window.heightGlides"))
         assert only_pending or max(ranges) < 1, (
             frames[0], min(frames, key=lambda f: f[1]), max(frames, key=lambda f: f[1]),
             frames[-1], ranges)
@@ -839,6 +954,31 @@ def test_a_day_with_nothing_new_reads_as_the_last_run_not_as_a_failure(live, the
         ctx.close()
 
 
+@pytest.mark.parametrize("theme,width", [("light", 1280), ("dark", 1280), ("light", 390)])
+def test_the_empty_matches_list_item_keeps_its_text_and_scan_button(live, theme, width):
+    _empty_run("done")
+    ctx, page, errors = _page(live, theme, width)
+    try:
+        card = page.get_by_role("list").get_by_role("listitem").and_(
+            page.get_by_test_id("td-none"))
+        assert card.count() == 1
+        assert card.get_by_role("heading").count() == 0
+        assert card.get_by_text("New roles appear here after today's run.", exact=True).is_visible()
+        assert card.get_by_role("button", name="Run a scan", exact=True).is_enabled()
+        box = page.evaluate(_BOX1, '[data-testid="td-none"]')
+        copy, action = page.evaluate(_BOXES, '[data-testid="td-none"] :is(p, button)')
+        assert 0 <= box["l"] < box["r"] <= width
+        assert not _overlaps(copy, action), (copy, action)
+        for content in (copy, action):
+            assert box["l"] <= content["l"] < content["r"] <= box["r"]
+            assert box["tp"] <= content["tp"] < content["bt"] <= box["bt"]
+        card.scroll_into_view_if_needed()
+        _shot(page, f"today-empty-card-{theme}-{width}")
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
 @pytest.mark.parametrize("theme,width", [("light", 1280), ("dark", 1280), ("light", 390),
                                          ("dark", 390)])
 def test_a_run_that_stopped_early_does_not_claim_every_source(live, theme, width):
@@ -924,7 +1064,8 @@ def test_the_line_follows_the_run_when_it_ends_with_the_page_open(live, theme, w
         assert page.get_by_test_id("run-status").first.inner_text().strip() == "Finished"
         # Well inside the page's 30 s idle poll: the change of strip state asks, not the timer.
         page.wait_for_function(
-            "document.querySelector('#td-sub').textContent === 'Nothing new since the last run'",
+            "() => document.querySelector('#td-sub').textContent"
+            " === 'Nothing new since the last run'",
             timeout=_IDLE_POLL_MS * 2 // 3)
         _shot(page, f"today-run-ended-{theme}-{width}")
         assert page.get_by_test_id("td-none").count() == 1
@@ -936,7 +1077,7 @@ def test_the_line_follows_the_run_when_it_ends_with_the_page_open(live, theme, w
 
 def test_the_done_card_keeps_all_caught_up_when_the_run_state_changes(live):
     """The page's own "All caught up" (the last card was just actioned) is not replaced by a
-    line from a poll that a change of run state starts: only the "No matches yet" card takes
+    line from a poll that a change of run state starts: only the empty matches card takes
     the server's line. Here the server has no card to send and would say "Nothing new since the
     last run"."""
     _empty_run("done")
@@ -963,7 +1104,7 @@ def test_the_done_card_keeps_all_caught_up_when_the_run_state_changes(live):
 def test_the_seeded_matches_stay_today_when_local_midnight_passes_during_a_test(live,
                                                                                 monkeypatch):
     """A test that started at 23:59:57 and read Today at 00:00:10 found no matches: the roles
-    seeded as found today had become yesterday's, and the page showed "No matches yet" with no
+    seeded as found today had become yesterday's, and the page showed the empty card with no
     dots (the remount test, under load, D-TEST-876). The page's "today" is the seed's day."""
     from datetime import datetime as real_datetime
     from datetime import timedelta
@@ -1086,10 +1227,20 @@ def test_first_run_break_opens_before_the_tour_and_animates_out(live, theme, wid
         assert page.evaluate("[...document.querySelectorAll('#td-break *')].every("
                              "e => e.scrollWidth <= e.clientWidth + 1 || "
                              "getComputedStyle(e).overflow === 'visible')") is True
+        # D-TEST-24522: the is-closing window lasts about 200 ms, shorter than a starved
+        # click-then-evaluate round trip, so record it in the page when the class lands.
+        page.evaluate("""() => {
+            const d = document.querySelector('#td-break');
+            window.__closing = [];
+            new MutationObserver(() => window.__closing.push(
+                [d.classList.contains('is-closing'), d.open])).observe(
+                d, {attributes: true, attributeFilter: ['class']});
+        }""")
         page.get_by_test_id("first-run-break-dismiss").click()
-        # It animates out rather than vanishing in the same frame.
-        assert page.evaluate("document.querySelector('#td-break').classList.contains("
-                             "'is-closing') && document.querySelector('#td-break').open") is True
+        # It animates out rather than vanishing in the same frame: the class went on while the
+        # dialog was still open.
+        page.wait_for_function("window.__closing.length > 0", timeout=SETTLE_MS)
+        assert page.evaluate("window.__closing[0]") == [True, True]
         page.wait_for_function("!document.querySelector('#td-break').open", timeout=SETTLE_MS)
         # The close event follows the close itself; the loop stops on it.
         page.wait_for_function("!document.querySelector('#td-break').__art.running()",
@@ -1139,3 +1290,62 @@ def test_first_run_break_closes_by_escape_and_under_the_app_reduce_motion_settin
         assert errors == []
     finally:
         ctx.close()
+
+
+def _seeded_run_start():
+    """The seeded run's start, timezone-aware, read from the throwaway database."""
+    from datetime import UTC, datetime
+
+    from kestrel.db.models import Run
+
+    async def go():
+        engine = make_async_engine(paths.db_path())
+        try:
+            async with engine.connect() as conn:
+                return (await conn.execute(select(Run.started_at))).scalar_one()
+        finally:
+            await engine.dispose()
+            forget_engine()
+
+    with ThreadPoolExecutor(1) as pool:  # sync Playwright holds this thread's loop
+        dt = datetime.fromisoformat(pool.submit(asyncio.run, go()).result())
+    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("width", [1680, 900])
+def test_the_sleep_note_sits_under_the_strip_whole_and_clear(live, theme, width):
+    """Issue 303: the note that the run paused while the Mac slept shows under the strip, its
+    moon badge beside the sentence (never on it), inside the strip's width, no sideways scroll."""
+    from datetime import timedelta
+
+    from kestrel.services import app_activity
+
+    app_activity.clear_sleeps()
+    app_activity.note_sleep(17 * 60, _seeded_run_start() + timedelta(minutes=30))
+    ctx, page, errors = _page(live, theme, width)
+    try:
+        note = page.get_by_test_id("td-slept")
+        note.wait_for(state="visible", timeout=SETTLE_MS)
+        wait_for_layout(page)
+        _shot(page, f"today-slept-{theme}-{width}")
+        assert note.inner_text().strip() == (
+            "This run paused for 17 minutes while this Mac was asleep.")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth") is True
+        badge, text = page.evaluate(
+            """() => Array.from(document.querySelectorAll('#td-slept > *')).map(e => {
+                 const b = e.getBoundingClientRect();
+                 return {l: b.left, r: b.right, tp: b.top, bt: b.bottom}; })""")
+        assert not _overlaps(badge, text), (badge, text, theme, width)
+        strip = page.evaluate(_BOX1, "#td-strip")
+        box = page.evaluate(_BOX1, "#td-slept")
+        assert box["tp"] >= strip["bt"] - 1, (strip, box)
+        assert strip["l"] - 1 <= box["l"] and box["r"] <= strip["r"] + 1, (strip, box)
+        # The sentence is not clipped: its box holds all of its text.
+        assert page.evaluate(
+            "el => el.scrollWidth <= el.clientWidth + 1",
+            page.query_selector("#td-slept .k-grow")) is True
+        assert not errors, errors
+    finally:
+        ctx.close()
+        app_activity.clear_sleeps()

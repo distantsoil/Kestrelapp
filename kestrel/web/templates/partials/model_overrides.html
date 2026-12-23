@@ -11,7 +11,7 @@
   {% if not ov_backend %}
     <p class="k-muted">No online service is connected, so there is nothing to override yet. Connect one under <a class="k-link" href="/models">Online model</a> or <a class="k-link" href="/settings#hosted">Settings &gt; This computer</a>; it picks a default model per step, which you can then override here.</p>
   {% else %}
-  <p class="k-muted">Connect picked a default model for each step from {{ ov_label }}. Override any step with a model of your own; a step you leave alone keeps its default, and connecting again keeps every override. Deeper reads stay opt-in per opportunity whatever model it uses.</p>
+  <p class="k-muted">Each step has a default model from {{ ov_label }}. Change any step; reconnecting keeps your changes. Deeper reads still happen only when you ask for one.</p>
   {% if ov_error %}
     <div class="k-pill k-pill--warn u-ws-normal u-d-block u-m-6px-0" data-testid="override-error">{{ ov_error }}
       <button class="k-btn k-btn--sm" type="button" hx-get="/models/hosted/overrides?open=1&refresh=1" hx-target="#hosted-overrides" hx-swap="outerHTML" data-busy-text="Fetching the model list again.">Try again</button></div>
@@ -22,7 +22,7 @@
         hx-disabled-elt="find button[type=submit]" data-busy-text="Saving your overrides."
         x-data="{ freeOnly: {{ 'true' if ov_free_default else 'false' }} }" autocomplete="off">
     <label class="free-toggle"><input type="checkbox" x-model="freeOnly" data-testid="free-only" {% if ov_free_default %}checked{% endif %}> Free only</label>
-    <span class="k-muted">{{ ov_n_free }} free of {{ ov_models|length }} models. Each says how it returns JSON: structured (a strict schema), JSON mode, or no JSON guarantee; Kestrel checks every reply either way and keeps any it cannot use for review. Clear the box to show paid models too, for example a paid model for deeper reads with free quick screen and full review.</span>
+    <span class="k-muted">{{ ov_n_free }} of {{ ov_models|length }} models are free. Each shows how it formats replies: structured, JSON mode or no JSON guarantee. Kestrel checks every reply and sets aside any it cannot use. Clear the box to see paid models.</span>
     <div class="k-table-wrap"><table class="k-table override-table">
       <thead><tr><th>Step</th><th>Now</th><th>Pick a model</th><th></th></tr></thead>
       <tbody>

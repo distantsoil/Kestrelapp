@@ -8,7 +8,7 @@ from __future__ import annotations
 import pytest
 
 from kestrel.config import load_settings
-from kestrel.services.online_consent import backend_is_off_machine, tier_goes_online
+from kestrel.llm.consent import backend_is_off_machine, tier_goes_online
 
 pytestmark = pytest.mark.usefixtures("_isolate_data_home")
 

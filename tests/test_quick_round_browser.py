@@ -166,15 +166,20 @@ def test_a_keyboard_only_round_saves_each_answer_and_undo_removes_the_last(live)
     ctx, page, errors = _round(live)
     seeded = len(_answers())  # three answers from earlier rounds
     try:
+        # Each saved answer is waited for before the next key: the page sends one POST per
+        # answer without waiting for the last, so two answers sent close together may be stored
+        # in either order (issue 245 follow-up); the order of the rows is what this test reads.
         page.keyboard.press("ArrowRight")
         _count_is(page, 2)
+        _wait_answers(seeded + 1)
         page.keyboard.press("ArrowLeft")
         _count_is(page, 3)
+        _wait_answers(seeded + 2)
         page.keyboard.press("ArrowUp")
         _count_is(page, 4)
+        _wait_answers(seeded + 3)
         page.keyboard.press("ArrowDown")  # not sure: nothing saved
         _count_is(page, 5)
-        _wait_answers(seeded + 3)
         assert [s for _, s in _answers()][seeded:] == [4.0, 2.0, 5.0]
         page.keyboard.press("Control+z")  # undoes Not sure: nothing to delete
         _count_is(page, 4)

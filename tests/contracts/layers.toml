@@ -54,26 +54,25 @@ shells = ["cli", "desktop", "doctor", "setup"]
 "kestrel/learning/score_age.py" = 1
 
 [upward."domain>services"]
-# 60 sites in 19 files
+# 48 sites in 18 files
 "kestrel/analytics/progress.py" = 3
 "kestrel/analytics/today.py" = 9
-"kestrel/bench/check.py" = 6
-"kestrel/bench/harness.py" = 1
+"kestrel/bench/check.py" = 4
 "kestrel/docs/assess.py" = 1
 "kestrel/docs/catalog.py" = 3
 "kestrel/docs/imports.py" = 4
-"kestrel/docs/letter_task.py" = 2
+"kestrel/docs/letter_task.py" = 1
 "kestrel/docs/resume_suggest_task.py" = 1
 "kestrel/interview/first_run.py" = 2
-"kestrel/interview/question_task.py" = 3
-"kestrel/interview/story_task.py" = 4
+"kestrel/interview/question_task.py" = 2
+"kestrel/interview/story_task.py" = 2
 "kestrel/learning/calibration.py" = 1
 "kestrel/learning/correction_lines.py" = 3
 "kestrel/learning/ledger.py" = 1
 "kestrel/learning/score_age.py" = 1
 "kestrel/learning/training.py" = 2
-"kestrel/research/jobs.py" = 4
-"kestrel/research/org_summary.py" = 9
+"kestrel/research/jobs.py" = 3
+"kestrel/research/org_summary.py" = 5
 
 [upward."domain>shells"]
 # 2 sites in 2 files

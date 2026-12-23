@@ -136,7 +136,7 @@ def test_implicit_online_run_requires_confirmation(path: str) -> None:
     assert client.get("/api/status").json()["pending_mode"] is None
 
     async def shown(session):
-        from kestrel.services.online_consent import approval_for
+        from kestrel.llm.consent import approval_for
         from kestrel.services.setting_overrides import load_settings_with_db
 
         return approval_for(await load_settings_with_db(session, mode="hosted"),

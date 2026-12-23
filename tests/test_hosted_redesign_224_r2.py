@@ -29,7 +29,7 @@ from fastapi.testclient import TestClient
 
 from kestrel import paths
 from kestrel.config import HostedMode
-from kestrel.llm import providers
+from kestrel.llm import consent, providers
 from tests.test_hosted_redesign_224 import FAKE_KEY, MODEL, _prepare, _rows
 
 ACK = "2026-10-15T00:00:00Z"
@@ -81,13 +81,12 @@ def _status(html: str) -> str:
 
 
 def _held_now() -> str | None:
-    from kestrel.services import setup_state
     from kestrel.services.setting_overrides import load_settings_with_db
     from kestrel.web.deps import sessionmaker
 
     async def go():
         async with sessionmaker()() as s:
-            return setup_state.online_send_held(await load_settings_with_db(s))
+            return consent.online_send_held(await load_settings_with_db(s))
 
     return asyncio.run(go())
 

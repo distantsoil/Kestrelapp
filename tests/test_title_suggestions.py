@@ -400,7 +400,7 @@ async def test_a_transport_error_goes_back_to_the_queue(sm):
 
 # ------------------------------------------------------------------------- hosted routing
 async def test_a_hosted_tier_redacts_the_employer_before_the_send(sm):
-    from kestrel.services.online_consent import destination_id
+    from kestrel.llm.consent import destination_id
     from tests.test_hosted_mode import _EMPLOYER, _PLACEHOLDER, _coded, _hosted_settings
 
     mid = await _seed_master(sm)

@@ -46,45 +46,9 @@ from kestrel.config import Settings, hosted_mode_problem
 from kestrel.db.base import utcnow_iso
 from kestrel.db.models import Setting
 from kestrel.errors import UserFacingError
-from kestrel.llm import profiles
+from kestrel.llm import consent, profiles
 from kestrel.llm import providers as prov
 from kestrel.llm.client import OllamaClient
-from kestrel.llm.consent import (  # noqa: F401  re-exported: the owner since #230 step 4
-    ALLOWED,
-    CHOICE_KEY,
-    CHOICES,
-    ESCALATION_NOT_CONFIRMED,
-    HOSTED_ROW_PREFIX,
-    LOCAL_CHOSEN,
-    MODE_KEY,
-    NO_CARD,
-    OFF_REASONS,
-    ONLINE_OFF,
-    PURPOSES,
-    REPAIR_OFF_REFUSAL,
-    STATE_UNREADABLE,
-    SWITCHED_OFF_REFUSAL,
-    UNREADABLE_STATE,
-    Decision,
-    OnlineState,
-    _stored_online_rows,
-    connect_refusal_now,
-    hosted_mode_from_rows,
-    inference_now,
-    may_send,
-    online_not_in_use,
-    online_not_in_use_now,
-    online_send_held,
-    online_send_held_now,
-    run_choice,
-    send_refusal,
-    state_now,
-    state_of,
-    switched_on,
-    tick_current,
-    tick_stale,
-    ticked,
-)
 
 log = structlog.get_logger()
 
@@ -331,9 +295,9 @@ def is_first_run(settings: Settings, rows: dict[str, Any] | None = None) -> bool
     rows = rows or {}
     if profiles.load_active_profile() is not None:
         return False
-    if MODE_KEY in rows or CHOICE_KEY in rows:
+    if consent.MODE_KEY in rows or consent.CHOICE_KEY in rows:
         return False
-    return not ticked(settings)
+    return not consent.ticked(settings)
 
 
 # A plan base that carries this mark replaced a bare tag that now resolves to a Thinking build
@@ -375,7 +339,7 @@ def assess(settings: Settings, rows: dict[str, Any] | None = None) -> SetupState
     cat = profiles.load_catalog()
     hw = detected_hardware()
     recommended, reason = profiles.recommend_profile(hw)
-    choice, explicit = run_choice(settings, rows)
+    choice, explicit = consent.run_choice(settings, rows)
     # Hosted only needs nothing from Ollama, and on a machine without it the probe cost every
     # onboarding and Settings render up to a second waiting on a refused connect (D-UI-40).
     version, tags = (None, []) if choice == "hosted" else probe_ollama(settings)
@@ -430,7 +394,7 @@ def assess(settings: Settings, rows: dict[str, Any] | None = None) -> SetupState
         verified=verified,
         verified_detail=verified_detail,
         hosted_keys=hosted_keys,
-        hosted_acknowledged=ticked(settings),
+        hosted_acknowledged=consent.ticked(settings),
         hosted_problem=hosted_mode_problem(settings),
         profile_yml=(paths.config_dir() / "profile.yml").exists(),
         first_run=is_first_run(settings, rows),
@@ -845,13 +809,14 @@ def run_card_rows(choice: str, *, hosted_ready: bool) -> dict[str, Any]:
     that the mode row is not named, so it stays as it is. `set_run_mode` writes exactly these
     rows, and the rows Connect and `kestrel setup --hosted` write take their pair from here
     (setup.hosted_rows), so no writer can store one row of the pair without the other."""
-    if choice not in CHOICES:
-        raise ValueError(f"unknown run choice {choice!r}; expected one of {', '.join(CHOICES)}")
-    rows: dict[str, Any] = {CHOICE_KEY: choice}
+    if choice not in consent.CHOICES:
+        raise ValueError(f"unknown run choice {choice!r}; "
+                         f"expected one of {', '.join(consent.CHOICES)}")
+    rows: dict[str, Any] = {consent.CHOICE_KEY: choice}
     if choice != "hosted":
-        rows[MODE_KEY] = "local"
+        rows[consent.MODE_KEY] = "local"
     elif hosted_ready:
-        rows[MODE_KEY] = "hosted"
+        rows[consent.MODE_KEY] = "hosted"
     return rows
 
 
@@ -862,11 +827,13 @@ async def set_run_mode(session: AsyncSession, choice: str, settings: Settings) -
     Hosted only when `hosted_mode_problem` reports none (the same rule as the CLI), otherwise the
     mode row is left as it is and the page says hosted applies once step 6 is complete. It never
     writes a consent row. Returns the message for the page. The caller commits."""
-    if choice not in CHOICES:
-        raise ValueError(f"unknown run choice {choice!r}; expected one of {', '.join(CHOICES)}")
+    if choice not in consent.CHOICES:
+        raise ValueError(f"unknown run choice {choice!r}; "
+                         f"expected one of {', '.join(consent.CHOICES)}")
     found = await session.execute(
-        select(Setting.key, Setting.value).where(Setting.key.in_((MODE_KEY, CHOICE_KEY))))
-    was = run_choice(settings, {k: v for k, v in found.all()})[0]
+        select(Setting.key, Setting.value)
+        .where(Setting.key.in_((consent.MODE_KEY, consent.CHOICE_KEY))))
+    was = consent.run_choice(settings, {k: v for k, v in found.all()})[0]
     problem = hosted_mode_problem(settings) if choice == "hosted" else None
     for key, value in run_card_rows(choice, hosted_ready=problem is None).items():
         await _set(session, key, value)
@@ -888,11 +855,11 @@ async def apply_pending_hosted_mode(
     """The Hosted card was chosen before step 6 was done, so `llm.mode` was not written then.
     Once `hosted_mode_problem` reports none, write it. Returns True when a row was written; the
     caller commits."""
-    if rows.get(CHOICE_KEY) != "hosted" or rows.get(MODE_KEY) == "hosted":
+    if rows.get(consent.CHOICE_KEY) != "hosted" or rows.get(consent.MODE_KEY) == "hosted":
         return False
     if hosted_mode_problem(settings) is not None:
         return False
-    await _set(session, MODE_KEY, "hosted")
+    await _set(session, consent.MODE_KEY, "hosted")
     return True
 
 

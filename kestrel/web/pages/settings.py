@@ -31,7 +31,7 @@ from kestrel.services.setting_overrides import MCP_TURNED_OFF_KEY, load_settings
 from kestrel.web.auth import LOCAL_DOWNLOAD, LOCAL_ONLY
 from kestrel.web.auth import SETTING_KEY as SHARED_SECRET_KEY
 from kestrel.web.deps import sessionmaker, set_ui_scheme_cache, templates
-from kestrel.web.errors import authored_error, fixed_reason, plain_error
+from kestrel.web.errors import authored_error, code_html, fixed_reason, plain_error
 from kestrel.web.uploads import closing_upload
 
 # Settings > Appearance (docs/UI_PROPOSAL.html): the two shipped schemes with their swatches.
@@ -412,18 +412,20 @@ async def restore_from_upload(request: Request):
     a missing file, a non-zip, or a zip that is not a Kestrel backup all come back as a readable
     message in the Backup section instead of a crash."""
     import html
+    import shutil
     import sqlite3
     import tempfile
     import zipfile
     from pathlib import Path
 
     from kestrel.services import backup as backup_mod
+    from kestrel.services import maintenance
     from kestrel.services.backup import (
         BACKUP_REFUSALS,
         RESTORE_FALLBACK,
         InvalidBackupError,
     )
-    from kestrel.services.reset import IDLE_WAIT_S
+    from kestrel.services.reset import MAINTENANCE_WAIT_S
     from kestrel.web import app as app_mod
     from kestrel.web.import_draft import new_epoch  # a restore replaces the data (D-UI-998)
 
@@ -455,27 +457,42 @@ async def restore_from_upload(request: Request):
     # pool is NOT torn down here: disposing it used to leave the background loops on the old
     # engine and every new request on a second one, both open on the same file. What must stop is
     # the worker, so a cycle that read the old data does not write its results into the restored
-    # data. The hold is counted, so an overlapping reset or a tray Resume cannot release it, and
-    # the maintenance lock keeps a second restore (or a reset) from running at the same time.
-    lock = app_mod.maintenance_lock()
-    if lock.locked():
+    # data. #163 A1 (D-QUEUE-15402): "Only `maintenance.begin` closes the hold and only `_run`'s
+    # `finally` reopens it. The request owns nothing after `begin`. Nothing in Kestrel cancels
+    # `_run`." So a tray Resume cannot release the hold, a second restore (or a reset) is refused,
+    # and a page that goes away does not stop a restore that was admitted.
+    def already_running() -> HTMLResponse:
         return HTMLResponse(
             '<div class="warnbox">A restore or reset is already running, so nothing was restored. '
             "Try again when it finishes.</div>"
         )
 
-    def refused(exc: Exception) -> HTMLResponse:
+    if maintenance.owner() is not None:
+        return already_running()
+
+    def log_refusal(exc: Exception) -> None:
         if isinstance(exc, InvalidBackupError):
             log.info("restore_refused_upload", error=str(exc))
+        else:
+            log.warning("restore_failed", error_type=type(exc).__name__, error=str(exc))
+
+    def refused(exc: Exception, *, logged: bool = False) -> HTMLResponse:
+        if not logged:
+            log_refusal(exc)
+        if isinstance(exc, InvalidBackupError):
             said = authored_error(exc, BACKUP_REFUSALS, RESTORE_FALLBACK)
             return HTMLResponse(f'<div class="warnbox">{html.escape(said)}</div>')
-        log.warning("restore_failed", error_type=type(exc).__name__, error=str(exc))
         return HTMLResponse(
             f'<div class="warnbox">Restore failed: {html.escape(fixed_reason(exc))}</div>'
         )
 
-    with tempfile.TemporaryDirectory(prefix="kestrel-upload-") as tmp:
-        tmp_zip = Path(tmp) / "uploaded-backup.zip"
+    # The scratch folder is the request's until `begin` and the operation's after it: `_run`
+    # removes it once the hold has reopened. The request removes it only when `begin` was never
+    # reached (a refused upload, a cancel before it, or `begin` refused).
+    tmp = Path(tempfile.mkdtemp(prefix="kestrel-upload-"))
+    began = False
+    try:
+        tmp_zip = tmp / "uploaded-backup.zip"
         # D-QUEUE-10: the upload is checked BEFORE any loop is stopped. Stopping hands back the
         # leases of the work in flight, so a refusal found only after the stop cost that work
         # for nothing. The checks are blocking I/O, so they run in a thread.
@@ -484,47 +501,96 @@ async def restore_from_upload(request: Request):
             await asyncio.to_thread(backup_mod.check_backup, tmp_zip)
         except (InvalidBackupError, OSError, zipfile.BadZipFile, sqlite3.Error) as exc:
             return refused(exc)
-        # D-SEC-20: the worker AND the online lane are stopped (the quit's bounded grace, then a
-        # cancel and the hand-back of their own leases), not only paused, so nothing that read
-        # the old data can write into the restored data; they start again when the restore is
-        # done.
-        async with lock, app_mod.worker_held(), app_mod.work_loops_stopped() as stopped:
-            if not stopped or not await app_mod.wait_for_idle_cycle(IDLE_WAIT_S):
-                return HTMLResponse(
-                    '<div class="warnbox">Kestrel is in the middle of a run, so nothing was '
-                    "restored. Try again in a minute.</div>"
-                )
-            try:
-                # Extraction, validation and the database write are blocking I/O on a path
-                # shared with every request on uvicorn's one loop, so they run in a thread.
-                # D-QUEUE-21: the setup loop's task-row writes wait while it runs.
-                if restore_local:  # D-SEC-11: only the ticked box passes the opt-in
-                    result = await backup_mod.restore_while_running(
-                        tmp_zip, restore_local_settings=True)
-                else:
-                    result = await backup_mod.restore_while_running(tmp_zip)
-            except (InvalidBackupError, OSError, zipfile.BadZipFile, sqlite3.Error) as exc:
-                return refused(exc)
-            # Process caches that would otherwise answer from the data just replaced (the
-            # restored database carries its own tracks, UI scheme and status counts;
-            # restore_backup put this machine's own LAN key back, but the auth cache is reset all
-            # the same), and the shipped sources and layouts a backup from an older Kestrel does
-            # not have yet. The same put-back the in-app reset does. A restore that wrote the
-            # database returns a result even when a later part failed (D-SEC-23), so this runs
-            # whenever the database was replaced.
-            from kestrel.services import reset as reset_mod
-            from kestrel.web.auth import ensure_tunnel_key, reset_cache
 
-            reset_cache()
-            await ensure_tunnel_key()  # a restored database may hold no key (#151)
-            reset_mod._forget_caches()
-            await app_mod._seed_shipped_sources()
-            await app_mod._seed_shipped_layouts()
-            await app_mod._load_enabled_tracks()
-            # Drafts typed against the replaced data are stale, even when the backup carried
-            # the very epoch they were saved under. The answer names the new epoch, so the tab
-            # that ran the restore moves to it at once (D-UI-998 amendment 3).
-            epoch = await asyncio.to_thread(new_epoch)
+        async def restore_unit() -> tuple[str, object]:
+            # D-SEC-20, #163 A3: the worker AND the online lane finish the unit they hold, park,
+            # and are then stopped and awaited (never cancelled, no lease handed back), so
+            # nothing that read the old data writes into the restored data; they start again
+            # when the restore is done.
+            async with app_mod.work_loops_stopped(MAINTENANCE_WAIT_S) as stopped:
+                if (
+                    not stopped
+                    # A quit began during the wait: change nothing (#163 A1, A4).
+                    or app_mod.app_stopping()
+                ):
+                    return "busy", None
+                try:
+                    # Extraction, validation and the database write are blocking I/O on a path
+                    # shared with every request on uvicorn's one loop, so they run in a thread.
+                    # D-QUEUE-21: the setup loop's task-row writes wait while it runs.
+                    if restore_local:  # D-SEC-11: only the ticked box passes the opt-in
+                        result = await backup_mod.restore_while_running(
+                            tmp_zip, restore_local_settings=True)
+                    else:
+                        result = await backup_mod.restore_while_running(tmp_zip)
+                except (InvalidBackupError, OSError, zipfile.BadZipFile, sqlite3.Error) as exc:
+                    # Logged here, in the operation, so a page that went away still leaves the
+                    # line (#163 A4, review note on A1).
+                    log_refusal(exc)
+                    return "refused", exc
+                # Process caches that would otherwise answer from the data just replaced (the
+                # restored database carries its own tracks, UI scheme and status counts;
+                # restore_backup put this machine's own LAN key back, but the auth cache is
+                # reset all the same), and the shipped sources and layouts a backup from an
+                # older Kestrel does not have yet. The same put-back the in-app reset does. A
+                # restore that wrote the database returns a result even when a later part
+                # failed (D-SEC-23), so this runs whenever the database was replaced.
+                # Each step runs on its own: one that fails is logged, the later ones still
+                # run, and SetupUnfinished is raised after the last (#163 A5, `put_back`). The
+                # data changed all the same, so that is an outcome to show (M6), not a crash,
+                # and the epoch goes to the tab whenever its step moved it.
+                from kestrel.services import reset as reset_mod
+                from kestrel.web import auth
+
+                epochs: list[object] = []
+
+                async def move_epoch() -> None:
+                    # Drafts typed against the replaced data are stale, even when the backup
+                    # carried the very epoch they were saved under. The answer names the new
+                    # epoch, so the tab that ran the restore moves to it at once (D-UI-998
+                    # amendment 3).
+                    epochs.append(await asyncio.to_thread(new_epoch))
+
+                try:
+                    await reset_mod.put_back(
+                        app_mod,
+                        first=[
+                            ("reset_cache", lambda: auth.reset_cache()),
+                            # A restored database may hold no key (#151).
+                            ("ensure_tunnel_key", lambda: auth.ensure_tunnel_key()),
+                        ],
+                        last=[("new_epoch", move_epoch)],
+                    )
+                except reset_mod.SetupUnfinished:
+                    return "unfinished", (result, epochs[0] if epochs else None)
+                return "restored", (result, epochs[0])
+
+        # The stopping check and `begin` run with no await between them.
+        if app_mod.app_stopping():
+            return already_running()
+        try:
+            op = maintenance.begin("restore", restore_unit, scratch=tmp)
+        except maintenance.Busy:
+            return already_running()
+        began = True
+    finally:
+        if not began:
+            shutil.rmtree(tmp, ignore_errors=True)
+    # A page that goes away cancels this await only; the restore carries on to its own end.
+    outcome, value = await asyncio.shield(op.task)
+    if outcome == "busy":
+        return HTMLResponse(
+            '<div class="warnbox">Kestrel is in the middle of a run, so nothing was '
+            "restored. Try again in a minute.</div>"
+        )
+    if outcome == "refused":
+        return refused(value, logged=True)
+    result, epoch = value
+    # The data changed and a setup step failed (#163 A5, design F9 and F12): M6 leads, DAT-011.
+    unfinished = outcome == "unfinished"
+    m6 = ("Your data was restored, but Kestrel could not finish refreshing it. Restart Kestrel "
+          "to try again.")
+    code = code_html("DAT-011") if unfinished else ""
 
     # Escaped: the restored config and document file names come from the archive, which the
     # uploader controls (the same reason no refusal above quotes an entry name).
@@ -551,22 +617,31 @@ async def restore_from_upload(request: Request):
                     "Restore the same backup again to try them once more.")
             notes = notes[1:]
         else:
-            lead = f"Restored from {name}."
+            lead = "" if unfinished else f"Restored from {name}."
+        if unfinished:
+            lead = f"{m6} {lead}" if lead else m6
         note = (" " + " ".join(notes)) if notes else ""
-        tone = "st-note--bad" if result.parts_failed else "st-note--good"
+        partial = unfinished or bool(result.parts_failed)
+        tone = "st-note--bad" if partial else "st-note--good"
         text = f"{lead}{note} Earlier data saved as {before}."
         toast: dict[str, object] = {"message": html.unescape(text), "timeout": 9000}
-        if result.parts_failed:
+        if partial:
             toast["tone"] = "warn"
+        trigger: dict[str, object] = {"k-toast": toast}
+        if epoch is not None:  # None only when the epoch's own step failed: it did not move
+            trigger["kestrel-data-epoch"] = epoch
         return HTMLResponse(
-            f'<p class="st-note {tone}" role="status" data-testid="st-restored">{text}</p>',
-            headers={"HX-Trigger": _json.dumps({"k-toast": toast, "kestrel-data-epoch": epoch})},
+            f'<p class="st-note {tone}" role="status" data-testid="st-restored">{text}{code}</p>',
+            headers={"HX-Trigger": _json.dumps(trigger)},
         )
     lines = "<br>".join(html.escape(line) for line in result.summary_lines())
-    head = ("Restore partly complete. Kestrel is using the restored database now."
-            if result.parts_failed else
-            "Restore complete. Kestrel is using the restored data now.")
-    return HTMLResponse(f'<div class="muted">{head}<br>{lines}</div>')
+    if unfinished:
+        head = m6
+    elif result.parts_failed:
+        head = "Restore partly complete. Kestrel is using the restored database now."
+    else:
+        head = "Restore complete. Kestrel is using the restored data now."
+    return HTMLResponse(f'<div class="muted">{head}<br>{lines}{code}</div>')
 
 
 @router.post("/settings/restore/preview", response_class=HTMLResponse, dependencies=[LOCAL_ONLY])
@@ -793,7 +868,7 @@ async def _mode_cards(session: AsyncSession, settings: Settings) -> dict:
     the Hosted card reads the hosted assignments."""
     from kestrel.config import hosted_mode_problem
     from kestrel.llm.client import tier_credit_hold
-    from kestrel.pipeline._shared import tier_is_hosted
+    from kestrel.llm.consent import tier_is_hosted
     from kestrel.web import hosted_flow
 
     local = await load_settings_with_db(session, mode="local")
@@ -856,7 +931,6 @@ async def _mode_cards(session: AsyncSession, settings: Settings) -> dict:
 
 
 async def _hosted_ctx(session: AsyncSession, settings: Settings, **extra) -> dict:
-    from kestrel.services import setup_state
 
     status = prov.provider_status(settings)
     backends = {
@@ -914,7 +988,7 @@ async def _hosted_ctx(session: AsyncSession, settings: Settings, **extra) -> dic
         "hosted_mode": settings.llm.hosted_mode,
         # Read only: what the one send gate says now, so the page shows a held send as held
         # (D-PRIV-798, #224 r2). Decides nothing; every send still asks the gate itself.
-        "send_held": setup_state.online_send_held(settings),
+        "send_held": consent.online_send_held(settings),
         "tier_rows": tier_rows,
         "tier_sends": _tier_sends(settings),
         # The short form above the full text (#273); not part of the acknowledgement record.
@@ -1108,9 +1182,8 @@ async def hosted_test(request: Request):
         # The pause holds for a button press too (D-REL-41, round 2): the key check and the model
         # list go to the provider only while online models are in use, the same rule as the
         # balance and model-list reads. Otherwise say why and send nothing.
-        from kestrel.services import setup_state
 
-        why_not = await setup_state.online_not_in_use_now(s, settings)
+        why_not = await consent.online_not_in_use_now(s, settings)
         if why_not is not None:
             paused = config_mod.disclosure_reaccept_needed(settings)
             ctx = await _hosted_ctx(
@@ -1253,7 +1326,7 @@ async def hosted_mode_toggle(request: Request):
             await s.flush()
             fresh, card = await load_settings_with_db(s), await _card_rows(s)
             await setup_state.apply_pending_hosted_mode(s, fresh, card)
-            chosen = setup_state.run_choice(fresh, card)[0] in ("hosted", "both")
+            chosen = consent.run_choice(fresh, card)[0] in ("hosted", "both")
             msg = (ACCEPTED_ON if chosen else ACCEPTED_ON_CHOOSE).format(date=now)
         elif action == "off":
             await consent.turn_off(s)
@@ -1314,7 +1387,7 @@ async def hosted_switch(request: Request):
                     s, settings, ok=False, message=f"Still on local models: {problem}."
                 )
                 return _hosted_partial(request, ctx)
-        stored = (await _card_rows(s)).get(setup_state.CHOICE_KEY)
+        stored = (await _card_rows(s)).get(consent.CHOICE_KEY)
         choice = "both" if mode == "local" and stored == "both" else mode
         await setup_state.set_run_mode(s, choice, settings)
         why = await settings_computer._written_refusal(s)

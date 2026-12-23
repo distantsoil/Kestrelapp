@@ -468,7 +468,9 @@ def test_today_page_with_an_empty_database():
     assert r.status_code == 200
     strip = r.text.split('data-testid="td-strip"')[1].split('data-testid="td-matches"')[0]
     assert 'data-state="none"' in r.text and "No runs yet" in strip and "Run now" in strip
-    assert 'data-testid="td-none"' in r.text and "No matches yet" in r.text
+    card = r.text.split('data-testid="td-none"')[1].split('class="td-dots"')[0]
+    assert "New roles appear here after today's run." in card and "Run a scan" in card
+    assert "<h4" not in card and "No matches yet" not in r.text
 
 
 def test_a_failing_search_is_the_first_ask_with_its_last_error():
@@ -585,7 +587,7 @@ def test_today_with_an_empty_database_says_nothing_is_waiting():
     assert _act() == {"n": 0, "apply": 0, "follow_up": 0, "earliest": None}
     with _client() as c:
         body = c.get("/").text
-    assert "No matches yet" in body
+    assert 'data-testid="td-none"' in body and "No matches yet" not in body
     assert "Nothing is waiting on you." in body and "Nothing is due this week." in body
 
 

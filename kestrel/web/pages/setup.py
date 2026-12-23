@@ -32,7 +32,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy import select
 
 from kestrel.db.models import Setting
-from kestrel.llm import profiles
+from kestrel.llm import consent, profiles
 from kestrel.services import model_tasks as mt
 from kestrel.services import onboarding as ob
 from kestrel.services import setup_state as ss
@@ -54,7 +54,7 @@ _BODY_TAG = re.compile(r"<body\b[^>]*>", re.IGNORECASE)
 
 
 async def _rows(session) -> dict[str, Any]:
-    keys = (ss.MODE_KEY, ss.CHOICE_KEY)
+    keys = (consent.MODE_KEY, consent.CHOICE_KEY)
     found = (await session.execute(select(Setting.key, Setting.value).where(Setting.key.in_(keys))))
     return {k: v for k, v in found.all()}
 
@@ -96,7 +96,7 @@ async def _ctx(request: Request, state: ss.SetupState, **extra) -> dict[str, Any
         "query": dict(request.query_params),
         "st": state,
         **action_ctx(await models_snapshot()),
-        "choices": ss.CHOICES,
+        "choices": consent.CHOICES,
         "profile_names": profiles.load_catalog().names(),
         **extra,
     }
@@ -165,7 +165,7 @@ async def setup_steps(request: Request):
 async def setup_mode(request: Request):
     form = await request.form()
     choice = str(form.get("mode") or "")
-    if choice not in ss.CHOICES:
+    if choice not in consent.CHOICES:
         return HTMLResponse("unknown run mode", status_code=400)
     async with sessionmaker()() as s:
         settings = await load_settings_with_db(s)

@@ -70,7 +70,7 @@ async def _online_only() -> bool:
     async with sessionmaker()() as s:
         settings = await load_settings_with_db(s)
         rows = await _rows(s)
-    return ss.run_choice(settings, rows)[0] == "hosted"
+    return consent.run_choice(settings, rows)[0] == "hosted"
 
 
 # Copyable, never run by Kestrel (#144). Blocks Ollama's outbound traffic, so models must be
@@ -615,7 +615,7 @@ async def change_ctx(
         "ch_override": local_override is not None or bool(rows.get(tier) and rows[tier].override),
         "ch_undo": undo or undo_row is not None,
         "ch_undo_token": undo_token or (undo_row.value.get("token", "") if undo_row else ""),
-        "ch_budget": mv.pages(hm.context_budget(tier)),
+        "ch_budget": mv.pages(consent.context_budget(tier)),
         "ch_models": [],
         "ch_reasons": {},
         "ch_error": "",
@@ -755,7 +755,7 @@ async def store_snapshot(s: AsyncSession, tier: str, value: dict[str, Any]) -> s
 def online_problem(settings: Settings) -> str | None:
     """An online model is only used once the operator accepted the current disclosure (Settings);
     the client refuses a send without it, so Models and Model check say so up front."""
-    if not ss.tick_current(settings):
+    if not consent.tick_current(settings):
         from kestrel.config import ONLINE_APPROVE_FIRST
 
         return ONLINE_APPROVE_FIRST
@@ -1130,7 +1130,7 @@ async def page_ctx(rows: list, settings: Settings, track: str) -> dict[str, Any]
         row["where_host"] = (netloc.host_of(backend.base_url) or "") if (
             backend is not None and loc == netloc.LOCAL_NETWORK and not online) else ""
         tr = tier_rows.get(key)
-        need = hm.context_budget(key)
+        need = consent.context_budget(key)
         small = (not online) and key in too_small
         row.update(
             model=mv.friendly_model(
@@ -1177,7 +1177,7 @@ async def page_ctx(rows: list, settings: Settings, track: str) -> dict[str, Any]
         "local_pill": local_pill, "cpu_only": cpu_only,
         "local_model": mv.friendly_model(t2["model"] if t2["online"] else base2 or ""),
         "local_billions": mv.model_billions(base2),
-        "local_pages": mv.pages(hm.context_budget("tier2")),
+        "local_pages": mv.pages(consent.context_budget("tier2")),
         "local_size": f"About {size2:g} GB" if size2 else "",
         "recommendation": state.recommended_reason,
         "uses_line": ", ".join(f"{s['name']} on {s['model']}" for s in steps

@@ -8,7 +8,7 @@ import pytest
 
 from kestrel import netloc
 from kestrel.config import BackendConfig, load_settings
-from kestrel.services.online_consent import backend_is_off_machine, tier_goes_online
+from kestrel.llm.consent import backend_is_off_machine, tier_goes_online
 
 pytestmark = pytest.mark.usefixtures("_isolate_data_home")
 
@@ -123,7 +123,7 @@ def test_the_spec_example_mini_backend_is_local_network():
 
 def test_an_internet_address_still_runs_only_through_consent():
     """The invariant: a model server on the internet is online, held by the consent check."""
-    from kestrel.services.online_consent import approval_for
+    from kestrel.llm.consent import approval_for
 
     s = _with_url("https://203.0.113.9/v1")
     assert approval_for(s, ["tier1"]).get("tier1")

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Annotated, Any, Literal
 
@@ -72,7 +73,7 @@ async def request_interview_questions(
     queues nothing. Flushes, never commits: the caller commits with the status change. True when
     a task was added. With Tier 2 online, nothing is queued unless `consent` confirms the model
     configured now (marking a role Applied sends nothing; the page offers the ask-first action)."""
-    from kestrel.services.online_consent import held_for_consent
+    from kestrel.llm.consent import held_for_consent
     from kestrel.services.setting_overrides import load_settings_with_db
 
     if held_for_consent(await load_settings_with_db(session), TIER, consent):
@@ -316,7 +317,8 @@ async def generate_question_set(
 
 # ------------------------------------------------------------------------------------ draining
 async def drain_interview_questions(
-    sm: async_sessionmaker[AsyncSession], client: Any, settings: Settings, *, stop: Any = None
+    sm: async_sessionmaker[AsyncSession], client: Any, settings: Settings, *, stop: Any = None,
+    halted: Callable[[], bool] | None = None,
 ) -> int:
     """Run every queued question task, one at a time. A transport error or an unexpected failure
     goes back to the queue while attempts remain; a quarantined reply completes the task (the raw
@@ -333,6 +335,8 @@ async def drain_interview_questions(
     wid = "pipeline-questions"
     done = 0
     while stop is None or not stop.is_set():
+        if halted is not None and halted():
+            break  # stop, pause or a restore's hold: claim nothing more (#163 A3b)
         if engine_lost_for(settings, TIER):
             break  # a call this cycle could not reach Ollama: lease nothing more (round 6)
         task = await queue.lease(wid, types=[TASK_TYPE], lease_seconds=LEASE_S)

@@ -12,7 +12,7 @@
 {% set has_provider = hosted_models.get('tier1') or hosted_models.get('tier2') %}
 {% set online_on = hosted_mode.active %}
 {% set paused = hosted_mode.enabled and hosted_mode.acknowledged_at and not hosted_mode.acknowledgement_current %}
-{# On but held: On this computer is chosen, so the one send gate (setup_state.online_send_held,
+{# On but held: On this computer is chosen, so the one send gate (consent.online_send_held,
    D-PRIV-798) refuses every send; the picture and status line say so (#224 r2). #}
 {% set held = online_on and send_held %}
 {% set sending = online_on and not send_held %}

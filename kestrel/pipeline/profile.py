@@ -26,6 +26,7 @@ import structlog
 import yaml
 
 from kestrel import paths
+from kestrel.rules.helpers import metro_entry
 from kestrel.rules.margin import normalize_margin
 from kestrel.services.names import normalize_name_fields
 
@@ -124,6 +125,10 @@ def _build(block: dict) -> SimpleNamespace:
     for key in CONTACT_ONLY:
         block.pop(key, None)
     block.setdefault("requires_sponsorship", False)
+    geo = block.get("geo_rules")
+    if isinstance(geo, dict) and isinstance(geo.get("onsite_metros"), list):
+        metros = [metro_entry(m) for m in geo["onsite_metros"]]
+        block["geo_rules"] = {**geo, "onsite_metros": metros}
     # The near-floor margins (D-RULES-2): an absent key reads as the default, so a profile saved
     # before the setting existed keeps near-floor roles and no rule meets a missing attribute.
     for terms_key, margin_key in (

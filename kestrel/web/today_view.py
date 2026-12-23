@@ -445,15 +445,15 @@ async def finish_setup(s) -> dict[str, Any] | None:
     from sqlalchemy import func
 
     from kestrel.db.models import Setting
+    from kestrel.llm import consent
     from kestrel.services import onboarding as ob
-    from kestrel.services import setup_state as ss
 
     if await ob.is_complete(s):
         return None
     left: list[str] = []
     if not (await s.execute(select(func.count(DocMaster.id)))).scalar_one():
         left.append("add your resume text")
-    if await s.get(Setting, ss.MODE_KEY) is None:
+    if await s.get(Setting, consent.MODE_KEY) is None:
         left.append("choose how scoring runs")
     n = len(left) or 1
     todo = " and ".join(left) if left else "open the setup guide to finish"

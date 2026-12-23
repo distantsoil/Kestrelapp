@@ -13,6 +13,7 @@ filters.yml runs at preflight, not here.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any
@@ -109,6 +110,7 @@ async def run_tier0_batch(
     settings: Settings,
     track: str | None = None,
     limit: int | None = None,
+    halted: Callable[[], bool] | None = None,
 ) -> dict[str, int]:
     """Sweep stage='new' opportunities through Tier 0, committing each one's stage change and (for
     survivors) its t1 task in a single transaction. Idempotent: only 'new' rows are considered, so a
@@ -134,6 +136,8 @@ async def run_tier0_batch(
         anyway = await tier0_override.overridden_ids(session) if opp_ids else set()
 
     for opp_id in opp_ids:
+        if halted is not None and halted():
+            break  # stop, pause or a restore's hold: the rest wait at stage 'new' (#163 A3b)
         async with sessionmaker() as session:
             opp = await session.get(Opportunity, opp_id)
             if opp is None or opp.stage != "new":

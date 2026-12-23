@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import os
 import sys
-from pathlib import Path
 
 import pytest
 
@@ -26,6 +25,7 @@ from tests.browser import (
     wait_for_layout,
 )
 from tests.browser_plugin import browser_artifacts  # noqa: F401
+from tests.shot_dir import save_shot
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("KESTREL_LIVE_BROWSER") != "1",
@@ -98,10 +98,7 @@ def _save_and_wait(page, selector: str = "[data-pf-savebar] button[type=submit]"
 
 
 def _shot(page, name: str) -> None:
-    out = os.environ.get("KESTREL_SHOT_DIR")
-    if out:
-        Path(out).mkdir(parents=True, exist_ok=True)
-        page.screenshot(path=str(Path(out) / f"{name}.png"))
+    save_shot(page, name)
 
 
 @pytest.mark.parametrize("theme", ["light", "dark"])
@@ -1878,6 +1875,62 @@ def test_a_shrunken_visible_area_never_moves_the_bar_or_its_toasts(live_engine, 
         ctx.close()
 
 
+def test_a_tick_box_mostly_behind_the_bar_is_ticked_by_one_click(live_engine):
+    """#329: the focus guard scrolled between mousedown and mouseup, so the box slid out from
+    under the pointer and stayed unticked. The page holds still until the pointer is released,
+    then brings the box above the bar."""
+    ctx, page, errors = _dirty_about(live_engine, (390, 500))
+    try:
+        # 6 px of the box show above the Save bar.
+        page.evaluate("""() => { const top = document.querySelector('[data-pf-savebar]')
+            .getBoundingClientRect().top;
+          window.scrollBy(0, document.getElementById('pa-spon').getBoundingClientRect().top
+            - top + 6); }""")
+        wait_for_layout(page)
+        box = page.locator("#pa-spon")
+        was, at = box.is_checked(), box.bounding_box()
+        y = page.evaluate("scrollY")
+        page.mouse.move(at["x"] + at["width"] / 2, at["y"] + 3)
+        page.mouse.down()
+        wait_for_layout(page)
+        assert page.evaluate("scrollY") == y
+        page.mouse.up()
+        page.evaluate("new Promise(r => requestAnimationFrame(r))")
+        wait_for_layout(page)
+        assert box.is_checked() is not was
+        got = page.evaluate(_FOCUS_HIT)
+        assert got["id"] == "pa-spon" and got["whole"] and got["reached"], got
+        for theme in ("light", "dark"):
+            page.emulate_media(color_scheme=theme)
+            wait_for_layout(page)
+            _shot(page, f"profile-tick-{theme}-390x500")
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+def test_a_click_in_the_focused_field_never_moves_the_page(live_engine):
+    """#329 review: only a press that moved focus reveals its control. A click in the field
+    already focused, scrolled partly above the window, leaves the page where it was."""
+    ctx, page, errors = _dirty_about(live_engine, (390, 500))
+    try:
+        field = page.locator("#pa-head")
+        assert page.evaluate("document.activeElement.id") == "pa-head"
+        page.evaluate("""() => window.scrollBy(0,
+            document.getElementById('pa-head').getBoundingClientRect().top + 10)""")
+        wait_for_layout(page)
+        at = field.bounding_box()
+        assert at["y"] < 0, at
+        y = page.evaluate("scrollY")
+        page.mouse.click(at["x"] + at["width"] / 2, at["y"] + at["height"] - 6)
+        page.evaluate("new Promise(r => requestAnimationFrame(r))")
+        wait_for_layout(page)
+        assert page.evaluate("scrollY") == y
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
 def test_a_help_flyout_taking_focus_never_scrolls_the_page_behind_it(live_engine):
     """The focus guard is for the form's own controls: a Profile help flyout opened (and so
     focused) while the bar shows leaves the page where it was."""
@@ -2024,6 +2077,79 @@ def test_a_box_clicked_at_the_foot_stays_above_the_rising_bar(live_engine, size)
         assert page.evaluate("document.getElementById('pa-spon').checked")
         got = page.evaluate(_EL_HIT, "pa-spon")
         assert got["whole"] and got["reached"], got
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+def test_a_focused_list_stays_above_the_bar_when_another_field_dirties_the_form(live):
+    """Issue 362: leaving the phone field formats the number, so the Save bar rises for a field
+    that no longer has focus. The focused control is the one that must stay clear."""
+    ctx, page, errors = _open(live, "about", "light", 390)
+    try:
+        page.set_viewport_size({"width": 390, "height": 844})
+        wait_for_layout(page)
+        page.evaluate("""() => { const s = document.querySelector('.ph-country');
+          s.focus({preventScroll: true});
+          window.scrollBy(0, s.getBoundingClientRect().bottom - (innerHeight - 90)); }""")
+        wait_for_layout(page)  # the focus event's own frame has passed; only the edit is left
+        page.evaluate("""() => { const i = document.querySelector('[data-phone-input]');
+          i.dispatchEvent(new Event('input', {bubbles: true})); }""")
+        page.wait_for_selector("[data-pf-savebar]", state="visible")
+        wait_for_layout(page)
+        got = page.evaluate("""() => ({
+          list: document.querySelector('.ph-country').getBoundingClientRect().bottom,
+          bar: document.querySelector('[data-pf-savebar]').getBoundingClientRect().top,
+          on: document.activeElement.className})""")
+        assert "ph-country" in got["on"], got
+        assert got["list"] <= got["bar"], got
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+def test_a_tick_box_that_takes_no_focus_from_the_click_is_still_brought_above_the_bar(live_engine):
+    """WebKit on macOS gives a clicked tick box no focus; the refused mousedown stands in for
+    that in every engine."""
+    ctx, page, errors = _dirty_about(live_engine, (390, 500))
+    try:
+        page.evaluate("""() => { const box = document.getElementById('pa-spon');
+          box.addEventListener('mousedown', e => e.preventDefault());
+          const top = document.querySelector('[data-pf-savebar]').getBoundingClientRect().top;
+          window.scrollBy(0, box.getBoundingClientRect().top - top + 6); }""")
+        wait_for_layout(page)
+        box = page.locator("#pa-spon")
+        was, at = box.is_checked(), box.bounding_box()
+        page.mouse.click(at["x"] + at["width"] / 2, at["y"] + 3)
+        wait_for_layout(page)
+        assert box.is_checked() is not was
+        got = page.evaluate(_FOCUS_HIT)
+        assert got and got["id"] == "pa-spon" and got["whole"] and got["reached"], got
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+def test_a_form_turned_dirty_while_the_pointer_is_held_does_not_move_the_page(live):
+    """A scroll mid-press slides the control out from under the pointer and the click is lost
+    (a phone number formatted as its field is left turns the form dirty then)."""
+    ctx, page, errors = _open(live, "about", "light", 390)
+    try:
+        page.set_viewport_size({"width": 390, "height": 844})
+        wait_for_layout(page)
+        page.evaluate("""() => { const s = document.querySelector('.ph-country');
+          s.focus({preventScroll: true});
+          window.scrollBy(0, s.getBoundingClientRect().bottom - (innerHeight - 90)); }""")
+        page.evaluate("new Promise(r => requestAnimationFrame(r))")  # the focus reveal
+        wait_for_layout(page)
+        y = page.evaluate("scrollY")
+        page.evaluate("""() => {
+          document.body.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}));
+          document.querySelector('[data-phone-input]')
+            .dispatchEvent(new Event('input', {bubbles: true})); }""")
+        page.wait_for_selector("[data-pf-savebar]", state="visible")
+        wait_for_layout(page)
+        assert page.evaluate("scrollY") == y
         assert not errors, errors
     finally:
         ctx.close()

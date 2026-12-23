@@ -116,7 +116,7 @@ def test_profile_lists_variants_and_a_removal_sticks(monkeypatch):
         body = client.get("/profile/title-variants").text
         assert 'data-testid="title-variants-used"' in body
         assert "Director of Information Technology" in body
-        assert "also searches close versions of your titles, on every board" in body
+        assert "also searches close versions of your titles, such as VP for Vice President" in body
         assert "—" not in body
         r = client.post("/title-variants/remove", data={"variant": "Director of Technology"})
         assert 'data-testid="title-variants-removed"' in r.text
@@ -242,8 +242,8 @@ def test_the_card_names_each_chips_title_and_the_titles_with_none(monkeypatch):
         note = body.split('data-testid="title-variants-without"')[1].split("</p>")[0]
         assert "Barista (no close versions to add)" in note
         assert "(left out to stay under the search limit)" in note
-        # removing a searched chip lets a left-out one in, and the card says so
-        assert "Remove a searched one to let a left-out one in" in body
+        # removing a searched chip makes room for another, and the card says so
+        assert "Remove any that miss to make room for others" in body
         first = used.split('<span class="pf-chip__v">')[1].split("<")[0]
         first_left = left.split('<span class="pf-chip__v">')[1].split("<")[0]
         again = client.post("/title-variants/remove", data={"variant": first}).text

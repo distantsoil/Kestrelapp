@@ -639,7 +639,8 @@ async def check_feed(request: Request):
 # -------------------------------------------------------------------------- check all, drawer
 @router.get("/sources/check-all/choose", response_class=HTMLResponse)
 async def check_all_choose(request: Request):
-    from kestrel.services.online_consent import RUN_TIERS, approval_for, online_route
+    from kestrel.llm.consent import approval_for
+    from kestrel.services.online_consent import RUN_TIERS, online_route
     from kestrel.services.setting_overrides import load_settings_with_db
 
     async with sessionmaker()() as s:

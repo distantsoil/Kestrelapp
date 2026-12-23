@@ -252,7 +252,7 @@ def test_the_worker_asks_at_most_once_an_hour_and_never_dies_of_it(monkeypatch):
 
     calls = []
 
-    async def fake(sm, stop=None):
+    async def fake(sm, stop=None, halted=None):
         calls.append(1)
         raise RuntimeError("disk full")
 

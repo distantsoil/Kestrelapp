@@ -138,7 +138,8 @@ async def test_an_upload_with_an_unreadable_document_stops_no_loop(loops, tmp_pa
     leased = await q.lease("worker-invented", types=["t2"])
     assert leased is not None
     stops: list[str] = []
-    real_stop = app_mod._graceful_worker_shutdown
+    # #163 A3: the coordinator's loop stop (design 3 step 5); a refused upload never reaches it.
+    real_stop = app_mod.stop_parked_loops
 
     async def recorded(*args, **kwargs):
         stops.append("stopped")
@@ -149,14 +150,14 @@ async def test_an_upload_with_an_unreadable_document_stops_no_loop(loops, tmp_pa
     _own, worker, lane = app_mod._current_work_loops()
     transport = httpx.ASGITransport(app=build_app(worker=False), client=("127.0.0.1", 5000))
     try:
-        app_mod._graceful_worker_shutdown = recorded
+        app_mod.stop_parked_loops = recorded
         async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as c:
             r = await c.post(
                 "/settings/restore",
                 files={"backup_file": ("b.zip", bad.read_bytes(), "application/zip")},
             )
     finally:
-        app_mod._graceful_worker_shutdown = real_stop
+        app_mod.stop_parked_loops = real_stop
     assert r.status_code == 200, r.text
     assert bk.ENTRY_UNREADABLE in r.text
     assert stops == []

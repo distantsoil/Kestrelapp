@@ -16,7 +16,7 @@ from kestrel.analytics.progress import ETA_MIN_FINISHED, scoring_progress
 from kestrel.config import get_settings
 from kestrel.db.base import iso
 from kestrel.db.models import Evaluation, Opportunity, Quarantine, Run, Task
-from kestrel.pipeline._shared import settings_with_override
+from kestrel.llm.consent import settings_with_override
 from kestrel.pipeline.tier1 import handle_t1
 from kestrel.pipeline.tier2 import handle_t2
 from kestrel.pipeline.worker import TierStats, Worker
@@ -288,7 +288,7 @@ async def test_rescore_with_another_model_reaches_that_task_only(sm):
 def test_override_refuses_a_raw_tag_and_a_hosted_model_while_hosted_mode_is_off():
     import pytest
 
-    from kestrel.pipeline._shared import ModelOverrideError
+    from kestrel.llm.consent import ModelOverrideError
 
     s = get_settings()
     with pytest.raises(ModelOverrideError):

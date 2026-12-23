@@ -1278,6 +1278,8 @@ def test_windows_only_packages_are_never_imported_at_module_level():
 
 
 # ------------------------------------------------------------------ the desktop shell downloads
+@pytest.mark.fakes_leave_thread_waiting(
+    "bridge-check", "the fake window never loads the app page, so nothing calls bridge_check")
 def test_desktop_window_allows_downloads(shell, monkeypatch):
     """ "Download diagnostics" flashed a window and closed it: pywebview cancels every download
     until ALLOW_DOWNLOADS is on. The shell turns it on before the window is created. The window

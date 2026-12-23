@@ -17,6 +17,8 @@ from typing import Any
 
 import structlog
 
+from kestrel.services import app_activity
+
 log = structlog.get_logger()
 
 # NSActivityUserInitiatedAllowingIdleSystemSleep
@@ -92,6 +94,8 @@ def sync(busy: bool, *, platform: str | None = None, info: Any = None) -> bool:
             info.endActivity_(_token)
         _token = None
         log.info("app_nap_release")
+    # The web layer's event_loop_stall line reads this state; it cannot import this module.
+    app_activity.set_nap_held(_token is not None)
     return _token is not None
 
 

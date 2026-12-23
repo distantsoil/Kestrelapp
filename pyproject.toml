@@ -21,7 +21,7 @@ dependencies = [
   "httpcore>=1.0.9,<1.1",
   "playwright",
   "markdownify",
-  "pypdf>=6.21.4",
+  "pypdf>=7.4.2",
   "python-docx",  # .docx import (kestrel.docs.convert); .pdf goes through pypdf above
   # Rules / config
   "simpleeval",

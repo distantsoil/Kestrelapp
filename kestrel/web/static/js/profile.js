@@ -136,8 +136,27 @@
     }
     root.scrollBy(0, dy);
   }
+  // #329 While a pointer is held, a scroll slides the control out from under it and the click
+  // is lost (a tick box stays unticked), so the focus it gave is revealed on release. Only
+  // that focus: a click in a field already focused must not move the page.
+  var pressed = false, held = null;
+  function onPress() { pressed = true; held = null; }
+  function onPressCancel() { pressed = false; held = null; }  // a touch scroll moves the page
+  function onPressEnd() {
+    var el = held;
+    pressed = false; held = null;
+    // The click fires after pointerup and before the next frame.
+    if (el) root.requestAnimationFrame(function () { if (doc.activeElement === el) keepClear(el); });
+  }
+  // WebKit on macOS gives a clicked tick box no focus, so it would never be revealed.
+  function onTickClick(e) {
+    var el = e.target;
+    if ((el.type === 'checkbox' || el.type === 'radio') && el.closest('form[data-pf-form]')
+        && doc.activeElement !== el) el.focus({ preventScroll: true });
+  }
   function onFocusClear(e) {
     var el = e.target;
+    if (pressed) { held = el; return; }
     keepClear(el);
     // After the browser's own focus scroll, which some engines make after this event.
     root.requestAnimationFrame(function () { if (doc.activeElement === el) keepClear(el); });
@@ -152,9 +171,12 @@
     if (msg) msg.textContent = 'Unsaved changes';
     // The bar is rising: the control just changed stays above it. A field being typed in also
     // has its caret revealed by the browser, but a tick box or a list has no caret. It is the
-    // control the edit came from, not the focus: a click on a tick box in WebKit on macOS leaves
-    // focus on the page.
-    keepClear(changed || doc.activeElement);
+    // control the edit came from when focus stays on the page (a click on a tick box in WebKit on
+    // macOS). Where another control has focus (a phone number is formatted after its field is
+    // left), that one is kept clear (#362).
+    var on = doc.activeElement;
+    // Not mid-press: a scroll would slide the pressed control away and lose the click (#329).
+    if (!pressed) keepClear(on && on !== doc.body ? on : changed);
   }
 
   // A control that saves on its own (the photo, the privacy card) or only helps type a chip
@@ -1012,7 +1034,13 @@
     foldSaved();
     ctx.on(doc, 'input', onEdit);
     ctx.on(doc, 'change', onEdit);
+    pressed = false; held = null;
+    ctx.on(doc, 'pointerdown', onPress, true);
+    ctx.on(doc, 'pointerup', onPressEnd, true);
+    ctx.on(doc, 'pointercancel', onPressCancel, true);
+    ctx.on(doc, 'keydown', onPressCancel, true);  // a release the page never saw
     ctx.on(doc, 'focusin', onFocusClear);
+    ctx.on(doc, 'click', onTickClick);
     ctx.on(doc, 'pf-save-refused', onSaveRefused);
     ctx.on(doc, 'pf-title-accepted', onTitleAccepted);
     ctx.on(doc, 'click', onSuggToggle);

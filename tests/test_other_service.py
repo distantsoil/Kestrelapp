@@ -217,8 +217,9 @@ def test_connect_uses_existing_approval_and_models_then_endpoint_change_revokes_
 
 
 def test_other_uses_generic_schema_client_and_per_action_consent():
+    from kestrel.llm import consent
     from kestrel.llm.client import ExternalBackendError, LLMClient
-    from kestrel.services import online_consent as consent
+    from kestrel.services import online_consent as oc
 
     schema = {"type": "object", "properties": {"x": {"type": "string"}}, "required": ["x"]}
     with _client() as c:
@@ -245,12 +246,12 @@ def test_other_uses_generic_schema_client_and_per_action_consent():
         route = {"online": True, "hosted_active": True, "model": "custom-chat",
                  "employer": "hidden", "dest": dest}
         ok = {"confirmed": "1", "model": "custom-chat", "dest": dest}
-        assert consent.consent_problem(route, {})
-        assert consent.consent_problem(route, {**ok, "model": "old-model"})
-        assert consent.consent_problem(route, {**ok, "dest": "other|https://old.example|x"})
-        assert consent.consent_problem(route, ok) is None
-        assert consent.consent_problem({**route, "hosted_active": False}, ok)
-        assert consent.consent_problem({**route, "employer": "held"}, ok)
+        assert oc.consent_problem(route, {})
+        assert oc.consent_problem(route, {**ok, "model": "old-model"})
+        assert oc.consent_problem(route, {**ok, "dest": "other|https://old.example|x"})
+        assert oc.consent_problem(route, ok) is None
+        assert oc.consent_problem({**route, "hosted_active": False}, ok)
+        assert oc.consent_problem({**route, "employer": "held"}, ok)
 
 
 def test_private_logs_cover_saved_and_unsaved_values_including_exceptions(caplog):
@@ -379,7 +380,7 @@ def test_models_can_manage_the_saved_other_key(monkeypatch):
 
 
 def test_other_action_consent_names_the_destination_and_uses_tier_sends():
-    from kestrel.services import online_consent as consent
+    from kestrel.services import online_consent as oc
 
     with _client() as c:
         _post(c)
@@ -392,7 +393,7 @@ def test_other_action_consent_names_the_destination_and_uses_tier_sends():
     st.confidential_mode = False
     async def route():
         async with get_sessionmaker()() as s:
-            return await consent.online_route(s, st, "tier3")
+            return await oc.online_route(s, st, "tier3")
     result = asyncio.run(route())
     assert result["provider"] == "private-service.example"
     sends = st.llm.hosted_mode.disclosure_terms()["sends"]["tier3"]

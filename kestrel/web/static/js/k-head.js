@@ -180,7 +180,7 @@
       b.addEventListener('click', function () { d.close(); });
     });
     if (d.hasAttribute('data-k-show-modal')) {
-      if (typeof d.showModal === 'function') d.showModal(); else d.setAttribute('open', '');
+      window.KDialog.showModal(d);
     }
   }
   function openKuiModal(marker) {
@@ -376,3 +376,59 @@
   });
 })();
 /* #310 draft epoch: end */
+
+/* One way to open a native dialog (#311), and one Tab order for every dialog and modal. */
+window.KDialog = (function () {
+  // Tab is moved here: WebKit's own Tab skips buttons and can leave a modal for the page.
+  function tab(box, e) {
+    var all = Array.prototype.filter.call(box.querySelectorAll(
+      'a[href], button, input, select, textarea, summary, [contenteditable="true"], [tabindex]'),
+      function (n) {
+        return !n.matches(':disabled, [type="hidden"], [tabindex="-1"]') && !n.closest('[inert]') &&
+          n.getClientRects().length > 0 && getComputedStyle(n).visibility === 'visible';
+      });
+    var stops = all.filter(function (n) {  // a radio group is one stop: its checked one, else first
+      if (n.type !== 'radio' || !n.name) return true;
+      var group = all.filter(function (r) { return r.type === 'radio' && r.name === n.name; });
+      return n === (group.filter(function (r) { return r.checked; })[0] || group[0]);
+    });
+    e.preventDefault();
+    if (!stops.length) return;
+    var at = stops.indexOf(document.activeElement);
+    var next = at < 0 ? (e.shiftKey ? stops.length - 1 : 0)
+      : (at + (e.shiftKey ? -1 : 1) + stops.length) % stops.length;
+    stops[next].focus();
+  }
+  // Modal, or, when showModal is missing or throws, moved to <body> over a scrim so that no
+  // clipping ancestor can cut it (the Run now fallback).
+  function showModal(d) {
+    if (!d.__kKeys) {
+      d.__kKeys = true;
+      d.addEventListener('keydown', function (e) {
+        if (e.key === 'Tab') { tab(d, e); return; }
+        // A dialog that is not modal gets no cancel event of its own.
+        if (e.key !== 'Escape' || e.defaultPrevented || !d.hasAttribute('data-kfallback')) return;
+        e.preventDefault();
+        if (d.dispatchEvent(new Event('cancel', { cancelable: true }))) d.close();
+      });
+    }
+    if (d.hasAttribute('open')) return;
+    try { d.showModal(); return; } catch (err) { /* the fallback below */ }
+    var scrim = document.createElement('div');
+    scrim.className = 'k-dlg-scrim';
+    document.body.appendChild(scrim);
+    document.body.appendChild(d);
+    d.setAttribute('data-kfallback', '');
+    d.setAttribute('open', '');
+    if (window.htmx && window.htmx.process) window.htmx.process(d);
+    var gone = new MutationObserver(function () {
+      if (d.isConnected && d.hasAttribute('open')) return;
+      gone.disconnect();
+      scrim.remove();
+      d.removeAttribute('data-kfallback');
+    });
+    gone.observe(document.body, { childList: true, subtree: true, attributes: true,
+                                  attributeFilter: ['open'] });
+  }
+  return { tab: tab, showModal: showModal };
+})();

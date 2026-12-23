@@ -23,6 +23,7 @@ import ast
 import importlib
 import json
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 from pydantic import BaseModel
@@ -69,11 +70,16 @@ def _module_name(path: Path) -> str:
 
 
 def _resolve(node: ast.expr, module: str) -> str | None:
-    """The string a reason argument holds when it is a literal or a module constant."""
+    """The string a reason argument holds when it is a literal or a module constant, its own
+    (`NAME`) or an imported module's (`consent.NAME`, #230 step 9d)."""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
     if isinstance(node, ast.Name):
         value = getattr(importlib.import_module(module), node.id, None)
+        return value if isinstance(value, str) else None
+    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+        owner = getattr(importlib.import_module(module), node.value.id, None)
+        value = getattr(owner, node.attr, None) if isinstance(owner, ModuleType) else None
         return value if isinstance(value, str) else None
     return None
 

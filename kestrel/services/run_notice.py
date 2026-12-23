@@ -70,7 +70,7 @@ def picks_up_online(run: Settings, stored: Settings, follows_stored: bool) -> bo
     and the one gate for online sends lets it (the worker's own rule, Worker._online_now)."""
     if not follows_stored or stored.llm.mode not in ("hosted", "both"):
         return False
-    from kestrel.services.setup_state import online_send_held
+    from kestrel.llm.consent import online_send_held
 
     if online_send_held(stored) is not None:
         return False

@@ -8,7 +8,7 @@ import pytest
 from bs4 import BeautifulSoup
 
 from kestrel.db.models import Opportunity, Setting, Source, Task
-from kestrel.services.online_consent import approval_for
+from kestrel.llm.consent import approval_for
 from kestrel.services.setting_overrides import load_settings_with_db
 from tests.test_run_mode import _app_db, _fresh_app, _rows
 
@@ -76,7 +76,8 @@ def test_c1_both_mode_discloses_its_own_trigger_destination():
         async def read(s):
             from sqlalchemy import select
 
-            from kestrel.services.online_consent import RUN_TIERS, held_for_approval
+            from kestrel.llm.consent import held_for_approval
+            from kestrel.services.online_consent import RUN_TIERS
             from kestrel.services.setting_overrides import PENDING_RUN_MODE_KEY
 
             effective = await load_settings_with_db(s, mode="both")
@@ -377,7 +378,8 @@ async def test_c7_every_scrape_consent_hold_is_leased_once_and_other_work_finish
 
 async def test_c8_a_new_online_tier_requires_fresh_approval(sm):
     from kestrel.config import get_settings
-    from kestrel.services.online_consent import approval_problem, held_for_approval
+    from kestrel.llm.consent import held_for_approval
+    from kestrel.services.online_consent import approval_problem
 
     settings = get_settings().model_copy(deep=True)
     settings.llm.tiers["tier2"].backend = "frontier"
@@ -413,10 +415,10 @@ async def test_c9_role_gate_has_the_same_inactive_hosted_refusal(sm):
 
 async def test_c1_local_only_approval_survives_the_quick_screen(sm):
     from kestrel.config import get_settings
+    from kestrel.llm.consent import held_for_approval
     from kestrel.pipeline.tier0 import run_tier0_batch
     from kestrel.pipeline.tier1 import handle_t1
     from kestrel.pipeline.worker import TierStats, Worker
-    from kestrel.services.online_consent import held_for_approval
     from tests.pipeline_fakes import FakeLLM
     from tests.test_run_model_choice import _new_opp, _scrape_run, _source, _tasks
 

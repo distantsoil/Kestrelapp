@@ -31,6 +31,7 @@ from sqlalchemy import func, select
 from kestrel.db.base import utcnow_iso
 from kestrel.db.models import DocMaster, Setting, Source
 from kestrel.errors import error_code
+from kestrel.llm import consent
 from kestrel.llm import providers as prov
 from kestrel.services import onboarding as ob
 from kestrel.services import profile_edit as pe
@@ -169,7 +170,7 @@ async def _load_state(s) -> ob.OnboardingState:
 
 
 async def _rows(s) -> dict[str, Any]:
-    keys = (ss.MODE_KEY, ss.CHOICE_KEY)
+    keys = (consent.MODE_KEY, consent.CHOICE_KEY)
     found = await s.execute(select(Setting.key, Setting.value).where(Setting.key.in_(keys)))
     return {k: v for k, v in found.all()}
 
@@ -521,7 +522,7 @@ async def _ctx(request: Request, key: str | None = None, **extra) -> dict[str, A
         }
         if key == "models":
             ready, line = models_status(st, settings, extra.get("connect_ok"))
-            ctx.update(models_ready=ready, models_line=line, choices=ss.CHOICES,
+            ctx.update(models_ready=ready, models_line=line, choices=consent.CHOICES,
                        **_hardware_ctx(st), **_hosted_ctx(settings), **(await _local_ctx(st)))
         elif key == "about":
             ctx.update(_about_ctx(tracks, pstate))
@@ -987,7 +988,7 @@ def _save_wants(
 async def onboarding_mode(request: Request):
     form = await request.form()
     choice = str(form.get("mode") or "")
-    if choice not in ss.CHOICES:
+    if choice not in consent.CHOICES:
         return HTMLResponse("unknown run mode", status_code=400)
     async with sessionmaker()() as s:
         settings = await load_settings_with_db(s)
@@ -1014,7 +1015,7 @@ async def onboarding_connect(request: Request):
         settings = await load_settings_with_db(s)
         rows = await _rows(s)
         # Hosted only: switch now. Both: local stays the daily runner.
-        switch = rows.get(ss.CHOICE_KEY) == "hosted"
+        switch = rows.get(consent.CHOICE_KEY) == "hosted"
         out = await connect_provider(
             s,
             settings,
@@ -1132,35 +1133,51 @@ async def onboarding_restart(request: Request):
         return HTMLResponse("Choose keep or clear.", status_code=400)
     if str(form.get("confirm") or "").strip() != "RESET":
         return flash_redirect("/settings", "reset_confirm_needed", "system")
-    from kestrel.services.reset import ResetBackupFailed, ResetBusy, reset_in_app
+    from kestrel.services.reset import (
+        ResetBackupFailed,
+        ResetBusy,
+        SetupUnfinished,
+        reset_in_app,
+    )
+    from kestrel.web.import_draft import new_epoch
 
     keep_keys = "on" in form.getlist("keep_keys")
     try:
         result = await reset_in_app(sessionmaker(), keep_keys=keep_keys)
     except Exception as exc:  # the app is put back in reset_in_app's finally; say what happened
         log.warning("onboarding_reset_failed", error=f"{type(exc).__name__}: {exc}")
+        stopped = "reset_not_run" if getattr(exc, "nothing_deleted", False) else "reset_stopped"
+        if isinstance(exc, SetupUnfinished):
+            # Cleared, then a setup step failed (#163 A5, F9, F12): say so on Settings > System.
+            stopped = "reset_unfinished_files" if exc.files_failed else "reset_unfinished"
         code = {ResetBusy: "reset_busy", ResetBackupFailed: "reset_backup_failed"}.get(
-            type(exc), "reset_stopped"
+            type(exc), stopped
         )
-        if code == "reset_stopped":
+        if code in ("reset_stopped", "reset_unfinished", "reset_unfinished_files"):
             # Stopped midway: some data may already be cleared, so drafts typed against it are
-            # stale (D-UI-998 amendment 5). A busy or failed backup cleared nothing.
+            # stale (D-UI-998 amendment 5). Nothing was cleared by the other codes.
             import sqlite3
-
-            from kestrel.web.import_draft import new_epoch
 
             try:
                 await asyncio.to_thread(new_epoch)
             except sqlite3.Error as epoch_exc:
                 log.warning("import_draft_epoch_not_renewed", error_type=type(epoch_exc).__name__)
         return flash_redirect("/settings", code, "system")
-    async with sessionmaker()() as s:
-        await ob.restart(s)
-        await s.commit()
-    from kestrel.web.import_draft import new_epoch
+    restarted = True
+    try:
+        async with sessionmaker()() as s:
+            await ob.restart(s)
+            await s.commit()
+    except Exception as exc:  # noqa: BLE001 - the data is cleared; say so, never a server error
+        # F11: never open the onboarding as if it worked (#163 A5).
+        log.warning("onboarding_restart_failed", error_type=type(exc).__name__)
+        restarted = False
 
     # The data is cleared, so every import draft saved against it is stale (D-UI-998).
     await asyncio.to_thread(new_epoch)
+    if not restarted:
+        unfinished = "reset_unfinished_files" if result.failed else "reset_unfinished"
+        return flash_redirect("/settings", unfinished, "system")
     if result.failed:
         log.warning("onboarding_reset_files_in_use", files=list(result.failed))
         return flash_redirect("/onboarding", "reset_files_in_use")

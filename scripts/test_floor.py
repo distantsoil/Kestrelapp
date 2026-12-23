@@ -17,6 +17,7 @@ helpers run git, locally.
 from __future__ import annotations
 
 import ast
+import contextlib
 import importlib.util
 import io
 import json
@@ -807,16 +808,23 @@ def _passes_on_fix(nodeid: str, fix: RunOutcome) -> bool:
     return bool(under) and all(kind == "passed" for kind in under)
 
 
+# `git worktree remove` deletes .git/worktrees when it empties it, and `add` reads every other
+# entry there, so the pool's threads take turns (a concurrent add failed: WinError 267 later).
+# shortcut: one process only; lock a file if two gates ever share these commands' repository.
+_WORKTREE_LOCK = threading.Lock()
+
+
 def _git(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["git", *args],
-        cwd=cwd or ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-        encoding="utf-8",
-        errors="replace",
-    )
+    with _WORKTREE_LOCK if args[0] == "worktree" else contextlib.nullcontext():
+        return subprocess.run(
+            ["git", *args],
+            cwd=cwd or ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+            encoding="utf-8",
+            errors="replace",
+        )
 
 
 # The per-test timeout of every red-first run, in seconds (D-GATE-1013 amendment 2).
@@ -1009,7 +1017,9 @@ def _pytest(
 
 def _make_worktree(sha: str, parent: Path, repo: Path) -> Path:
     path = parent / sha.replace("^", "-parent")[:14]
-    _git("worktree", "add", "--detach", "--force", str(path), sha, cwd=repo)
+    added = _git("worktree", "add", "--detach", "--force", str(path), sha, cwd=repo)
+    if added.returncode:
+        raise RuntimeError(f"git worktree add {path} {sha} failed: {added.stderr.strip()}")
     return path
 
 

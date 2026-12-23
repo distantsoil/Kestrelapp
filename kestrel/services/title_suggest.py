@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
@@ -404,7 +405,8 @@ async def generate(
 
 # --------------------------------------------------------------------------------- draining
 async def drain_title_suggestions(
-    sm: async_sessionmaker[AsyncSession], client: Any, settings: Settings, *, stop: Any = None
+    sm: async_sessionmaker[AsyncSession], client: Any, settings: Settings, *, stop: Any = None,
+    halted: Callable[[], bool] | None = None,
 ) -> int:
     """Run every queued suggestion task, one at a time, on the Tier 2 model (right after the
     interview questions, so the tier stays drained). A transport error or unexpected failure goes
@@ -421,6 +423,8 @@ async def drain_title_suggestions(
     wid = "pipeline-titles"
     done = 0
     while stop is None or not stop.is_set():
+        if halted is not None and halted():
+            break  # stop, pause or a restore's hold: claim nothing more (#163 A3b)
         if engine_lost_for(settings, "tier2"):
             break  # a call this cycle could not reach Ollama: lease nothing more (round 6)
         task = await queue.lease(wid, types=[TASK_TYPE], lease_seconds=LEASE_S)

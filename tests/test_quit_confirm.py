@@ -73,7 +73,11 @@ def test_keyboard_handling_is_wired():
     assert "showModal" in js
     assert "'Escape'" in js and "addEventListener('cancel'" in js  # Esc cancels
     assert "'Enter'" in js and "quit()" in js  # Enter confirms
-    assert "'Tab'" in js and "shiftKey" in js  # the focus trap wraps both ways
+    from pathlib import Path
+
+    helper = (Path(paths.web_static_dir()) / "js" / "k-head.js").read_text(encoding="utf-8")
+    assert "window.KDialog.showModal(dlg)" in js  # opened by the helper that traps the focus
+    assert "'Tab'" in helper and "shiftKey" in helper  # the focus trap wraps both ways
     assert "go.focus()" in js and "opener.focus()" in js  # focus in, and back out on cancel
     # Quit is otherwise what the button always did.
     assert "fetch('/api/quit', {method: 'POST'})" in js
