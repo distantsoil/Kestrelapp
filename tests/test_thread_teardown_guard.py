@@ -14,10 +14,15 @@ import pytest
 TESTS_DIR = Path(__file__).resolve().parent
 
 WATCHER_NEVER_FINISHED = """
-    from kestrel.services.local_ai_egress import ConnectionWatcher
+    import os
+
+    from kestrel.services import local_ai_egress
+
+    # The watcher ends at once when it finds no Ollama process: give it one (D-TEST-20206).
+    local_ai_egress._find_ollama_pids = lambda: [(os.getpid(), "ollama")]
 
     def test_child():
-        ConnectionWatcher().start()
+        local_ai_egress.ConnectionWatcher().start()
 """
 
 BRIDGE_CHECK_NEVER_ENDED = """
