@@ -823,7 +823,8 @@ html.k-scroll-held { overflow: hidden; }
 .k-modal > form { display: flex; flex-direction: column; min-height: 0; max-height: inherit; }
 .k-modal__head { padding: 16px 20px 6px; }
 .k-modal__head h2 { margin: 0; font-size: var(--fs-xl); }
-.k-modal__body { padding: 6px 20px 12px; overflow: auto; min-height: 0; }
+/* A long web address breaks onto the next line instead of being cut off (D-UI-32112). */
+.k-modal__body { padding: 6px 20px 12px; overflow: auto; min-height: 0; overflow-wrap: break-word; }
 .k-modal__foot { padding: 12px 20px 16px; display: flex; justify-content: flex-end; gap: var(--sp-2); }
 .k-modal--sheet { top: auto; bottom: 0; width: min(640px, 100vw); border-radius: var(--r-xl) var(--r-xl) 0 0;
   transform: translate(-50%, 105%); }

@@ -28,6 +28,9 @@
   {% if reaccept_href %}
   <div class="mo-banner" role="status" data-testid="mo-paused">{{ ui.icon('cloud') }}<span><b>Online models are paused.</b> The disclosure changed since you accepted it; it now names more of what each step sends. Online scoring resumes once you accept it again.</span><a class="k-link" href="{{ reaccept_href }}" data-testid="mo-reaccept">Review and re-accept</a></div>
   {% endif %}
+  {% if service_held %}
+  <div class="mo-banner" role="status" data-testid="mo-service-held">{{ ui.icon('cloud') }}<span>{{ service_held.text }}</span><button type="button" class="k-btn k-btn--sm" data-k-slideover="#mo-online-so" hx-get="/models/online?open=1" hx-target="#mo-online-body" hx-swap="innerHTML" data-testid="mo-service-connect">{{ 'Manage keys' if service_held.link.label == 'Open Models' else 'Connect' }}</button></div>
+  {% endif %}
 
   <div class="k-layout">
     <div class="k-layout__main mo-main">

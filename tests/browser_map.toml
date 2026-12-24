@@ -637,6 +637,17 @@ patterns = [
 ]
 files = ["test_dialog_scroll_cue_browser.py"]
 
+# A press right after htmx redraws a region (issue 371): the listener, and the real buttons that
+# send a form they are not inside.
+[[rule]]
+patterns = [
+  "kestrel/web/static/js/kestrel-ui.js",
+  "kestrel/web/templates/partials/role_letter_draft.html",
+  "kestrel/web/templates/partials/source_sheet.html",
+  "kestrel/web/templates/partials/onboarding_foot.html",
+]
+files = ["test_press_after_swap_browser.py", "test_research_jobs_browser.py"]
+
 # Keyboard focus and the no-showModal fallback for every dialog (#311).
 [[rule]]
 patterns = [
@@ -648,6 +659,36 @@ patterns = [
   "kestrel/web/static/js/partials/assess-model.js",
 ]
 files = ["test_dialog_focus_browser.py"]
+
+# A dialog or panel a person closed stays closed when an answer arrives late (D-UI-20312).
+[[rule]]
+patterns = [
+  "kestrel/web/static/js/k-head.js",
+  "kestrel/web/static/js/kestrel-ui.js",
+  "kestrel/web/static/js/partials/run-now-dialog.js",
+  "kestrel/web/static/js/partials/score-again-dialog.js",
+  "kestrel/web/static/js/partials/assess-model.js",
+  "kestrel/web/static/js/today.js",
+  "kestrel/web/static/js/pipeline.js",
+  "kestrel/web/static/js/applications.js",
+]
+files = ["test_dialog_late_answer_browser.py"]
+
+# A refused or failed save is told also when its dialog was closed (D-UI-20313).
+[[rule]]
+patterns = [
+  "kestrel/web/static/js/k-head.js",
+  "kestrel/web/static/js/kestrel-ui.js",
+  "kestrel/web/static/js/sources.js",
+  "kestrel/web/static/js/today.js",
+  "kestrel/web/pages/sources.py",
+  "kestrel/web/pages/sources_ui.py",
+  "kestrel/web/pages/offers.py",
+  "kestrel/web/templates/partials/source_drawer.html",
+  "kestrel/web/templates/partials/source_sheet.html",
+  "kestrel/web/templates/partials/documents_body.html",
+]
+files = ["test_refusal_told_browser.py"]
 
 # ---- Shared page style sheets ------------------------------------------------------------------
 [[rule]]

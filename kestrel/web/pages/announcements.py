@@ -54,6 +54,15 @@ async def _sends_named_notice() -> dict | None:
     return announcements.sends_named_notice(settings)
 
 
+async def _service_held_notice() -> dict | None:
+    """Decided from the stored steps and the private store (issue 321); nothing is sent."""
+    from kestrel.services.setting_overrides import load_settings_with_db
+
+    async with sessionmaker()() as s:
+        settings = await load_settings_with_db(s)
+    return announcements.service_held_notice(settings)
+
+
 @router.post("/announcements/model-upgrade/download", response_class=HTMLResponse,
     dependencies=[LOCAL_ONLY])
 async def model_upgrade_download(request: Request):
@@ -77,7 +86,9 @@ async def banner(request: Request):
         async with sessionmaker()() as s:
             row = await s.get(Setting, announcements.DISMISSED_KEY)
         dismissed = _as_ids(row.value if row else None)
-        notice = announcements.pending(dismissed)
+        notice = await _service_held_notice()  # work is waiting: before any one-time news
+        if notice is None:
+            notice = announcements.pending(dismissed)
         if notice is None and announcements.PROVIDER_READS_ID not in dismissed:
             notice = await _provider_reads_notice()
         if notice is None and announcements.SENDS_NAMED_ID not in dismissed:

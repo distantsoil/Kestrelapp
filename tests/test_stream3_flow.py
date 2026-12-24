@@ -560,7 +560,7 @@ def test_applied_quick_failure_answers_in_place_and_never_swaps_the_board():
         r = c.post(f"/pursuits/{pid}/act/applied/quick", data={"document_id": str(foreign)})
         assert r.headers["HX-Retarget"] == "#applied-error"
         assert r.headers["HX-Reswap"] == "innerHTML"
-        assert r.text.strip().startswith("That was not recorded.")
+        assert r.text.strip().startswith("<span data-k-refused>That was not recorded.")
         assert "does not belong" in r.text
         assert 'id="apps-board"' not in r.text and "ap-board" not in r.text
         assert _pursuit(pid)[0].status == "shortlisted"

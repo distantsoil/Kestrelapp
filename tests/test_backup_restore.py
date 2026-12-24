@@ -134,7 +134,7 @@ def test_backup_zip_contains_db_config_documents_never_env(tmp_path):
         dotenv.unlink(missing_ok=True)  # never leave a stray .env for other tests
 
 
-@pytest.mark.timeout(240)  # waits about 44 s for the open write before it copies
+@pytest.mark.timeout(240)  # about 32 s: its history row waits for the open write (D-DATA-20303)
 def test_backup_under_an_open_write_transaction_is_a_consistent_readable_db(tmp_path):
     """The database is zipped as a sqlite3 online-backup snapshot, not a file copy: a writer
     mid-transaction (the serve loop) neither blocks the backup nor leaks uncommitted rows into

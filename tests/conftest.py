@@ -761,6 +761,23 @@ TEST_MACHINE_NOTES = ("nvidia-smi not found or reported no GPU",)
 
 
 @pytest.fixture(autouse=True)
+def _no_ollama_process_from_the_host(monkeypatch):
+    """D-TEST-18901: the machine's own Ollama is host state as a process too, not only as a port
+    (D-TEST-571). CI has none, so a test that needs one gives itself one; every other process
+    stays visible."""
+    import psutil
+
+    real = psutil.process_iter
+
+    def without_ollama(attrs=None, ad_value=None):
+        for proc in real(attrs, ad_value):
+            if "ollama" not in str((getattr(proc, "info", None) or {}).get("name")).lower():
+                yield proc
+
+    monkeypatch.setattr(psutil, "process_iter", without_ollama)
+
+
+@pytest.fixture(autouse=True)
 def _no_hardware_from_the_host(request, monkeypatch):
     """D-TEST-580: hardware detection (kestrel.llm.profiles.detect_hardware) runs nvidia-smi,
     sysctl and uname and reads /proc/meminfo on the host. Every caller goes through that one

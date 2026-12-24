@@ -107,7 +107,7 @@ async def approval_problem(
         return CHANGED
     from kestrel.llm.consent import online_send_held, send_refusal
 
-    why_not = online_send_held(settings)
+    why_not = online_send_held(settings) or consent.step_held(settings, approval)
     if why_not is not None:
         return send_refusal(why_not, HOSTED_OFF)
     if await employer_state(session, settings) == "held":
@@ -134,18 +134,13 @@ async def employer_state(session: AsyncSession, settings: Settings) -> str:
 
 
 def _provider_label(settings: Settings, tier: str) -> str:
-    from kestrel.llm import providers as prov
+    """Who the words that ask before sending name: a service of the person's own by its name
+    and its address (issue 321), through the one label function."""
+    from kestrel.services.other_service import backend_label
 
     tcfg = settings.llm.tiers.get(tier)
-    name = tcfg.backend if tcfg is not None else None
-    if name == "other":
-        from kestrel.llm.service_name import service_name
-
-        backend = settings.llm.backends.get(name)
-        return service_name(backend.base_url if backend else None)
-    label = next(
-        (p["label"] for p in prov.presets(settings).values() if p["backend"] == name), None)
-    return label or name or "the online service"
+    return backend_label(tcfg.backend if tcfg else None, address=True) \
+        or "the online service"
 
 
 async def online_route(
@@ -173,7 +168,8 @@ async def online_route(
     sends = sends or settings.llm.hosted_mode.disclosure_terms()["sends"][tier]
     from kestrel.llm.consent import online_send_held
 
-    online_held = online_send_held(settings)  # the one gate for online sends (D-PRIV-798)
+    # The one gate for online sends (D-PRIV-798), then the step's own service (issue 321).
+    online_held = online_send_held(settings) or consent.step_held(settings, (tier,))
     return {
         "online": True,
         "hosted_active": online_held is None, "online_held": online_held,

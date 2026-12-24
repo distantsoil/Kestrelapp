@@ -399,9 +399,58 @@ window.KDialog = (function () {
       : (at + (e.shiftKey ? -1 : 1) + stops.length) % stops.length;
     stops[next].focus();
   }
+  /* A dialog a person closed stays closed until they open it (D-UI-20312): an answer asked for
+     before the close is dropped when it lands. `asked`: when each request was pressed (htmx keeps
+     one `etc` object for a request, also while it waits behind another). `shut`: when the dialog
+     loaded into a place, or a panel, was last closed. */
+  var asked = new WeakMap(), shut = new WeakMap(), canceled = 0;
+  var OPEN = 'dialog[open], .k-modal.is-open, .k-slideover.is-open, .k-flyout.is-open';
+  // When the press being handled was made: one click can close a dialog and ask for the next.
+  function pressedAt() {
+    var now = performance.now();
+    return window.event ? Math.min(window.event.timeStamp, now) : now;
+  }
+  function closed(place) { if (place) shut.set(place, pressedAt()); }
+  function late(place, at) { return at < Math.max(canceled, shut.get(place) || 0); }
+  function watch(d) {
+    var place = d.parentElement;
+    if (!d.__kWatched) { d.__kWatched = true; d.addEventListener('close', function () { closed(place); }); }
+  }
+  // An answer that is a dialog and nothing else, apart from parts for other places of the page.
+  function isDialog(html) {
+    if (!/<dialog|role="dialog"/.test(html || '')) return false;
+    var kids = Array.prototype.slice.call(
+      new DOMParser().parseFromString(html, 'text/html').body.children);
+    return kids.every(function (n) { return n.matches('dialog, [role="dialog"], script, link, [hidden], [hx-swap-oob]'); });
+  }
+  document.addEventListener('htmx:confirm', function (e) {
+    if (!asked.has(e.detail.etc)) asked.set(e.detail.etc, performance.now());
+  }, true);
+  // Before every other listener, so nothing closes or replaces for an answer that is dropped.
+  document.addEventListener('htmx:beforeSwap', function (e) {
+    var d = e.detail, at = asked.get(d.etc);
+    var trig = d.elt && d.elt.getAttribute && d.elt.getAttribute('hx-trigger');
+    if (at === undefined || /^load\b/.test(trig || '')) return;  // no person asked for that one
+    if (!late(d.target, at) || !isDialog(d.serverResponse)) return;
+    d.shouldSwap = false;
+    // The rest of the page still updates (the list behind a drawer): into a box nobody sees, htmx
+    // puts only the parts that name their own place where they belong.
+    if (/hx-swap-oob/.test(d.serverResponse)) {
+      window.htmx.swap(document.createElement('div'), d.serverResponse,
+        { swapStyle: 'innerHTML', swapDelay: 0, settleDelay: 20 });
+    }
+  }, true);
+  // Escape with nothing open cancels what was pressed and has not arrived yet. In a field or a
+  // menu it is meant for that field or menu.
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && !document.querySelector(OPEN) &&
+        !e.target.closest('input, textarea, select, [role="menu"]')) canceled = pressedAt();
+  }, true);
+
   // Modal, or, when showModal is missing or throws, moved to <body> over a scrim so that no
   // clipping ancestor can cut it (the Run now fallback).
   function showModal(d) {
+    watch(d);
     if (!d.__kKeys) {
       d.__kKeys = true;
       d.addEventListener('keydown', function (e) {
@@ -430,5 +479,5 @@ window.KDialog = (function () {
     gone.observe(document.body, { childList: true, subtree: true, attributes: true,
                                   attributeFilter: ['open'] });
   }
-  return { tab: tab, showModal: showModal };
+  return { tab: tab, showModal: showModal, watch: watch, closed: closed, late: late };
 })();

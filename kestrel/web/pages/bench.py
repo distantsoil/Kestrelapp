@@ -35,9 +35,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kestrel.db.models import Evaluation, Label, Setting
-from kestrel.llm import providers as prov
 from kestrel.llm.prompts import all_versions
 from kestrel.services import hosted_models as hm
+from kestrel.services.other_service import backend_label
 from kestrel.services.setting_overrides import load_settings_with_db
 from kestrel.web import bench_view as bv
 from kestrel.web.auth import LOCAL_ONLY
@@ -76,8 +76,7 @@ def _online_gate(
     if refusal:
         return refusal
     found = check.connected_provider(settings)
-    label = next((p["label"] for p in prov.PRESETS.values() if found and p["backend"] == found[0]),
-                 "your provider")
+    label = backend_label(found[0], address=True) if found else "your provider"
     if confirm is not True and (not found or confirm != found[0]):
         return f"Tick the box to confirm what will be sent to {label}, then try again."
     selected_steps = steps or list(dict.fromkeys([
@@ -167,7 +166,7 @@ async def _hosted_models(settings, *, fetch: bool) -> tuple[str, list, str | Non
     if found is None:
         return "", [], None
     name, backend = found
-    label = next((p["label"] for p in prov.PRESETS.values() if p["backend"] == name), name)
+    label = backend_label(name)
     if not fetch:
         return label, hm.picker_models(hm.cached(name, backend) or []), None
     try:
@@ -323,6 +322,11 @@ async def _check_ctx(
         # What an online model is sent, worded once for the whole app (the Hosted mode
         # disclosure the operator accepted), and what happens to the current employer.
         "ck_sends": tier_sends(settings),
+        # Deeper read's own words: it sends what Rating sends, or nothing while it is held.
+        "ck_deeper_sends": check.deeper_read_sends(settings),
+        "ck_deeper_held": (
+            check.deeper_read_sends(settings) == check.DEEPER_READ_SENDS_NOTHING
+        ),
         "ck_employer": await _employer_state(session, settings),
         "ck_held": (latest or {}).get("held") or [],
         "ck_prog_model": prog_model,
@@ -349,10 +353,7 @@ async def _check_ctx(
             if models_ui.UNDO_PREFIX + t in undo
         },
         "ck_provider_backend": provider[0] if provider else "",
-        "ck_provider": next(
-            (p["label"] for p in prov.PRESETS.values() if provider and p["backend"] == provider[0]),
-            "",
-        ),
+        "ck_provider": backend_label(provider[0], address=True) if provider else "",
         "ck_notice": notice,
         "ck_notice_ok": notice_ok,
         "ck_oob": False,
@@ -469,7 +470,9 @@ async def start(request: Request):
         if ok:
             result = await check.queue_check(
                 s, deeper=deeper, online=online, settings=settings,
-                online_approval=form.get("online_approval")
+                online_approval=form.get("online_approval"),
+                deeper_read_shown=form.get("deeper_sends"),
+                rating_shown=form.get("rating_sends"),
             )
             notice, ok = (QUEUED_NOTICE, True) if result.queued else (result.message, False)
     return await _panel(request, notice=notice, ok=ok)
@@ -667,7 +670,9 @@ async def run(request: Request):
                 )
                 kwargs["settings"] = settings
             result = None if refusal else await check.queue_check(
-                s, **kwargs, online_approval=form.get("online_approval")
+                s, **kwargs, online_approval=form.get("online_approval"),
+                deeper_read_shown=form.get("deeper_sends"),
+                rating_shown=form.get("rating_sends"),
             )
             ctx["rows"] = await _comparison_rows(s)
         if refusal:
@@ -683,7 +688,9 @@ async def run(request: Request):
 @router.post("/bench/check", dependencies=[LOCAL_ONLY])
 async def check_queue(request: Request):
     """Queue Check my models. Body (all optional JSON): steps, deeper, models, online, confirm.
-    Any online candidate needs `"confirm": true` as well as a connected provider and approval."""
+    Any online candidate needs `"confirm": true` as well as a connected provider and approval.
+    `rating_sends` and `deeper_sends` are the words the caller was shown for those steps; an
+    online send that depends on them is held without the current ones (D-PRIV-36804)."""
     from fastapi.responses import JSONResponse
 
     from kestrel.bench import check
@@ -715,7 +722,9 @@ async def check_queue(request: Request):
             )
         result = await check.queue_check(
             s, deeper=bool(body.get("deeper")), settings=settings, **kwargs,
-            online_approval=body.get("online_approval") or body.get("approval")
+            online_approval=body.get("online_approval") or body.get("approval"),
+            deeper_read_shown=body.get("deeper_sends"),
+            rating_shown=body.get("rating_sends"),
         )
     return JSONResponse(
         {"queued": result.queued, "reason": result.reason, "message": result.message,

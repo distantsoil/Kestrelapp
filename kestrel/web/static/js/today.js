@@ -344,23 +344,26 @@
     c.classList.add('is-pressed');
     cx.after(160, function () { c.classList.remove('is-pressed'); });
   }
-  var opening = null;  // the role whose summary is on its way: a double tap asks once
+  var opening = null;  // the press whose summary is on its way: a double tap asks once
   function openRole(id, trigger) {
     var dr = $('#td-drawer');
-    if (!dr || !root.fetch || !cx || opening === id) return;
-    opening = id;
+    if (!dr || !root.fetch || !cx) return;
+    // A press the person canceled since does not count: this one opens it (D-UI-20313).
+    if (opening && opening.id === id && !root.KDialog.late(dr, opening.at)) return;
+    var mine = opening = { id: id, at: performance.now() };
     var signal = cx.signal;  // leaving the page drops an answer still on its way
     root.fetch('/today/roles/' + encodeURIComponent(id) + '/summary',
       { credentials: 'same-origin', signal: signal })
       .then(function (r) { return r.text(); })
       .then(function (html) {
-        if (signal.aborted) return;
+        // So does closing the summary, or asking for another one (D-UI-20312).
+        if (signal.aborted || opening !== mine || root.KDialog.late(dr, mine.at)) return;
         dr.innerHTML = html;
         if (root.htmx) root.htmx.process(dr);
         if (root.KUI) root.KUI.openSlideOver('#td-drawer', { trigger: trigger });
       })
       .catch(function () { /* offline, or the page was left: the summary stays closed */ })
-      .then(function () { if (opening === id) opening = null; });
+      .then(function () { if (opening === mine) opening = null; });
   }
 
   /* ------------------------------------------------------------------------ the status strip */

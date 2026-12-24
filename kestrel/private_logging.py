@@ -17,9 +17,11 @@ _installed = False
 def _values() -> set[str]:
     from kestrel.config import _dotenv_state
 
-    saved = _dotenv_state["secrets"]
+    saved: dict[str, str] = _dotenv_state["secrets"]  # type: ignore[assignment]
     values = set(_active.get())
-    values.update(saved.get(k, "") for k in ("OTHER_SERVICE_URL_SECRET", "OTHER_SERVICE_API_KEY"))
+    # Every own service (issue 321): the first and each named one, address and key alike.
+    values.update(v for k, v in saved.items() if k.startswith("OTHER_SERVICE_")
+                  and k.endswith(("URL_SECRET", "API_KEY")))
     for value in tuple(values):
         if value.startswith(("https://", "http://")):
             try:

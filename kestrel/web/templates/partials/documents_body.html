@@ -210,7 +210,7 @@ out by position, so check the extracted text before accepting.</p>
       <a class="k-btn k-btn--sm" href="/renders/new?master_id={{ selected.id }}" id="test-render"
          data-busy-text="Rendering the PDF…">Preview as PDF</a>
       <button class="k-btn k-btn--sm" id="assess-btn" hx-get="/documents/{{ selected.id }}/assess/choose"
-              hx-target="#assess-dialog-slot" hx-swap="innerHTML" hx-disabled-elt="this"
+              hx-target="#assess-dialog-slot" hx-swap="innerHTML"
               aria-haspopup="dialog" data-testid="assess-btn"
               data-busy-text="Opening the model choice.">Assess this {{ "resume" if selected.doc_kind == "resume" else "capability statement" }}</button>
       <div id="assess-dialog-slot"></div>

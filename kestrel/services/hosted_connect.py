@@ -117,14 +117,21 @@ async def _set(session: AsyncSession, key: str, value: Any) -> None:
 
 # The rows that record the person's online consent: written only from a ticked disclosure form.
 CONSENT_ROWS = consent.CONSENT_ROWS
+CHANGED_MEANWHILE = ("The service was changed or removed while Connect was running. Open "
+                     "Models again and connect it at the address shown there. Nothing was "
+                     "approved, and no step was pointed at it.")
 
 
 async def connect_provider(
     session: AsyncSession, settings: Settings, *, provider: str, api_key: str,
     acknowledged: bool, free_only: bool, switch: bool, profile: str | None,
     allow_training: bool = False, standing_consent: bool = False,
+    shown_address: str | None = None,
 ) -> ConnectOutcome:
-    """Connect a provider. `acknowledged` is the disclosure box ticked on the form that posted
+    """Connect a provider. `shown_address` is the address the form showed beside the tick, for a
+    service of the person's own: the acceptance is for that exact address, so a form that
+    showed none, or another one, connects nothing (issue 321, D-UI-32102).
+    `acknowledged` is the disclosure box ticked on the form that posted
     this request; only then are the consent rows (llm.hosted_mode.enabled, acknowledged_at,
     acknowledged_terms) written. `standing_consent` is a caller with no such form (Free models
     only): it may only change the picks while online models are already in use, asks the
@@ -132,13 +139,16 @@ async def connect_provider(
     from kestrel.private_logging import private_values, redact
 
     # Protect a pasted replacement key during verification as well as saved credentials.
-    with private_values(api_key if provider == "other" else ""):
+    from kestrel.services.other_service import is_service
+
+    own = is_service(provider)
+    with private_values(api_key if own else ""):
         out = await _connect_provider(
             session, settings, provider=provider, api_key=api_key, acknowledged=acknowledged,
             free_only=free_only, switch=switch, profile=profile, allow_training=allow_training,
-            standing_consent=standing_consent,
+            standing_consent=standing_consent, shown_address=shown_address,
         )
-        if provider == "other":
+        if own:
             out.headline, out.detail = redact(out.headline), redact(out.detail)
             if out.key is not None:
                 out.key = replace(out.key, detail=redact(out.key.detail))
@@ -157,6 +167,7 @@ async def _connect_provider(
     profile: str | None,
     allow_training: bool = False,
     standing_consent: bool = False,
+    shown_address: str | None = None,
 ) -> ConnectOutcome:
     """Run the connect. Commits the session on success; writes nothing on a refusal."""
     from kestrel import setup as setup_mod
@@ -180,6 +191,19 @@ async def _connect_provider(
         return _refused(
             provider, "not_acknowledged",
             'Tick "I understand" under the disclosure to connect; nothing was saved.',
+            label=label,
+        )
+    if consent.service_stem(env) and not (
+            shown_address and consent.key_at_home(env, shown_address)
+            and consent.normal_address(shown_address)
+            == consent.normal_address(backend.base_url)):
+        # Before any request: the tick must be for the address this service has now.
+        return _refused(
+            provider, "address_not_shown",
+            "Connect a service of your own on Models, where its address is shown. Nothing was "
+            "saved." if not shown_address else
+            "The service address changed since this page was opened. Read it again, then "
+            "connect. Nothing was saved.",
             label=label,
         )
     # Free OpenRouter models are almost all served by endpoints that train on prompts, and
@@ -223,6 +247,10 @@ async def _connect_provider(
             f"{why_list_failed} Nothing was saved.",
             label=label,
         )
+    if not consent.key_at_home(env, backend.base_url):
+        # A service of the person's own was edited or removed while this ran: the key and the
+        # tick were for the address shown, which is no longer its address.
+        return _refused(provider, "address_changed", CHANGED_MEANWHILE, label=label)
     if value:
         try:
             consent.save_key(env, value)
@@ -247,6 +275,18 @@ async def _connect_provider(
         )
     except ValueError as exc:
         return _refused(provider, "rows_refused", f"{saved}{exc}.", label=label)
+    if not standing_consent and consent.service_stem(env):
+        # A service of the person's own: the ticked form named it and showed this address, and
+        # the acceptance is for exactly that address (issue 321, D-UI-32102). Written before
+        # the rows, so a step never points at it on the strength of a write that failed.
+        try:
+            consent.accept_service(env, backend.base_url)
+        except (ValueError, OSError):
+            if not consent.key_at_home(env, backend.base_url):
+                return _refused(provider, "address_changed", CHANGED_MEANWHILE, label=label)
+            return _refused(provider, "acceptance_not_saved",
+                            f"{saved}Your approval could not be saved on this computer. "
+                            "Nothing else was saved.", label=label)
     if not switch:
         # Not switching: neither run card row is written, so the choice and the mode stay
         # together as they are (#227; with the switch both come from the one mapping).

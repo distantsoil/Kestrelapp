@@ -234,6 +234,16 @@ html.st-rm *, html.st-rm *::before, html.st-rm *::after { animation: none !impor
 .st-keyrow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
 .st-keyrow .k-input { flex: 1 1 260px; max-width: 360px; }
 .st-service-url { margin-top: var(--s-4, 16px); }
+.st-service-url label { display: block; margin-top: 10px; }
+/* The person's own services (issue 321): name, address, Edit and Remove on one row. */
+.st-own { margin-top: var(--s-4, 16px); max-width: 560px; }
+.st-own__list { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 8px; }
+.st-own__row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 12px;
+  background: var(--paper); border: 1px solid var(--line); border-radius: var(--r-md);
+  animation: st-rp-in .22s ease-out both; transition: border-color .15s ease; }
+.st-own__row.is-on { border-color: var(--brand); }
+.st-own__what { flex: 1 1 200px; min-width: 0; display: grid; overflow-wrap: anywhere; }
+.st-own__row form { margin: 0; }
 .st-service-url .k-input { width: 100%; max-width: 560px; }
 .st-keylab { font-weight: 700; font-size: 13px; }
 .st-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }

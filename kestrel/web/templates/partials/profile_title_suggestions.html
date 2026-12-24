@@ -53,7 +53,7 @@
   {% endif %}
   {# How the last pass ended, whatever the list holds, so a pass that added nothing is not silent. #}
   {% if last_note and not pending and has_resume %}
-  <p class="pf-hint pf-sugg__last" data-testid="title-suggestions-last" data-status="{{ last.status }}">Last checked {{ last.at|iso_to_local }}. {{ last_note }}</p>
+  <p class="pf-hint pf-sugg__last" data-testid="title-suggestions-last" data-status="{{ last.status }}">Last checked {{ last.at|iso_to_local }}. {{ last_note }}{% if last_code %} {{ code_tag(last_code, "k-err-code", "title-suggestions-code") }}{% endif %}</p>
   {% endif %}
   {% if route and route.online %}
   {# A div, not a form: this sits inside the Employment form (and the onboarding form). The button

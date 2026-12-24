@@ -142,6 +142,14 @@ _REFUSED_MARK = "hosted send refused"
 
 # Kestrel's own refusal lines, defined here so the readers below look them up without importing
 # upward; pipeline._shared and llm.consent re-export them under their long-standing names.
+# A service of the person's own that cannot be sent to now (issue 321): removed or moved, or not
+# accepted at its address. kestrel.llm.consent decides which; pages show the same sentences.
+SERVICE_GONE = (
+    "This service was removed or its address changed. Choose a model for this step on Models."
+)
+SERVICE_NOT_ACCEPTED = (
+    "You have not approved sending to this service at its address. Connect it on Models."
+)
 HOSTED_REFUSAL = (
     "hosted send refused: confidential mode is on but no redaction map is configured (choose "
     "your current employer under Settings > Privacy and access); refusing to send the "

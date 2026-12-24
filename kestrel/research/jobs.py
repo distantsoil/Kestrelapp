@@ -180,6 +180,11 @@ async def _approval_error(
         online_send_held(settings) is not None or not payload.get(CONFIRMED_ONLINE_KEY)
     ):
         return "Online approval is needed. Start again to confirm the send."
+    from kestrel.llm.consent import step_held
+
+    why = step_held(settings, ("tier3",))
+    if why is not None:
+        return f"Nothing was sent. {why}"
     # The job's client is built from these same settings (LLMClient(settings) below).
     return (await plan_hosted_send(session, settings, "tier3", sender=settings)).refuse
 

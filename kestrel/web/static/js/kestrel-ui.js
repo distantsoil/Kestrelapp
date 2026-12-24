@@ -209,6 +209,30 @@
     });
     return out;
   }
+  /* A refusal is told also when its dialog was closed (D-UI-20313). The server marks the element
+     that holds its words with data-k-refused (a value there is a sentence said first). When the
+     answer lands where nobody sees it, the same words come as a toast. An open the person pressed
+     is not a save, so its GET is left alone. */
+  function refusedWords(n) {
+    return ((n.getAttribute('data-k-refused') || '') + ' ' + n.textContent).replace(/\s+/g, ' ').trim();
+  }
+  function onScreen(n) {
+    return n.getClientRects().length > 0 && !n.closest('[aria-hidden="true"], dialog:not([open])');
+  }
+  function tellRefusal(d) {
+    var html = d.xhr.responseText || '', rc = d.requestConfig || {};
+    if (html.indexOf('data-k-refused') < 0 || d.xhr.status >= 400) return;  // `failed` says those
+    if (rc.verb === 'get' && rc.triggeringEvent) return;
+    var said = new root.DOMParser().parseFromString(html, 'text/html').querySelector('[data-k-refused]');
+    if (!said) return;
+    var words = refusedWords(said);
+    setTimeout(function () {  // after the swap and the opening of its dialog
+      var seen = Array.prototype.some.call(doc.querySelectorAll('[data-k-refused]'), function (n) {
+        return refusedWords(n) === words && onScreen(n);
+      });
+      if (!seen) toast(words, { tone: 'warn', timeout: 8000 });
+    }, 500);
+  }
   function redeliverWhenDetached(e) {
     var d = e.detail || {};
     var sender = d.elt, xhr = d.xhr;
@@ -216,15 +240,24 @@
     function onLoad(ev) {
       if (ev.target !== sender || !ev.detail || ev.detail.xhr !== xhr) return;
       sender.removeEventListener('htmx:beforeOnLoad', onLoad);
+      tellRefusal(ev.detail);
       if (sender.isConnected || !root.htmx) return;
       senderEvents(xhr.getResponseHeader('HX-Trigger')).forEach(function (t) {
         root.htmx.trigger(doc.body, t.name, t.detail);
       });
     }
+    // A failure said on a sender no longer in the document never reaches the document's listeners.
+    function onFail(ev) {
+      if (ev.target === sender && ev.detail && ev.detail.xhr === xhr && !sender.isConnected) failed(ev);
+    }
     sender.addEventListener('htmx:beforeOnLoad', onLoad);
+    sender.addEventListener('htmx:responseError', onFail);
+    sender.addEventListener('htmx:sendError', onFail);
     // A request that ends with no answer (aborted, a network error) takes its watcher with it.
     xhr.addEventListener('loadend', function () {
       sender.removeEventListener('htmx:beforeOnLoad', onLoad);
+      sender.removeEventListener('htmx:responseError', onFail);
+      sender.removeEventListener('htmx:sendError', onFail);
     });
   }
 
@@ -513,7 +546,7 @@
     rec.el.setAttribute('data-k-returned', '');
   }
   function sweepStale() {
-    stack.slice().forEach(function (o) { if (!o.el.isConnected) close(o); });
+    stack.slice().forEach(function (o) { if (!o.el.isConnected) close(o, true); });
   }
   function isOpenEl(el) { return stack.some(function (o) { return o.el === el; }); }
   function releaseSoon(el) {
@@ -553,7 +586,7 @@
         setTimeout(sweepStale, 700);
         return;
       }
-      entries.forEach(close);
+      entries.forEach(function (o) { close(o, true); });
       releaseSoon(rec.el);
     });
     // htmx settle copies class and style from a same-id element it finds in the target onto the
@@ -572,7 +605,7 @@
     if (!el) return null;
     // One overlay of a kind at a time. A flyout opens over a slide-over or a modal and leaves
     // them open; closing it returns to them.
-    stack.slice().forEach(function (o) { if (o.kind === kind) close(o); });
+    stack.slice().forEach(function (o) { if (o.kind === kind) close(o, true); });
     var opener = doc.activeElement;
     var trigger = opts.trigger || null;
     if (kind === 'modal' || kind === 'slideover') mountInLayer(el);
@@ -593,8 +626,14 @@
     try { first.focus({ preventScroll: true }); } catch (e) { /* element gone */ }
     return el;
   }
-  function close(entry) {
+  // `replaced`: another overlay takes its place, so nobody closed it (D-UI-20312).
+  function close(entry, replaced) {
     if (!entry) return;
+    if (replaced !== true) {
+      var home = mountOf(entry.el);
+      root.KDialog.closed(entry.el);
+      if (home) root.KDialog.closed(home.mark.parentNode);
+    }
     var i = stack.indexOf(entry);
     if (i >= 0) stack.splice(i, 1);
     entry.el.classList.remove('is-open');
@@ -1064,6 +1103,26 @@
       morphNode(t, fresh);
       t.dispatchEvent(new CustomEvent('k-morphed', { bubbles: true }));
     });
+  }
+
+  /* A press on a control htmx has just put on the page is sent (issue 371): htmx binds new
+     content in its settle step, 20 ms after the swap and later on a busy computer, and until then
+     (class htmx-added) a press did nothing and a submit left the page, with what was typed in the
+     address. Bound early: the control pressed or changed, and the form it sends, which can be
+     elsewhere (form="..."). One that loads or polls by itself is not, or it would run twice. */
+  if (doc) {
+    var bindEarly = function (e) {
+      var t = e.target;
+      if (!root.htmx || !t || !t.closest) return;
+      var sel = '[' + NAV_HX.join('],[') + ']', control = t.closest('button, input, select, textarea');
+      [t.closest(sel), control && control.form].forEach(function (el) {
+        if (!el || !el.matches(sel) || !el.closest('.htmx-added')) return;
+        if (/\b(every|load|revealed|intersect)\b/.test(el.getAttribute('hx-trigger') || '')) return;
+        root.htmx.process(el);
+      });
+    };
+    doc.addEventListener('click', bindEarly, true);
+    doc.addEventListener('change', bindEarly, true);
   }
 
   /* A poll that brings back exactly what is on screen changes nothing: no swap, so no reflow and

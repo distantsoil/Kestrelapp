@@ -91,7 +91,14 @@ def test_ready_state_shows_the_rated_roles_and_what_the_check_costs(monkeypatch)
     assert "<b>9</b>" in counter and "roles you rated" in counter and "6 kept" in counter
     assert "3 passed on" in counter
     assert "Also check Deeper read" in page
-    assert "uses more credit here than in other steps" in page
+    # While the shipped instructions send resume lines, no online model is checked on Deeper
+    # read, so the note says that and not what a paid one costs (D-PRIV-36803 addendum).
+    assert "An online model is not checked on Deeper read while" in page
+    assert "uses more credit here than in other steps" not in page
+    from tests.test_model_check_deeper_read_370 import _set_version
+
+    _set_version("v3")
+    assert "uses more credit here than in other steps" in client.get("/bench").text
     assert "Runs in the background" in page and "About" in page
     assert 'disabled data-testid="ck-run"' not in page
     assert 'data-testid="ck-online"' not in page  # no provider connected: nothing to include

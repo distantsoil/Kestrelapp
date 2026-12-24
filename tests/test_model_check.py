@@ -75,8 +75,10 @@ TABLE = {
 
 
 async def _queue(sm, **kw):
+    # What the card shows for Rating, posted with the tick (D-PRIV-36804).
+    shown = check.rating_sends(kw["settings"]) if kw.get("settings") else None
     async with sm() as s:
-        return await check.queue_check(s, **kw)
+        return await check.queue_check(s, **{"rating_shown": shown, **kw})
 
 
 async def _the_task(sm) -> Task:

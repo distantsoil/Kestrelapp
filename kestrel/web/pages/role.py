@@ -1605,6 +1605,7 @@ async def deeper_dialog(request: Request, opp_id: int):
     that binds the send to this payload byte for byte."""
     from kestrel.llm.service_name import service_name
     from kestrel.pipeline.tier3 import build_escalation_preview
+    from kestrel.services.other_service import label
     from kestrel.web.routes_pages import _cost_line
 
     async with sessionmaker()() as s:
@@ -1623,7 +1624,8 @@ async def deeper_dialog(request: Request, opp_id: int):
     if not preview.error:
         ctx.update(
             {
-                "service": service_name(preview.base_url),
+                "service": label(preview.provider, address=True)
+                or service_name(preview.base_url),
                 "cost": _cost_line(preview.model, preview.prompt_tokens_estimate),
                 "payload": "\n\n".join(f"[{m['role']}]\n{m['content']}" for m in preview.messages),
                 "sends": settings.llm.hosted_mode.disclosure_terms()["sends"]["frontier"],

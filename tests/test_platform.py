@@ -1093,6 +1093,7 @@ def test_doctor_browser_check_passes_on_any_and_warns_never_fails_on_none(monkey
     from kestrel.docs import render
     from kestrel.doctor import PASS, WARN, DoctorReport, _check_browser
 
+    monkeypatch.delenv("KESTREL_BROWSER_PATH", raising=False)  # a wrong path is a WARN of its own
     monkeypatch.setattr(render, "detect_browser", lambda: ("Chrome (chrome)", "/usr/bin/chrome"))
     rep = DoctorReport()
     _check_browser(rep)

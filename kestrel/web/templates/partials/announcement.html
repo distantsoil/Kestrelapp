@@ -8,8 +8,8 @@
           data-testid="announcement-action">{{ notice.action.label }}</button>{% endif %}
   {% if notice.link %}<a class="k-btn k-btn--sm k-btn--primary" href="{{ notice.link.href }}"
           data-testid="announcement-link">{{ notice.link.label }}</a>{% endif %}
-  <button class="k-btn k-btn--sm" type="button" aria-label="Got it, hide this notice"
+  {% if not notice.sticky %}<button class="k-btn k-btn--sm" type="button" aria-label="Got it, hide this notice"
           hx-post="/announcements/{{ notice.id }}/dismiss"
-          hx-target="#announcement-slot" hx-swap="innerHTML swap:200ms">Got it</button>
+          hx-target="#announcement-slot" hx-swap="innerHTML swap:200ms">Got it</button>{% endif %}
 </div>
 {% endif %}

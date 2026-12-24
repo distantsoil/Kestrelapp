@@ -27,8 +27,8 @@ from kestrel.analytics.models_history import (
     recent_history,
 )
 from kestrel.config import Settings
-from kestrel.llm import providers as prov
 from kestrel.services import hosted_models as hm
+from kestrel.services.other_service import backend_label
 from kestrel.services.setting_overrides import load_settings_with_db
 from kestrel.web.auth import LOCAL_ONLY, request_is_local
 from kestrel.web.deps import sessionmaker, templates
@@ -82,9 +82,7 @@ def _parse_since(raw: str | None) -> int | None:
 
 
 def _provider_label(backend_name: str) -> str:
-    return next(
-        (p["label"] for p in prov.PRESETS.values() if p["backend"] == backend_name), backend_name
-    )
+    return backend_label(backend_name)
 
 
 async def _overrides_ctx(
@@ -181,9 +179,10 @@ async def models(request: Request):
     # Online paused because the disclosure changed: link to where it is ticked again. Read from
     # the stored rows _load loaded, never from the request (D-PRIV-795).
     from kestrel.config import disclosure_reaccept_needed
-    from kestrel.web.announcements import REVIEW_HREF
+    from kestrel.web.announcements import REVIEW_HREF, service_held_notice
 
     data["reaccept_href"] = REVIEW_HREF if disclosure_reaccept_needed(settings) else ""
+    data["service_held"] = service_held_notice(settings)  # work waits for an own service
     ctx = {
         "title": "Models", "query": dict(request.query_params),
         "track": track, "since": since_days, "since_choices": _SINCE_CHOICES,

@@ -342,6 +342,15 @@ async def drain_interview_questions(
         task = await queue.lease(wid, types=[TASK_TYPE], lease_seconds=LEASE_S)
         if task is None:
             break
+        from kestrel.llm.consent import step_held
+        from kestrel.queue.queue import REASON_SERVICE
+
+        why_held = step_held(settings, (TIER,))
+        if why_held is not None:
+            # The step's own service is held (issue 321): given back unstarted, its try kept.
+            await queue.defer(task.id, f"held: {why_held}", worker_id=wid,
+                              reason=REASON_SERVICE)
+            break
         payload = task.payload or {}
         if await held_at_run_time(sm, settings, TIER, payload):
             # Tier 2 is online and this task carries no confirmation for the model configured

@@ -1242,12 +1242,18 @@ def _check_hosted(rep: DoctorReport, s: Settings) -> None:
     that names an external backend while the mode is off (it will not be used), and the key
     status of every external backend in use. The Tier 3 frontier row is kept as before."""
     from kestrel.llm import providers as prov
+    from kestrel.services.other_service import label as own_label
+
+    def name(backend: str) -> str:
+        # A service of the person's own by the person's name for it, never its id (issue 321).
+        return own_label(backend) or backend
 
     hm = s.llm.hosted_mode
     rows = prov.tier_status(s)
     external_rows = [r for r in rows if r.external and r.tier != prov.FRONTIER_TIER]
     if hm.active:
-        routed = ", ".join(f"{r.tier} -> {r.backend}/{r.model}" for r in external_rows)
+        routed = ", ".join(
+            f"{r.tier} -> {name(r.backend)}/{r.model}" for r in external_rows)
         rep.add(
             "Online models",
             PASS,
@@ -1256,7 +1262,7 @@ def _check_hosted(rep: DoctorReport, s: Settings) -> None:
     else:
         rep.add("Online models", INFO, "off (every step runs locally; deeper reads only)")
         if external_rows:
-            named = ", ".join(f"{r.tier} -> {r.backend}" for r in external_rows)
+            named = ", ".join(f"{r.tier} -> {name(r.backend)}" for r in external_rows)
             rep.add(
                 "Online routing",
                 WARN,
@@ -1294,12 +1300,12 @@ def _check_hosted(rep: DoctorReport, s: Settings) -> None:
             continue
         seen.add(r.backend)
         if r.key_present:
-            rep.add("Online key", PASS, f"{r.backend}: key saved")
+            rep.add("Online key", PASS, f"{name(r.backend)}: key saved")
         else:
             rep.add(
                 "Online key",
                 WARN,
-                f"{r.backend}: no key saved; calls on this backend will fail",
+                f"{name(r.backend)}: no key saved; calls on this backend will fail",
                 f"Add your {_backend_label(r.backend)} key in Settings > This computer.",
                 code="CHK-022",
             )
@@ -1307,7 +1313,7 @@ def _check_hosted(rep: DoctorReport, s: Settings) -> None:
     st = prov.provider_status(s)
     if not prov.external_backends(s):
         return
-    where = f"{st.backend_name} ({st.provider}, {st.protocol}) -> {st.base_url} ({st.model})"
+    where = f"{name(st.backend_name)} ({st.provider}, {st.protocol}) -> {st.base_url} ({st.model})"
     if st.key_present:
         rep.add("Tier 3 frontier", PASS, f"{where}; key saved")
     else:
@@ -1325,9 +1331,11 @@ def _backend_label(name: str | None) -> str:
     """The provider's name for a backend ("OpenRouter"), for an instruction a user can follow;
     key names stay out of doctor's advice (release round R1)."""
     from kestrel.llm import providers as prov
+    from kestrel.services.other_service import label as own_label
 
     return next(
-        (str(p["label"]) for p in prov.PRESETS.values() if p["backend"] == name), name or "API"
+        (str(p["label"]) for p in prov.PRESETS.values() if p["backend"] == name),
+        own_label(name) or name or "API",  # an own service by its name, never its id
     )
 
 

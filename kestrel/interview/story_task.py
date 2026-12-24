@@ -177,6 +177,15 @@ async def drain_story_builds(
         task = await queue.lease(wid, types=[TASK_TYPE], lease_seconds=LEASE_S)
         if task is None:
             break
+        from kestrel.llm.consent import step_held
+        from kestrel.queue.queue import REASON_SERVICE
+
+        why_held = step_held(settings, (TIER,))
+        if why_held is not None:
+            # The step's own service is held (issue 321): given back unstarted, its try kept.
+            await queue.defer(task.id, f"held: {why_held}", worker_id=wid,
+                              reason=REASON_SERVICE)
+            break
         if await held_at_run_time(sm, settings, TIER, task.payload):
             # Tier 2 went online after this was queued: it needs a fresh click, never a send.
             await _record(sm, {

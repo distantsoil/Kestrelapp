@@ -107,6 +107,11 @@ def hold_reason(settings: Settings, payload: dict[str, Any] | None) -> str | Non
         why_not = online_send_held(settings)
         if why_not is not None:
             return f"online models are not in use: {why_not}"
+        from kestrel.llm.consent import step_held
+
+        why = step_held(settings, TIERS)
+        if why is not None:
+            return f"nothing was sent: {why}"
         if not approval_covers(expected, stamped):
             return "the model or online service changed since it was confirmed"
         return None

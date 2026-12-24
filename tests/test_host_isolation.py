@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import socket
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 import pytest
@@ -163,6 +164,30 @@ def test_one_tests_fake_machine_never_reaches_the_next_test(tmp_path):
     assert len(errors) == 1, out.stdout[-2000:]
     assert "test_three_starts_a_setup_action" in errors[0]
     assert "setup-probe" in errors[0] and "Action.join" in errors[0]
+
+
+@pytest.fixture(scope="module")
+def host_runs_ollama():
+    """A developer's computer with Ollama running, set up before any function-scoped fixture."""
+    import psutil
+
+    def proc(pid, name):
+        return SimpleNamespace(info={"pid": pid, "name": name})
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(psutil, "process_iter", lambda attrs=None, ad_value=None: iter(
+            [proc(41, "ollama"), proc(42, "Ollama.exe"), proc(43, "invented-editor")]))
+        yield
+
+
+def test_the_hosts_ollama_processes_are_hidden_and_no_others(host_runs_ollama):
+    """D-TEST-18901: CI has no Ollama process, so a test that needs one says so itself."""
+    import psutil
+
+    from kestrel.services import local_ai_egress
+
+    assert local_ai_egress._find_ollama_pids() == []
+    assert [p.info["pid"] for p in psutil.process_iter(["pid", "name"])] == [43]
 
 
 def test_git_reads_no_config_from_the_developers_home(tmp_path, monkeypatch):

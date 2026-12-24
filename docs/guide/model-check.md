@@ -18,7 +18,7 @@ The main card shows how many roles you have rated. Select **Check my models** to
 
 You can change these options before starting:
 
-- **Also check Deeper read** adds that step. Deeper read sends the whole posting to the model, so a paid model uses more credit for this check.
+- **Also check Deeper read** adds that step. Deeper read sends the whole posting to the model, so a paid model uses more credit for this check. While Kestrel's instructions send lines from your resume, as the current ones do, an online model is not checked on Deeper read; the page says so, and nothing is sent for that step.
 - **Include online models ([provider])** adds online model comparisons. The page lists the data each step sends. The online check tries a free and a paid model; the paid model uses your credit. Without this option, the check tests models on this computer. If a model already assigned to a step runs online, Kestrel asks you to include online models before it sends the rated roles.
 - **Use my ratings as the answer key** or **Update the answer key from my ratings** makes your saved judgments the answer key for later checks. Until then, the check uses shipped examples.
 

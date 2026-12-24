@@ -7,7 +7,7 @@
    exactly what is sent and needs a tick before Save (the server checks it too). #}
 <div id="mo-change-form" data-testid="mo-change-form" data-tier="{{ ch_tier }}">
   <p class="k-muted">{{ ch_step.name }}: {{ ch_step.does }}</p>
-  {% if ch_message %}<p class="mo-msg {{ 'is-good' if ch_ok else 'is-bad' }}" role="status" data-testid="mo-change-message">{{ ch_message }}</p>{% endif %}
+  {% if ch_message %}<p class="mo-msg {{ 'is-good' if ch_ok else 'is-bad' }}" role="status"{% if not ch_ok %} data-k-refused{% endif %} data-testid="mo-change-message">{{ ch_message }}</p>{% endif %}
   <div class="k-seg" role="group" aria-label="Where it runs">
     <button type="button" aria-pressed="{{ 'true' if ch_where == 'local' else 'false' }}" hx-get="/models/change/{{ ch_tier }}?where=local" hx-target="#mo-change-body" hx-swap="innerHTML" data-testid="mo-where-local">On this computer</button>
     <button type="button" aria-pressed="{{ 'true' if ch_where == 'online' else 'false' }}" hx-get="/models/change/{{ ch_tier }}?where=online{{ '&free=1' if ch_free else '' }}" hx-target="#mo-change-body" hx-swap="innerHTML" data-testid="mo-where-online">Online</button>

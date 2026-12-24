@@ -76,17 +76,34 @@ def _provider_rows(settings) -> list[dict]:
         rows.append({"id": pid, "label": label, "full": preset["label"], "saved": saved,
                      "tail": tail, "console": preset["console"], "mono": label[:1].upper(),
                      "prefix": preset["key_prefix"]})
-    from kestrel.services.other_service import KEY_ENV
+    from kestrel.services.other_service import services
 
     rows.append({"id": "other", "label": "Other", "full": "Other service",
-                 "saved": prov.secret_present(KEY_ENV), "tail": "", "console": "",
+                 "saved": any(s.has_key for s in services()), "tail": "", "console": "",
                  "mono": "O", "prefix": ""})
     return rows
 
 
+def _own_ctx(own_id: str = "") -> dict:
+    """The person's own services and the one the form holds (issue 321): the one asked for,
+    else the first; a blank form for a new one, or for the first service of all."""
+    from kestrel.services import other_service as own
+
+    saved = own.services()
+    held = next((s for s in saved if s.id == own_id), None)
+    if held is None and own_id != own.NEW and saved:
+        held = saved[0]
+    return {
+        "own_services": saved,
+        "own_service": held.id if held else own.NEW,
+        "own_name": held.name if held else "",
+        "other_url": held.address if held else "",
+    }
+
+
 async def mode_ctx(*, message: str = "", ok: bool = True, key_result: dict | None = None,
                    selected: str = "", free_message: str = "", free_ok: bool = True,
-                   free_form: dict | None = None) -> dict:
+                   free_form: dict | None = None, own_id: str = "") -> dict:
     from kestrel.web.pages.setup import _rows
 
     async with sessionmaker()() as s:
@@ -116,8 +133,7 @@ async def mode_ctx(*, message: str = "", ok: bool = True, key_result: dict | Non
         "free_message": free_message, "free_ok": free_ok,
         "any_key": any(p["saved"] for p in providers),
         "provider_names": [p["label"] for p in providers if p["saved"]],
-        "other_url": settings.llm.backends["other"].base_url
-        if "other" in settings.llm.backends else "",
+        **_own_ctx(own_id),
     }
 
 
@@ -284,19 +300,31 @@ async def key_save(request: Request):
         if pid == "other":
             from kestrel.services.other_service import key_action
 
-            result = await key_action(op, str(form.get("base_url") or ""), value, s, settings)
+            result = await key_action(
+                op, str(form.get("base_url") or ""), value, s, settings,
+                service=str(form.get("service") or "other"), name=str(form.get("name") or ""))
         elif preset is None or backend is None or not backend.api_key_env:
             result = {"ok": False, "text": "Choose a service first."}
         else:
             result = await _keybox_op(op, backend, preset["label"].split(" (")[0], value)
     log.info("settings_key_action", provider=pid if pid in {*prov.PRESETS, "other"}
              else "unknown", op=op, ok=result["ok"], pasted=bool(value))
-    ctx = await mode_ctx(key_result=result, selected=pid)
-    if pid == "other" and (op == "test" or not result["ok"]):
+    ctx = await mode_ctx(key_result=result, selected=pid,
+                         own_id=str(result.get("id") or form.get("service") or ""))
+    if pid == "other" and op != "remove" and (op == "test" or not result["ok"]):
         # Keep the address draft after a test or refusal, but never echo a pasted key.
         ctx["other_url"] = str(form.get("base_url") or "")
+        ctx["own_name"] = str(form.get("name") or "")[:80]
+        ctx["own_service"] = str(form.get("service") or ctx["own_service"])
     headers = trigger(result["text"]) if op in ("save", "remove") and result["ok"] else None
     return _mode_card(request, ctx, headers, setup=bool(headers))
+
+
+@router.get("/settings/computer/service", response_class=HTMLResponse)
+async def own_service_form(request: Request, service: str = ""):
+    """The card with one of the person's own services in the form (Edit), or a blank form (Add
+    another service). Reads only; nothing is sent or saved."""
+    return _mode_card(request, await mode_ctx(selected="other", own_id=service[:20]))
 
 
 @router.post("/settings/computer/free", response_class=HTMLResponse, dependencies=[LOCAL_ONLY])

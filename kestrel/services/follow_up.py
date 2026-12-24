@@ -28,6 +28,7 @@ from kestrel.pipeline._shared import run_prompt_hosted
 from kestrel.queue.queue import TaskQueue
 from kestrel.services import pursuit_board
 from kestrel.services.online_consent import consent_payload
+from kestrel.services.other_service import label
 from kestrel.services.setting_overrides import load_settings_with_db
 
 TASK_TYPE = "follow_up"
@@ -92,6 +93,11 @@ async def send_problem(session: AsyncSession, settings: Settings) -> str | None:
         from kestrel.config import ONLINE_CONSENT_HOW
 
         return send_refusal(why_not, f"Nothing was sent. First, {ONLINE_CONSENT_HOW}.")
+    from kestrel.llm.consent import step_held
+
+    why = step_held(settings, (TIER,))
+    if why is not None:
+        return f"Nothing was sent. {why}"
     if settings.confidential_mode and not await load_employer_map(session):
         return (
             "Nothing was sent. Confidential mode is on. Choose your current employer "
@@ -103,7 +109,8 @@ async def send_problem(session: AsyncSession, settings: Settings) -> str | None:
 async def disclosure(session: AsyncSession, settings: Settings) -> dict[str, Any]:
     route = routing(settings)
     return {
-        **route, "stamp": stamp(route), "provider": service_name(route["url"]),
+        **route, "stamp": stamp(route),
+        "provider": label(route["backend"], address=True) or service_name(route["url"]),
         "sends": settings.llm.hosted_mode.disclosure_terms()["sends"][TIER],
         "problem": await send_problem(session, settings),
         "hidden": settings.confidential_mode and route["online"],

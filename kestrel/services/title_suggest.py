@@ -31,7 +31,7 @@ from pydantic import BaseModel, create_model
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from kestrel.config import Settings
+from kestrel.config import Settings, switched_on, tick_current, ticked
 from kestrel.db.base import utcnow_iso
 from kestrel.db.models import (
     DocMaster,
@@ -41,8 +41,11 @@ from kestrel.db.models import (
     Task,
     TitleSuggestion,
 )
+from kestrel.errors import SWITCHED_OFF_REFUSAL
+from kestrel.llm.consent import ONLINE_OFF
 from kestrel.llm.engine_cycle import engine_unreachable
 from kestrel.llm.schemas import P15TitleCore, P15TitleSuggestions, _cap, _dedupe_cap, _max_items
+from kestrel.services.online_consent import HOSTED_OFF, REFUSAL_CODES
 
 log = structlog.get_logger()
 
@@ -334,6 +337,13 @@ async def generate(
         on_quarantine=make_quarantine_hook(session, tier=QUARANTINE_TIER, opportunity_id=None),
         schema=title_schema(model_cls),
     )
+    if result.error == SWITCHED_OFF_REFUSAL:
+        # Online went off, or its tick out of date, after this was confirmed: nothing was sent.
+        # Recorded as every held pass is; `view` says why.
+        await session.rollback()
+        await _record_run(session, added=0, status="skipped_online")
+        await session.commit()
+        return Outcome("skipped", error=result.error)
     if result.quarantined:
         await _record_run(session, added=0, status="quarantined")
         await session.commit()  # the quarantine row (raw reply kept) staged by the hook
@@ -429,6 +439,15 @@ async def drain_title_suggestions(
             break  # a call this cycle could not reach Ollama: lease nothing more (round 6)
         task = await queue.lease(wid, types=[TASK_TYPE], lease_seconds=LEASE_S)
         if task is None:
+            break
+        from kestrel.llm.consent import step_held
+        from kestrel.queue.queue import REASON_SERVICE
+
+        why_held = step_held(settings, (tier_of(PROMPT),))
+        if why_held is not None:
+            # The step's own service is held (issue 321): given back unstarted, its try kept.
+            await queue.defer(task.id, f"held: {why_held}", worker_id=wid,
+                              reason=REASON_SERVICE)
             break
         # Tier 2 may have gone online since this was queued. A task without a confirmation for
         # the model configured now never sends (it needs a click on Suggest again).
@@ -636,6 +655,16 @@ def describe_last(last: dict | None) -> str | None:
     return f"Nothing new found.{gone}"
 
 
+async def _online_paused(session: AsyncSession) -> bool:
+    """Whether online models were approved once and are off now, or their tick is out of date.
+    Read when the card is shown, so it stops saying so once they are back on; until then the box
+    below cannot send."""
+    from kestrel.services.setting_overrides import load_settings_with_db
+
+    now = await load_settings_with_db(session)
+    return ticked(now) and not (switched_on(now) and tick_current(now))
+
+
 async def view(session: AsyncSession) -> dict:
     """What the Suggested titles list shows: the waiting suggestions (newest first), whether a
     run is queued, whether there is a resume to read, and how the last run went."""
@@ -651,6 +680,9 @@ async def view(session: AsyncSession) -> dict:
     ).scalars().all()
     last = await session.get(Setting, LAST_RUN_KEY)
     last_value = last.value if last is not None and isinstance(last.value, dict) else None
+    note, code = describe_last(last_value), None
+    if (last_value or {}).get("status") == "skipped_online" and await _online_paused(session):
+        note, code = f"Nothing was sent. {ONLINE_OFF}", REFUSAL_CODES[HOSTED_OFF]
     return {
         "suggestions": [
             {"id": r.id, "title": r.title, "why": r.why, "evidence": list(r.evidence or [])}
@@ -660,5 +692,6 @@ async def view(session: AsyncSession) -> dict:
         "has_resume": has_resume,
         "last": last_value,
         "last_note": None if (has_resume and (last_value or {}).get("status") == "no_resume")
-        else describe_last(last_value),
+        else note,
+        "last_code": code,
     }

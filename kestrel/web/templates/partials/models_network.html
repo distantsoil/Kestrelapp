@@ -3,7 +3,7 @@
 {# The "On your network" drawer body: add a server, Test connection, then give a step a model on it.
    Everything is autoescaped. The key is never echoed. #}
 <div id="mo-network-form" data-testid="mo-network-form">
-  {% if nw_message %}<p class="mo-msg {{ 'is-good' if nw_ok else 'is-bad' }}" role="status" data-testid="mo-network-message">{{ nw_message }}</p>{% endif %}
+  {% if nw_message %}<p class="mo-msg {{ 'is-good' if nw_ok else 'is-bad' }}" role="status"{% if not nw_ok %} data-k-refused{% endif %} data-testid="mo-network-message">{{ nw_message }}</p>{% endif %}
   {% call lo.fence(request) %}
   <form hx-post="/models/network/test" hx-target="#mo-network-body" hx-swap="innerHTML" autocomplete="off" class="mo-nwform">
     <div class="k-field"><label for="mo-nw-address">Address</label>

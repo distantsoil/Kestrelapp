@@ -15,7 +15,7 @@
   </div>
   <div class="k-slideover__body">
     <div class="src-dstatus">{{ sm.health_pill(v) }}<span class="src-sub">{{ v.last if v.enabled else 'Paused. Turn it on to include it in runs.' }}</span></div>
-    {% if note %}<div class="src-msg is-{{ note.tone }}" role="status" data-testid="drawer-note">{{ ui.icon('check' if note.tone == 'good' else 'alert') }}<div>{{ note.text }}</div></div>{% endif %}
+    {% if note %}<div class="src-msg is-{{ note.tone }}" role="status" data-testid="drawer-note">{{ ui.icon('check' if note.tone == 'good' else 'alert') }}<div{% if note.tone != 'good' %} data-k-refused{% endif %}>{{ note.text }}</div></div>{% endif %}
     {% if v.reason and v.health != 'g' %}
     <div class="src-msg is-{{ v.health }}" data-testid="drawer-reason">{{ ui.icon('alert') }}<div>{{ v.reason }}{% if v.code %}{{ code_tag(v.code, "src-code", "drawer-code", "div") }}{% endif %}{% if v.health == 'b' and editable %}<div><button type="button" class="k-link" data-src-edit>Update the address</button></div>{% endif %}</div></div>
     {% endif %}
@@ -41,7 +41,7 @@
       {% if v.group == 'boards' and s.kind == 'jobspy' and (s.config or {}).get('no_boards') %}
       <button type="button" class="k-btn k-btn--sm" hx-post="/sources/{{ v.id }}/default-boards" hx-target="#sources-panel" hx-swap="outerHTML" data-testid="no-boards">Use Kestrel's default boards</button>
       {% endif %}
-      {% if edit_error %}<div class="src-msg is-bad" role="alert" data-testid="edit-error">{{ ui.icon('alert') }}<div>{{ edit_error.message }}</div></div>{% endif %}
+      {% if edit_error %}<div class="src-msg is-bad" role="alert" data-testid="edit-error">{{ ui.icon('alert') }}<div data-k-refused>{{ edit_error.message }}</div></div>{% endif %}
       {% if editable or v.origin == 'profile' %}
       <div class="src-k">Edit settings</div>
       {{ sm.edit_form(s, edit_error.values if edit_error else none, tracks, kinds, config_text, miles, nearby) }}

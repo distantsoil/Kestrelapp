@@ -58,6 +58,10 @@ _LIVE = ("pending", "leased")
 
 STEP_TIER = {"quick_screen": "tier1", "rating": "tier2", "deeper_read": "tier3"}
 STEP_LABEL = {"quick_screen": "Quick screen", "rating": "Rating", "deeper_read": "Deeper read"}
+# The disclosure line that names what a step's check sends (issue 370, D-PRIV-36803). Rating and
+# Deeper read run the same evaluation request (`_evaluation_step`), so both are named by the
+# Rating line; the tier3 line is the cover letter and drafts line and names none of it.
+STEP_SENDS_LINE = {"quick_screen": "tier1", "rating": "tier2", "deeper_read": "tier2"}
 DEFAULT_STEPS = ("quick_screen", "rating")
 TRIAGE_VERSION_TRACKS = ("employment", "consulting")
 TRIAGE_VERSION = {
@@ -258,11 +262,21 @@ NO_PROVIDER_MESSAGE = (
 # The Models page's own refusal, so Model check names the control that exists (round 8).
 NO_APPROVAL_MESSAGE = ONLINE_APPROVE_FIRST
 # Rating and Deeper read run the app's active instructions (D-SCORE-924); from v4 on they send
-# lines from the operator's resume. The confirmation names them for Rating (the tier2 line), not
-# yet for Deeper read (the tier3 line), so an online Deeper read is held until it does.
+# lines from the operator's resume. The confirmation names them for Rating (the tier2 line). An
+# online Deeper read with them stays held (D-SCORE-924: sending it is the owner's to decide), and
+# the confirmation says so: `deeper_read_sends` and the hold read the same fact (D-PRIV-36803).
 DEEPER_READ_RESUME_HELD = (
-    "Deeper read now sends lines from your resume, and the confirmation does not name them yet. "
-    "Nothing was sent."
+    "An online model is not checked on Deeper read while Kestrel's instructions send lines from "
+    "your resume. Nothing was sent."
+)
+# What the confirmation says an online Deeper read check sends, after "for Deeper read".
+DEEPER_READ_SENDS_AS_RATING = "the same as for Rating"
+DEEPER_READ_SENDS_NOTHING = "nothing: Deeper read is not checked with an online model for now"
+# The confirmation behind this check did not say an online Deeper read is sent: it was queued
+# before D-PRIV-36803 (the cover letter and drafts line), or the card said nothing is sent.
+DEEPER_READ_UNCONFIRMED = (
+    "This check's confirmation did not say Deeper read would be sent online. Start the check "
+    "again to confirm. Nothing was sent."
 )
 RESUME_LINES_UNCONFIRMED = (
     "Kestrel's instructions now send lines from your resume, which this check's confirmation did "
@@ -270,21 +284,71 @@ RESUME_LINES_UNCONFIRMED = (
 )
 
 
-def resume_lines_refusal(settings: Settings, step: str, payload: dict[str, Any]) -> str | None:
-    """Why an ONLINE candidate for `step` may not send under the active instructions, or None.
-    Asked before every online send of a check, retries and resumed leases included: lines from
-    the resume go online only when the confirmation named them (`resume_lines_confirmed`, what the
-    Rating line said when the check was queued) and only for Rating (D-SCORE-924)."""
+def _resume_lines_active(settings: Settings) -> bool:
+    """Whether the active instructions place lines from the resume in the evaluation request."""
     from kestrel.config import sends_resume_lines
     from kestrel.pipeline.tier2 import evaluate_versions
 
-    if step == "quick_screen" or not any(
-        sends_resume_lines(v) for v in evaluate_versions(settings).values()
-    ):
+    return any(sends_resume_lines(v) for v in evaluate_versions(settings).values())
+
+
+def deeper_read_sends(settings: Settings) -> str:
+    """What both forms of the card say an online Deeper read check sends (D-PRIV-36803): what
+    Rating sends, or nothing while `resume_lines_refusal` holds it."""
+    if _resume_lines_active(settings):
+        return DEEPER_READ_SENDS_NOTHING
+    return DEEPER_READ_SENDS_AS_RATING
+
+
+def deeper_read_confirmed(settings: Settings, shown: object) -> bool:
+    """Whether the confirmation the person ticked said an online Deeper read is sent (D-PRIV-36803
+    addendum). `shown` is what the form posted: the words its card showed after "for Deeper
+    read". It counts only when it is the sending words and they are what the card says now, so a
+    missing, unknown or out-of-date value confirms nothing, and no posted value can confirm a
+    send the card does not name."""
+    return shown == DEEPER_READ_SENDS_AS_RATING and _says_now(
+        shown, deeper_read_sends(settings))
+
+
+def _says_now(shown: object, now: str) -> bool:
+    """Whether the words a form posted are exactly the words its card shows now. One comparison
+    for every step whose confirmation is recorded (Rating and Deeper read), so a missing, unknown
+    or out-of-date value is never a confirmation."""
+    return isinstance(shown, str) and shown == now
+
+
+def rating_sends(settings: Settings) -> str:
+    """What both forms of the card say an online Rating check sends: the disclosure's own line."""
+    return settings.llm.hosted_mode.disclosure_terms()["sends"]["tier2"]
+
+
+def rating_lines_confirmed(settings: Settings, shown: object) -> bool:
+    """Whether the confirmation the person ticked named the lines from the resume for Rating
+    (D-PRIV-36804). `shown` is what the form posted: the words its card showed for Rating. It
+    counts only when the Rating line names the resume lines now and the posted words are that
+    line, so a page opened before the instructions added them confirms nothing."""
+    return bool(settings.llm.hosted_mode.resume_lines) and _says_now(
+        shown, rating_sends(settings))
+
+
+def resume_lines_refusal(settings: Settings, step: str, payload: dict[str, Any]) -> str | None:
+    """Why an ONLINE candidate for `step` may not send under the active instructions, or None.
+    Asked before every online send of a check, retries and resumed leases included: lines from
+    the resume go online only when the confirmation named them (`rating_lines_confirmed`, from
+    the words the page showed for Rating, D-PRIV-36804; the older `resume_lines_confirmed` mark
+    came from the settings and is never read) and only for Rating (D-SCORE-924). Without them a
+    Deeper read goes online only when the confirmation said it sends what Rating sends
+    (`deeper_read_confirmed`, D-PRIV-36803)."""
+    if step == "quick_screen":
         return None
+    lines = _resume_lines_active(settings)
     if step == "deeper_read":
-        return DEEPER_READ_RESUME_HELD
-    return None if payload.get("resume_lines_confirmed") is True else RESUME_LINES_UNCONFIRMED
+        if lines:
+            return DEEPER_READ_RESUME_HELD
+        return None if payload.get("deeper_read_confirmed") is True else DEEPER_READ_UNCONFIRMED
+    if not lines:
+        return None
+    return None if payload.get("rating_lines_confirmed") is True else RESUME_LINES_UNCONFIRMED
 
 
 def connected_provider(settings: Settings) -> tuple[str, Any] | None:
@@ -624,6 +688,8 @@ async def queue_check(
     online: dict[str, list[Any]] | None = None,
     settings: Settings | None = None,
     online_approval: object = None,
+    deeper_read_shown: object = None,
+    rating_shown: object = None,
 ) -> QueueResult:
     """Check my models. One run at a time. Needs at least MIN_RATINGS rated roles. `models`
     overrides the candidates for a step (the Advanced section); `online` names online models the
@@ -674,9 +740,11 @@ async def queue_check(
             "batch": uuid.uuid4().hex[:12], "steps": chosen, "models": models or {},
             "online": online or {}, "results": [],
             "online_approval": approval,
-            # What the Rating line of the confirmation said (tier_sends, the same record): whether
-            # it named the resume lines (resume_lines_refusal, D-SCORE-924).
-            "resume_lines_confirmed": bool(settings.llm.hosted_mode.resume_lines),
+            # Whether the Rating line the person confirmed named the resume lines
+            # (resume_lines_refusal, D-SCORE-924; from the page, D-PRIV-36804).
+            "rating_lines_confirmed": rating_lines_confirmed(settings, rating_shown),
+            # Whether the confirmation said an online Deeper read is sent (D-PRIV-36803).
+            "deeper_read_confirmed": deeper_read_confirmed(settings, deeper_read_shown),
             "progress": {"done": 0, "total": 0, "step": "", "model": ""},
             "requested_at": utcnow_iso(),
         },
@@ -820,9 +888,12 @@ async def run_check(
         progress = {"total": len(plan), "step": STEP_LABEL[step], "model": model}
         await _save_progress(sm, task.id, results=results,
                              progress={**progress, "done": len(results)})
-        from kestrel.llm.consent import approval_covers, approval_for
+        from kestrel.llm.consent import approval_covers, approval_for, step_held
 
         candidate_settings = _settings_for(settings, step, model, backend)
+        why_held = step_held(candidate_settings, [STEP_TIER[step]])
+        if why_held is not None:  # a held service of the person's own (issue 321)
+            return RunOutcome("held", error=f"Nothing was sent. {why_held}", ran=ran)
         expected = (
             approval_for(candidate_settings, [STEP_TIER[step]])
             if is_online(candidate_settings, STEP_TIER[step]) else {}

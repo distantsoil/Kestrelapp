@@ -27,6 +27,7 @@ from kestrel.db.models import Calibration, Opportunity, Org, Setting, Source
 from kestrel.learning.calibration import accept_calibration, reject_calibration
 from kestrel.pipeline.profile import load_profile
 from kestrel.rules import helpers
+from kestrel.services.other_service import backend_label
 from kestrel.services.setting_overrides import MCP_TURNED_OFF_KEY, load_settings_with_db
 from kestrel.web.auth import LOCAL_DOWNLOAD, LOCAL_ONLY
 from kestrel.web.auth import SETTING_KEY as SHARED_SECRET_KEY
@@ -432,7 +433,8 @@ async def restore_from_upload(request: Request):
     form = await request.form()
     upload = form.get("backup_file")
     if upload is None or not getattr(upload, "filename", ""):
-        return HTMLResponse('<div class="warnbox">Choose a backup .zip file first.</div>')
+        return HTMLResponse(
+            '<div class="warnbox" data-k-refused>Choose a backup .zip file first.</div>')
     # D-SEC-11: the opt-in, unticked by default. Only this computer can restore at all (LOCAL_ONLY).
     restore_local = str(form.get("restore_local") or "") == "1"
 
@@ -446,7 +448,7 @@ async def restore_from_upload(request: Request):
     except OSError as exc:
         log.warning("restore_upload_read_failed", error_type=type(exc).__name__, error=str(exc))
         return HTMLResponse(
-            f'<div class="warnbox">Could not read the upload: '
+            f'<div class="warnbox" data-k-refused>Could not read the upload: '
             f"{html.escape(fixed_reason(exc))}</div>"
         )
 
@@ -463,8 +465,8 @@ async def restore_from_upload(request: Request):
     # and a page that goes away does not stop a restore that was admitted.
     def already_running() -> HTMLResponse:
         return HTMLResponse(
-            '<div class="warnbox">A restore or reset is already running, so nothing was restored. '
-            "Try again when it finishes.</div>"
+            '<div class="warnbox" data-k-refused>A restore or reset is already running, so nothing '
+            "was restored. Try again when it finishes.</div>"
         )
 
     if maintenance.owner() is not None:
@@ -481,9 +483,10 @@ async def restore_from_upload(request: Request):
             log_refusal(exc)
         if isinstance(exc, InvalidBackupError):
             said = authored_error(exc, BACKUP_REFUSALS, RESTORE_FALLBACK)
-            return HTMLResponse(f'<div class="warnbox">{html.escape(said)}</div>')
+            return HTMLResponse(f'<div class="warnbox" data-k-refused>{html.escape(said)}</div>')
         return HTMLResponse(
-            f'<div class="warnbox">Restore failed: {html.escape(fixed_reason(exc))}</div>'
+            '<div class="warnbox" data-k-refused>Restore failed: '
+            f"{html.escape(fixed_reason(exc))}</div>"
         )
 
     # The scratch folder is the request's until `begin` and the operation's after it: `_run`
@@ -580,7 +583,7 @@ async def restore_from_upload(request: Request):
     outcome, value = await asyncio.shield(op.task)
     if outcome == "busy":
         return HTMLResponse(
-            '<div class="warnbox">Kestrel is in the middle of a run, so nothing was '
+            '<div class="warnbox" data-k-refused>Kestrel is in the middle of a run, so nothing was '
             "restored. Try again in a minute.</div>"
         )
     if outcome == "refused":
@@ -880,10 +883,7 @@ async def _mode_cards(session: AsyncSession, settings: Settings) -> dict:
     local_backends = {t: local.llm.tiers[t].backend for t in local_models}
     assignments = prov.assignment_status(settings)
     hosted_rows = [r for r in assignments if r.external and r.tier != prov.FRONTIER_TIER]
-    providers = {
-        next((p["label"] for p in prov.PRESETS.values() if p["backend"] == r.backend), r.backend)
-        for r in hosted_rows
-    }
+    providers = {backend_label(r.backend) for r in hosted_rows}
     return {
         "mode": settings.llm.mode,
         "hosted_problem": hosted_mode_problem(settings),
@@ -970,7 +970,8 @@ async def _hosted_ctx(session: AsyncSession, settings: Settings, **extra) -> dic
         "hosted_backends": backends,
         "effort_levels": prov.EFFORT_LEVELS,
         "presets": prov.presets(settings),
-        "preset_order": [*provider_order(), *(["other"] if "other" in backends else [])],
+        "preset_order": [*provider_order(), *(p for p in prov.presets(settings)
+                                              if p not in prov.PRESETS)],
         "free_providers": FREE_PROVIDERS,
         "system_keys_ignored": sorted(
             b["env"] for b in backends.values() if config_mod.system_secret_ignored(b["env"])
@@ -1056,6 +1057,13 @@ async def hosted_save_key(request: Request):
                 s, settings, message="Unknown online service.", ok=False, return_to=back
             )
             return _hosted_partial(request, ctx)
+        from kestrel.services.other_service import is_service
+
+        if value and is_service(backend_name):
+            # This form has no address field, and a key of a service of the person's own is
+            # only ever kept for the address it was entered for (issue 321).
+            ctx = await _hosted_ctx(s, settings, message=OWN_KEY_PLACE, ok=False, return_to=back)
+            return _hosted_partial(request, ctx)
         shape = prov.key_shape_problem(value)
         if shape:
             ctx = await _hosted_ctx(s, settings, message=f"{shape}. Nothing was saved.", ok=False,
@@ -1078,7 +1086,11 @@ async def hosted_save_key(request: Request):
 
 
 def _backend_label(name: str) -> str:
-    return next((p["label"] for p in prov.PRESETS.values() if p["backend"] == name), name)
+    return backend_label(name)
+
+
+OWN_KEY_PLACE = ("Enter or test this service's key in Settings > This computer, beside its "
+                 "address.")
 
 
 @router.post("/settings/hosted/keybox", response_class=HTMLResponse, dependencies=[LOCAL_ONLY])
@@ -1097,8 +1109,12 @@ async def hosted_keybox(request: Request):
         settings = await load_settings_with_db(s)
         backend = prov.external_backends(settings).get(preset["backend"]) if preset else None
         if preset is None or backend is None or not backend.api_key_env:
+            from kestrel.services.other_service import is_service
+
+            # A service of the person's own keeps its key beside its address (issue 321).
+            why = OWN_KEY_PLACE if is_service(pid) else "Choose a provider."
             ctx = await _hosted_ctx(s, settings, return_to=back,
-                                    key_result={"ok": False, "text": "Choose a provider."})
+                                    key_result={"ok": False, "text": why})
             return _hosted_partial(request, ctx)
         label = preset["label"]
         result = await _keybox_op(op, backend, label, value)
@@ -1190,6 +1206,11 @@ async def hosted_test(request: Request):
                 s, settings, ok=False, return_to=back, review_link=paused,
                 message=(TEST_PAUSED if paused else f"Nothing was sent. {why_not}"),
             )
+            return _hosted_partial(request, ctx)
+        why_service = consent.service_held(backend)  # an own service, at its accepted address
+        if why_service is not None:
+            ctx = await _hosted_ctx(s, settings, ok=False, return_to=back,
+                                    message=f"Nothing was sent. {why_service}")
             return _hosted_partial(request, ctx)
         key = await prov.verify_key(backend, purpose="provider_read")
         models: list = []
@@ -1531,7 +1552,10 @@ async def hosted_save_tiers(request: Request):
                 problems.append(f"{tier_label(tier)}: a model id is required")
                 continue
             await consent.assign_step(s, tier, backend_name, model, online=True)
-            changed.append(f"{tier}: {backend_name}/{model}")
+            # A service of the person's own is shown by their name for it, never its id.
+            shown = prov.presets(settings)[backend_name]["label"] if consent.service_stem(
+                externals[backend_name].api_key_env) else backend_name
+            changed.append(f"{tier}: {shown}/{model}")
             manual[tier] = (backend_name, model)
         # A pick here that differs from Connect's default counts as an override, so connecting
         # again keeps it, exactly as one made on the Models page (D-UI-42).
@@ -1623,9 +1647,7 @@ async def models_panel(request: Request):
     for tier, cfg in sorted(settings.llm.tiers.items()):
         backend = settings.llm.backends.get(cfg.backend)
         external = bool(backend and backend.external)
-        label = next(
-            (p["label"] for p in prov.PRESETS.values() if p["backend"] == cfg.backend), cfg.backend
-        )
+        label = backend_label(cfg.backend)
         effective.append(
             {"tier": tier, "model": cfg.model, "external": external, "provider": label}
         )

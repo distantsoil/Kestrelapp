@@ -214,6 +214,7 @@
   });
   gone.observe(document.body, { childList: true, subtree: true });
   ac.signal.addEventListener('abort', () => gone.disconnect());
+  window.KDialog.watch(dlg);  // closed, it stays closed (D-UI-20312)
   let modal = false;
   if (typeof dlg.showModal === 'function') {
     try { dlg.showModal(); modal = true; } catch (err) { modal = false; }

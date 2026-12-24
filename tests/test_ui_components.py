@@ -9,7 +9,6 @@ import asyncio
 import html
 import json
 import re
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -18,11 +17,11 @@ import pytest
 from kestrel import paths
 from kestrel.web import deps
 from kestrel.web.deps import NAV_GROUPS
+from tests.host_tools import require
 from tests.page_source import as_written
 
 _STATIC = Path(paths.web_static_dir())
 _TEMPLATES = Path(paths.web_templates_dir())
-_NODE = shutil.which("node")
 
 
 # ---------------------------------------------------------------------------------- sidebar
@@ -201,22 +200,19 @@ def test_reduced_motion_rule_and_reflow_breakpoints_are_present():
 
 # ----------------------------------------------------------------------------- JS under node
 def _node(script: str) -> str:
-    if _NODE is None:
-        pytest.skip("node is not installed")
-    done = subprocess.run([_NODE, "-e", script], capture_output=True, text=True, timeout=60,
-                          check=False)
+    done = subprocess.run([require("node"), "-e", script], capture_output=True, text=True,
+                          timeout=60, check=False)
     assert done.returncode == 0, done.stderr
     return done.stdout
 
 
-@pytest.mark.skipif(_NODE is None, reason="node is not installed")
 @pytest.mark.parametrize(
     "rel", ["js/kestrel-ui.js", "js/scenes/scene-band.js", "js/scenes/scenes-base.js",
             "js/scenes/scenes-a.js", "js/scenes/scenes-b.js", "js/scenes/seasons-a.js",
             "js/scenes/seasons-b.js"],
 )
 def test_script_parses(rel):
-    done = subprocess.run([_NODE, "--check", str(_STATIC / rel)], capture_output=True,
+    done = subprocess.run([require("node"), "--check", str(_STATIC / rel)], capture_output=True,
                           text=True, check=False)
     assert done.returncode == 0, done.stderr
 
@@ -385,10 +381,8 @@ def test_page_mount_replaces_the_mounted_page_and_skips_an_unknown_one():
 
 
 def test_every_scene_and_touch_draws_markup_with_prefixed_ids():
-    if _NODE is None:
-        pytest.skip("node is not installed")
     done = subprocess.run(
-        [_NODE, str(Path(__file__).parent / "js" / "scene_smoke.js"),
+        [require("node"), str(Path(__file__).parent / "js" / "scene_smoke.js"),
          str(_STATIC / "js" / "scenes")],
         capture_output=True, text=True, timeout=60, check=False)
     assert done.returncode == 0, done.stderr

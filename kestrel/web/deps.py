@@ -535,6 +535,10 @@ def templates() -> Jinja2Templates:
         t.env.globals["diag_token"] = ui_events.TOKEN  # the page's diagnostics post (D-DIAG-702)
         t.env.globals["default_hide_names"] = default_names
         t.env.filters["tier_label"] = tier_label
+        from kestrel.services.other_service import label as own_label
+
+        # A backend id as a page shows it: a service of the person's own by its name.
+        t.env.filters["backend_label"] = lambda name: own_label(name) or name
         t.env.filters["short_model"] = short_model_name
         # Which tracks are in use (D-UI-26): templates hide consulting when it is off.
         from kestrel.services.tracks import consulting_enabled, enabled_tracks_cached

@@ -174,6 +174,10 @@ async def _queued_task(sm, settings, monkeypatch) -> Task:
             steps=steps,
             online=ONLINE,
             online_approval=check.approval_for_candidates(settings, steps, None, ONLINE),
+            # What the card shows for Deeper read, posted with the tick (D-PRIV-36803 addendum).
+            deeper_read_shown=check.deeper_read_sends(settings),
+            # And for Rating (D-PRIV-36804).
+            rating_shown=check.rating_sends(settings),
         )
     assert got.queued, got.message
     async with sm() as s:
@@ -200,7 +204,7 @@ async def test_resume_lines_go_online_only_for_a_confirmed_rating(sm, monkeypatc
     online Deeper read is held, because its line does not name them yet. Local models run."""
     settings = _online(_settings("v5"))
     task = await _queued_task(sm, settings, monkeypatch)
-    assert task.payload["resume_lines_confirmed"] is True
+    assert task.payload["rating_lines_confirmed"] is True
     run = Runner()
     out = await check.run_check(sm, task, settings, run, [])
     assert out.status == "done"
@@ -216,7 +220,7 @@ async def test_a_switch_to_resume_lines_after_confirming_sends_nothing_online_ev
     """Confirmed while the app scored with v3 (the Rating line named no resume lines), run after
     the switch to v5: no online send, on the first lease or on a retry of the same task."""
     task = await _queued_task(sm, _online(_settings("v3")), monkeypatch)
-    assert task.payload["resume_lines_confirmed"] is False
+    assert task.payload["rating_lines_confirmed"] is False
     now = _online(_settings("v5"))
     for _ in range(2):  # the first lease, then a retry of the same row with nothing kept
         async with sm() as s:  # leased again, as the queue hands a retried task back

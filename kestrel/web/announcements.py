@@ -83,10 +83,12 @@ SENDS_NAMED_PAUSED = " Approve to turn online models back on."
 def sends_named_notice(settings) -> dict[str, object] | None:
     """The notice for this install, or None when online models were never accepted. Read from the
     stored rows only; the pause sentence and the link come from the same reading, and only while
-    online models are switched on: a person who switched them off is not asked to turn them on."""
-    from kestrel.config import disclosure_reaccept_needed, ticked
+    online models are switched on: a person who switched them off is not asked to turn them on.
+    An acceptance withdrawn since (the Other service address changed) still counts: what earlier
+    versions sent was sent, so the plain notice shows (D-PRIV-36802)."""
+    from kestrel.config import disclosure_reaccept_needed, ever_ticked
 
-    if not ticked(settings):
+    if not ever_ticked(settings):
         return None
     if disclosure_reaccept_needed(settings):
         return {
@@ -95,6 +97,34 @@ def sends_named_notice(settings) -> dict[str, object] | None:
             "link": {"label": "Review and approve", "href": REVIEW_HREF},
         }
     return {"id": SENDS_NAMED_ID, "text": SENDS_NAMED_TEXT}
+
+
+# Work waits for a service of the person's own (issue 321, review round 2): which one, that
+# nothing was sent, and where to go. It cannot be dismissed: it goes when the service is
+# connected, or when another model is chosen for the step.
+SERVICE_HELD_ID = "service-held"
+
+
+def service_held_notice(settings) -> dict[str, object] | None:
+    """The notice while a step names a held service of the person's own, else None. Read from
+    the stored steps and the private store only; nothing is sent or changed."""
+    from kestrel.llm import consent
+    from kestrel.services.other_service import backend_label
+
+    # The steps the scheduled pipeline sends on (a Deeper read is confirmed item by item). A
+    # step on this computer names no service, so it is never held.
+    for tier in ("tier1", "tier2", "trigger"):
+        tcfg = settings.llm.tiers.get(tier)
+        why = consent.step_held(settings, (tier,))
+        if tcfg is not None and why is not None:
+            return {
+                "id": SERVICE_HELD_ID, "sticky": True,
+                "text": f"Work for {backend_label(tcfg.backend)} is waiting. "
+                        f"Nothing was sent. {why}",
+                "link": {"label": "Open Models" if why == consent.SERVICE_GONE
+                         else "Connect on Models", "href": "/models"},
+            }
+    return None
 
 
 def known_ids() -> set[str]:

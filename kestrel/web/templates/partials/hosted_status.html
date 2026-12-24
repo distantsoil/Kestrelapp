@@ -291,7 +291,7 @@
       <tbody>
       {% for name, b in hosted_backends.items() %}
         <tr>
-          <td class="mono">{{ name }}</td>
+          <td class="mono">{{ name|backend_label }}</td>
           <td>{{ b.label }} <span class="k-muted mono ho-url">{{ b.base_url }}</span></td>
           <td class="mono">{{ b.protocol }}</td>
           <td>{% if b.key_present %}saved{% if b.key_tail and is_local(request) %}, ends in <span class="mono">{{ b.key_tail }}</span>{% endif %}{% else %}<span class="k-muted">no key saved</span>{% endif %}</td>

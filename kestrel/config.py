@@ -185,11 +185,15 @@ class BackendConfig(BaseModel):
         key (D-SEC-11): a settings file or restored backup that pointed such a backend's
         `api_key_env` at OPENROUTER_API_KEY and its address at a home IP would send the real key
         there without consent. The reference is dropped and logged."""
-        if not self.api_key_env or self.external:
+        if not self.api_key_env:
             return self
-        from kestrel.llm.providers import online_key_env_names
+        from kestrel.llm.providers import online_key_env_names, own_key_elsewhere
 
-        if self.api_key_env in online_key_env_names():
+        # Nor does any backend carry the key of a service of the person's own unless it sits
+        # at the address that key was entered for (issue 321): every path reads the key
+        # through this reference, the command line included.
+        if (self.api_key_env in online_key_env_names() if not self.external
+                else bool(self.base_url) and own_key_elsewhere(self.api_key_env, self.base_url)):
             import structlog
 
             structlog.get_logger().warning("local_backend_online_key_dropped",
@@ -1178,6 +1182,14 @@ def ticked(settings: Settings) -> bool:
     return bool(settings.llm.hosted_mode.acknowledged_at)
 
 
+def ever_ticked(settings: Settings) -> bool:
+    """The disclosure was ticked at some point, even when the tick was withdrawn since
+    (`consent.clear_tick` on a changed service address leaves what it said then). It decides
+    only who is owed a notice about past sends, never whether anything may be sent
+    (D-PRIV-36802)."""
+    return ticked(settings) or settings.llm.hosted_mode.acknowledged_terms is not None
+
+
 def tick_current(settings: Settings) -> bool:
     """The disclosure is ticked, and ticked as it reads now (not under an older one)."""
     return settings.llm.hosted_mode.acknowledgement_current
@@ -1290,11 +1302,11 @@ def _file_sig(path: Path | str | None) -> tuple[object, ...]:
 def _parse_key(path: Path | None, db_overrides: dict | None) -> str:
     import json
 
-    from kestrel.services.other_service import URL_ENV
+    from kestrel.services.other_service import cache_key
 
     packaged = paths.packaged_config() / "settings.yml"
     env = tuple(sorted((k, v) for k, v in os.environ.items() if k.startswith("KESTREL_")))
-    secret = _dotenv_state["secrets"].get(URL_ENV)  # type: ignore[union-attr]
+    secret = cache_key()  # every own service: addresses, names, acceptances; never a key
     return json.dumps(
         [_file_sig(path), _file_sig(str(packaged)), env, secret, db_overrides or {}],
         sort_keys=True, default=repr,

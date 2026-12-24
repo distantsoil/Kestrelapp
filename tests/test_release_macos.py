@@ -21,6 +21,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.host_tools import on_ci
+
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / ".github" / "workflows"
 MACOS = ROOT / "packaging" / "macos"
@@ -32,7 +34,8 @@ import homebrew_cask  # noqa: E402
 BASH = shutil.which("bash")
 # The stand-in tools are bash scripts on PATH; Windows cannot run them as commands.
 posix_tools = pytest.mark.skipif(
-    sys.platform == "win32" or BASH is None, reason="stand-in tools need a POSIX shell"
+    sys.platform == "win32" or (BASH is None and not on_ci()),
+    reason="stand-in tools need a POSIX shell",
 )
 
 DEV_NAME = "Developer ID Application: Sample Maker (ABCDE12345)"
@@ -1089,7 +1092,8 @@ def _build_tree(
     _tool(
         b, "dmgbuild", f'echo "dmgbuild $*" >> "$CALLS"; touch "${{@: -1}}"; exit {dmgbuild_rc}\n'
     )
-    env = _env(tmp_path, PYTHON=sys.executable, DMGBUILD=str(b / "dmgbuild"))
+    # Named by PATH: the script splits $DMGBUILD on spaces, and tmp_path may hold one.
+    env = _env(tmp_path, PYTHON=sys.executable, DMGBUILD="dmgbuild")
     env["DS_STORE_TEXT"] = ds_store
     env["BACKGROUND_TEXT"] = ""
     (tmp_path / "home").mkdir()
@@ -1110,7 +1114,7 @@ def _run_build(env: dict, *args: str) -> tuple[subprocess.CompletedProcess, str]
 
 def _dmgbuild_defines(calls: str) -> dict[str, str]:
     line = next(c for c in calls.splitlines() if c.startswith("dmgbuild "))
-    return dict(re.findall(r"-D (\w+)=(\S*)", line))
+    return dict(re.findall(r"-D (\w+)=(.*?)(?= -D | Kestrel )", line))
 
 
 @posix_tools

@@ -40,6 +40,7 @@ def _git(repo: Path, *args: str) -> str:
         ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
          "-c", "commit.gpgsign=false", *args],
         cwd=repo, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
+        env={**os.environ, "GIT_AUTHOR_DATE": "2027-01-04T12:00:00Z"},  # after NEW_RULE_START
     ).stdout.strip()
 
 
@@ -74,7 +75,7 @@ def world(tmp_path):
     _git(repo, "switch", "-q", "-c", "topic")
     debt = _commit(repo, "fix: an old fix that proves nothing",
                    {"tests/test_debt.py": PASSES.format(name="debt")})
-    baseline = _commit(repo, "chore: the baseline", {"note.txt": "here\n"})
+    baseline = _commit(repo, "chore: the baseline", {"note.md": "here\n"})
     return SimpleNamespace(repo=repo, main=main, debt=debt, baseline=baseline,
                            manifest=_manifest(baseline, [(debt, "passes_on_parent")]))
 
@@ -156,7 +157,7 @@ def test_a_branch_without_manifest_commits_is_unchanged(world, monkeypatch):
     assert result.problems == [] and result.warnings == []
     assert "debt" not in record
     assert [sorted(e) for e in record["checked"]] == [
-        ["kind", "seconds", "sha", "subject", "verdict"]]
+        ["kind", "proof", "seconds", "sha", "subject", "verdict"]]
     assert not [line for line in log if "inherited" in line]
 
 
@@ -270,7 +271,7 @@ def test_one_more_failure_than_the_manifest_fails(world):
     _git(world.repo, "switch", "-q", "-c", "longer", world.debt)
     extra = _commit(world.repo, "fix: one more that proves nothing",
                     {"tests/test_extra.py": PASSES.format(name="extra")})
-    world.manifest.BASELINE = _commit(world.repo, "chore: the baseline", {"note.txt": "x\n"})
+    world.manifest.BASELINE = _commit(world.repo, "chore: the baseline", {"note.md": "x\n"})
     result, _log = _run(world)
     assert result.problems == [
         f"RULE inherited debt: {extra[:10]} fix: one more that proves nothing: expected ok, "
@@ -489,7 +490,7 @@ NEW_CASE = "tests/test_new.py::test_add[new one]"
 def _correct(world, fix: str, *lines: str) -> str:
     body = "\n".join(f"Red-test-correction: {line}" for line in lines)
     return _commit(world.repo, f"chore: narrow a fix's named tests\n\n{body}",
-                   {"note.txt": f"{len(lines)}\n"})
+                   {"note.md": f"{len(lines)}\n"})
 
 
 def test_a_named_test_with_a_guard_case_fails_without_a_correction(world):
