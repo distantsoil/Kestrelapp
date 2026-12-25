@@ -24,6 +24,7 @@ from kestrel.db.models import Quarantine, Run, ScrapeRun, Source, Task
 from kestrel.pipeline import runlog
 from kestrel.web import deps
 from tests import clock_seed
+from tests.host_tools import require
 from tests.page_source import inline_static
 
 
@@ -585,12 +586,9 @@ def test_toast_shows_an_event_that_landed_while_still_scanning(tmp_path):
     """Review finding 4: an event that changed in a poll still showing data-scanning="1" was
     marked seen without a toast, so it never showed."""
     import json
-    import shutil
     import subprocess
 
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node is not installed")
+    node = require("node")
     html = _toast_html()
     script = html.split("<script>")[1].split("</script>")[0]
     js = tmp_path / "toast_harness.js"
@@ -759,12 +757,9 @@ def test_scan_toast_clears_itself_and_opens_the_new_postings(tmp_path):
     """The scan toast clears itself after 9 s (#86), links to the Pipeline's New today chip,
     keeps the warning tone when the scan had errors, and a click on it navigates there."""
     import json
-    import shutil
     import subprocess
 
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node is not installed")
+    node = require("node")
     html = _toast_html()
     script = html.split("<script>")[1].split("</script>")[0]
     js = tmp_path / "toast_sticky.js"

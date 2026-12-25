@@ -717,9 +717,13 @@ async def _scan_row(s: AsyncSession) -> dict[str, Any]:
 
 def _provider_name(key: str) -> str:
     """The provider's own name for the readout ("OpenRouter key"), from the backend key."""
+    from kestrel.services.other_service import label as own_label
+
     names = {"openrouter": "OpenRouter", "openmodel": "OpenModel", "anthropic": "Anthropic",
              "openai": "OpenAI"}
-    return names.get(str(key).lower(), str(key).replace("_", " ").title() or "Online")
+    # A service of the person's own by their name for it, never its id (issue 321).
+    return own_label(key) or names.get(
+        str(key).lower(), str(key).replace("_", " ").title() or "Online")
 
 
 async def _next_run(s: AsyncSession) -> str | None:
@@ -821,7 +825,7 @@ def _hosted_row(settings: Settings) -> dict[str, Any]:
         if bool(b.api_key) or prov.secret_present(b.api_key_env)
     ]
     if present:
-        return {"state": "good", "label": f"Online key present · {present[0]}",
+        return {"state": "good", "label": f"Online key present · {_provider_name(present[0])}",
                 "key_present": True, "provider": _provider_name(present[0])}
     return {"state": "warn", "label": "Online deeper-read key: not set", "key_present": False}
 

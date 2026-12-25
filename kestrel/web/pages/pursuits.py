@@ -906,7 +906,8 @@ async def draft_follow_up(request: Request, pursuit_id: int):
     async with sessionmaker()() as session:
         pursuit = await session.get(Pursuit, pursuit_id)
         if pursuit is None:
-            return HTMLResponse("That application is no longer available.")
+            return HTMLResponse(
+                '<p role="alert" data-k-refused>That application is no longer available.</p>')
         settings = await load_settings_with_db(session)
         error = await drafts.request_draft(session, pursuit, settings, body)
         await session.commit()

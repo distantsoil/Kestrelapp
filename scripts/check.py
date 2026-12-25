@@ -498,7 +498,7 @@ def _red_first_gate() -> bool:
           f"verified, {result.records['recomputed']} run, {result.records['refused']} refused",
           flush=True)
     if result.problems:
-        print(f"Not ready to push: {len(result.problems)} red-first problem(s): fix commits "
+        print(f"Not ready to push: {len(result.problems)} red-first problem(s): commits "
               "without a failing test, or not checked and not waived.")
     return not result.problems
 
@@ -1418,9 +1418,21 @@ def prerequisite_problems() -> list[str]:
     return [f"RULE full gate prerequisites: {problem}" for problem in problems]
 
 
+def self_review_problems(root: Path) -> list[str]:
+    """Why no self-review covers this commit. Asked only in the private tree, whose review tool
+    sits beside this file."""
+    if test_floor.public_export_note(root) or not Path(__file__).with_name(
+            "self_review.py").is_file():
+        return []
+    import self_review  # noqa: PLC0415  (same folder; not part of every copy of this tree)
+
+    return self_review.problems(root)
+
+
 def full_start_problems(root: Path, environ: dict[str, str] | None = None) -> list[str]:
     """Everything that must hold before the full gate's first stage."""
-    return quick_record_problems(root) + inherited_setting_problems(environ)
+    return (quick_record_problems(root) + inherited_setting_problems(environ)
+            + self_review_problems(root))
 
 
 def _cli(argv: list[str] | None = None, root: Path | None = None) -> int:

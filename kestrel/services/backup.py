@@ -504,20 +504,73 @@ def create_backup(out_dir: str | Path | None = None, *, left_out: list[str] | No
 
     if os.path.lexists(paths.db_path()):  # before migrations, which would write through a link
         _refuse_a_linked_database(paths.db_path())
-    migrate.run_migrations()  # ensure the db exists and is at head before it is copied into the zip
+    # The database exists and is at head before it is copied. One already there is left alone
+    # (D-DATA-20301): the migration step also records this version and tunes the file, two writes
+    # that wait for whatever else is writing, and it cannot run twice at once.
+    current = migrate.current_revision()
+    if current is None or current != migrate.head_revision():
+        migrate.run_migrations()
     out = Path(out_dir) if out_dir else paths.data_dir()
     out.mkdir(parents=True, exist_ok=True)
     made = datetime.now(UTC)
     stamp = made.strftime("%Y%m%dT%H%M%SZ")
-    archive = out / f"kestrel-backup-{stamp}.zip"
     from kestrel.services import install_history
 
     made_at = made.isoformat(timespec="seconds")
 
     db = paths.db_path()
+    # Written under another name and given the backup's name only when it is whole (D-DATA-20302):
+    # a full disk, a refusal or the app closing part way never leaves half a file that reads as a
+    # backup, and two backups in the same second never write into one file.
+    archive, partial = _claim_archive_name(out, stamp)
+    try:
+        _write_archive(partial, archive.name, made_at, db, skipped, noted)
+        os.replace(partial, archive)
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        raise
+    if left_out is not None:
+        left_out.extend(skipped)
+    if db.exists():
+        try:
+            install_history.note_backup(db, archive.name, made_at)
+        except sqlite3.Error as exc:  # the archive is written; only its history row is lost
+            log.warning("install_history_not_noted", error_type=type(exc).__name__)
+    return archive
+
+
+def _claim_archive_name(out: Path, stamp: str) -> tuple[Path, Path]:
+    """The name this backup will have and the file it is written to first (D-DATA-20304).
+
+    The second file is made here, new, for this backup alone and readable only by this account.
+    Whoever holds it owns the name: a second backup of the same second (this process or another)
+    finds it, or the finished archive, and takes the next name ("-2", "-3"), so no two backups
+    ever write or rename onto one file. Only "that name is taken" moves on to another name; a
+    folder that refuses the file fails here at once with the system's own error (tempfile's
+    helpers try name after name on Windows and never return)."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    for n in range(1, 1000):  # a thousand backups in one second is not a real folder
+        archive = out / f"kestrel-backup-{stamp}{'' if n == 1 else f'-{n}'}.zip"
+        partial = out / f"{archive.name}.partial"
+        try:
+            os.close(os.open(partial, flags, 0o600))
+        except FileExistsError:
+            continue
+        if not os.path.lexists(archive):  # checked while the claim is held, so it stays free
+            return archive, partial
+        partial.unlink(missing_ok=True)
+    raise FileExistsError(f"every backup name for {stamp} is taken")
+
+
+def _write_archive(target: Path, name: str, made_at: str, db: Path, skipped: list[str],
+                   noted) -> None:
+    """The archive `create_backup` builds, written to TARGET; NAME is the file name it will have."""
+    from kestrel.db import migrate
+    from kestrel.services import install_history
+
     with (
         tempfile.TemporaryDirectory(prefix="kestrel-dbsnap-") as snap_dir,
-        zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z,
+        zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z,
     ):
         if db.exists():
             _refuse_a_linked_database(db)
@@ -527,7 +580,9 @@ def create_backup(out_dir: str | Path | None = None, *, left_out: list[str] | No
             # restore reads when and by which version it was made from here (H6). The file name
             # only, never the folder (Q2). Before the scrub, whose VACUUM then leaves no bytes of
             # the rows it removed (D-INST-38).
-            install_history.stamp_snapshot(snapshot, archive.name, made_at)
+            install_history.stamp_snapshot(snapshot, name, made_at)
+            # This version is recorded on the copy, never on the database in use (D-DATA-20301).
+            migrate.stamp_saved_by(snapshot)
             _strip_secrets(snapshot)  # the LAN shared key stays on this machine
             z.write(snapshot, DB_NAME)
         # Every other file comes through paths.shareable_files (D-SEC-55): only regular files
@@ -564,14 +619,6 @@ def create_backup(out_dir: str | Path | None = None, *, left_out: list[str] | No
         if skipped:
             z.writestr(LEFT_OUT_NOTE, left_out_note(skipped))
             log.warning("backup_files_left_out", count=len(skipped))
-    if left_out is not None:
-        left_out.extend(skipped)
-    if db.exists():
-        try:
-            install_history.note_backup(db, archive.name, made_at)
-        except sqlite3.Error as exc:  # the archive is written; only its history row is lost
-            log.warning("install_history_not_noted", error_type=type(exc).__name__)
-    return archive
 
 
 _TEMP_PREFIX = "kestrel-backup-"
@@ -1354,6 +1401,28 @@ def _drop_markers(db: Path) -> None:
         con.close()
 
 
+# The row the Today banner reads (kestrel.web.announcements.DISMISSED_KEY, spelled here because
+# services do not import web; tests/test_notice_owed_368.py fails if the two drift apart).
+NOTICES_CLOSED_KEY = "ui.announcements_dismissed"
+
+
+def _keep_notice_record(db: Path, live_db: Path) -> None:
+    """Which notices were closed is this computer's own record, never a backup's (D-PRIV-36801):
+    a backup that lists a notice as closed cannot hide it here, where it was never shown, and a
+    notice closed here does not come back. Only the row the banner reads is kept."""
+    key = NOTICES_CLOSED_KEY
+    mine = _setting_rows(live_db).get(key) if _has_db_table(live_db, "setting") else None
+    con = sqlite3.connect(str(db), timeout=30)
+    try:
+        con.execute("PRAGMA busy_timeout=5000")
+        with con:
+            con.execute("DELETE FROM setting WHERE key = ?", (key,))
+            if mine is not None:
+                _put_row(con, key, mine)
+    finally:
+        con.close()
+
+
 def _fsync(path: Path) -> None:
     with open(path, "r+b") as fh:
         os.fsync(fh.fileno())
@@ -1463,9 +1532,12 @@ _PLACEHOLDER_KEYS = frozenset({"ollama"})
 def _always_kept(path: str, keyed: frozenset[str] = frozenset()) -> bool:
     """Whether the leaf at PATH stays this computer's even with the opt-in ticked. KEYED names the
     backends that carry a key saved on this computer: their address stays this computer's too
-    (D-SEC-16), so a backup can never point this computer's key at an address it chose."""
-    if path in ALWAYS_KEPT_KEYS or path.startswith(ALWAYS_KEPT_PREFIX) or path in (
-        "llm.hosted_mode", "server",
+    (D-SEC-16), so a backup can never point this computer's key at an address it chose.
+    A key whose value is a mapping (what the disclosure said when it was accepted) reaches here
+    as its leaves, so everything below an always-kept key is kept with it (D-PRIV-36801
+    addendum)."""
+    if path.startswith(ALWAYS_KEPT_PREFIX) or path in ("llm.hosted_mode", "server") or any(
+        path == key or path.startswith(key + ".") for key in ALWAYS_KEPT_KEYS
     ):
         return True
     bf = _backend_field(path)
@@ -2251,6 +2323,8 @@ def restore_backup(path: str | Path, *, restore_local_settings: bool = False) ->
             )
             result.local_settings_restored = opt_in
             _drop_markers(fresh)
+            # The notices closed on this computer, never the backup's list (D-PRIV-36801).
+            _keep_notice_record(fresh, db)
             # This machine's LAN key, never the backup's.
             _put_back_lan_key(fresh, _read_lan_key(db))
             # And after the merge: this machine's install ID, never the backup's (D-INST-1).

@@ -42,11 +42,11 @@ import subprocess
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-RECORD_VERSION = 3  # 2: origin and ambient settings; 3: the run's whole environment
+RECORD_VERSION = 4  # 2: origin and ambient settings; 3: whole environment; 4: named tests
 # Bump when the meaning of a verdict changes without an edit to this file or test_floor.py
 # (their bytes are folded into the logic version already).
 RED_FIRST_LOGIC_VERSION = 1
@@ -81,6 +81,8 @@ REFUSALS = (
     "commit",
     "parent",
     "tests",
+    "named tests",
+    "corrections",
     "command",
     "environment",
     "verdict",
@@ -209,6 +211,8 @@ class Facts:
     env: dict[str, str]
     logic: str
     origin: str = ""
+    named: list[str] = field(default_factory=list)  # the commit's Red-test: ids
+    corrections: list[str] = field(default_factory=list)  # a later commit's, in their place
 
 
 def refusals(record: object, facts: Facts, key: bytes | None) -> list[str]:
@@ -225,6 +229,8 @@ def refusals(record: object, facts: Facts, key: bytes | None) -> list[str]:
         ("commit", record.get("sha") == facts.sha),
         ("parent", record.get("parent") == facts.parent),
         ("tests", record.get("tests") == facts.tests),
+        ("named tests", record.get("named", []) == facts.named),
+        ("corrections", record.get("corrections", []) == facts.corrections),
         ("command", record.get("argv") == facts.argv),
         ("environment", record.get("env") == facts.env),
         ("verdict", record.get("verdict") == "ok"),
@@ -264,17 +270,31 @@ class Store:
                 out[path] = parts[2]
         return out
 
-    def facts(self, sha: str, files: list[str], argv: list[str], env: dict[str, str]) -> Facts:
+    def facts(
+        self,
+        sha: str,
+        files: list[str],
+        argv: list[str],
+        env: dict[str, str],
+        named: list[str] | None = None,
+        corrections: list[str] | None = None,
+    ) -> Facts:
+        """`files`: the commit's own files under tests/; `named` and `corrections`: the tests its
+        Red-test: lines name and what replaced them, whose files count as tests too."""
+        named, corrections = list(named or []), list(corrections or [])
+        paths = dict.fromkeys([*files, *(n.split("::")[0] for n in named + corrections)])
         full = _git(self.repo, "rev-parse", "--verify", "-q", f"{sha}^{{commit}}").stdout.strip()
         parent = _git(self.repo, "rev-parse", "--verify", "-q", f"{full}^").stdout.strip()
         return Facts(
             full,
             parent,
-            self.tree_paths(full, files),
+            self.tree_paths(full, list(paths)),
             list(argv),
             dict(env),
             logic_version(),
             self.origin(),
+            named,
+            corrections,
         )
 
     def origin(self) -> str:
@@ -422,18 +442,22 @@ def precheck(repo: Path, base: str, *, browser: bool, only: set[str] | None, log
 
 
 def verify(repo: Path, base: str, log=print) -> int:
-    """Report which fix commits a record already proves. Reads only."""
+    """Report which commits a record already proves. Reads only."""
     tf = _test_floor()
     store = default_store(repo)
-    revs = tf._git("rev-list", "--no-merges", "--reverse", f"{base}..HEAD", cwd=repo).stdout
+    mine = tf._branch_range(base, repo)
+    revs = tf._git("rev-list", "--no-merges", "--reverse", *mine, cwd=repo).stdout
     proved = 0
     commits = tf._fix_commits(revs.split(), repo, lambda _line: None)
-    for sha, _subject, files, is_browser in commits:
+    for commit in commits:
+        sha = commit.sha
         facts = store.facts(
             sha,
-            files,
+            commit.files,
             tf.RED_FIRST_PYTEST_ARGS,
-            tf.red_first_env(tf.head_browser_path(repo) if is_browser else None),
+            tf.red_first_env(tf.head_browser_path(repo) if commit.browser else None),
+            list(commit.named),
+            tf.named_corrections(commit, repo),
         )
         record, refused = store.lookup(facts)
         if record is not None:
@@ -468,7 +492,8 @@ def _hook_enabled(repo: Path) -> bool:
 
 def hook_wanted(repo: Path) -> str | None:
     """The commit the post-commit precheck should prove, or None: the setting is off, HEAD is
-    not a fix: commit, or every test it changes needs a browser (those run only on demand,
+    not a commit the stage runs tests for, or a test it changes or names needs a browser (those
+    run only on demand,
     `precheck --browser`, so commit time never starts a browser)."""
     if not _hook_enabled(repo):
         return None
@@ -477,7 +502,7 @@ def hook_wanted(repo: Path) -> str | None:
     if not SHA.fullmatch(head):
         return None
     commits = tf._fix_commits([head], repo, lambda _line: None)
-    if not commits or commits[0][3]:
+    if not commits or commits[0].browser:
         return None
     return head
 

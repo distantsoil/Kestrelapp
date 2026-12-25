@@ -401,9 +401,10 @@
     var panel = $('#ap-panel');
     if (!panel || !root.htmx) return;
     if (String(st.panel) !== String(id)) panelScroll = 0;
-    var sig = cx.signal;
+    var sig = cx.signal, asked = performance.now();
     root.htmx.ajax('GET', url, { target: '#ap-panel-in', swap: 'innerHTML' }).then(function () {
-      if (sig.aborted) return;  // the page was left while the panel was on its way
+      // The page was left, or the panel closed, while this was on its way (D-UI-20312).
+      if (sig.aborted || root.KDialog.late(panel, asked)) return;
       st.panel = id;
       markSelected();
       // The menus count as the opener, so picking from one is not an outside click.

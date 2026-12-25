@@ -201,7 +201,11 @@ def test_connect_uses_existing_approval_and_models_then_endpoint_change_revokes_
             models = router.get(URL + "/models").respond(200, json=MODELS)
             refused = c.post("/models/online/connect", data={"switch": "on"})
             assert "nothing was saved" in refused.text and not router.calls
-            connected = c.post("/models/online/connect", data={"ack": "on", "switch": "on"})
+            # The tick is for the address the form showed (issue 321): the form posts it.
+            unshown = c.post("/models/online/connect", data={"ack": "on", "switch": "on"})
+            assert "Nothing was saved" in unescape(unshown.text) and not router.calls
+            connected = c.post("/models/online/connect",
+                               data={"ack": "on", "switch": "on", "address": URL})
             assert "Connected to Other service" in connected.text
             assert models.call_count == 2
         st = _db_settings()
@@ -291,6 +295,7 @@ def test_broken_saved_url_never_falls_back_to_yaml_destination():
 
 @pytest.mark.parametrize("repaired", [True, False])
 async def test_generic_reply_uses_schema_repair_and_quarantine(repaired):
+    from kestrel.llm import consent
     from kestrel.llm.client import LLMClient
     from kestrel.llm.guard import run_guarded
     from kestrel.llm.schemas import P1Triage
@@ -298,6 +303,7 @@ async def test_generic_reply_uses_schema_repair_and_quarantine(repaired):
 
     prov.write_secret(URL_ENV, URL)
     prov.write_secret(KEY_ENV, KEY)
+    consent.accept_service(KEY_ENV, URL)  # connected at this address (issue 321)
     settings = config.load_settings()
     settings.llm.tiers["tier1"].backend = "other"
     settings.llm.tiers["tier1"].model = "custom-chat"
@@ -395,7 +401,8 @@ def test_other_action_consent_names_the_destination_and_uses_tier_sends():
         async with get_sessionmaker()() as s:
             return await oc.online_route(s, st, "tier3")
     result = asyncio.run(route())
-    assert result["provider"] == "private-service.example"
+    # The words that ask name the service and its whole address (issue 321, round 1).
+    assert result["provider"] == "Other service (https://private-service.example/v1)"
     sends = st.llm.hosted_mode.disclosure_terms()["sends"]["tier3"]
     assert result["sends"] == sends[:1].upper() + sends[1:]
     assert result["model"] == "custom-chat"

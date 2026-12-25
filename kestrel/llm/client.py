@@ -1460,7 +1460,11 @@ class LLMClient:
 
         confirmed = escalation_confirmed(approval, allow_external)
         if backend.external and not confirmed:
+            # A refusal for online being off is typed as the check before the request types it, so
+            # the guard never reads its words as a failed connection (D-UI-20311).
             from kestrel.llm.consent import (
+                REPAIR_OFF_REFUSAL,
+                SWITCHED_OFF_REFUSAL,
                 online_send_held,
                 switched_on,
                 tick_current,
@@ -1470,9 +1474,10 @@ class LLMClient:
             if switched_on(self.settings) and tick_stale(self.settings):
                 from kestrel.config import HOSTED_DISCLOSURE_CHANGED
 
-                raise ExternalBackendError(
+                raise OnlineSendHeld(
                     f"backend '{tcfg.backend}' for tier '{tier}' is external and "
-                    f"{HOSTED_DISCLOSURE_CHANGED}; nothing was sent"
+                    f"{HOSTED_DISCLOSURE_CHANGED}; nothing was sent",
+                    SWITCHED_OFF_REFUSAL, REPAIR_OFF_REFUSAL,
                 )
             why_not = online_send_held(self.settings)
             if why_not is not None and switched_on(self.settings) and tick_current(self.settings):
@@ -1484,11 +1489,23 @@ class LLMClient:
                     "computer); nothing was sent"
                 )
             if why_not is not None:
-                raise ExternalBackendError(
+                raise OnlineSendHeld(
                     f"backend '{tcfg.backend}' for tier '{tier}' is external; it may be reached "
                     "only through operator-confirmed Tier 3 escalation or after online models are "
-                    "turned on with what they send confirmed, never automatically"
+                    "turned on with what they send confirmed, never automatically",
+                    SWITCHED_OFF_REFUSAL, REPAIR_OFF_REFUSAL,
                 )
+        if backend.external:
+            # A service of the person's own (issue 321): its saved address must be this one,
+            # and accepted unless this send was confirmed item by item. Read now, not from
+            # this client's settings.
+            from kestrel.llm.consent import own_service_refusal
+
+            refused = own_service_refusal(
+                backend, f"backend '{tcfg.backend}' for tier '{tier}'", confirmed=confirmed)
+            if refused is not None:
+                raise ExternalBackendError(refused)
+        if backend.external and not confirmed:
             _announce_hosted(tcfg.backend, tcfg.model, tier)
         temp = temperature if temperature is not None else tcfg.temperature
         max_out = max_tokens if max_tokens is not None else tcfg.max_tokens
@@ -1606,7 +1623,8 @@ class LLMClient:
             r = await egress.send(client, url, purpose="inference", json=body, headers=headers,
                                   request_timeout=timeout, settings=self.settings,
                                   online=online, what=what, covered=covered,
-                                  approval=approval)
+                                  approval=approval,
+                                  backend=backend if backend.external else None)
             if not backend.external and is_load_crash(r.status_code, r.text or ""):
                 # Ollama's model server died loading this model, usually with another model
                 # still loaded (#112). Free the memory and try once more. Logged: model and

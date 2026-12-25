@@ -9,6 +9,7 @@ from pathlib import Path
 
 from kestrel import paths
 from kestrel.desktop import frame
+from tests.host_tools import require
 from tests.page_source import inline_static
 
 
@@ -226,14 +227,9 @@ def test_mark_all_as_read_clears_the_bell():
 # --------------------------------------------------------------------------- command palette
 def _palette_js(snippet: str):
     import json
-    import shutil
     import subprocess
 
-    import pytest
-
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node is not installed")
+    node = require("node")
     src = Path(paths.web_static_dir(), "js", "palette.js")
     code = f"const P = require({json.dumps(str(src))});\nconsole.log(JSON.stringify({snippet}));"
     out = subprocess.run([node, "-e", code], capture_output=True, text=True, timeout=30, check=True)

@@ -18,6 +18,7 @@ from kestrel.db.base import utcnow_iso
 from kestrel.db.engine import make_async_engine, reset_engine
 from kestrel.db.models import CompObservation, Evaluation, Opportunity, Org, Source
 from kestrel.mcp.server import TOOL_NAMES, build_mcp
+from tests.host_tools import require
 
 _eng = None
 
@@ -151,12 +152,9 @@ def test_extension_javascript_parses():
     and fail silently inside a service worker. Nothing else in the suite executes this JS, and the
     port-discovery rewrite (AFTERACTION 3.9) touched all of it. Skipped where node is absent so a
     machine without it is not blocked; CI and the build box both have it."""
-    import shutil
     import subprocess
 
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node not available to parse-check the extension")
+    node = require("node")
     for name in ("background.js", "options.js", "content.js"):
         path = Path("extension") / name
         proc = subprocess.run(

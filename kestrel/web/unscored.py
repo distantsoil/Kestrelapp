@@ -24,6 +24,7 @@ from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kestrel.db.models import Task
+from kestrel.web.fit import SCORING_CHIPS
 
 # The scoring task types whose death leaves a role unscored (embed never scores).
 _SCORING = ("t1", "t2")
@@ -107,6 +108,7 @@ async def apply_holds(session: AsyncSession, rows: list[Any]) -> None:
         DEFER_REASON_KEY,
         DEFERRED_KEY,
         REASON_CREDIT,
+        REASON_SERVICE,
         WAIT_CAUSE_KEY,
     )
 
@@ -160,6 +162,12 @@ async def apply_holds(session: AsyncSession, rows: list[Any]) -> None:
             # amended, round 11): it waits for the engine, its try given back, whatever the
             # preflight saw last (an engine that answers the probe and drops each call).
             r.scoring = "engine_down"
+        elif (status == "pending" and payload.get(DEFERRED_KEY)
+              and payload.get(DEFER_REASON_KEY) == REASON_SERVICE):
+            # Held for a service of the person's own (issue 321): the hold's own sentence.
+            from kestrel.errors import SERVICE_GONE
+
+            r.scoring = "service_gone" if str(err or "").endswith(SERVICE_GONE) else "service"
         elif status == "pending" and (
             (payload.get(DEFERRED_KEY) and payload.get(DEFER_REASON_KEY) == REASON_CREDIT)
             or typ in credit_types
@@ -179,6 +187,8 @@ ACTIONS: dict[str, tuple[str, str] | None] = {
     "maintenance": None,
     "credit": ("Open Models", "/models"),
     "local_only": ("Open Models", "/models"),
+    "service": ("Connect on Models", "/models"),
+    "service_gone": ("Open Models", "/models"),
     "engine_down": ("Open Models", "/models"),
     "model_missing": ("Open Models", "/models"),
     "held": ("Turn the track on in Profile", "/profile"),
@@ -207,6 +217,8 @@ ROW_LINES: dict[str, str] = {
     "engine_down": "Kestrel cannot reach the AI engine on this computer, so scoring waits.",
     "model_missing": "The model for this step is not installed, so scoring waits.",
     "local_only": "Background roles score only on a local model, and scoring is online now.",
+    "service": SCORING_CHIPS["service"][1],
+    "service_gone": SCORING_CHIPS["service_gone"][1],
     "held": "Its track is switched off.",
     "background": "It scores in the background when Kestrel is idle.",
     "approval": "Nothing was sent. It waits for your OK.",
@@ -222,7 +234,7 @@ def row_line(state: str | None) -> str:
 # rule set aside, no description, hidden as applied, held for approval, being scored again).
 ROLE_PAGE_STATES = ("dead", "dead_final", "stuck", "app_paused", "maintenance", "credit",
                     "engine_down", "model_missing", "local_only", "held", "background",
-                    "removed", "failed")
+                    "removed", "failed", "service", "service_gone")
 
 
 async def role_state(session: AsyncSession, opp_id: int) -> dict[str, Any] | None:
@@ -260,7 +272,8 @@ async def role_state(session: AsyncSession, opp_id: int) -> dict[str, Any] | Non
 
 # The order the Runs summary lists reasons in: what needs the person first, then what waits.
 SUMMARY_ORDER = ("dead", "dead_final", "stuck", "failed", "empty", "engine_down",
-                 "model_missing", "credit", "app_paused", "maintenance", "local_only",
+                 "model_missing", "credit", "service", "service_gone", "app_paused",
+                 "maintenance", "local_only",
                  "approval", "held", "removed", "hidden", "background", "queued", "not_queued",
                  "running")
 # States whose action is about one role (its own Score again or paste), so the Runs card links

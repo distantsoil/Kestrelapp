@@ -29,6 +29,7 @@ from typing import Any
 
 from kestrel.db.enums import APPLIED_OR_LATER
 from kestrel.errors import DEAD_TASK_MARK as _DEAD_TASK_MARK
+from kestrel.errors import SERVICE_GONE, SERVICE_NOT_ACCEPTED
 
 STRONG = "strong fit"
 GOOD = "good fit"
@@ -142,6 +143,10 @@ SCORING_CHIPS: dict[str, tuple[str, str, str]] = {
     "local_only": ("Paused",
                    "Background roles score only on a local model, and scoring is online now. "
                    "Choose local scoring on Models, or score it now.", "wait"),
+    # Set by apply_holds from the worker's hold (issue 321): the step's own service is not
+    # connected at its address, or was removed. No try is spent; it goes on by itself after.
+    "service": ("Waiting for your OK", f"Nothing was sent. {SERVICE_NOT_ACCEPTED}", "wait"),
+    "service_gone": ("Paused", f"Nothing was sent. {SERVICE_GONE}", "wait"),
     # Set by apply_holds from the worker's preflight (D-WORKER-6): nothing is leased, so no try
     # is spent, and scoring starts again on its own once the engine or model is back.
     "engine_down": ("Paused",

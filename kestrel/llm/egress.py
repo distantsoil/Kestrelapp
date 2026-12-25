@@ -226,6 +226,7 @@ async def send(
     what: str = "",
     covered: list[dict] | None = None,
     approval: Any = None,
+    backend: Any = None,
 ) -> httpx.Response:
     """Make one request (POST or GET) on `client`. `online` is true only for an inference
     request to an external backend that the operator did not confirm as a Tier 3 escalation:
@@ -264,6 +265,16 @@ async def send(
                 _consent.SWITCHED_OFF_REFUSAL if held.reason in _consent.OFF_REASONS else None,
                 _consent.REPAIR_OFF_REFUSAL if held.reason in _consent.OFF_REASONS else None,
             )
+    if backend is not None:
+        # The backend this request is for (issue 321). A service of the person's own is asked
+        # of the private store before every request, so one made after a remove or an edit is
+        # not sent.
+        from kestrel.llm import consent as _consent
+        from kestrel.llm.client import OnlineSendHeld
+
+        refused = _consent.own_service_refusal(backend, what, confirmed=not online)
+        if refused is not None:
+            raise OnlineSendHeld(refused)
     kw = _kwargs(json, headers, request_timeout)
     local = local_address(url) or local_address(_where(client, url))
     if covered is not None:

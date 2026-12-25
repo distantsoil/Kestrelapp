@@ -324,7 +324,7 @@ async def release_holds(sm: async_sessionmaker[AsyncSession], settings: Settings
     failure. Returns the count released."""
     from kestrel.llm import credit
     from kestrel.llm.client import tier_credit_hold
-    from kestrel.llm.consent import held_for_approval
+    from kestrel.llm.consent import held_for_approval, step_held
     from kestrel.pipeline import lane
 
     now = utcnow()
@@ -370,6 +370,12 @@ async def release_holds(sm: async_sessionmaker[AsyncSession], settings: Settings
                         and not held_for_approval(settings, (tier,), payload)
                         and not held_for_approval(task_settings, (tier,), payload)
                     )
+                elif reason == REASON_SERVICE:
+                    # A task with no one tier (a story build, a title run, a scan) waits until
+                    # no step names a held service.
+                    steps = (tier,) if tier is not None else tuple(settings.llm.tiers)
+                    hold_gone = (step_held(settings, steps) is None
+                                 and step_held(task_settings, steps) is None)
                 elif reason == REASON_CORRECTIONS:
                     from kestrel.learning.correction_lines import held_for_corrections
 
@@ -415,6 +421,9 @@ DEFERRED_KEY = "deferred"
 DEFER_REASON_KEY = "defer_reason"
 REASON_LOCAL_ONLY = "local_only"
 REASON_APPROVAL = "approval"
+# The step names a service of the person's own that is held (consent.step_held, issue 321):
+# removed, moved, or not accepted at its address. Released when that ends.
+REASON_SERVICE = "service"
 # Held because the correction lines changed since the operator confirmed the online send
 # (D-SCORE-3). It ends when the lines match the confirmation again or Tier 2 no longer goes
 # online; a new confirmation replaces the hold (queue.rescore._reconfirm_held).

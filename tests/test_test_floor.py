@@ -4,8 +4,10 @@ pass, and a fix commit whose tests also pass on the old code."""
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -291,6 +293,7 @@ def _git(repo: Path, *args: str) -> str:
         "GIT_AUTHOR_EMAIL": "t@example.com",
         "GIT_COMMITTER_NAME": "t",
         "GIT_COMMITTER_EMAIL": "t@example.com",
+        "GIT_AUTHOR_DATE": "2027-01-04T12:00:00Z",  # after NEW_RULE_START, whatever the clock
         "PATH": _path(),
     }
     return subprocess.run(
@@ -618,6 +621,9 @@ def test_the_parent_finds_the_browser_the_heads_discovery_finds(toy, monkeypatch
     )
     _git(toy, "add", "-A")
     _git(toy, "commit", "-q", "-m", "test: the harness finds the browser")
+    # The harness commit changes a helper with no test module, which is unproven by itself
+    # (D-GATE-29002). Waived so this test judges only the fix before it.
+    _waive(toy, (_git(toy, "rev-parse", "HEAD")[:12], "D-TOY-1", "the harness change"))
     result = tf.red_first_run(base, log=lambda _l: None, repo=toy, workers=1)
     assert result.problems == [], result.problems
     assert [(e["subject"], e["verdict"]) for e in result.checked] == [
@@ -634,20 +640,26 @@ def test_the_heads_launch_changes_never_reach_the_parent(toy, monkeypatch):
     (toy / "tests" / "browser.py").write_text("def launch():\n    return None\n", encoding="utf-8")
     _git(toy, "add", "-A")
     _git(toy, "commit", "-q", "-m", "test: the harness launches another way")
+    # Unproven by itself (D-GATE-29002); waived so this test judges only the fix before it.
+    _waive(toy, (_git(toy, "rev-parse", "HEAD")[:12], "D-TOY-1", "the harness change"))
     result = tf.red_first_run(base, log=lambda _l: None, repo=toy, workers=1)
     assert result.checked == []
     assert len(result.problems) == 1 and "NOT proven" in result.problems[0]
 
 
-def test_non_fix_commits_and_fixes_without_tests_are_not_checked(toy):
+def test_a_test_commit_is_not_checked_and_a_fix_without_a_test_is_unproven(toy):
     base = _git(toy, "rev-parse", "HEAD")
     (toy / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
     _git(toy, "commit", "-q", "-am", "fix: no test")
+    fix = _git(toy, "rev-parse", "HEAD")
     (toy / "tests" / "test_new.py").write_text("def test_n():\n    assert 1\n", encoding="utf-8")
     _git(toy, "add", "-A")
     _git(toy, "commit", "-q", "-m", "test: more")
+    more = _git(toy, "rev-parse", "HEAD")
     problems, warnings = tf.red_first_problems(base, log=lambda _l: None, repo=toy)
-    assert problems == [] and warnings == []
+    assert len(problems) == 1 and warnings == [], (problems, warnings)
+    assert fix[:10] in problems[0] and "adds no test module" in problems[0]
+    assert more[:10] not in problems[0]
 
 
 def _two_unchecked_fix_commits(toy) -> str:
@@ -1080,6 +1092,18 @@ def test_run_static_finds_floor_protected_and_quality_problems(toy, monkeypatch)
     assert "protected path: scripts/check.py" in text
     assert "conditional assert: tests/test_new.py:3" in text
     assert "test without assertion: tests/test_old.py:1" in text
+
+
+@pytest.mark.parametrize("private", [True, False])
+def test_missing_commit_rules_are_a_private_problem_only(tmp_path, monkeypatch, private):
+    """The public export drops scripts/history_rules.py; the private tree must never lose it."""
+    (tmp_path / "scripts").mkdir()
+    if private:
+        (tmp_path / "INSTRUCTIONS.md").write_text("private\n", encoding="utf-8")
+    monkeypatch.setattr(tf, "__file__", str(tmp_path / "scripts" / "test_floor.py"))
+    monkeypatch.setitem(sys.modules, "history_rules", None)
+    problems = tf.branch_history_problems("HEAD")
+    assert [("history_rules.py is missing" in p) for p in problems] == ([True] if private else [])
 
 
 def test_run_static_accepts_a_branch_that_only_adds_proof(toy, monkeypatch):
@@ -1571,9 +1595,10 @@ def test_a_run_that_ended_inside_a_test_counts_only_when_pytest_exited_as_a_time
         assert tf.red_first_verdict(status, 0, killed, fixed) is not None
 
 
-def test_a_failed_worktree_add_raises_with_gits_stderr(toy, tmp_path):
+def test_a_failed_worktree_add_raises_with_gits_stderr(toy, tmp_path, monkeypatch):
     """WinError 267: a failed `git worktree add` went unnoticed, the next command started in a
     missing folder, and git's reason was lost."""
+    monkeypatch.setenv("LC_ALL", "C")  # git translates its messages (D-TEST-18904)
     with pytest.raises(RuntimeError, match="invalid reference"):
         tf._make_worktree("no-such-commit", tmp_path / "scratch", toy)
 
@@ -1611,3 +1636,1510 @@ def test_pool_threads_never_run_two_worktree_commands_at_once(toy, monkeypatch):
     for thread in threads:
         thread.join()
     assert overlapped == []
+
+
+# ---- red-first: test infrastructure and relabeled commits (#290, D-GATE-29002) -------------------
+
+_CONFTEST_60 = "def limit():\n    return 60\n"
+_CONFTEST_180 = "def limit():\n    return 180\n"
+_RULE_TEST = (
+    "from conftest import limit\n\n"
+    "def test_the_limit_is_raised():\n"
+    "    assert limit() == 180\n"
+)
+
+
+def _quiet(_line: str) -> None:
+    return None
+
+
+def _commit_all(repo: Path, subject: str) -> None:
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", subject)
+
+
+def _infra_commit(toy, subject: str, *, conftest: str = _CONFTEST_180, test: str = _RULE_TEST):
+    """A commit whose only code is under tests/: a shared rule in conftest.py and the test that
+    runs it. Overlaid on its parent, the commit proves nothing; the parent's conftest.py is the
+    old one."""
+    (toy / "tests" / "conftest.py").write_text(_CONFTEST_60, encoding="utf-8")
+    _commit_all(toy, "chore: the old rule")
+    base = _git(toy, "rev-parse", "HEAD")
+    (toy / "tests" / "conftest.py").write_text(conftest, encoding="utf-8")
+    if test:
+        (toy / "tests" / "test_rule.py").write_text(test, encoding="utf-8")
+    _commit_all(toy, subject)
+    return base
+
+
+def _stage(toy, base: str):
+    return tf.red_first_run(base, log=_quiet, repo=toy, workers=1)
+
+
+def test_a_fix_whose_only_code_is_a_conftest_rule_is_proved_against_the_parents_conftest(toy):
+    base = _infra_commit(toy, "fix: the rule lives in conftest")
+    result = _stage(toy, base)
+    assert result.problems == [], result.problems
+    assert [(e["verdict"], e["mode"]) for e in result.checked] == [("ok", "infra")]
+    assert result.checked[0]["infra_files"] == ["tests/conftest.py"]
+    assert list(result.checked[0]["red"].values()) == ["call:AssertionError"]
+
+
+def test_the_same_commit_labeled_test_is_checked_and_flagged_not_skipped(toy):
+    base = _infra_commit(toy, "test: the rule lives in conftest")
+    result = _stage(toy, base)
+    assert result.problems == [], result.problems
+    assert [e["mode"] for e in result.checked] == ["infra"]
+    assert any(
+        "labeled" in w and "tests/conftest.py" in w and "checked as a fix" in w
+        for w in result.warnings
+    ), result.warnings
+
+
+def test_a_relabeled_infra_commit_whose_tests_already_pass_on_the_parent_fails(toy):
+    always = "def test_always():\n    assert 1 + 1 == 2\n"
+    base = _infra_commit(toy, "test: a conftest change, a test that proves nothing", test=always)
+    result = _stage(toy, base)
+    assert len(result.problems) == 1, result.problems
+    assert "PASSES on the parent" in result.problems[0], result.problems
+
+
+def test_an_infra_test_that_fails_on_the_parent_only_by_an_error_is_not_proof(toy):
+    """A test that needs a fixture the commit adds to conftest.py errors on the parent: the
+    commit's own infrastructure is missing there, so nothing shows the rule is wrong there."""
+    needs_fixture = "def test_uses_it(brand_new_fixture):\n    assert brand_new_fixture == 1\n"
+    fixture_conftest = (
+        "import pytest\n\n@pytest.fixture\ndef brand_new_fixture():\n    return 1\n"
+    )
+    base = _infra_commit(
+        toy, "test: a fixture and its test", conftest=fixture_conftest, test=needs_fixture
+    )
+    result = _stage(toy, base)
+    assert len(result.problems) == 1, result.problems
+    assert "not an assertion" in result.problems[0], result.problems
+
+
+@pytest.mark.skipif(
+    not hasattr(signal, "SIGALRM"),
+    reason="no SIGALRM here; test_a_timeout_shaped_failure_record_is_not_proof_on_any_platform "
+    "covers every platform",
+)
+def test_a_pytest_timeout_is_not_proof_a_rule_was_wrong_on_the_parent(toy):
+    """Round 1 of the review: pytest-timeout reports a timeout as Failed, and the stage took it
+    as red proof. The test sleeps for the conftest delay under a 0.05 s limit: on the parent
+    (0.5 s) it times out, on the commit (0) it passes, and nothing was asserted."""
+    (toy / "tests" / "conftest.py").write_text("DELAY = 0.5\n", encoding="utf-8")
+    _commit_all(toy, "chore: the old delay")
+    base = _git(toy, "rev-parse", "HEAD")
+    (toy / "tests" / "conftest.py").write_text("DELAY = 0\n", encoding="utf-8")
+    (toy / "tests" / "test_delay.py").write_text(
+        "import time\nimport pytest\nfrom conftest import DELAY\n\n"
+        '@pytest.mark.timeout(0.05, method="signal")\n'
+        "def test_it_is_quick():\n    time.sleep(DELAY)\n",
+        encoding="utf-8",
+    )
+    _commit_all(toy, "fix: no delay")
+    result = _stage(toy, base)
+    assert len(result.problems) == 1, result.problems
+    assert "not an assertion" in result.problems[0], result.problems
+
+
+@pytest.mark.parametrize(
+    "conftest, test",
+    [
+        ("VERSION = 2\n", "import conftest\n\ndef test_it():\n    assert conftest.VERSION == 2\n"),
+        (
+            "VERSION = 2\n",
+            "from pathlib import Path\n\ndef test_it():\n"
+            "    text = Path(__file__).with_name('conftest.py').read_text(encoding='utf-8')\n"
+            "    assert 'VERSION = 2' in text\n",
+        ),
+    ],
+    ids=["reads the constant", "greps the source text"],
+)
+def test_a_test_that_only_looks_at_the_rule_is_not_proof_it_works(toy, conftest, test):
+    """Presence is not behavior (D-TEST-6): a test that compares the rule's text or value but
+    never runs what the rule does shows it exists, not that it works."""
+    (toy / "tests" / "conftest.py").write_text("VERSION = 1\n", encoding="utf-8")
+    _commit_all(toy, "chore: version one")
+    base = _git(toy, "rev-parse", "HEAD")
+    (toy / "tests" / "conftest.py").write_text(conftest, encoding="utf-8")
+    (toy / "tests" / "test_version.py").write_text(test, encoding="utf-8")
+    _commit_all(toy, "fix: the rule is there")
+    result = _stage(toy, base)
+    assert len(result.problems) == 1, result.problems
+    assert "never run it" in result.problems[0], result.problems
+
+
+def test_a_test_that_uses_a_changed_fixture_is_behavior(toy):
+    conftest_60 = "import pytest\n\n@pytest.fixture\ndef limit():\n    return 60\n"
+    conftest_180 = "import pytest\n\n@pytest.fixture\ndef limit():\n    return 180\n"
+    (toy / "tests" / "conftest.py").write_text(conftest_60, encoding="utf-8")
+    _commit_all(toy, "chore: the old fixture")
+    base = _git(toy, "rev-parse", "HEAD")
+    (toy / "tests" / "conftest.py").write_text(conftest_180, encoding="utf-8")
+    (toy / "tests" / "test_limit.py").write_text(
+        "def test_limit(limit):\n    assert limit == 180\n", encoding="utf-8"
+    )
+    _commit_all(toy, "fix: the limit fixture")
+    result = _stage(toy, base)
+    assert result.problems == [], result.problems
+    assert [e["mode"] for e in result.checked] == ["infra"]
+
+
+def test_a_test_commit_that_changes_a_helper_module_under_tests_is_checked_too(toy):
+    (toy / "tests" / "helper.py").write_text("def limit():\n    return 1\n", encoding="utf-8")
+    _commit_all(toy, "chore: helper")
+    base = _git(toy, "rev-parse", "HEAD")
+    (toy / "tests" / "helper.py").write_text("def limit():\n    return 2\n", encoding="utf-8")
+    (toy / "tests" / "test_helper_rule.py").write_text(
+        "import helper\n\ndef test_limit():\n    assert helper.limit() == 2\n", encoding="utf-8"
+    )
+    _commit_all(toy, "docs: only words")
+    result = _stage(toy, base)
+    assert result.problems == [] and [e["mode"] for e in result.checked] == ["infra"]
+
+
+def test_a_helper_migration_the_old_stage_accepted_is_still_accepted(toy):
+    """Round 1 of the review: a fix that adds a helper module, drops the legacy file and tests
+    through the new helper met a ModuleNotFoundError on the parent, which the infra rule refused
+    though the old stage proved it (the test fails on the parent plus overlay, because the
+    legacy file is still there). Every verdict the old stage gave stays."""
+    (toy / "tests" / "legacy.py").write_text("legacy = True\n", encoding="utf-8")
+    _commit_all(toy, "chore: legacy")
+    base = _git(toy, "rev-parse", "HEAD")
+    (toy / "tests" / "legacy.py").unlink()
+    (toy / "tests" / "helper.py").write_text(
+        "from pathlib import Path\n\ndef legacy_exists():\n"
+        "    return Path(__file__).with_name('legacy.py').exists()\n",
+        encoding="utf-8",
+    )
+    (toy / "tests" / "test_legacy_gone.py").write_text(
+        "import helper\n\ndef test_it_is_gone():\n    assert not helper.legacy_exists()\n",
+        encoding="utf-8",
+    )
+    _commit_all(toy, "fix: compat helper replaces the legacy file")
+    result = _stage(toy, base)
+    assert result.problems == [], result.problems
+    assert [(e["verdict"], e["mode"]) for e in result.checked] == [("ok", "overlay")]
+
+
+def test_a_product_fix_that_also_changes_conftest_keeps_the_overlay(toy):
+    """What passes today still passes: a fix with product code is not a test-infrastructure fix,
+    so its tests may use the conftest it adds."""
+    base = _git(toy, "rev-parse", "HEAD")
+    (toy / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    (toy / "tests" / "conftest.py").write_text(
+        "import pytest\n\n@pytest.fixture\ndef pair():\n    return (1, 2)\n", encoding="utf-8"
+    )
+    (toy / "tests" / "test_calc.py").write_text(
+        "from calc import add\n\ndef test_add(pair):\n    assert add(*pair) == 3\n",
+        encoding="utf-8",
+    )
+    _commit_all(toy, "fix: add subtracted")
+    result = _stage(toy, base)
+    assert result.problems == [], result.problems
+    assert [e["mode"] for e in result.checked] == ["overlay"]
+
+
+def test_a_conftest_change_with_no_test_module_is_unproven_and_fails_unless_waived(toy):
+    base = _git(toy, "rev-parse", "HEAD")
+    (toy / "tests" / "conftest.py").write_text(_CONFTEST_180, encoding="utf-8")
+    _commit_all(toy, "test: loosen the rule")
+    result = _stage(toy, base)
+    assert result.checked == []
+    assert len(result.problems) == 1, result.problems
+    assert "adds no test module" in result.problems[0], result.problems
+
+
+def test_a_test_commit_that_changes_the_gates_own_rules_is_checked_as_a_fix(toy):
+    """A gate fix labeled test: is checked like a fix: the code under test is outside tests/, so
+    the overlay cannot fake it and the new test must fail on the parent."""
+    (toy / "scripts").mkdir()
+    (toy / "scripts" / "test_floor.py").write_text("RULE = 1\n", encoding="utf-8")
+    _commit_all(toy, "chore: gate")
+    base = _git(toy, "rev-parse", "HEAD")
+    (toy / "scripts" / "test_floor.py").write_text("RULE = 2\n", encoding="utf-8")
+    (toy / "tests" / "test_gate_rule.py").write_text(
+        "from pathlib import Path\n\ndef test_rule():\n"
+        "    root = Path(__file__).resolve().parents[1]\n"
+        "    assert 'RULE = 2' in (root / 'scripts' / 'test_floor.py').read_text()\n",
+        encoding="utf-8",
+    )
+    _commit_all(toy, "test: the gate rule")
+    result = _stage(toy, base)
+    assert result.problems == [] and len(result.checked) == 1, result.problems
+    assert any("gate" in w and "checked as a fix" in w for w in result.warnings), result.warnings
+
+
+@pytest.mark.parametrize(
+    "subject",
+    ["chore: tidy", "docs: wording", "Fix: x", "FIX: x", 'Revert "fix: x"', "refactor: x"],
+)
+def test_a_product_fix_relabeled_whatever_the_label_is_checked_as_a_fix(toy, subject):
+    base = _git(toy, "rev-parse", "HEAD")
+    (toy / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    (toy / "tests" / "test_calc.py").write_text(
+        "from calc import add\n\ndef test_add():\n    assert add(1, 2) == 3\n", encoding="utf-8"
+    )
+    _commit_all(toy, subject)
+    result = _stage(toy, base)
+    assert result.problems == [] and [e["verdict"] for e in result.checked] == ["ok"]
+    warned = any("product code" in w and "checked as a fix" in w for w in result.warnings)
+    assert warned == (not tf.is_fix_subject(subject))
+
+
+def test_a_product_change_relabeled_with_a_test_that_always_passes_fails(toy):
+    base = _git(toy, "rev-parse", "HEAD")
+    (toy / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    (toy / "tests" / "test_calc.py").write_text(
+        "def test_always():\n    assert 1 + 1 == 2\n", encoding="utf-8"
+    )
+    _commit_all(toy, "docs: wording")
+    result = _stage(toy, base)
+    assert len(result.problems) == 1 and "PASSES on the parent" in result.problems[0]
+
+
+def test_pytest_configuration_with_conftest_is_infra_whatever_the_label(toy):
+    """A mixed commit: a conftest rule and the pytest table in pyproject.toml, labeled docs:."""
+    (toy / "pyproject.toml").write_text('[tool.pytest.ini_options]\naddopts = ""\n', "utf-8")
+    (toy / "tests" / "conftest.py").write_text(_CONFTEST_60, encoding="utf-8")
+    _commit_all(toy, "chore: the old rule")
+    base = _git(toy, "rev-parse", "HEAD")
+    (toy / "tests" / "conftest.py").write_text(_CONFTEST_180, encoding="utf-8")
+    (toy / "pyproject.toml").write_text('[tool.pytest.ini_options]\naddopts = "-q"\n', "utf-8")
+    (toy / "tests" / "test_rule.py").write_text(_RULE_TEST, encoding="utf-8")
+    _commit_all(toy, "docs: wording")
+    result = _stage(toy, base)
+    assert result.problems == [], result.problems
+    assert [e["mode"] for e in result.checked] == ["infra"]
+    assert result.checked[0]["infra_files"] == ["tests/conftest.py", "pyproject.toml"]
+
+
+def test_a_pyproject_change_outside_the_pytest_table_is_not_test_infrastructure(toy):
+    """It is product (a packaging file with a test), checked as a fix with the plain overlay and
+    never given the infrastructure treatment."""
+    (toy / "pyproject.toml").write_text('[project]\nversion = "1"\n', "utf-8")
+    _commit_all(toy, "chore: project")
+    base = _git(toy, "rev-parse", "HEAD")
+    (toy / "pyproject.toml").write_text('[project]\nversion = "2"\n', "utf-8")
+    (toy / "tests" / "test_new.py").write_text("def test_n():\n    assert 1\n", encoding="utf-8")
+    _commit_all(toy, "docs: bump")
+    result = _stage(toy, base)
+    assert [e.get("infra_files") for e in result.checked] == [None]
+    assert len(result.problems) == 1 and "PASSES on the parent" in result.problems[0]
+
+
+def _merge_with_own_change(toy, path: str, text: str) -> str:
+    """A merge whose conflict resolution (not either side) changes `path`; returns the base."""
+    base = _git(toy, "rev-parse", "HEAD")
+    _git(toy, "checkout", "-q", "-b", "side")
+    (toy / "side.md").write_text("side\n", encoding="utf-8")
+    _commit_all(toy, "docs: side")
+    _git(toy, "checkout", "-q", "main")
+    (toy / "main.md").write_text("main\n", encoding="utf-8")
+    _commit_all(toy, "docs: main")
+    _git(toy, "merge", "-q", "--no-ff", "--no-commit", "side")
+    target = toy / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8")
+    _commit_all(toy, "Merge side")
+    return base
+
+
+@pytest.mark.parametrize(
+    "path, text",
+    [
+        ("tests/conftest.py", _CONFTEST_180),
+        ("scripts/check.py", "X = 2\n"),
+        ("pyproject.toml", '[tool.pytest.ini_options]\naddopts = "-q"\n'),
+    ],
+)
+def test_a_merge_that_changes_a_test_rule_or_the_gate_by_itself_is_unproven(toy, path, text):
+    """Round 2 of the review: a conflict resolution can change what every test runs under, or
+    the gate, with no commit to prove it against. It is a problem unless waived."""
+    (toy / "pyproject.toml").write_text('[tool.pytest.ini_options]\naddopts = ""\n', "utf-8")
+    (toy / "scripts").mkdir(exist_ok=True)
+    (toy / "scripts" / "check.py").write_text("X = 1\n", encoding="utf-8")
+    _commit_all(toy, "chore: start")
+    base = _merge_with_own_change(toy, path, text)
+    result = _stage(toy, base)
+    assert len(result.problems) == 1, result.problems
+    assert "Merge side" in result.problems[0] and "the merge itself changes" in result.problems[0]
+
+
+def test_infra_and_gate_paths_are_told_apart_from_tests_and_product():
+    assert tf.is_infra_path("tests/conftest.py") and tf.is_infra_path("tests/sub/conftest.py")
+    assert tf.is_infra_path("conftest.py") and tf.is_infra_path("pytest.ini")
+    assert tf.is_infra_path("tests/browser.py") and tf.is_infra_path("tests/clock_seed.py")
+    assert tf.is_infra_path("tests/browser_map.toml") and tf.is_infra_path("setup.cfg")
+    assert not tf.is_infra_path("tests/test_x.py") and not tf.is_infra_path("tests/other.toml")
+    assert not tf.is_infra_path("kestrel/app.py") and not tf.is_infra_path("pyproject.toml")
+    assert tf.is_gate_rule_path("scripts/test_floor.py")
+    assert not tf.is_gate_rule_path("tests/test_test_floor.py")
+    assert tf.is_test_only_path("tests/x.toml") and tf.is_test_only_path("the private decision log")
+    assert tf.is_test_only_path("conftest.py")
+    assert not tf.is_test_only_path("kestrel/app.py")
+    assert not tf.is_test_only_path("scripts/test_floor.py")
+    assert tf.is_product_path("kestrel/app.py") and tf.is_product_path("scripts/lane.py")
+    assert not tf.is_product_path("docs/x.py") and not tf.is_product_path("CHANGELOG.md")
+    assert not tf.is_product_path("scripts/check.py") and not tf.is_product_path("tests/x.py")
+    assert tf.is_fix_subject("Fix: x") and tf.is_fix_subject("FIX(web): x")
+
+
+def test_exercises_infra_tells_a_run_from_a_look():
+    infra = ("tests/conftest.py",)
+    look = "import conftest\n\ndef test_a():\n    assert conftest.VERSION == 2\n"
+    call = "import conftest\n\ndef test_a():\n    assert conftest.rule() == 2\n"
+    named = "from conftest import rule\n\ndef test_a():\n    assert rule() == 2\n"
+    dotted = "from tests import conftest\n\ndef test_a():\n    assert conftest.rule()\n"
+    via_local = (
+        "from conftest import rule\n\ndef _go():\n    return rule()\n\n"
+        "def test_a():\n    assert _go()\n"
+    )
+    fixture = "def test_a(some_fixture):\n    assert some_fixture\n"
+    autouse = "import os\n\ndef test_a():\n    assert 'X' not in os.environ\n"
+    sub = (
+        "import subprocess\n\ndef test_a():\n"
+        "    assert subprocess.run(['pytest']).returncode == 0\n"
+    )
+    ignored = "import conftest\n\ndef test_a():\n    conftest.noop()\n    assert conftest.V == 2\n"
+    unread = "import conftest\n\ndef test_a(idle):\n    assert conftest.V == 2\n"
+    ignored_run = (
+        "import subprocess\n\ndef test_a():\n    subprocess.run(['true'])\n"
+        "    assert conftest.V == 2\n"
+    )
+    via_name = (
+        "import conftest\n\ndef test_a():\n    got = conftest.rule()\n    assert got == 2\n"
+    )
+    raised = (
+        "import conftest\nimport pytest\n\ndef test_a():\n"
+        "    with pytest.raises(ValueError):\n        conftest.rule()\n"
+    )
+    grep = (
+        "from pathlib import Path\n\ndef test_a():\n"
+        "    assert 'x' in Path('conftest.py').read_text()\n"
+    )
+    assert not tf.exercises_infra(look, "test_a", infra)
+    assert not tf.exercises_infra(grep, "test_a", infra)
+    # A test that never names the rule cannot be a mere look at it: the rule acts on every test.
+    for source in (autouse, call, named, dotted, via_local, fixture, sub, via_name, raised):
+        assert tf.exercises_infra(source, "test_a", infra), source
+    for source in (ignored, unread, ignored_run):
+        assert not tf.exercises_infra(source, "test_a", infra), source
+    assert tf.exercises_infra("def broken(:\n", "test_a", infra)  # unreadable: never blocks
+
+
+def test_the_report_plugin_records_how_a_test_failed(tmp_path):
+    suite = tmp_path / "suite"
+    suite.mkdir()
+    (suite / "test_kinds.py").write_text(
+        "import pytest\n\n"
+        "def test_assert():\n    assert 1 == 2\n\n"
+        "def test_attr():\n    import os\n    os.no_such_thing\n\n"
+        "def test_needs(missing_fixture):\n    pass\n\n"
+        "def test_failed():\n    pytest.fail('x')\n\n"
+        "def test_raises():\n    with pytest.raises(ValueError):\n        pass\n\n"
+        "@pytest.fixture\ndef messy():\n    yield\n    raise OSError('later')\n\n"
+        "def test_then_teardown(messy):\n    assert 1 == 2\n",
+        encoding="utf-8",
+    )
+    code, outcome = tf._pytest(suite, ["test_kinds.py"])
+    assert code == 1
+    reasons = {n.split("::")[1]: r for n, (_k, r) in outcome.tests.items()}
+    assert reasons == {
+        "test_assert": "call:AssertionError",
+        "test_attr": "call:AttributeError",
+        "test_needs": "setup:FixtureLookupError",
+        "test_failed": "call:Failed",
+        "test_raises": "call:AssertionError",
+        "test_then_teardown": "call:AssertionError",
+    }
+
+
+def test_an_error_on_the_parent_is_no_proof_even_when_the_overlay_run_sees_it(toy):
+    """Review round 2: a test that imports a name from a conftest.py the commit adds fails on
+    the parent with a ModuleNotFoundError, which the overlay-first run accepted."""
+    base = _git(toy, "rev-parse", "HEAD")
+    (toy / "conftest.py").write_text("ADDED = 2\n", encoding="utf-8")
+    (toy / "tests" / "test_added.py").write_text(
+        "def test_it():\n    from conftest import ADDED\n    assert True\n", encoding="utf-8"
+    )
+    _commit_all(toy, "docs: a root conftest")
+    result = _stage(toy, base)
+    assert len(result.problems) == 1, result.problems
+    assert "not an assertion" in result.problems[0], result.problems
+
+
+def test_a_marker_registered_by_the_commit_is_no_proof(toy):
+    """The parent cannot even collect the test (an unregistered marker under --strict-markers):
+    a collection error, which shows only that the parent lacks the registration."""
+    (toy / "pytest.ini").write_text("[pytest]\naddopts = --strict-markers\n", encoding="utf-8")
+    _commit_all(toy, "chore: strict")
+    base = _git(toy, "rev-parse", "HEAD")
+    (toy / "pytest.ini").write_text(
+        "[pytest]\naddopts = --strict-markers\nmarkers = probe: scratch\n", encoding="utf-8"
+    )
+    (toy / "tests" / "test_marked.py").write_text(
+        "import pytest\n\n@pytest.mark.probe\ndef test_it():\n    assert True\n",
+        encoding="utf-8",
+    )
+    _commit_all(toy, "docs: register a marker")
+    result = _stage(toy, base)
+    assert len(result.problems) == 1, result.problems
+    assert "not an assertion" in result.problems[0], result.problems
+
+
+_VERSIONED = "import pytest\nVERSION = {}\ndef noop(): pass\n@pytest.fixture\ndef idle(): pass\n"
+
+
+@pytest.mark.parametrize(
+    "test",
+    [
+        "import conftest\n\ndef test_it():\n    conftest.noop()\n"
+        "    assert conftest.VERSION == 2\n",
+        "import conftest\n\ndef test_it(idle):\n    assert conftest.VERSION == 2\n",
+        "import conftest, subprocess, sys\n\ndef test_it():\n"
+        "    subprocess.run([sys.executable, '-c', 'pass'])\n    assert conftest.VERSION == 2\n",
+    ],
+    ids=["a call whose result is dropped", "a fixture nobody reads", "a run nobody looks at"],
+)
+def test_incidental_execution_beside_a_presence_check_is_no_proof(toy, test):
+    (toy / "tests" / "conftest.py").write_text(_VERSIONED.format(1), encoding="utf-8")
+    _commit_all(toy, "chore: version one")
+    base = _git(toy, "rev-parse", "HEAD")
+    (toy / "tests" / "conftest.py").write_text(_VERSIONED.format(2), encoding="utf-8")
+    (toy / "tests" / "test_version.py").write_text(test, encoding="utf-8")
+    _commit_all(toy, "docs: version two")
+    result = _stage(toy, base)
+    assert len(result.problems) == 1, result.problems
+    assert "never run it" in result.problems[0], result.problems
+
+
+def test_a_conftest_change_beside_product_code_and_no_test_is_unproven(toy):
+    base = _git(toy, "rev-parse", "HEAD")
+    (toy / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    (toy / "tests" / "conftest.py").write_text(_CONFTEST_180, encoding="utf-8")
+    _commit_all(toy, "docs: both")
+    result = _stage(toy, base)
+    assert len(result.problems) == 1, result.problems
+    assert "adds no test module" in result.problems[0], result.problems
+
+
+def test_a_product_manifest_with_an_always_green_test_is_checked_as_a_fix(toy):
+    base = _git(toy, "rev-parse", "HEAD")
+    (toy / "extension").mkdir()
+    (toy / "extension" / "manifest.json").write_text("{}\n", encoding="utf-8")
+    (toy / "tests" / "test_green.py").write_text("def test_g():\n    assert 1\n", encoding="utf-8")
+    _commit_all(toy, "docs: manifest")
+    result = _stage(toy, base)
+    assert len(result.problems) == 1 and "PASSES on the parent" in result.problems[0]
+
+
+def test_a_gate_file_renamed_away_is_still_a_gate_change_with_renames_on(toy):
+    """With diff.renames on, a moved file lists only its new path; moving a gate rule file out
+    of its place is a change to the gate and must still count."""
+    (toy / "scripts").mkdir()
+    (toy / "scripts" / "check.py").write_text("X = 1\n", encoding="utf-8")
+    _commit_all(toy, "chore: check")
+    base = _git(toy, "rev-parse", "HEAD")
+    _git(toy, "config", "diff.renames", "true")
+    (toy / "docs").mkdir()
+    _git(toy, "mv", "scripts/check.py", "docs/old_check.txt")
+    (toy / "tests" / "test_green.py").write_text("def test_g():\n    assert 1\n", encoding="utf-8")
+    _commit_all(toy, "docs: move")
+    result = _stage(toy, base)
+    assert len(result.problems) == 1 and "PASSES on the parent" in result.problems[0]
+
+
+# ---- red-first: every behavior-changing commit is proven (#290, D-GATE-29002) ----------
+
+_FIXED = "def add(a, b):\n    return a + b\n"
+_ADD_TEST = "from calc import add\n\ndef test_add():\n    assert add(1, 2) == 3\n"
+_ADD_ID = "tests/test_calc.py::test_add"
+
+
+def _head_of(toy) -> str:
+    return _git(toy, "rev-parse", "HEAD")
+
+
+def _write(toy, path: str, text: str) -> None:
+    target = toy / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8")
+
+
+def _change(toy, subject: str, files: dict[str, str]) -> str:
+    for path, text in files.items():
+        _write(toy, path, text)
+    _commit_all(toy, subject)
+    return _head_of(toy)
+
+
+@pytest.mark.parametrize(
+    "subject",
+    ["docs: wording", "fix: add", "chore: tidy", "test: data", "chore(release): 1.2.3",
+     "fix(deps): bump"],
+)
+def test_a_behavior_change_without_a_test_module_is_unproven_whatever_the_label(toy, subject):
+    base = _head_of(toy)
+    sha = _change(toy, subject, {"calc.py": _FIXED, "tests/cases.json": "{}\n"})
+    result = _stage(toy, base)
+    assert result.checked == []
+    assert [e["sha"] for e in result.unchecked] == [sha]
+    assert len(result.problems) == 1, result.problems
+    assert sha[:10] in result.problems[0] and "calc.py" in result.problems[0]
+    assert "adds no test module" in result.problems[0]
+    assert result.warnings == []
+
+
+def test_an_unproven_commit_is_excused_only_by_a_waiver_naming_it(toy):
+    base = _head_of(toy)
+    sha = _change(toy, "fix: line length", {"calc.py": _FIXED})
+    _waive(toy, (sha[:12], "D-TOY-1", "a lint wrap"))
+    result = _stage(toy, base)
+    assert result.problems == [], result.problems
+    assert [e["sha"] for e in result.waived] == [sha]
+    assert any("waived" in w and "D-TOY-1" in w for w in result.warnings), result.warnings
+    (toy / "calc.py").write_text(_FIXED + "\nX = 1\n", encoding="utf-8")
+    _git(toy, "commit", "-q", "-m", "chore: unnamed", "calc.py")
+    other = _head_of(toy)
+    result = _stage(toy, base)
+    assert [e["sha"] for e in result.waived] == [sha]
+    assert len(result.problems) == 1 and other[:10] in result.problems[0], result.problems
+
+
+def test_a_behavior_change_beside_prose_and_a_test_is_never_silently_skipped(toy):
+    """conftest.py plus a README and a test, labeled docs:, was in no list at all."""
+    base = _head_of(toy)
+    sha = _change(
+        toy,
+        "docs: wording",
+        {
+            "tests/conftest.py": _CONFTEST_180,
+            "README.md": "words\n",
+            "tests/test_green.py": "def test_g():\n    assert 1\n",
+        },
+    )
+    result = _stage(toy, base)
+    assert [e["sha"] for e in result.checked] == [sha]
+    assert len(result.problems) == 1 and "PASSES on the parent" in result.problems[0]
+
+
+def test_records_docs_and_prose_with_no_test_module_still_pass(toy):
+    base = _head_of(toy)
+    _change(toy, "docs: guide", {"docs/guide.md": "g\n"})
+    _change(toy, "fix: records", {"the private decision log": "d\n", "README.md": "r\n"})
+    result = _stage(toy, base)
+    assert result.problems == [], result.problems
+    assert result.checked == [] and result.unchecked == []
+
+
+_TWO = (
+    "def add(a, b):\n    return a - b\n\n\n# one\n# two\n# three\n\n\n"
+    "def neg(a):\n    return a\n"
+)
+
+
+@pytest.mark.parametrize(
+    "case, novel",
+    [("inherited", False), ("clean combined", False), ("added line", True), ("by hand", True)],
+)
+def test_a_merge_classifies_its_own_change_as_inherited_clean_combined_or_novel(toy, case, novel):
+    _change(toy, "chore: two functions", {"calc.py": _TWO})
+    base = _head_of(toy)
+    _git(toy, "checkout", "-q", "-b", "side")
+    _change(toy, "docs: side", {"calc.py": _TWO.replace("a - b", "a + b")})
+    _git(toy, "checkout", "-q", "main")
+    other = {
+        "inherited": {"main.md": "m\n"},
+        "by hand": {"calc.py": _TWO.replace("a - b", "a * b")},
+    }.get(case, {"calc.py": _TWO.replace("return a\n", "return -a\n")})
+    _change(toy, "docs: main", other)
+    if case == "by hand":
+        with pytest.raises(subprocess.CalledProcessError):
+            _git(toy, "merge", "-q", "--no-ff", "--no-commit", "side")
+        _write(toy, "calc.py", _TWO.replace("a - b", "b + a"))
+    else:
+        _git(toy, "merge", "-q", "--no-ff", "--no-commit", "side")
+    if case == "added line":
+        _write(toy, "calc.py", (toy / "calc.py").read_text(encoding="utf-8") + "X = 1\n")
+    _commit_all(toy, "Merge side")
+    merge = _head_of(toy)
+    result = _stage(toy, base)
+    mine = [e["why"] for e in result.unchecked if e["sha"] == merge]
+    assert len(mine) == int(novel), mine
+    assert all("calc.py" in why and "beyond the clean merge" in why for why in mine)
+
+
+def test_a_clean_combined_merge_says_so_in_the_log(toy):
+    _change(toy, "chore: two functions", {"calc.py": _TWO})
+    base = _head_of(toy)
+    _git(toy, "checkout", "-q", "-b", "side")
+    _change(toy, "docs: side", {"calc.py": _TWO.replace("a - b", "a + b")})
+    _git(toy, "checkout", "-q", "main")
+    _change(toy, "docs: main", {"calc.py": _TWO.replace("return a\n", "return -a\n")})
+    _git(toy, "merge", "-q", "--no-ff", "-m", "Merge side", "side")
+    merge = _head_of(toy)
+    logs: list[str] = []
+    tf.red_first_run(base, log=logs.append, repo=toy, workers=1)
+    assert any(merge[:10] in line and "clean combined" in line for line in logs), logs
+
+
+def test_a_merge_resolution_of_a_non_ascii_path_is_still_seen_as_novel(toy):
+    """git quotes such a name in line output; a quoted name matches no tree entry (KF-072)."""
+    base = _merge_with_own_change(toy, "caf\u00e9.py", "X = 1\n")
+    merge = _head_of(toy)
+    result = _stage(toy, base)
+    assert [e["sha"] for e in result.unchecked] == [merge]
+    assert "caf\u00e9.py" in result.problems[0], result.problems
+
+
+def test_an_octopus_merge_with_its_own_product_change_is_novel(toy):
+    base = _head_of(toy)
+    for branch in ("one", "two"):
+        _git(toy, "checkout", "-q", "-b", branch, base)
+        _change(toy, f"docs: {branch}", {f"{branch}.md": "x\n"})
+    _git(toy, "checkout", "-q", "main")
+    _change(toy, "docs: main", {"main.md": "m\n"})
+    _git(toy, "merge", "-q", "--no-ff", "--no-commit", "one", "two")
+    _write(toy, "calc.py", _FIXED)
+    _commit_all(toy, "Merge two sides")
+    result = _stage(toy, base)
+    assert [e["sha"] for e in result.unchecked] == [_head_of(toy)]
+    assert "calc.py" in result.problems[0], result.problems
+
+
+def test_a_merge_git_cannot_redo_is_novel_not_clean(toy, monkeypatch):
+    base = _merge_with_own_change(toy, "calc.py", _FIXED)
+    real = tf._git
+
+    def no_merge_tree(*args, cwd=None):
+        if "merge-tree" in args:
+            return subprocess.CompletedProcess(args, 129, "", "unknown option")
+        return real(*args, cwd=cwd)
+
+    monkeypatch.setattr(tf, "_git", no_merge_tree)
+    result = _stage(toy, base)
+    assert [e["sha"] for e in result.unchecked] == [_head_of(toy)]
+
+
+@pytest.mark.parametrize("path", ["scripts/check.py", "tests/helper.py", "tests/browser_map.toml"])
+def test_a_gate_rule_or_helper_change_with_no_test_module_is_unproven(toy, path):
+    _change(toy, "chore: before", {path: "X = 1\n"})
+    base = _head_of(toy)
+    sha = _change(toy, "docs: wording", {path: "X = 2\n"})
+    result = _stage(toy, base)
+    assert result.checked == [] and result.warnings == []
+    assert [e["sha"] for e in result.unchecked] == [sha]
+    assert len(result.problems) == 1, result.problems
+    assert path in result.problems[0] and "adds no test module" in result.problems[0]
+
+
+@pytest.mark.parametrize(
+    "reason, verdicts, problems",
+    [("call:Failed", ["failed"], 1), ("call:AssertionError", ["ok"], 0)],
+)
+def test_a_timeout_shaped_failure_record_is_not_proof_on_any_platform(
+    toy, monkeypatch, reason, verdicts, problems
+):
+    """pytest-timeout records a timeout as call:Failed. The real verdict path judges the record."""
+    conftest = "import pytest\n\n@pytest.fixture\ndef limit():\n    return {}\n"
+    _change(toy, "chore: the old fixture", {"tests/conftest.py": conftest.format(60)})
+    base = _head_of(toy)
+    test = "def test_limit(limit):\n    assert limit == 180\n"
+    _change(
+        toy,
+        "fix: the limit",
+        {"tests/conftest.py": conftest.format(180), "tests/test_limit.py": test},
+    )
+    nodeid = "tests/test_limit.py::test_limit"
+
+    def recorded(worktree, files, *, ids=None, browser_path=None):
+        if ids:
+            return 0, tf.RunOutcome({nodeid: ("passed", "")})
+        return 1, tf.RunOutcome({nodeid: ("failed", reason)})
+
+    monkeypatch.setattr(tf, "_pytest", recorded)
+    result = _stage(toy, base)
+    assert [e["verdict"] for e in result.checked] == verdicts
+    assert len(result.problems) == problems, result.problems
+    assert all("not an assertion" in p for p in result.problems)
+
+
+def test_a_conflicted_path_is_novel_even_when_it_equals_what_git_would_write(toy):
+    """The marker text committed as it stands matches the redone tree, and is still unproven."""
+    base = _head_of(toy)
+    _git(toy, "checkout", "-q", "-b", "side")
+    side = _change(toy, "docs: side", {"calc.py": "X = 1\n"})
+    _git(toy, "checkout", "-q", "main")
+    main = _change(toy, "docs: main", {"calc.py": "X = 2\n"})
+    redo = subprocess.run(
+        ["git", "merge-tree", "--write-tree", main, side],
+        cwd=toy, capture_output=True, text=True, encoding="utf-8", check=False,
+    )
+    marked = _git(toy, "show", redo.stdout.split()[0] + ":calc.py") + "\n"
+    with pytest.raises(subprocess.CalledProcessError):
+        _git(toy, "merge", "-q", "--no-ff", "--no-commit", "side")
+    (toy / "calc.py").write_bytes(marked.encode("utf-8"))
+    _git(toy, "-c", "core.autocrlf=false", "add", "calc.py")
+    _git(toy, "commit", "-q", "-m", "Merge side")
+    merge = _head_of(toy)
+    assert _git(toy, "rev-parse", f"{merge}:calc.py") == _git(
+        toy, "rev-parse", redo.stdout.split()[0] + ":calc.py"
+    )
+    result = _stage(toy, base)
+    assert [e["sha"] for e in result.unchecked if "beyond" in e["why"]] == [merge]
+
+
+# ---- red-first: named tests, origin/main, added helpers and the gate record (#290) --------------
+
+
+def _red_then_fix(toy, *, test: str = _ADD_TEST, named: str = _ADD_ID, subject: str = "fix: add"):
+    """A "test: red" commit, then a change of calc.py that names `named`: (base, the change)."""
+    base = _head_of(toy)
+    _change(toy, "test: red", {"tests/test_calc.py": test})
+    lines = "".join(f"\nRed-test: {nodeid}" for nodeid in named.split())
+    return base, _change(toy, f"{subject}\n{lines}", {"calc.py": _FIXED})
+
+
+@pytest.mark.parametrize("subject", ["fix: add", "refactor: add", "chore: tidy"])
+def test_a_behavior_change_is_proved_by_the_earlier_test_it_names(toy, subject):
+    base, sha = _red_then_fix(toy, subject=subject)
+    result = _stage(toy, base)
+    assert result.problems == [] and result.unchecked == [], result.problems
+    assert [(e["sha"], e["verdict"]) for e in result.checked] == [(sha, "ok")]
+    assert result.checked[0]["proof"] == "named tests"
+    assert result.checked[0]["named"] == [_ADD_ID]
+
+
+def test_a_named_test_that_already_passes_convicts_and_no_waiver_excuses_it(toy):
+    base, sha = _red_then_fix(toy, test="def test_add():\n    assert 1\n")
+    _waive(toy, (sha[:12], "D-TOY-1", "a reason"))
+    result = _stage(toy, base)
+    assert len(result.problems) == 1 and result.waived == [], result.problems
+    assert "RULE red-first" in result.problems[0]
+    assert "on the parent not failed" in result.problems[0], result.problems
+    assert [e["verdict"] for e in result.checked] == ["failed"]
+
+
+def test_a_named_test_that_skips_is_not_proven_and_can_be_waived(toy):
+    skipped = "import pytest\n\ndef test_add():\n    pytest.skip('not here')\n"
+    base, sha = _red_then_fix(toy, test=skipped)
+    result = _stage(toy, base)
+    assert result.checked == [] and [e["sha"] for e in result.unchecked] == [sha]
+    assert "NOT proven" in result.problems[0], result.problems
+    _waive(toy, (sha[:12], "D-TOY-1", "cannot run here"))
+    assert _stage(toy, base).problems == []
+
+
+def test_a_fix_whose_own_tests_do_not_prove_it_may_name_the_earlier_one_that_does(toy):
+    """The 488bb464 shape: the red test is in the commit before, and the fix also edits a test."""
+    base = _head_of(toy)
+    _change(toy, "test: red", {"tests/test_calc.py": _ADD_TEST})
+    always = "def test_always():\n    assert 1 + 1 == 2\n"
+    _change(toy, f"fix: add\n\nRed-test: {_ADD_ID}",
+            {"calc.py": _FIXED, "tests/test_other.py": always})
+    result = _stage(toy, base)
+    assert result.problems == [], result.problems
+    assert [(e["verdict"], e["proof"]) for e in result.checked] == [("ok", "named tests")]
+
+
+def test_an_infrastructure_fix_is_proved_by_an_earlier_named_test_that_asserts(toy):
+    _change(toy, "chore: old", {"tests/conftest.py": _CONFTEST_60})
+    base = _head_of(toy)
+    _change(toy, "test: red", {"tests/test_rule.py": _RULE_TEST})
+    _change(toy, "fix: the limit\n\nRed-test: tests/test_rule.py::test_the_limit_is_raised",
+            {"tests/conftest.py": _CONFTEST_180})
+    result = _stage(toy, base)
+    assert result.problems == [], result.problems
+    assert [(e["proof"], e["infra_files"]) for e in result.checked] == [
+        ("named tests", ["tests/conftest.py"])
+    ]
+
+
+@pytest.mark.parametrize(
+    ("test", "why"),
+    [
+        ("def test_it():\n    import conftest\n\n    assert conftest.added()\n",
+         "failed by call:AttributeError"),
+        ("import conftest\n\ndef test_it():\n    assert conftest.VERSION == 2\n",
+         "failed by presence-only"),
+    ],
+    ids=["an error", "only a look"],
+)
+def test_naming_an_infrastructure_test_proves_no_more_than_adding_it(toy, test, why):
+    _change(toy, "chore: old", {"tests/conftest.py": "VERSION = 1\n"})
+    base = _head_of(toy)
+    _change(toy, "test: red", {"tests/test_rule.py": test})
+    _change(toy, "fix: version two\n\nRed-test: tests/test_rule.py::test_it",
+            {"tests/conftest.py": "VERSION = 2\n\ndef added():\n    return 1\n"})
+    result = _stage(toy, base)
+    assert [e["verdict"] for e in result.checked] == ["failed"], result.problems
+    assert why in result.problems[0], result.problems
+
+
+_GUARD = "def allowed(name):\n    return name != 'edge'\n"
+_GUARDED_CONFTEST = (
+    "import pytest\nfrom tests.guard import allowed\n\n"
+    "@pytest.fixture\ndef launch():\n    return allowed\n"
+)
+_OPEN_CONFTEST = "import pytest\n\n@pytest.fixture\ndef launch():\n    return lambda name: True\n"
+
+
+def test_a_new_helper_beside_a_conftest_edit_does_not_hide_an_honest_proof(toy):
+    """The f7683a069c shape (D-GATE-29004): the new test module imports the helper the commit
+    adds. Withheld with the conftest edit, it turned the assertion into an import error."""
+    _change(toy, "chore: old", {"tests/conftest.py": _OPEN_CONFTEST})
+    base = _head_of(toy)
+    test = (
+        "from tests import guard\n\n"
+        "def test_the_fixture_refuses_edge(launch):\n"
+        "    assert launch('edge') == guard.allowed('edge')\n"
+    )
+    _change(toy, "test: no real browser", {
+        "tests/guard.py": _GUARD,
+        "tests/conftest.py": _GUARDED_CONFTEST,
+        "tests/test_guard.py": test,
+    })
+    result = _stage(toy, base)
+    assert result.problems == [], result.problems
+    assert [(e["mode"], e["red"]) for e in result.checked] == [
+        ("infra", {"tests/test_guard.py::test_the_fixture_refuses_edge": "call:AssertionError"})
+    ]
+
+
+def test_an_autouse_fixture_is_proved_by_a_test_that_never_names_it(toy):
+    """Nothing but the conftest differs between the two runs, so the assertion is about it."""
+    auto = (
+        "import os\nimport pytest\n\n@pytest.fixture(autouse=True)\ndef _clean():\n"
+        "    os.environ['TOY_MODE'] = {!r}\n"
+    )
+    _change(toy, "chore: old", {"tests/conftest.py": auto.format("live")})
+    base = _head_of(toy)
+    test = "import os\n\ndef test_mode():\n    assert os.environ['TOY_MODE'] == 'test'\n"
+    _change(toy, "test: every test runs in test mode",
+            {"tests/conftest.py": auto.format("test"), "tests/test_mode.py": test})
+    result = _stage(toy, base)
+    assert result.problems == [], result.problems
+    assert [e["mode"] for e in result.checked] == ["infra"]
+
+
+def test_a_commit_already_on_origin_main_is_never_judged(toy):
+    """KF-094: a rule that lands must not refuse what is already merged, whatever the base."""
+    base = _head_of(toy)
+    merged = _change(toy, "chore: merged long ago", {"calc.py": _FIXED})
+    _git(toy, "update-ref", "refs/remotes/origin/main", merged)
+    mine = _change(toy, "chore: not merged", {"calc.py": _FIXED + "\nX = 1\n"})
+    result = _stage(toy, base)
+    assert [e["sha"] for e in result.unchecked] == [mine]
+    assert len(result.problems) == 1 and merged[:10] not in result.problems[0]
+
+
+def test_a_merge_already_on_origin_main_is_never_judged(toy):
+    base = _merge_with_own_change(toy, "calc.py", _FIXED)
+    assert len(_stage(toy, base).problems) == 1
+    _git(toy, "update-ref", "refs/remotes/origin/main", _head_of(toy))
+    assert _stage(toy, base).problems == []
+
+
+def test_the_record_names_each_checked_commit_and_how_it_was_proven(toy):
+    base = _head_of(toy)
+    own = _change(toy, "feat: add", {"calc.py": _FIXED, "tests/test_calc.py": _ADD_TEST})
+    record = _stage(toy, base).record("abc")
+    assert [
+        (e["sha"], e["verdict"], e["proof"], e["mode"], e["red"]) for e in record["checked"]
+    ] == [(own, "ok", "own tests", "overlay", {_ADD_ID: "call:AssertionError"})]
+
+
+# ---- red-first: the red half of a later change, and code that stays the same (#290) --------------
+
+_MAP = "[page]\nfiles = []\n"
+_TWO_TESTS = (
+    "from calc import add\n\ndef test_add():\n    assert add(1, 2) == 3\n\n"
+    "def test_zero():\n    assert add(0, 5) == 5\n"
+)
+_ZERO_ID = "tests/test_calc.py::test_zero"
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{"tests/browser_map.toml": _MAP}, {"tests/helper.py": "def three():\n    return 3\n"}],
+    ids=["a map line", "a new helper"],
+)
+@pytest.mark.parametrize("subject", ["test: red", "chore: red", "fix: red"])
+def test_a_red_commit_that_also_edits_infrastructure_is_proven_by_the_later_fix(
+    toy, extra, subject
+):
+    """D-GATE-29007: the ordinary order of a page fix is a red test and its map line, then the
+    fix. The label plays no part."""
+    base = _head_of(toy)
+    test = _ADD_TEST
+    if "tests/helper.py" in extra:
+        test = "from calc import add\nfrom tests import helper\n\n" \
+               "def test_add():\n    assert add(1, 2) == helper.three()\n"
+    red = _change(toy, subject, {"tests/test_calc.py": test, **extra})
+    fix = _change(toy, f"fix: add\n\nRed-test: {_ADD_ID}", {"calc.py": _FIXED})
+    result = _stage(toy, base)
+    assert result.problems == [], result.problems
+    first, second = result.checked
+    assert (first["sha"], first["proof"], first["green_at"]) == (red, "red commit", fix)
+    assert first["red"] == {_ADD_ID: "call:AssertionError"}
+    assert (second["sha"], second["proof"]) == (fix, "named tests")
+
+
+def test_the_later_fix_is_found_on_a_merged_side_branch(toy):
+    base = _head_of(toy)
+    trunk = _git(toy, "rev-parse", "--abbrev-ref", "HEAD")
+    _git(toy, "switch", "-q", "-c", "side")
+    _change(toy, "test: red", {"tests/test_calc.py": _ADD_TEST, "tests/browser_map.toml": _MAP})
+    _change(toy, "docs: words", {"docs/guide.md": "g\n"})
+    fix = _change(toy, f"fix: add\n\nRed-test: {_ADD_ID}", {"calc.py": _FIXED})
+    _git(toy, "switch", "-q", trunk)
+    _change(toy, "docs: meanwhile", {"docs/other.md": "o\n"})
+    _git(toy, "merge", "-q", "--no-ff", "-m", "merge: side", "side")
+    result = _stage(toy, base)
+    assert result.problems == [], result.problems
+    assert [e.get("green_at") for e in result.checked] == [fix, None]
+
+
+def test_a_red_commit_nothing_turns_green_is_refused(toy):
+    base = _head_of(toy)
+    red = _change(toy, "test: red", {"tests/test_calc.py": _ADD_TEST,
+                                     "tests/browser_map.toml": _MAP})
+    _change(toy, "docs: words", {"docs/guide.md": "g\n"})
+    result = _stage(toy, base)
+    assert [(e["sha"], e["verdict"]) for e in result.checked] == [(red, "failed")]
+    assert "no later commit makes all of them pass" in result.problems[0], result.problems
+
+
+def test_a_later_commit_that_turns_only_some_green_does_not_prove_the_red_one(toy):
+    base = _head_of(toy)
+    red = _change(toy, "test: red", {"tests/test_calc.py": _TWO_TESTS,
+                                     "tests/browser_map.toml": _MAP})
+    _change(toy, f"fix: half\n\nRed-test: {_ZERO_ID}",
+            {"calc.py": "def add(a, b):\n    return b\n"})
+    result = _stage(toy, base)
+    assert [(e["sha"], e["verdict"]) for e in result.checked][0] == (red, "failed")
+    assert "no later commit makes all of them pass" in result.problems[0], result.problems
+
+
+def test_a_later_commit_that_edits_the_red_test_does_not_prove_it(toy):
+    """Passing after the test itself was changed is not the same test passing."""
+    base = _head_of(toy)
+    red = _change(toy, "test: red", {"tests/test_calc.py": _ADD_TEST,
+                                     "tests/browser_map.toml": _MAP})
+    _change(toy, "test: easier", {"tests/test_calc.py": "def test_add():\n    assert 1\n"})
+    result = _stage(toy, base)
+    assert [(e["sha"], e["verdict"]) for e in result.checked] == [(red, "failed")]
+    assert "pass unchanged" in result.problems[0], result.problems
+
+
+@pytest.mark.parametrize(
+    ("test", "how"),
+    [
+        ("def test_add():\n    import later\n\n    assert later.add(1, 2) == 3\n",
+         "call:ModuleNotFoundError"),
+        ("import later\n\ndef test_add():\n    assert later.add(1, 2) == 3\n", "error"),
+        ("import pytest\nfrom calc import add\n\n@pytest.fixture\ndef three():\n"
+         "    assert add(1, 2) == 3\n\ndef test_add(three):\n    assert add(1, 2) == 3\n",
+         "setup:AssertionError"),
+        ("import pytest\nfrom calc import add\n\ndef test_add():\n"
+         "    if add(1, 2) != 3:\n        pytest.fail('Timeout >0.1s')\n    assert add(1, 2)\n",
+         "call:Failed"),
+    ],
+    ids=["import", "collection", "setup", "timeout"],
+)
+def test_a_red_commit_whose_tests_fail_by_an_error_is_not_proven_by_the_fix(toy, test, how):
+    base = _head_of(toy)
+    red = _change(toy, "test: red", {"tests/test_calc.py": test, "tests/browser_map.toml": _MAP})
+    _change(toy, "chore: later", {"calc.py": _FIXED, "later.py": _FIXED})
+    result = _stage(toy, base)
+    entry = next(e for e in [*result.checked, *result.unchecked] if e["sha"] == red)
+    assert entry.get("proof") is None and entry.get("verdict") != "ok"
+    text = "\n".join(result.problems)
+    assert "not all by assertion" in text and how in text, text
+
+
+def test_a_product_change_with_a_still_red_test_is_never_a_red_commit(toy):
+    base = _head_of(toy)
+    both = _change(toy, "test: red", {"tests/test_calc.py": _TWO_TESTS,
+                                      "calc.py": "def add(a, b):\n    return b\n"})
+    _change(toy, f"fix: add\n\nRed-test: {_ADD_ID}", {"calc.py": _FIXED})
+    result = _stage(toy, base)
+    assert [(e["sha"], e["verdict"]) for e in result.checked][0] == (both, "failed")
+
+
+def test_an_infrastructure_fix_whose_test_passes_keeps_its_own_proof(toy, monkeypatch):
+    _change(toy, "chore: old", {"tests/conftest.py": _CONFTEST_60})
+    base = _head_of(toy)
+    _change(toy, "fix: the limit", {"tests/conftest.py": _CONFTEST_180,
+                                    "tests/test_rule.py": _RULE_TEST})
+    monkeypatch.setattr(tf, "_line_to_head", lambda *_a: pytest.fail("searched for a later fix"))
+    result = _stage(toy, base)
+    assert result.problems == [], result.problems
+    assert [(e["proof"], e["mode"]) for e in result.checked] == [("own tests", "infra")]
+
+
+@pytest.mark.parametrize("green", [0, 1, 6, 12, 29])
+def test_the_later_fix_is_found_in_few_runs(toy, tmp_path, monkeypatch, green):
+    """The search never runs the whole range: 30 later commits, at most 10 runs."""
+    red = _change(toy, "test: red", {"tests/test_calc.py": _ADD_TEST,
+                                     "tests/browser_map.toml": _MAP})
+    line = [f"{n:040x}" for n in range(30)]
+    monkeypatch.setattr(tf, "_line_to_head", lambda *_a: line)
+    monkeypatch.setattr(tf, "own_tests", lambda *_a: {_ADD_ID})
+    monkeypatch.setattr(tf, "_test_sources", lambda _s: {"test_add": "same"})
+    monkeypatch.setattr(tf, "_make_worktree", lambda rev, _p, _r: rev)
+    runs: list[str] = []
+
+    def fake(rev, _files, *, ids=None, browser_path=None):
+        runs.append(rev)
+        if rev in line and line.index(rev) >= green:
+            return 0, tf.RunOutcome({_ADD_ID: ("passed", "")})
+        return 1, tf.RunOutcome({_ADD_ID: ("failed", "call:AssertionError")})
+
+    monkeypatch.setattr(tf, "_pytest", fake)
+    proof, _why = tf.red_commit_proof(red, ["tests/test_calc.py"], tmp_path, toy, float("inf"))
+    assert proof["green_at"] == line[green]
+    assert len(runs) - 1 <= 10
+    late, why = tf.red_commit_proof(red, ["tests/test_calc.py"], tmp_path, toy, 0.0)
+    assert late is None and "budget ended" in why
+
+
+_SAME_BEFORE = (
+    '"""The sums."""\n\nLIMIT = 1\n\n\ndef add(a, b):\n    """Add."""\n    # Plain words.\n'
+    "    return a + b  # noqa: S603\n"
+)
+
+
+_DOC_ADD = 'def add():\n    """Add."""\n'
+
+
+def _same_world(toy, before: str = _SAME_BEFORE, extra: dict[str, str] | None = None) -> str:
+    _change(toy, "chore: start", {"calc.py": before, **(extra or {})})
+    return _head_of(toy)
+
+
+def test_a_comment_or_docstring_change_needs_no_proof_and_is_in_the_record(toy):
+    """Named case 6: the same tree without docstrings is the same code (D-GATE-29006)."""
+    base = _same_world(toy)
+    after = _SAME_BEFORE.replace("The sums", "All the sums").replace('"""Add."""', '"""Add two."""')
+    sha = _change(toy, "refactor: words", {"calc.py": after.replace("# Plain", "# D-TOY-1: plain"),
+                                           "SPEC.md": "why\n"})
+    result = _stage(toy, base)
+    assert result.problems == [] and result.unchecked == [], result.problems
+    assert [(e["sha"], e["verdict"], e["proof"]) for e in result.checked] == [
+        (sha, "ok", "same code")
+    ]
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"calc.py": _SAME_BEFORE.replace("LIMIT = 1", "LIMIT = 2")},
+        {"calc.py": _SAME_BEFORE.replace("  # noqa: S603", "")},
+        {"calc.py": _SAME_BEFORE.replace("# noqa: S603", "# type: ignore")},
+        {"calc.py": _SAME_BEFORE.replace("# noqa: S603", "# pyright: ignore[x]")},
+        {"calc.py": "# -*- coding: utf-8 -*-\n" + _SAME_BEFORE},
+        {"calc.py": "#!/usr/bin/env python\n" + _SAME_BEFORE},
+        {"calc.py": _SAME_BEFORE.replace("# Plain words.", "# fmt: off")},
+        {"calc.py": _SAME_BEFORE + "def broken(:\n"},
+        {"calc.py": _SAME_BEFORE + "\n# more\n", "new.py": "# only a comment\n"},
+        {"calc.py": _SAME_BEFORE + "\n# more\n", "pyproject.toml": "[tool.toy]\na = 1\n"},
+        {"calc.py": _SAME_BEFORE + "\n# more\n", "kestrel/prompt.md": "Be kind.\n"},
+        {"calc.py": _SAME_BEFORE + "\n# more\n", ".github/workflows/ci.yml": "on: push\n"},
+    ],
+    ids=["code", "noqa gone", "type ignore", "pyright", "coding", "shebang", "fmt", "syntax",
+         "a new file", "a manifest", "a prompt", "a workflow"],
+)
+def test_anything_but_plain_words_is_not_the_same_code(toy, files):
+    base = _same_world(toy)
+    sha = _change(toy, "refactor: words", files)
+    result = _stage(toy, base)
+    assert [e["sha"] for e in result.unchecked] == [sha]
+    assert result.checked == [] and len(result.problems) == 1
+
+
+@pytest.mark.parametrize(
+    ("before", "extra"),
+    [
+        ("import web\n\n@web.get('/')\ndef add():\n    \"\"\"Add.\"\"\"\n", {}),
+        ("class Reply(dict):\n    \"\"\"Add.\"\"\"\n", {}),
+        (_DOC_ADD, {"cli.py": "import calc\n\napp.command()(calc.add)\n"}),
+        (_DOC_ADD, {"cli.py": "import calc\n\nprint(calc.add.__doc__)\n"}),
+        (_DOC_ADD, {"cli.py": "from calc import add as plus\n"}),
+        (_DOC_ADD, {"cli.py": "getattr(object(), 'add')\n"}),
+        ('"""Add."""\nimport argparse\n\nargparse.ArgumentParser(description=__doc__)\n', {}),
+        ('"""Add."""\n', {"cli.py": "import calc as c\n\nprint(c.__doc__)\n"}),
+    ],
+    ids=["a route", "a schema class", "a registered command", "__doc__", "a renamed import",
+         "a name in a string", "argparse help", "another module's __doc__"],
+)
+def test_a_docstring_the_program_may_read_is_not_plain_words(toy, before, extra):
+    base = _same_world(toy, before, extra)
+    sha = _change(toy, "docs: words", {"calc.py": before.replace("Add.", "Add two.")})
+    result = _stage(toy, base)
+    assert [e["sha"] for e in result.unchecked] == [sha], result.checked
+
+
+def test_a_renamed_or_deleted_file_a_mode_change_or_new_line_endings_are_not_the_same_code(toy):
+    _git(toy, "config", "core.autocrlf", "false")
+    (toy / "calc.py").write_bytes(_SAME_BEFORE.encode("utf-8"))
+    (toy / "gone.py").write_bytes(b"# nothing\n")
+    (toy / "old_name.py").write_bytes(b"# nothing\n")
+    _commit_all(toy, "chore: start")
+    _git(toy, "rm", "-q", "gone.py")
+    _git(toy, "commit", "-q", "-m", "chore: gone")
+    _git(toy, "mv", "old_name.py", "new_name.py")
+    _git(toy, "commit", "-q", "-m", "chore: renamed")
+    _git(toy, "update-index", "--chmod=+x", "calc.py")
+    _git(toy, "commit", "-q", "-m", "chore: executable")
+    _git(toy, "checkout", "-q", "--", ".")
+    (toy / "calc.py").write_bytes(_SAME_BEFORE.replace("\n", "\r\n").encode("utf-8"))
+    _git(toy, "commit", "-q", "-a", "-m", "chore: endings")
+    found = {}
+    for sha in _git(toy, "rev-list", "-4", "HEAD").split():
+        found[tf._subject(sha, toy)] = tf.same_code(sha, tf._paths(sha, cwd=toy), toy)
+    assert found == {"chore: gone": False, "chore: renamed": False, "chore: executable": False,
+                     "chore: endings": False}
+
+
+def test_a_refactor_with_no_red_test_needs_a_recorded_waiver(toy):
+    """The owner, 2026-12-23: "Yes, need a waiver" (D-GATE-29006)."""
+    base = _same_world(toy)
+    refactor = _SAME_BEFORE.replace("return a + b", "total = a + b\n    return total")
+    sha = _change(toy, "refactor: a name for the sum", {"calc.py": refactor})
+    refused = _stage(toy, base)
+    assert [e["sha"] for e in refused.unchecked] == [sha] and len(refused.problems) == 1
+    _waive(toy, (sha[:12], "D-TOY-1", "a refactor: the sum has a name, nothing else changed"))
+    result = _stage(toy, base)
+    assert result.problems == [], result.problems
+    assert [(e["sha"], e["decision"]) for e in result.waived] == [(sha, "D-TOY-1")]
+
+
+# ---- red-first: every file under kestrel/ is product code (#290, D-GATE-29008) -------------------
+
+
+@pytest.mark.parametrize(
+    "path", ["kestrel/llm/prompts/triage.v1.md", "kestrel/resources/SOURCES.rst",
+             "kestrel/resources/NOTICE", "kestrel/resources/words.txt", "kestrel/resources/a.log"]
+)
+def test_a_packaged_text_change_with_no_test_is_refused(toy, path):
+    base = _head_of(toy)
+    sha = _change(toy, "docs: wording", {path: "Be kind.\n"})
+    result = _stage(toy, base)
+    assert [e["sha"] for e in result.unchecked] == [sha]
+    assert len(result.problems) == 1 and path in result.problems[0], result.problems
+
+
+def test_a_prompt_change_is_proven_by_a_test_that_fails_on_the_parent(toy):
+    prompt = "kestrel/llm/prompts/triage.v1.md"
+    _change(toy, "chore: old", {prompt: "Be quick.\n"})
+    base = _head_of(toy)
+    test = (
+        "from pathlib import Path\n\ndef test_it_is_kind():\n"
+        f"    assert 'kind' in Path('{prompt}').read_text(encoding='utf-8')\n"
+    )
+    sha = _change(toy, "docs: wording", {prompt: "Be kind.\n", "tests/test_prompt.py": test})
+    result = _stage(toy, base)
+    assert result.problems == [], result.problems
+    assert [(e["sha"], e["verdict"], e["proof"]) for e in result.checked] == [
+        (sha, "ok", "own tests")
+    ]
+    _change(toy, "docs: words", {"docs/guide.md": "g\n", "SPEC.md": "s\n"})
+    assert [e["sha"] for e in _stage(toy, base).checked] == [sha]
+
+
+# ---- red-first review round 1: merges, the waiver, the start date (#290) ------------------------
+
+_NEG_TEST = "from calc import neg\n\ndef test_neg():\n    assert neg(2) == -2\n"
+_TWO_ADD = _TWO.replace("a - b", "a + b")
+_TWO_NEG = _TWO.replace("return a\n", "return -a\n")
+
+
+def _two_sides(toy, ours: dict[str, str], theirs: dict[str, str]) -> str:
+    """`ours` committed on main and `theirs` on side, and the merge of side started: the base."""
+    base = _head_of(toy)
+    _git(toy, "checkout", "-q", "-b", "side")
+    _change(toy, "docs: side", theirs)
+    _git(toy, "checkout", "-q", "main")
+    _change(toy, "docs: main", ours)
+    with contextlib.suppress(subprocess.CalledProcessError):
+        _git(toy, "merge", "-q", "--no-ff", "--no-commit", "side")
+    return base
+
+
+def _merge_verdict(toy, base: str) -> list[str]:
+    """Why the merge at HEAD is refused, or []."""
+    assert len(_git(toy, "rev-list", "--parents", "-n1", "HEAD").split()) == 3
+    return [e["why"] for e in _stage(toy, base).unchecked if e["sha"] == _head_of(toy)]
+
+
+@pytest.mark.parametrize("how", ["-s ours", "restored files", "the test alone"])
+def test_a_merge_that_drops_one_sides_fix_or_test_is_refused_unless_waived(toy, how):
+    """Each dropped file equals the other parent's, so a combined diff shows nothing."""
+    _change(toy, "chore: two functions", {"calc.py": _TWO})
+    fix = {"calc.py": _TWO_NEG, "tests/test_neg.py": _NEG_TEST}
+    base = _two_sides(toy, {"calc.py": _TWO_ADD}, fix)
+    if how == "-s ours":
+        _git(toy, "merge", "--abort")
+        _git(toy, "merge", "-q", "-s", "ours", "-m", "Merge side", "side")
+    else:
+        if how == "restored files":
+            _write(toy, "calc.py", _TWO_ADD)
+        _git(toy, "rm", "-q", "-f", "tests/test_neg.py")
+        _commit_all(toy, "Merge side")
+    combined = _git(toy, "diff-tree", "--cc", "--no-commit-id", "--name-only", "-r", "HEAD")
+    assert combined == ("calc.py" if how == "the test alone" else "")
+    why = _merge_verdict(toy, base)
+    assert len(why) == 1 and "beyond the clean merge" in why[0], why
+    assert "tests/test_neg.py" in why[0]
+    assert ("calc.py" in why[0].split()[4]) == (how != "the test alone"), why
+    _waive(toy, (_head_of(toy)[:12], "D-TOY-1", "side is withdrawn"))
+    result = _stage(toy, base)
+    assert _head_of(toy) in [e["sha"] for e in result.waived]
+
+
+@pytest.mark.parametrize("keep", ["--ours", "--theirs"])
+def test_a_conflict_resolved_by_taking_one_side_is_refused(toy, keep):
+    _change(toy, "chore: before", {"tests/test_calc.py": _ADD_TEST})
+    base = _two_sides(
+        toy,
+        {"calc.py": _FIXED, "tests/test_calc.py": _ADD_TEST + "    assert add(2, 2) == 4\n"},
+        {"calc.py": _FIXED.replace("a + b", "(a or 0) + b"),
+         "tests/test_calc.py": _ADD_TEST + "    assert add(None, 5) == 5\n"},
+    )
+    _git(toy, "checkout", keep, "calc.py", "tests/test_calc.py")
+    _commit_all(toy, "Merge side")
+    why = _merge_verdict(toy, base)
+    assert len(why) == 1 and "calc.py" in why[0] and "tests/test_calc.py" in why[0], why
+
+
+@pytest.mark.parametrize(
+    "path", ["tests/conftest.py", "scripts/check.py", "tests/browser_map.toml", "tests/helper.py"]
+)
+def test_gits_own_merge_of_a_rule_file_both_sides_changed_is_no_change_of_its_own(toy, path):
+    text = "A = 1\n" + "\n" * 9 + "B = 1\n"
+    _change(toy, "chore: before", {path: text})
+    base = _two_sides(
+        toy, {path: text.replace("A = 1", "A = 2")}, {path: text.replace("B = 1", "B = 2")}
+    )
+    _commit_all(toy, "Merge side")
+    assert _merge_verdict(toy, base) == []
+
+
+@pytest.mark.parametrize("union", [True, False])
+def test_a_merge_of_the_log_files_is_not_a_change(toy, union):
+    files = ["CHANGELOG.md", "the private decision log", "working.log"]
+    attributes = "".join(f"{f} merge=union\n" for f in files) if union else "# none\n"
+    _change(toy, "chore: logs", {**dict.fromkeys(files, "start\n"), ".gitattributes": attributes})
+    base = _two_sides(
+        toy, dict.fromkeys(files, "start\nours\n"), dict.fromkeys(files, "start\ntheirs\n")
+    )
+    for name in files:
+        _write(toy, name, "start\ntheirs\nours\n")
+    _commit_all(toy, "Merge side")
+    assert _merge_verdict(toy, base) == []
+
+
+_ONE_MORE = "\n\ndef one(a):\n    return a + 1\n"
+_TWO_MORE = "\n\ndef two(a):\n    return a + 2\n"
+
+
+@pytest.mark.parametrize(
+    "case, refused",
+    [("both, ours first", False), ("both, theirs first", False), ("one side", True),
+     ("both and a line", True)],
+)
+@pytest.mark.parametrize("path", ["calc.py", "tests/browser_map.toml"])
+def test_a_conflict_where_each_side_added_lines_is_judged_by_what_was_kept(
+    toy, path, case, refused
+):
+    _change(toy, "chore: before", {path: _FIXED})
+    base = _two_sides(toy, {path: _FIXED + _ONE_MORE}, {path: _FIXED + _TWO_MORE})
+    kept = {
+        "both, ours first": _ONE_MORE + _TWO_MORE, "both, theirs first": _TWO_MORE + _ONE_MORE,
+        "one side": _ONE_MORE, "both and a line": _ONE_MORE + _TWO_MORE + "X = 1\n",
+    }[case]
+    _write(toy, path, _FIXED + kept)
+    _commit_all(toy, "Merge side")
+    assert len(_merge_verdict(toy, base)) == int(refused)
+
+
+def test_keeping_both_versions_of_one_changed_line_is_still_a_choice(toy):
+    """The second return never runs, so one side's fix is lost although its line is there."""
+    base = _two_sides(
+        toy, {"calc.py": _FIXED}, {"calc.py": _FIXED.replace("a + b", "b + a")}
+    )
+    _write(toy, "calc.py", _FIXED + "    return b + a\n")
+    _commit_all(toy, "Merge side")
+    assert len(_merge_verdict(toy, base)) == 1
+
+
+@pytest.mark.parametrize("kept", ["neither", "deleted", "changed"])
+def test_a_conflict_without_markers_is_a_choice(toy, kept):
+    """One side deleted the file and the other changed it: git writes no marker."""
+    base = _head_of(toy)
+    _git(toy, "checkout", "-q", "-b", "side")
+    _change(toy, "docs: side", {"calc.py": _FIXED})
+    _git(toy, "checkout", "-q", "main")
+    _git(toy, "rm", "-q", "calc.py")
+    _commit_all(toy, "docs: main")
+    with pytest.raises(subprocess.CalledProcessError):
+        _git(toy, "merge", "-q", "--no-ff", "--no-commit", "side")
+    if kept == "deleted":
+        _git(toy, "rm", "-q", "calc.py")
+    else:
+        _write(toy, "calc.py", _FIXED if kept == "changed" else "X = 1\n")
+    _commit_all(toy, "Merge side")
+    assert len(_merge_verdict(toy, base)) == 1
+
+
+@pytest.mark.parametrize("dropped", [False, True])
+def test_a_conflicted_test_file_must_keep_both_sides_tests(toy, dropped):
+    one = "\ndef test_one():\n    assert add(1, 0) == 1\n"
+    two = "\ndef test_two():\n    assert add(2, 0) == 2\n"
+    _change(toy, "chore: before", {"calc.py": _FIXED, "tests/test_calc.py": _ADD_TEST})
+    base = _two_sides(
+        toy, {"tests/test_calc.py": _ADD_TEST + one}, {"tests/test_calc.py": _ADD_TEST + two}
+    )
+    _write(toy, "tests/test_calc.py", _ADD_TEST + ("" if dropped else two + "\n# both\n") + one)
+    _commit_all(toy, "Merge side")
+    assert len(_merge_verdict(toy, base)) == int(dropped)
+
+
+@pytest.mark.parametrize("dropped", [False, True])
+def test_a_dropped_assertion_is_seen_although_the_same_line_stands_elsewhere(toy, dropped):
+    same = "    assert add(1, 2) == 3\n"
+    before = _ADD_TEST + "\ndef test_more():\n    assert add(0, 0) == 0\n"
+    _change(toy, "chore: before", {"calc.py": _FIXED, "tests/test_calc.py": before})
+    base = _two_sides(
+        toy, {"tests/test_calc.py": before + "    assert add(1, 1) == 2\n" + same},
+        {"tests/test_calc.py": before + "    assert add(4, 4) == 8\n" + same},
+    )
+    _write(toy, "tests/test_calc.py", before + "    assert add(1, 1) == 2\n"
+           "    assert add(4, 4) == 8\n" + ("" if dropped else same))
+    _commit_all(toy, "Merge side")
+    assert len(_merge_verdict(toy, base)) == int(dropped)
+
+
+def test_a_clean_merge_is_refused_with_the_git_version_when_git_cannot_redo_it(toy, monkeypatch):
+    base = _two_sides(toy, {"main.md": "m\n"}, {"side.md": "s\n"})
+    _commit_all(toy, "Merge side")
+    assert _merge_verdict(toy, base) == []
+    real = tf._git
+
+    def old_git(*args, cwd=None):
+        if "merge-tree" in args:
+            return subprocess.CompletedProcess(args, 129, "", "usage: git merge-tree")
+        return real(*args, cwd=cwd)
+
+    monkeypatch.setattr(tf, "_git", old_git)
+    why = _merge_verdict(toy, base)
+    assert len(why) == 1 and "git 2.38 or newer" in why[0], why
+
+
+_SPLIT = "def _sub(a, b):\n    return a - b\n\n\ndef add(a, b):\n    return _sub(a, b)\n"
+_KEEPS = "from calc import add\n\ndef test_keeps():\n    assert add(5, 2) == 3\n"
+
+
+@pytest.mark.parametrize("named", [False, True])
+@pytest.mark.parametrize(
+    "subject, covered", [("refactor: split add", True), ("fix: split add", False),
+                         ("Fix(calc): split add", False)],
+)
+def test_a_waiver_covers_a_test_that_passes_on_the_parent_unless_the_commit_is_a_fix(
+    toy, subject, covered, named
+):
+    if named:
+        _change(toy, "docs: a test of today's behavior", {"tests/test_keeps.py": _KEEPS})
+        subject += "\n\nRed-test: tests/test_keeps.py::test_keeps"
+    base = _head_of(toy)
+    files = {"calc.py": _SPLIT} if named else {"calc.py": _SPLIT, "tests/test_keeps.py": _KEEPS}
+    sha = _change(toy, subject, files)
+    before = _stage(toy, base)
+    assert len(before.problems) == 1 and before.waived == [], before.problems
+    _waive(toy, (sha[:12], "D-TOY-1", "a refactor"))
+    result = _stage(toy, base)
+    assert (result.problems == []) == covered, result.problems
+    assert [e["sha"] for e in result.waived] == ([sha] if covered else [])
+
+
+def test_a_waiver_does_not_cover_a_test_that_fails_on_its_own_commit(toy):
+    base = _head_of(toy)
+    broken = _ADD_TEST.replace("== 3", "== 4")
+    sha = _change(toy, "refactor: add", {"calc.py": _FIXED, "tests/test_calc.py": broken})
+    _waive(toy, (sha[:12], "D-TOY-1", "a refactor"))
+    result = _stage(toy, base)
+    assert len(result.problems) == 1 and result.waived == []
+
+
+_DATES = pytest.mark.parametrize(
+    "date, judged",
+    [
+        ("2026-12-23T23:59:59Z", False),
+        ("2026-12-24T00:00:00Z", True),
+        ("2026-12-24T05:29:59+05:30", False),
+        ("2026-12-24T05:30:00+05:30", True),
+        ("2026-12-23T18:59:59-05:00", False),
+        ("2026-12-23T19:00:00-05:00", True),
+    ],
+)
+
+
+def _dated(toy, date: str) -> str:
+    _git(toy, "commit", "-q", "--amend", "--no-edit", "--date", date)
+    return _head_of(toy)
+
+
+@_DATES
+def test_the_new_rule_starts_at_one_moment_in_every_time_zone(toy, date, judged):
+    base = _head_of(toy)
+    _change(toy, "chore: tidy", {"calc.py": _FIXED})
+    sha = _dated(toy, date)
+    result = _stage(toy, base)
+    assert [e["sha"] for e in result.unchecked] == ([sha] if judged else [])
+    assert result.checked == [] and (result.problems == []) == (not judged)
+
+
+@_DATES
+def test_a_merge_is_judged_from_the_same_moment(toy, date, judged):
+    base = _merge_with_own_change(toy, "calc.py", _FIXED)
+    sha = _dated(toy, date)
+    assert [e["sha"] for e in _stage(toy, base).unchecked] == ([sha] if judged else [])
+
+
+def test_an_old_commit_stays_under_the_earlier_rule_after_a_rebase(toy):
+    base = _head_of(toy)
+    _git(toy, "checkout", "-q", "-b", "side")
+    _change(toy, "chore: tidy", {"calc.py": _FIXED})
+    old = _dated(toy, "2026-12-20T10:00:00Z")
+    _git(toy, "checkout", "-q", "main")
+    _change(toy, "docs: main", {"main.md": "m\n"})
+    _git(toy, "checkout", "-q", "side")
+    _git(toy, "rebase", "-q", "main")
+    assert _head_of(toy) != old
+    assert int(_git(toy, "show", "-s", "--format=%ct")) > int(
+        _git(toy, "show", "-s", "--format=%at"))
+    result = _stage(toy, base)
+    assert result.problems == [] and result.unchecked == []
+
+
+def test_the_earlier_rule_checks_a_fix_on_its_own_tests_and_reads_nothing_else(toy):
+    """As before the start: only a lowercase fix: with a test module, no named test, no waiver."""
+    old = "2026-12-20T10:00:00Z"
+    base = _head_of(toy)
+    _change(toy, "test: red", {"tests/test_calc.py": _ADD_TEST})
+    _dated(toy, old)
+    _change(toy, f"fix: add\n\nRed-test: {_ADD_ID}", {"calc.py": _FIXED})
+    _dated(toy, old)
+    _change(toy, "Fix: more", {"tests/test_more.py": _KEEPS.replace("== 3", "== 7")})
+    _dated(toy, old)
+    _change(toy, "fix: a limit", {"tests/conftest.py": _CONFTEST_180, "tests/test_rule.py":
+                                  _RULE_TEST})
+    limit = _dated(toy, old)
+    result = _stage(toy, base)
+    assert [(e["sha"], e["verdict"]) for e in result.checked] == [(limit, "failed")]
+    assert "infra_files" not in result.checked[0]
+    assert result.unchecked == [] and result.warnings == []

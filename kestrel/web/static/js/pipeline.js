@@ -85,21 +85,23 @@
     fitPanel();
   }
   // Only the newest request may fill the panel: a slow answer for an earlier role is dropped.
-  // Leaving the page drops an answer still on its way (the fetch carries the page's signal).
+  // Leaving the page drops an answer still on its way (the fetch carries the page's signal),
+  // and so does closing the panel (D-UI-20312).
   var seq = 0;
   function load(id) {
     var mine = ++seq;
     var signal = cx.signal;
+    function wanted() { return mine === seq && !signal.aborted && state.sel === id; }
     return root.fetch('/opportunities/' + id + '/panel', { credentials: 'same-origin', signal: signal })
       .then(function (r) { return r.text(); })
       .then(function (html) {
-        if (mine !== seq || signal.aborted) return;
+        if (!wanted()) return;
         var p = panel();
         if (!p) return;
         p.innerHTML = html;
         if (root.htmx) root.htmx.process(p);
         afterFill();
-      }, function () { if (mine === seq && !signal.aborted) afterFill(); });
+      }, function () { if (wanted()) afterFill(); });
   }
   function select(id, opts) {
     opts = opts || {};

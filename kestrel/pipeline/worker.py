@@ -43,6 +43,7 @@ from kestrel.queue.queue import (
     REASON_CORRECTIONS,
     REASON_CREDIT,
     REASON_LOCAL_ONLY,
+    REASON_SERVICE,
     TaskQueue,
     claimable,
     in_lane,
@@ -688,10 +689,24 @@ class Worker:
             # A local-only role carries lane.LOCAL_ONLY on its payload by now (stamped above), so
             # _carries_its_own keeps it off the mid-run switch to online models (#240).
             settings, client = await self._task_settings(task_type, payload)
-            from kestrel.llm.consent import held_for_approval
+            from kestrel.llm.consent import held_for_approval, step_held
 
             tier = "tier1" if task_type == "t1" else "tier2"
             client_settings = getattr(client, "settings", settings)
+
+            async def waits_for_service() -> bool:
+                """Hold the task, its try kept, when its step names a service of the person's
+                own that is held now (removed, moved or not accepted): asked before the task
+                runs and again when it fails, so a remove while it ran spends no try either."""
+                why = step_held(settings, (tier,)) or step_held(client_settings, (tier,))
+                if why is None:
+                    return False
+                held_ids.add(task.id)
+                await self._queue.defer(
+                    task.id, f"held: {why}", worker_id=wid, reason=REASON_SERVICE)
+                stats.held += 1
+                return True
+
             if local_only and (
                 lane.scores_on_hosted(settings) or lane.scores_on_hosted(client_settings)
             ):
@@ -703,6 +718,8 @@ class Worker:
                     reason=REASON_LOCAL_ONLY,
                 )
                 stats.held += 1
+                return
+            if await waits_for_service():
                 return
             if held_for_approval(settings, (tier,), payload) or held_for_approval(
                 client_settings, (tier,), payload
@@ -773,6 +790,8 @@ class Worker:
                     **kwargs,
                 )
             except Exception as exc:  # unexpected handler crash: retry the task, keep draining
+                if await waits_for_service():
+                    return
                 log.error("handler_crash", task=task.id, type=task_type, error=str(exc))
                 status = await self._queue.fail(
                     task.id, failure_record(exc), worker_id=wid, retry=True,
@@ -803,6 +822,8 @@ class Worker:
                 stats.held += 1
                 return
 
+            if outcome.action == "error" and await waits_for_service():
+                return
             if outcome.action == "error":
                 status = await self._queue.fail(
                     task.id, outcome.error or "", worker_id=wid, retry=True,
@@ -1232,7 +1253,7 @@ class Worker:
                     if kind is None:
                         raise ValueError(f"source {source_id!r} not found")
                     if kind in SIGNAL_SOURCE_KINDS:
-                        from kestrel.llm.consent import held_for_approval
+                        from kestrel.llm.consent import held_for_approval, step_held
 
                         # The cycle's settings are from its start: a classifier on an online
                         # model is judged, and run, with Hosted mode and the run card as they
@@ -1245,16 +1266,20 @@ class Worker:
                             run_settings = await self._settings_now(self._settings)
                             client_settings = await self._settings_now(client_settings)
                             run_client = client_for(self._client, client_settings)
+                        why = step_held(run_settings, ("trigger",)) or step_held(
+                            client_settings, ("trigger",))
                         if (
-                            held_for_approval(run_settings, ("trigger",), payload)
+                            why is not None
+                            or held_for_approval(run_settings, ("trigger",), payload)
                             or held_for_approval(client_settings, ("trigger",), payload)
                         ):
                             held_scrapes.add(task.id)
                             await self._queue.defer(
                                 task.id,
+                                f"held: {why}" if why is not None else
                                 "held: online destination changed or was not confirmed",
                                 worker_id=wid,
-                                reason=REASON_APPROVAL,
+                                reason=REASON_SERVICE if why is not None else REASON_APPROVAL,
                             )
                             stats.held += 1
                             continue

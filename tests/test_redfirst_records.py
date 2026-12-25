@@ -37,6 +37,7 @@ ENV = {
     "GIT_AUTHOR_EMAIL": "t@example.invalid",
     "GIT_COMMITTER_NAME": "t",
     "GIT_COMMITTER_EMAIL": "t@example.invalid",
+    "GIT_AUTHOR_DATE": "2027-01-04T12:00:00Z",  # after NEW_RULE_START, whatever the clock
 }
 
 
@@ -435,6 +436,20 @@ def test_the_hook_is_off_unless_the_clone_turns_it_on(toy):
     assert rs.hook_wanted(toy) == _git(toy, "rev-parse", "HEAD")
 
 
+def test_a_commit_proven_by_tests_it_names_has_a_record_to_make_and_verify(
+    toy, tmp_path, monkeypatch, capsys
+):
+    """Named tests keep a record too (D-GATE-29009), so the hook and verify count the commit."""
+    monkeypatch.setattr(rs, "KEY_FILE", tmp_path / "keys" / "gate.key")
+    base = _git(toy, "rev-parse", "HEAD")
+    (toy / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    _git(toy, "commit", "-aqm", "fix: add\n\nRed-test: tests/test_old.py::test_old")
+    _git(toy, "config", rs.HOOK_SETTING, "true")
+    assert rs.hook_wanted(toy) == _git(toy, "rev-parse", "HEAD")
+    assert rs.main(["verify", "--base", base], repo=toy) == 0
+    assert "0 of 1 fix commit(s) proved" in capsys.readouterr().out
+
+
 def test_the_hook_never_starts_a_browser_precheck(toy):
     _fix(toy, name="test_calc_browser.py")
     _git(toy, "config", rs.HOOK_SETTING, "true")
@@ -740,3 +755,100 @@ def test_the_runs_path_on_windows_keeps_windows_powershell(monkeypatch, tmp_path
     dirs = tf._scrubbed_path(nt=True).split(os.pathsep)
     assert os.path.join(root, "System32", "WindowsPowerShell", "v1.0") in dirs
     assert os.path.join(root, "System32") in dirs
+
+
+# ---- records of tests a commit names (D-GATE-29009) ---------------------------------------------
+
+_CASES = (
+    "import pytest\nfrom calc import add\n\n\n"
+    "@pytest.mark.parametrize(\"n\", [1, 2])\ndef test_add(n):\n    assert add(1, n) == 1 + n\n"
+)
+
+
+def _named_fix(toy: Path) -> tuple[str, str, str]:
+    """A red test commit, then a fix that names it: (the base, the red commit, the fix)."""
+    base = _git(toy, "rev-parse", "HEAD")
+    (toy / "tests" / "test_calc.py").write_text(_CASES, encoding="utf-8")
+    (toy / "tests" / "helper.py").write_text("X = 1\n", encoding="utf-8")  # so it is judged
+    _git(toy, "add", "-A")
+    _git(toy, "commit", "-qm", "test: red")
+    red = _git(toy, "rev-parse", "HEAD")
+    (toy / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    _git(toy, "commit", "-qam", "fix: add\n\nRed-test: tests/test_calc.py::test_add")
+    return base, red, _git(toy, "rev-parse", "HEAD")
+
+
+def _run(toy, store, base, only=None):
+    return tf.red_first_run(
+        base, log=lambda _line: None, repo=toy, records=store, workers=1, only=only
+    )
+
+
+def test_a_second_run_reuses_the_record_of_named_tests_and_never_a_red_commits(toy, store):
+    base, red, fix = _named_fix(toy)
+    first = _run(toy, store, base)
+    assert first.problems == [] and first.records["verified"] == 0
+    assert _cache(toy, fix).is_file() and not _cache(toy, red).exists()
+    again = _run(toy, store, base)
+    assert again.problems == []
+    entries = {e["sha"]: e for e in again.checked}
+    assert entries[fix]["source"] == "record" and entries[fix]["proof"] == "named tests"
+    assert entries[fix]["named"] == ["tests/test_calc.py::test_add"]
+    assert "source" not in entries[red] and entries[red]["proof"] == "red commit"
+    assert again.records == {"verified": 1, "recomputed": 1, "refused": 0}
+
+
+def test_a_correction_made_later_is_not_covered_by_the_earlier_record(toy, store):
+    base, _red, fix = _named_fix(toy)
+    _run(toy, store, base, only={fix})
+    (toy / "notes.md").write_text("n\n", encoding="utf-8")
+    _git(toy, "add", "-A")
+    case = "tests/test_calc.py::test_add[2]"
+    _git(toy, "commit", "-qm", f"docs: note\n\nRed-test-correction: {fix[:12]} {case}")
+    result = _run(toy, store, base, only={fix})
+    assert result.records == {"verified": 0, "recomputed": 1, "refused": 1}
+    assert result.problems == [] and result.checked[0]["named"] == [case]
+    assert _run(toy, store, base, only={fix}).records["verified"] == 1
+
+
+@pytest.mark.parametrize(
+    "key, value, reason",
+    [
+        ("sha", "a" * 40, "commit"),
+        ("parent", "b" * 40, "parent"),
+        ("named", ["tests/test_calc.py::test_add[1]"], "named tests"),
+        ("named", [], "named tests"),
+        ("corrections", ["tests/test_calc.py::test_add[1]"], "corrections"),
+        ("tests", {"tests/test_calc.py": "c" * 40}, "tests"),
+        ("logic", "1:other", "logic"),
+        ("env", {"python": "other"}, "environment"),
+    ],
+)
+def test_a_record_of_named_tests_that_differs_on_one_key_is_ignored(
+    toy, store, key, value, reason
+):
+    base, _red, fix = _named_fix(toy)
+    _run(toy, store, base, only={fix})
+    kept = json.loads(_cache(toy, fix).read_text(encoding="utf-8"))
+    assert kept["verdict"] == "ok" and kept["named"] == ["tests/test_calc.py::test_add"]
+    store.save({**kept, key: value} if key != "sha" else kept)
+    if key == "sha":  # a record of another commit, put where this one's belongs
+        moved = rs.sign({**kept, "sha": value}, store.key())
+        _cache(toy, fix).write_text(json.dumps(moved), encoding="utf-8")
+        _git(toy, "notes", f"--ref={rs.NOTES_REF}", "remove", fix)
+    lines: list[str] = []
+    result = tf.red_first_run(
+        base, log=lines.append, repo=toy, records=store, workers=1, only={fix}
+    )
+    assert result.records == {"verified": 0, "recomputed": 1, "refused": 1}
+    assert reason in rs.REFUSALS and any(f"refused ({reason})" in line for line in lines), lines
+    assert result.problems == [] and "source" not in result.checked[0]
+
+
+def test_a_failed_proof_by_named_tests_is_never_reused(toy, store):
+    base = _git(toy, "rev-parse", "HEAD")
+    (toy / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    _git(toy, "commit", "-aqm", "fix: add\n\nRed-test: tests/test_old.py::test_old")
+    for _attempt in range(2):
+        result = _run(toy, store, base)
+        assert len(result.problems) == 1 and result.records["verified"] == 0

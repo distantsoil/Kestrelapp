@@ -437,7 +437,7 @@ def test_the_help_panel_on_documents_collapses():
     assert "(click to expand)" in body
 
 
-def test_renders_take_the_name_and_contact_line_from_about_you():
+def test_renders_take_the_name_and_contact_line_from_about_you(monkeypatch):
     """An imported resume has no header of its own; the PDF went out with no name (operator
     report). The About you block fills it; the master's own header still wins; the shipped
     example's fictional person never appears."""
@@ -445,6 +445,7 @@ def test_renders_take_the_name_and_contact_line_from_about_you():
     from kestrel.docs.catalog import RenderDoc, document_header
     from kestrel.docs.render import render_html
 
+    monkeypatch.setenv("LC_ALL", "en_US.UTF-8")  # the home country (D-TEST-18904)
     master = DocMaster(track="employment", name="Imported resume", doc_kind="resume",
                        header={}, summary_variants=[], skill_groups=[])
     assert document_header(master) == {}  # no profile.yml: nothing, not Jordan Rivera

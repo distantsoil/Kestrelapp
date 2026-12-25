@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -447,6 +448,133 @@ def remove_key(env_name: str) -> None:
     save_key(env_name, "")
 
 
+# A service of the person's own (issue 321, D-UI-32102): its address, key, name and acceptance
+# live only in the private key store, under one stem per service ("OTHER_SERVICE_" for the first
+# one, "OTHER_SERVICE_<six hex>_" for each further one). The acceptance is the address the
+# person ticked the disclosure for; it is written and withdrawn only here. No entry means not
+# accepted, for every service: nothing an older version stored says which address the person
+# accepted, so the first service of an old install is asked once too (D-UI-32108).
+OWN_KEY_ENV = re.compile(r"^OTHER_SERVICE_(?:[0-9A-F]{6}_)?API_KEY$")
+SERVICE_GONE = errors.SERVICE_GONE
+SERVICE_NOT_ACCEPTED = errors.SERVICE_NOT_ACCEPTED
+
+
+def normal_address(value: object) -> str:
+    """The one form a service address is stored, compared, accepted and sent to in: the scheme
+    and host in lower case, no default port, no trailing slash. An address with a login, a
+    query or a fragment, or one that does not parse, is returned as it is (stripped), so it
+    equals nothing else."""
+    from urllib.parse import urlsplit
+
+    text = str(value or "").strip().rstrip("/")
+    try:
+        url = urlsplit(text)
+        host, port = url.hostname, url.port
+    except ValueError:
+        return text
+    if not url.scheme or not host or url.username is not None or url.password is not None \
+            or url.query or url.fragment:
+        return text
+    scheme = url.scheme.lower()
+    host = f"[{host}]" if ":" in host else host
+    if port is not None and port != {"https": 443, "http": 80}.get(scheme):
+        host = f"{host}:{port}"
+    return f"{scheme}://{host}{url.path}".rstrip("/")
+
+
+def _own_entries() -> dict[str, str]:
+    """The private store, read at this moment. One that cannot be read holds every service."""
+    from kestrel.config import _dotenv_state, load_dotenv_into_environ
+
+    try:
+        load_dotenv_into_environ()
+    except (OSError, ValueError):
+        return {}
+    return _dotenv_state["secrets"]  # type: ignore[return-value]
+
+
+def key_at_home(key_env: str | None, address: object) -> bool:
+    """The one answer to "may this key go to this address": False when `key_env` is the key of
+    a service of the person's own and `address` is not exactly the address saved for that
+    service now. Any other key name answers True (it is not judged here)."""
+    stem = service_stem(key_env)
+    if stem is None:
+        return True
+    saved = normal_address(_own_entries().get(stem + "URL_SECRET"))
+    return bool(saved) and saved == normal_address(address)
+
+
+def service_stem(key_env: str | None) -> str | None:
+    """The stem of the private entries of the own service whose key is named `key_env`."""
+    return key_env.removesuffix("API_KEY") if key_env and OWN_KEY_ENV.match(key_env) else None
+
+
+def accept_service(key_env: str, address: str) -> None:
+    """Record that the person accepted the disclosure for this service at exactly `address`.
+    Only the ticked Connect form calls it (hosted_connect). Refused, as save_key refuses, when
+    `address` is not the address saved for the service at this moment: an edit or a remove made
+    while Connect ran leaves nothing accepted."""
+    stem = service_stem(key_env)
+    if stem is None or not key_at_home(key_env, address):
+        raise prov.SecretWriteError("that is not this service's saved address")
+    save_key(stem + "ACCEPTED_SECRET", normal_address(address))
+
+
+def withdraw_service(key_env: str) -> None:
+    """Withdraw the acceptance of this service: its entry is removed."""
+    stem = service_stem(key_env)
+    if stem is not None:
+        remove_key(stem + "ACCEPTED_SECRET")
+
+
+def service_held(backend: Any, *, confirmed: bool = False) -> str | None:
+    """Why nothing may be sent to `backend` now, or None. Only a service of the person's own is
+    judged (its key name says which); any other backend answers None. Read from the private
+    store at this moment, never from the settings a client was built with: the saved address
+    must be the backend's address, so a request after a remove or an edit is not sent, and the
+    address must be the accepted one unless the person `confirmed` this send item by item.
+    A service with no acceptance on record is held."""
+    key_env = getattr(backend, "api_key_env", None)
+    stem = service_stem(key_env)
+    if stem is None:
+        return None
+    address = normal_address(getattr(backend, "base_url", ""))
+    if not key_at_home(key_env, address):
+        return SERVICE_GONE
+    if confirmed:
+        return None
+    accepted = normal_address(_own_entries().get(stem + "ACCEPTED_SECRET"))
+    return None if accepted == address else SERVICE_NOT_ACCEPTED
+
+
+def step_held(settings: Settings, tiers: Iterable[str]) -> str | None:
+    """Why work on one of `tiers` has to wait: its step names a service of the person's own
+    that `service_held` holds now (removed, moved, or not accepted at its address). None
+    otherwise. The one question queued work asks about a service (issue 321, review round 2):
+    held_for_approval, held_for_consent, the dialogs and every drain ask it, so such work is
+    held with its try kept, never sent to the client to be refused (D-UI-32111)."""
+    steps = getattr(settings.llm, "tiers", None) or {}
+    backends = getattr(settings.llm, "backends", None) or {}
+    for tier in tiers:
+        tcfg = steps.get(tier)
+        backend = backends.get(tcfg.backend) if tcfg is not None else None
+        why = service_held(backend) if backend is not None and backend.external else None
+        if why is not None:
+            return why
+    return None
+
+
+def own_service_refusal(backend: Any, what: str, *, confirmed: bool) -> str | None:
+    """The refusal for a request to `backend` when it is a service of the person's own that
+    `service_held` holds, else None. Asked by the client before it builds a request and by the
+    doorway (kestrel/llm/egress.py) before each one, of the backend itself: no other service,
+    and no shipped provider, is judged by an address that looks like this one's."""
+    why = service_held(backend, confirmed=confirmed)
+    if why is None:
+        return None
+    return f"{what} is a service of your own that cannot be sent to now ({why}); nothing was sent"
+
+
 def hosted_mode_from_rows(hosted: HostedMode, rows: Mapping[str, Any]) -> HostedMode:
     """`hosted` with every `llm.hosted_mode.<field>` row laid over it and the run card's rows as
     `rows` hold them: Hosted mode as the setting table says it is now. A row that no longer
@@ -680,7 +808,12 @@ def held_for_approval(
     than sent to the client to be refused and spend a try (D-PRIV-799). The same holds while the
     tick is stale (the disclosure changed since it was accepted, as on an upgrade that names
     more of what is sent, #363): the work waits for the new acceptance, never spending its tries
-    into Needs another try."""
+    into Needs another try. And the same holds, stamped or not, while the step names a service
+    of the person's own that is held (`step_held`, issue 321): the client refuses every such
+    send, so the work waits for Connect, or for another model to be chosen."""
+    tiers = tuple(tiers)
+    if step_held(settings, tiers) is not None:
+        return True
     why_not = online_send_held(settings)
     not_in_use = why_not is not None
     stamped = (payload or {}).get(APPROVAL_KEY)
@@ -738,6 +871,8 @@ def held_for_consent(settings: Settings, tier: str, payload: Mapping[str, Any] |
     confirmation for the model configured now. Such a task must not send."""
     if not tier_goes_online(settings, tier):
         return False
+    if step_held(settings, (tier,)) is not None:
+        return True  # a held service of the person's own: no confirmation covers it
     got = payload or {}
     return got.get(CONSENT_KEY) != configured_model(settings, tier) or (
         got.get(CONSENT_DEST_KEY) != destination_id(settings, tier)

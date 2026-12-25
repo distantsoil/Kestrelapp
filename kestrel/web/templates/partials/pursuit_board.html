@@ -6,7 +6,7 @@
 {% set wide = track == 'consulting' %}
 {% macro aria(col) %}{{ ('ascending' if sort_dir == 1 else 'descending') if sort_col == col else 'none' }}{% endmacro %}
 <div id="apps-board" class="ap-boardwrap" data-testid="board" data-track="{{ track }}" data-view="{{ 'table' if view == 'table' else 'board' }}" data-paged="{{ 1 if view == 'table' and table_pages > 1 else 0 }}" data-total="{{ total_cards }}" data-page="{{ table_page }}" data-fkey="{{ fkey }}" data-sortcol="{{ sort_col }}" data-sortdir="{{ sort_dir }}" data-chip-totals="{{ chip_totals|tojson|forceescape }}"{% if oob %} hx-swap-oob="true"{% endif %}>
-  {% if notice %}<p class="{{ 'k-sr-only' if notice.ok else 'ap-notice' }}" role="status" data-testid="board-notice">{{ notice.text }}</p>{% endif %}
+  {% if notice %}<p class="{{ 'k-sr-only' if notice.ok else 'ap-notice' }}" role="status"{% if not notice.ok %} data-k-refused{% endif %} data-testid="board-notice">{{ notice.text }}</p>{% endif %}
   {% if not total_cards %}
   <div class="ap-empty" data-testid="apps-empty">
     <span class="k-badge k-badge--lg">{{ ic.icon('apps') }}</span>

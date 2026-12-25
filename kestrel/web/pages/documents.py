@@ -31,6 +31,7 @@ from kestrel.db.models import (
 )
 from kestrel.docs import convert as convert_mod
 from kestrel.errors import error_code
+from kestrel.services.other_service import backend_label
 from kestrel.web.deps import sessionmaker, templates
 from kestrel.web.errors import code_html, fixed_reason, plain_error
 from kestrel.web.retry_words import is_held, plain_reason
@@ -993,7 +994,8 @@ async def delete_document(request: Request, master_id: str):
     from sqlalchemy import delete, update
 
     msg = lambda text: HTMLResponse(  # noqa: E731
-        f'<p class="pf-hint" role="status" data-testid="doc-delete-msg">{escape(text)}</p>')
+        '<p class="pf-hint" role="status" data-k-refused data-testid="doc-delete-msg">'
+        f"{escape(text)}</p>")
     if not master_id.isdigit():
         return msg(DELETE_GONE)
     mid = int(master_id)
@@ -1404,7 +1406,7 @@ async def _hosted_assess_models(settings) -> tuple[str, list, list, dict, str | 
     if found is None:
         return "", [], [], {}, None
     name, backend = found
-    label = next((p["label"] for p in prov.PRESETS.values() if p["backend"] == name), name)
+    label = backend_label(name)
     if not (switched_on(settings) and tick_current(settings)):
         return label, [], [], {}, (
             f"{label} models are offered here once online models are on: {ONLINE_CONSENT_HOW}."

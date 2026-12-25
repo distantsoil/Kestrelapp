@@ -28,7 +28,7 @@
     </div>
     <p class="src-sub src-sheet__foot">Some sites can’t be read. <button type="button" class="k-link" data-k-flyout="#src-limits-fly">Which ones, and why?</button></p>
   {% else %}
-    {% if error %}<div class="src-msg is-bad" role="alert" data-testid="add-error">{{ ui.icon('alert') }}<div>{{ error }}</div></div>{% endif %}
+    {% if error %}<div class="src-msg is-bad" role="alert" data-testid="add-error">{{ ui.icon('alert') }}<div data-k-refused>{{ error }}</div></div>{% endif %}
     <form id="src-add-form" class="src-sheet__form" hx-post="/sources/add/{{ kind }}" hx-target="#src-sheet-slot" hx-swap="innerHTML" autocomplete="off">
     {% if kind == 'boards' %}
       <p class="src-intro">Kestrel runs this search on every check and adds new matches to Pipeline. Tip: one job title per search.</p>

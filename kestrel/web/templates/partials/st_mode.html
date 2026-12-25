@@ -40,9 +40,29 @@
         {% endfor %}
       </div>
       <p class="st-note" id="st-svc-hint"{% if selected != 'other' %} hidden{% endif %}>Works with services that use the OpenAI format. Test asks for the model list using only your key. It sends no profile or role text and saves nothing.</p>
+      {# The person's own services (issue 321): each with its name, its address and Remove.
+         Outside the key form, so a Remove never carries a typed key or address. #}
+      <div class="st-own" id="st-own" data-testid="st-own"{% if selected != 'other' or not own_services %} hidden{% endif %}>
+        <ul class="st-own__list">
+          {% for s in own_services %}
+          <li class="st-own__row{% if s.id == own_service %} is-on{% endif %}" data-testid="st-own-row">
+            <span class="st-own__what"><b>{{ s.name }}</b><span class="st-dsm">{{ s.address or 'No address saved' }}</span></span>
+            <button type="button" class="k-btn k-btn--sm" hx-get="/settings/computer/service?service={{ s.id }}" hx-target="#st-mode" hx-swap="outerHTML" data-testid="st-own-edit" aria-label="Edit {{ s.name }}">Edit</button>
+            <form hx-post="/settings/computer/key" hx-target="#st-mode" hx-swap="outerHTML" hx-confirm="Remove {{ s.name }}? Its key is removed too.">
+              <input type="hidden" name="provider" value="other"><input type="hidden" name="op" value="remove"><input type="hidden" name="service" value="{{ s.id }}">
+              <button type="submit" class="k-btn k-btn--sm k-btn--quiet" data-testid="st-own-remove" aria-label="Remove {{ s.name }}">Remove</button>
+            </form>
+          </li>
+          {% endfor %}
+        </ul>
+        <button type="button" class="k-btn k-btn--sm" hx-get="/settings/computer/service?service=new" hx-target="#st-mode" hx-swap="outerHTML" data-testid="st-own-add">Add another service</button>
+      </div>
       <form id="st-keyform" autocomplete="off" hx-post="/settings/computer/key" hx-target="#st-mode" hx-swap="outerHTML">
         <input type="hidden" name="provider" id="st-provider" value="{{ selected }}">
         <div class="st-service-url k-field" id="st-other-fields"{% if selected != 'other' %} hidden{% endif %}>
+          <input type="hidden" name="service" value="{{ own_service }}" data-testid="st-own-service">
+          <label for="st-own-name">Name</label>
+          <input class="k-input" id="st-own-name" name="name" type="text" maxlength="40" value="{{ own_name }}" autocomplete="off" placeholder="Other service" data-testid="st-own-name">
           <label for="st-base-url">Service address</label>
           <input class="k-input" id="st-base-url" name="base_url" type="url" value="{{ other_url }}" autocomplete="off" spellcheck="false" placeholder="https://api.example.com/v1" data-testid="st-base-url" aria-describedby="st-address-note">
           <p class="st-note" id="st-address-note">Use the base API address supplied by your service. HTTPS is required unless the service runs on this computer.</p>

@@ -379,11 +379,11 @@ async def forget(request: Request):
     }
     if str(form.get("confirm") or "").strip() != RESET_WORD:
         return HTMLResponse(
-            f'<p class="st-bad" role="alert">Nothing was forgotten. Type {RESET_WORD} in '
-            "capitals to continue.</p>")
+            '<p class="st-bad" role="alert" data-k-refused>Nothing was forgotten. '
+            f"Type {RESET_WORD} in capitals to continue.</p>")
     if not any(chosen.values()):
-        return HTMLResponse('<p class="st-bad" role="alert">Nothing was forgotten. Tick at least '
-                            "one thing.</p>")
+        return HTMLResponse('<p class="st-bad" role="alert" data-k-refused>Nothing was forgotten. '
+                            "Tick at least one thing.</p>")
     async with sessionmaker()() as s:
         settings = await load_settings_with_db(s)
         n_ratings = n_model = n_sugg = 0

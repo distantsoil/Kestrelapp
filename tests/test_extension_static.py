@@ -14,11 +14,12 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+
+from tests.host_tools import require
 
 EXT = Path("extension")
 PERMISSIONS = ["activeTab", "scripting", "contextMenus", "storage"]
@@ -187,9 +188,7 @@ def test_the_retired_orange_is_gone():
     "name", ["api.js", "background.js", "content.js", "popup.js", "options.js"]
 )
 def test_the_javascript_parses(name):
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node not available to parse-check the extension")
+    node = require("node")
     proc = subprocess.run(
         [node, "--check", str(EXT / name)],
         capture_output=True,

@@ -5,7 +5,8 @@ Five checks, each failing with a plain message that names the rule, the file (an
   floor      a test file may not lose asserts or tests, or gain skips, versus the merge base
   protected  the files that define the gates cannot change without a decision ID in a commit
   quality    lint for tests written to pass rather than to prove (changed lines only)
-  red_first  every `fix:` commit's new tests must FAIL on the commit's parent (D-TEST-6)
+  red_first  every commit that changes behavior, whatever its label, is proven by a test that
+             FAILS on its parent (D-TEST-6, D-GATE-29002)
   changelog  feat:/fix: commits touching kestrel/ need release notes in CHANGELOG.md
 
 A "decision ID" is D-AREA-N (for example D-TEST-8). It justifies a change when a commit message on
@@ -29,10 +30,14 @@ import sys
 import tempfile
 import threading
 import time
+import tokenize
 import tomllib
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path, PurePosixPath
+from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[1]
 DECISION_ID = re.compile(r"\bD-[A-Z]+-[0-9]+\b")
@@ -54,7 +59,36 @@ RED_FIRST_WAIVERS = "docs/handoff/red-first-waivers.toml"
 # run's worktrees (D-GATE-960, amended 2026-11-29).
 RED_FIRST_SCRATCH_PREFIX = "kestrel-redfirst-"
 RED_FIRST_OWNER = "owner.pid"
-FIX_SUBJECT = re.compile(r"^fix(\([^)]*\))?!?:")
+FIX_SUBJECT = re.compile(r"^fix(\([^)]*\))?!?:", re.IGNORECASE)
+# A commit whose author date is earlier is judged by the rule of its time (D-GATE-29009). The
+# author date survives a rebase, and as epoch seconds it reads the same in every time zone.
+NEW_RULE_START = datetime.fromisoformat("2026-12-24T00:00:00+00:00").timestamp()
+
+# What a commit changes decides whether red-first checks it, never what its subject says (#290,
+# D-GATE-29002). Shared test infrastructure (a conftest.py, a helper module under tests/) changes
+# what every test does; the gate's own rules (below) change what the gate accepts.
+GATE_RULE_PATHS = (
+    "scripts/test_floor.py",
+    "scripts/check.py",
+    "scripts/gate.py",
+    "scripts/diff_gate.py",
+    "scripts/static_checks.py",
+    "scripts/push_gated.py",
+)
+# Files that configure how pytest runs, wherever they are (a conftest.py in any directory counts
+# too). pyproject.toml counts only when its [tool.pytest] table changed (pyproject_pytest_changed).
+PYTEST_CONFIG_NAMES = ("pytest.ini", "setup.cfg", "tox.ini", "tests/browser_map.toml")
+# What is not product: prose and logs. Everything else that is not a test, a record, a doc, a
+# gate rule or a repository dotfile ships (code, templates, a manifest, a packaging file).
+NON_PRODUCT_SUFFIXES = (".md", ".rst", ".log")
+NON_PRODUCT_NAMES = ("LICENSE", "NOTICE", "CODEOWNERS")
+# Files a commit can change without it being product code: the tests, the records and the docs.
+RECORD_FILES = ("the private decision log", "working.log", "CHANGELOG.md")
+# How a new test must fail on a parent that has only the old infrastructure: by its own
+# assertion. A pytest timeout is reported as Failed, and an import, a missing fixture or a
+# collection error is an error: none of those is evidence the rule works (#290, D-GATE-29003).
+ASSERTION_REASONS = ("call:AssertionError",)
+PRESENCE_ONLY = "presence-only"
 
 # Paths whose change needs a decision ID (D-TEST-8). A trailing slash means "anything under it".
 PROTECTED_PATHS = (
@@ -62,6 +96,7 @@ PROTECTED_PATHS = (
     "scripts/diff_gate.py",
     "scripts/test_floor.py",
     "scripts/red_first_debt.py",  # the frozen inherited red-first debt (D-GATE-1001)
+    "scripts/history_rules.py",  # the rules on a branch's commits (D-GATE-15842)
     "scripts/redfirst_sign.py",  # decides whether a stored red-first record stands (D-GATE-997)
     "scripts/static_checks.py",
     "scripts/error_code_base.py",  # error codes stay permanent (D-ERR-9)
@@ -519,11 +554,373 @@ def quality_findings(path: str, source: str, changed: set[int] | None) -> list[F
     return out
 
 
-# ---- check 4: red-first proof for fix commits --------------------------------------------------
+# ---- check 4: red-first proof for behavior-changing commits ------------------------------------
 
 
 def is_fix_subject(subject: str) -> bool:
     return bool(FIX_SUBJECT.match(subject.strip()))
+
+
+def is_infra_path(path: str) -> bool:
+    """Shared test infrastructure: a conftest.py in any directory, a python module under tests/
+    that is not itself a test module (browser.py, clock_seed.py), tests/browser_map.toml, or a
+    pytest configuration file (pytest.ini, setup.cfg, tox.ini). Other data files (a fixture) are
+    not infrastructure: they hold no behavior of their own. pyproject.toml is decided by
+    pyproject_pytest_changed, because only its [tool.pytest] table is test configuration."""
+    pure = PurePosixPath(path)
+    if pure.name == "conftest.py" or path in PYTEST_CONFIG_NAMES:
+        return True
+    parts = pure.parts
+    if len(parts) < 2 or parts[0] != "tests" or not path.endswith(".py"):
+        return False
+    return not parts[-1].startswith("test_")
+
+
+def is_rule_infra_path(path: str) -> bool:
+    """The infrastructure that sets rules for every test (a conftest, pytest's configuration),
+    as opposed to a helper module or a map that tests call into."""
+    return (
+        PurePosixPath(path).name == "conftest.py"
+        or path in ("pytest.ini", "setup.cfg", "tox.ini", "pyproject.toml")
+    )
+
+
+def is_gate_rule_path(path: str) -> bool:
+    return path in GATE_RULE_PATHS
+
+
+def is_test_only_path(path: str) -> bool:
+    """A path whose change is not product code: under tests/, a record file, under docs/, or test
+    infrastructure (is_infra_path)."""
+    return path.startswith(("tests/", "docs/")) or path in RECORD_FILES or is_infra_path(path)
+
+
+def is_product_path(path: str) -> bool:
+    """Product: every file under kestrel/, a prompt or other text too (D-GATE-29008), and any file
+    elsewhere that is not a test, a test helper, a doc, a record, a gate rule, prose, a log or a
+    repository dotfile (#290, D-GATE-29002). A manifest or a packaging file counts."""
+    pure = PurePosixPath(path)
+    return path.startswith("kestrel/") or (
+        not is_test_only_path(path)
+        and not is_gate_rule_path(path)
+        and not path.startswith(".github/")
+        and not pure.name.startswith(".git")
+        and pure.suffix not in NON_PRODUCT_SUFFIXES
+        and pure.name not in NON_PRODUCT_NAMES
+    )
+
+
+def pyproject_pytest_changed(sha: str, repo: Path) -> bool:
+    """True when the commit's pyproject.toml [tool.pytest] table differs from the parent's,
+    or cannot be read."""
+    tables = []
+    for rev in (f"{sha}^", sha):
+        raw = _git("show", f"{rev}:pyproject.toml", cwd=repo)
+        try:
+            data = tomllib.loads(raw.stdout) if raw.returncode == 0 else {}
+        except tomllib.TOMLDecodeError:
+            return True
+        tables.append(data.get("tool", {}).get("pytest"))
+    return tables[0] != tables[1]
+
+
+def _paths(*args: str, cwd: Path) -> list[str]:
+    """The paths one `git diff-tree` lists, NUL-separated so no name arrives quoted (KF-072)."""
+    out = _git(
+        "diff-tree", "-z", "--no-renames", "--no-commit-id", "--name-only", "-r", *args, cwd=cwd
+    ).stdout
+    return [path for path in out.split("\0") if path]
+
+
+# A comment some tool reads: one that names a tool or an encoding, or opens like a directive
+# (a lowercase "word:", "word=", "word["; not "D-SRC-17:"). Too wide on purpose: when unsure, the
+# code is not the same.
+_DIRECTIVE = re.compile(
+    r"^#!|^#+\s*(///|-\*-)|^#+\s*[a-z][\w.-]*\s*[:=\[]|(?i:(coding|type)\s*[:=]|\b(noqa|pyright|"
+    r"mypy|ruff|flake8|pylint|fmt|yapf|isort|nosec|nosemgrep|codeql|lgtm|pragma)\b)"
+)
+
+
+def _directives(source: str) -> list[tuple[str, str]]:
+    """Every comment a tool may read, in order, with the code line it applies to: its own, or the
+    next one when it stands alone."""
+    lines = source.splitlines()
+    out = []
+    for token in tokenize.generate_tokens(io.StringIO(source).readline):
+        if token.type != tokenize.COMMENT or not _DIRECTIVE.search(token.string):
+            continue
+        row, col = token.start
+        code = lines[row - 1][:col].strip() or next(
+            (ln.strip() for ln in lines[row:] if ln.strip() and not ln.strip().startswith("#")), ""
+        )
+        out.append((token.string, code))
+    return out
+
+
+_DOCUMENTED = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+
+
+def _split_docstrings(tree: ast.Module) -> list[tuple[ast.AST, str | None]]:
+    """Take every docstring out of `tree` and return each with its node, in walk order."""
+    out: list[tuple[ast.AST, str | None]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, _DOCUMENTED):
+            doc = ast.get_docstring(node, clean=False)
+            if doc is not None:
+                node.body = node.body[1:]
+            out.append((node, doc))
+    return out
+
+
+def _used_as_value(source: str, name: str) -> bool:
+    """The file hands `name` on instead of only calling it: a registration (app.command()(f), a
+    callback), f.__doc__, inspect.getdoc(f), a renamed import, or its name in a string."""
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return True
+    called = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    return any(
+        (isinstance(n, ast.Name) and n.id == name and id(n) not in called)
+        or (isinstance(n, ast.Attribute) and n.attr == name and id(n) not in called)
+        or (isinstance(n, ast.alias) and n.name.split(".")[-1] == name and n.asname is not None)
+        or (isinstance(n, ast.Constant) and n.value == name)
+        for n in ast.walk(tree)
+    )
+
+
+def _docstring_may_be_read(node: ast.AST, path: str, sha: str, repo: Path) -> bool:
+    """Something may read this docstring while the program runs: a route, tool or command
+    description, a schema built from a class, argparse help from __doc__. False only for a plain
+    function or class that no file passes on, or a module whose __doc__ no file can reach."""
+    def files_with(*words: str) -> list[str]:
+        patterns = [arg for word in words for arg in ("-e", word)]
+        found = _git("grep", "-l", "-z", "-F", "-w", "--all-match", *patterns, sha, "--", "*.py",
+                     cwd=repo).stdout
+        return [name.partition(":")[2] for name in found.split("\0") if name]
+
+    if isinstance(node, ast.Module):
+        pure = PurePosixPath(path)
+        name = pure.parent.name if pure.name == "__init__.py" else pure.stem
+        return any(
+            path in files_with(reader) or files_with(reader, name)
+            for reader in ("__doc__", "getdoc")
+        )
+    if node.decorator_list or getattr(node, "bases", None) or getattr(node, "keywords", None):
+        return True
+    return any(
+        _used_as_value(_git("show", f"{sha}:{f}", cwd=repo).stdout, node.name)
+        for f in files_with(node.name)
+    )
+
+
+def same_code(sha: str, changed: list[str], repo: Path) -> bool:
+    """True only when the commit provably leaves the program as it was (D-GATE-29006): besides
+    docs and records it modifies Python files alone, each parses to the same tree without its
+    docstrings, no comment a tool reads changed, and no changed docstring can be read at run
+    time. Anything unclear (an added, deleted or renamed file, a mode change, a syntax error, a
+    carriage return) is not the same."""
+    code = [f for f in changed if not f.startswith("docs/") and f not in RECORD_FILES
+            and (f.startswith("kestrel/") or PurePosixPath(f).suffix not in NON_PRODUCT_SUFFIXES)]
+    if not code or not all(f.endswith(".py") for f in code):
+        return False
+    raw = _git("diff-tree", "-z", "--no-renames", "--no-commit-id", "-r", sha, cwd=repo).stdout
+    fields = raw.split("\0")
+    for meta, path in zip(fields[::2], fields[1::2], strict=False):
+        old_mode, new_mode, *_blobs, status = meta.lstrip(":").split()
+        if path in code and (status != "M" or old_mode != new_mode):
+            return False
+    if _git("grep", "-l", "-F", "\r", f"{sha}^", sha, "--", *code, cwd=repo).stdout:
+        return False  # text mode hides a line-ending change
+    for path in code:
+        old, new = (_git("show", f"{rev}:{path}", cwd=repo).stdout for rev in (f"{sha}^", sha))
+        try:
+            trees = ast.parse(old), ast.parse(new)
+            before, after = (_split_docstrings(tree) for tree in trees)
+            if ast.dump(trees[0]) != ast.dump(trees[1]) or _directives(old) != _directives(new):
+                return False
+        except (SyntaxError, ValueError, RecursionError, tokenize.TokenError):
+            return False
+        for (_node, was), (node, now) in zip(before, after, strict=True):
+            if was != now and _docstring_may_be_read(node, path, sha, repo):
+                return False
+    return True
+
+
+def _is_test_module(path: str) -> bool:
+    name = PurePosixPath(path).name
+    return path.startswith("tests/") and name.startswith("test_") and path.endswith(".py")
+
+
+# What counts as running the infrastructure a new test is said to prove (#290, D-GATE-29002).
+_BUILTIN_FIXTURES = frozenset(
+    {"tmp_path", "tmp_path_factory", "tmpdir", "monkeypatch", "capsys", "capfd", "caplog",
+     "request", "recwarn", "pytestconfig", "cache", "pytester", "testdir", "record_property",
+     "self", "cls"}
+)
+_RUNNER_CALLS = ("run", "Popen", "check_output", "check_call", "call")
+
+
+def _mentions(tree: ast.Module, test_name: str, infra: tuple[str, ...] | list[str]) -> bool:
+    """The test, or a module-level name of its file that it uses, names a changed infrastructure
+    file: by an import, or in a string that holds the file's name."""
+    names = {PurePosixPath(f).name for f in infra}
+    stems = {PurePosixPath(f).stem for f in infra if f.endswith(".py")}
+    parts: dict[str, list[ast.AST]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            parts.setdefault(node.name, []).append(node)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                parts.setdefault((alias.asname or alias.name).split(".")[0], []).append(node)
+        elif isinstance(node, ast.Assign):
+            for name in (n for t in node.targets for n in ast.walk(t) if isinstance(n, ast.Name)):
+                parts.setdefault(name.id, []).append(node.value)
+    todo, seen = [test_name], set()
+    while todo:
+        name = todo.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        for node in (n for part in parts.get(name, []) for n in ast.walk(part)):
+            if isinstance(node, ast.Name):
+                if node.id in stems:
+                    return True
+                todo.append(node.id)
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                dotted = [getattr(node, "module", None) or "", *(a.name for a in node.names)]
+                if stems & {piece for text in dotted for piece in text.split(".")}:
+                    return True
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                if any(file in node.value for file in names):
+                    return True
+    return False
+
+
+def exercises_infra(source: str, test_name: str, infra: tuple[str, ...] | list[str]) -> bool:
+    """False when the named test does not assert on what the changed infrastructure produces.
+
+    A call whose result is thrown away, a fixture that is never read, or a pytest run nobody
+    looks at is no evidence (review round 2): the test must ASSERT on a value that comes from
+    the infrastructure. A value comes from it when it is (a) the result of a call into a changed
+    infrastructure module, of a function of the test's own module that makes such a call, of
+    pytest or of a subprocess, (b) a fixture that is not one of pytest's own, or (c) any name
+    assigned from an expression holding one of those or another such name. An assert (or an
+    expression run under pytest.raises) that holds one, directly or through a name, counts.
+    `assert conftest.RULE == 2` (a plain read), a text search of the source, or an unrelated
+    call beside an assert on a constant do not. An unreadable module counts as exercising, and so
+    does a test that never mentions the infrastructure (_mentions): it cannot be a mere look, so
+    its failure on the parent is what the rule does to every test, an autouse fixture for example
+    (D-GATE-29003). The check never blocks on a guess."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return True
+    funcs: dict[str, ast.AST] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            funcs.setdefault(node.name, node)
+    target = funcs.get(test_name)
+    if target is None or not _mentions(tree, test_name, infra):
+        return True
+    modules: set[str] = set()
+    for f in infra:
+        pure = PurePosixPath(f)
+        if pure.suffix == ".py":
+            modules.update({pure.stem, ".".join(pure.with_suffix("").parts)})
+    bound: dict[str, set[str]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                bound.setdefault((a.asname or a.name).split(".")[0], set()).add(a.name)
+        elif isinstance(node, ast.ImportFrom):
+            for a in node.names:
+                bound.setdefault(a.asname or a.name, set()).update(
+                    {f"{node.module or ''}.{a.name}", node.module or ""}
+                )
+
+    def is_infra_name(root: str) -> bool:
+        names = {root, *bound.get(root, set())}
+        return any(n == m or n.startswith(m + ".") for n in names for m in modules)
+
+    def root_and_attr(func: ast.AST) -> tuple[str, str]:
+        attr = func.attr if isinstance(func, ast.Attribute) else ""
+        while isinstance(func, (ast.Attribute, ast.Call, ast.Subscript)):
+            func = func.value if not isinstance(func, ast.Call) else func.func
+        return (func.id if isinstance(func, ast.Name) else ""), attr
+
+    calls_infra_cache: dict[str, bool] = {}
+
+    def calls_infra(name: str, seen: frozenset[str] = frozenset()) -> bool:
+        """The module's own function `name` makes a call that produces an infrastructure value."""
+        if name in calls_infra_cache:
+            return calls_infra_cache[name]
+        if name in seen:
+            return False
+        hit = any(
+            isinstance(n, ast.Call) and is_source_call(n, seen | {name})
+            for n in ast.walk(funcs[name])
+        )
+        calls_infra_cache[name] = hit
+        return hit
+
+    def is_source_call(node: ast.Call, seen: frozenset[str]) -> bool:
+        root, attr = root_and_attr(node.func)
+        if is_infra_name(root):
+            return True
+        if (root == "subprocess" and attr in _RUNNER_CALLS) or attr.startswith("runpytest"):
+            return True
+        if root == "pytest" and attr == "main":
+            return True
+        return root in funcs and root != test_name and calls_infra(root, seen)
+
+    tainted: set[str] = set()
+    args = target.args
+    params = {a.arg for a in [*args.posonlyargs, *args.args, *args.kwonlyargs]}
+    for deco in target.decorator_list:
+        if isinstance(deco, ast.Call) and deco.args:
+            first = deco.args[0]
+            if isinstance(first, ast.Constant) and isinstance(first.value, str):
+                params -= {x.strip() for x in first.value.split(",")}
+    tainted |= params - _BUILTIN_FIXTURES
+
+    def holds_source(expr: ast.AST) -> bool:
+        for n in ast.walk(expr):
+            if isinstance(n, ast.Name) and n.id in tainted:
+                return True
+            if isinstance(n, ast.Call) and is_source_call(n, frozenset({test_name})):
+                return True
+        return False
+
+    def names_in(target_node: ast.AST) -> list[str]:
+        return [n.id for n in ast.walk(target_node) if isinstance(n, ast.Name)]
+
+    for _ in range(4):  # a name can feed another name; a few passes settle the order
+        before = len(tainted)
+        for node in ast.walk(target):
+            if isinstance(node, ast.Assign) and holds_source(node.value):
+                tainted.update(n for t in node.targets for n in names_in(t))
+            elif isinstance(node, (ast.AnnAssign, ast.AugAssign)) and node.value is not None:
+                if holds_source(node.value):
+                    tainted.update(names_in(node.target))
+            elif isinstance(node, (ast.For, ast.AsyncFor)) and holds_source(node.iter):
+                tainted.update(names_in(node.target))
+            elif isinstance(node, (ast.With, ast.AsyncWith)):
+                for item in node.items:
+                    if item.optional_vars is not None and holds_source(item.context_expr):
+                        tainted.update(names_in(item.optional_vars))
+        if len(tainted) == before:
+            break
+    for node in ast.walk(target):
+        if isinstance(node, ast.Assert) and holds_source(node.test):
+            return True
+        if isinstance(node, (ast.With, ast.AsyncWith)):
+            for item in node.items:
+                ctx = item.context_expr
+                if isinstance(ctx, ast.Call) and root_and_attr(ctx.func) == ("pytest", "raises"):
+                    if any(holds_source(stmt) for stmt in node.body):
+                        return True
+    return False
 
 
 def failed_test_ids(pytest_output: str) -> list[str]:
@@ -584,9 +981,29 @@ class RunOutcome:
 # environment carries nothing the signed record's digest leaves out (Grok round 2, D-GATE-997).
 RED_FIRST_REPORT_ENV = "KESTREL_RED_FIRST_REPORT"
 RED_FIRST_REPORT_PLUGIN = "kestrel_red_first_report"
+# Both plugins below: each test's record says how it failed.
+_HOW_HOOK = """\
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    # How a failure happened: its phase and exception, "call:AssertionError" for an assertion.
+    outcome = yield
+    if call.excinfo is not None:
+        kind = call.excinfo.type
+        # pytest.raises and pytest.warns end in Failed, as a timeout does, but from their own code.
+        frames = [f.f_globals.get("__name__") for f, _line in traceback.walk_tb(call.excinfo.tb)]
+        asserted = issubclass(kind, AssertionError) or (
+            frames[-1] == "_pytest.outcomes" and frames[-2] in ("_pytest.raises", "_pytest.recwarn")
+        )
+        name = "AssertionError" if asserted else kind.__name__
+        outcome.get_result().kestrel_how = f"{call.when}:{name}"
+"""
+
 _REPORT_PLUGIN = """\
 import json
 import os
+import traceback
+
+import pytest
 
 _TESTS = {}
 _EVENTS = []
@@ -620,12 +1037,16 @@ def pytest_collectreport(report):
         _TESTS[report.nodeid] = ["error", ""]
 
 
+""" + _HOW_HOOK + """\
+
+
 def pytest_runtest_logreport(report):
     seen = _TESTS.get(report.nodeid)
     if seen is not None and seen[0] == "running":
         seen = None
     if report.failed:
-        _TESTS[report.nodeid] = ["failed", ""]
+        if seen is None or seen[0] != "failed":  # a teardown error never hides the test's own
+            _TESTS[report.nodeid] = ["failed", getattr(report, "kestrel_how", "")]
     elif report.skipped and (seen is None or seen[0] != "failed"):
         _TESTS[report.nodeid] = ["skipped", _skip_reason(report)]
     elif report.when == "call" and report.passed and seen is None:
@@ -714,12 +1135,17 @@ def red_first_verdict(
     fix_exit: int | None,
     parent: RunOutcome | None = None,
     fix: RunOutcome | None = None,
+    *,
+    assertion_only: bool = False,
 ) -> str | None:
     """None when the tests prove the fix; otherwise the reason they do not. A NotProven reason
     means a run skipped, ran nothing or left no record, which is neither a pass nor a failure
     (D-GATE-963). parent_exit: pytest exit code on the commit's parent (1 failed, 2 collection
     error, 0 passed, 5 nothing collected); fix_exit: exit code of the failing tests re-run on
-    the fix commit (None when not re-run); parent, fix: those runs' per-test records."""
+    the fix commit (None when not re-run); parent, fix: those runs' per-test records.
+    assertion_only (a commit whose code is test infrastructure, #290): only a test that fails by
+    its own assertion proves it; one that errors for want of the commit's own fixture, name or
+    import, or that its timeout ends, is no evidence (D-GATE-29003)."""
     if parent_exit == 0:
         if parent is None:
             return NotProven("not proven: the parent run left no per-test record")
@@ -754,8 +1180,26 @@ def red_first_verdict(
             f"not proven: the parent run ended inside {ended[0]} with status {parent_exit}, "
             "not as a timeout ends it"
         )
-    failing = parent.ids("failed", "error")
+    failing = red_ids(parent, assertion_only)
     if not failing:
+        presence = [n for n, (_k, r) in parent.tests.items() if r == PRESENCE_ONLY]
+        if assertion_only and presence:
+            return (
+                "the new tests that fail on the parent only read or compare the changed "
+                "infrastructure (" + ", ".join(n.split("::")[-1] for n in presence[:3]) + ") and "
+                "never run it, so they show it exists, not that it works; a test must call the "
+                "rule (or run pytest through it) and assert what it does"
+            )
+        if assertion_only and parent.ids("failed", "error"):
+            return (
+                "every new test that fails on the parent fails by an error, not an assertion ("
+                + ", ".join(
+                    f"{n.split('::')[-1]}: {parent.tests[n][1] or parent.tests[n][0]}"
+                    for n in parent.ids("failed", "error")[:3]
+                )
+                + "), so the parent's own infrastructure is missing something the test needs "
+                "and none of them shows the rule is wrong there"
+            )
         return NotProven(
             f"not proven: the parent run ended with status {parent_exit} but recorded no failing "
             "test"
@@ -786,6 +1230,18 @@ def red_first_verdict(
             + f", which fail on the parent (skipped, deselected or not run){skipped}"
         )
     return None
+
+
+def red_ids(parent: RunOutcome, assertion_only: bool) -> list[str]:
+    """The tests that fail on the parent and count as proof: every failure or collection error,
+    or with assertion_only just the tests whose call failed by an assertion."""
+    if not assertion_only:
+        return parent.ids("failed", "error")
+    return [
+        nodeid
+        for nodeid, (kind, reason) in parent.tests.items()
+        if kind == "failed" and reason in ASSERTION_REASONS
+    ]
 
 
 def _failing_on_fix(fix: RunOutcome | None) -> str:
@@ -1108,14 +1564,36 @@ def only_own(parent: RunOutcome, own: set[str], files: list[str]) -> RunOutcome:
     })
 
 
+def _withheld(sha: str, infra: tuple[str, ...], repo: Path) -> set[str]:
+    """The infrastructure files the parent keeps its own version of (or its lack of one). A helper
+    module the commit adds is not one: the parent has no version to test against, and without the
+    module the new tests would fail there by an import error instead of showing whether the
+    parent's own conftest.py or helpers are wrong (#290, D-GATE-29004)."""
+    return {
+        f for f in infra
+        if is_rule_infra_path(f) or _git("cat-file", "-e", f"{sha}^:{f}", cwd=repo).returncode == 0
+    }
+
+
 def _red_first_attempt(
-    sha: str, test_files: list[str], scratch: Path, repo: Path, browser: str | None
+    sha: str,
+    test_files: list[str],
+    scratch: Path,
+    repo: Path,
+    browser: str | None,
+    infra: tuple[str, ...] = (),
+    keep_parents: bool = False,
 ) -> tuple[str | None, dict]:
     """One parent run and, when tests fail there, one fix run, each in a fresh worktree:
-    (the verdict, the attempt's record: exit codes and per-test outcomes)."""
+    (the verdict, the attempt's record: exit codes, per-test outcomes, how each proving test
+    failed). infra: the commit's test infrastructure when that is its only code, which makes only
+    an assertion count; keep_parents: the parent keeps its own infrastructure (red_first_commit)."""
     wt = _make_worktree(f"{sha}^", scratch, repo)
     try:
-        _git("checkout", sha, "--", *test_files, cwd=wt)
+        withheld = _withheld(sha, infra, repo) if keep_parents else set()
+        overlay = [f for f in test_files if f not in withheld]
+        if overlay:
+            _git("checkout", sha, "--", *overlay, cwd=wt)
         # Every changed file under tests/ is checked out (fixtures, maps, conftest), but only the
         # test modules are pytest targets: a .toml or .json target is a usage error (status 4).
         targets = [
@@ -1128,7 +1606,9 @@ def _red_first_attempt(
             parent = only_own(parent, own_tests(sha, test_files, repo), test_files)
             if code in (1, 2) and not parent.ids("failed", "error"):
                 code = 0  # only tests the commit did not touch failed: no proof (#324)
-        failing = parent.ids("failed", "error") if parent else []
+            if infra:
+                parent = _mark_presence_only(parent, sha, repo, infra)
+        failing = red_ids(parent, bool(infra)) if parent else []
         fix_exit = None
         fix = None
         if code in (1, 2) and failing:
@@ -1137,7 +1617,7 @@ def _red_first_attempt(
                 fix_exit, fix = _pytest(fixed, test_files, ids=failing, browser_path=browser)
             finally:
                 _git("worktree", "remove", "--force", str(fixed), cwd=repo)
-        reason = red_first_verdict(code, fix_exit, parent, fix)
+        reason = red_first_verdict(code, fix_exit, parent, fix, assertion_only=bool(infra))
         return reason, {
             "verdict": _verdict_word(reason),
             "kind": reason.kind if isinstance(reason, Conviction) else "",
@@ -1145,9 +1625,35 @@ def _red_first_attempt(
             "parent": _outcomes(parent),
             "fix_exit": fix_exit,
             "fix": _outcomes(fix),
+            "mode": "infra" if keep_parents else "overlay",
+            "red": _how(parent, failing),
         }
     finally:
         _git("worktree", "remove", "--force", str(wt), cwd=repo)
+
+
+def _how(run: RunOutcome | None, ids: list[str]) -> dict[str, str]:
+    """How each of these tests failed ("call:AssertionError"), for the gate record."""
+    return {n: run.tests[n][1] or run.tests[n][0] for n in ids} if run else {}
+
+
+def _mark_presence_only(
+    parent: RunOutcome, sha: str, repo: Path, infra: tuple[str, ...]
+) -> RunOutcome:
+    """The parent's record with every assertion failure of a test that never runs the changed
+    infrastructure re-marked PRESENCE_ONLY, so red_ids leaves it out (exercises_infra)."""
+    marked = dict(parent.tests)
+    sources: dict[str, str] = {}
+    for nodeid, (kind, reason) in parent.tests.items():
+        if kind != "failed" or reason not in ASSERTION_REASONS:
+            continue
+        path, _, name = nodeid.partition("::")
+        if path not in sources:
+            sources[path] = _git("show", f"{sha}:{path}", cwd=repo).stdout
+        func = name.split("::")[-1].split("[")[0]
+        if not exercises_infra(sources[path], func, infra):
+            marked[nodeid] = ("failed", PRESENCE_ONLY)
+    return RunOutcome(marked)
 
 
 def red_first_commit(
@@ -1156,21 +1662,36 @@ def red_first_commit(
     scratch: Path,
     repo: Path | None = None,
     attempts: list[dict] | None = None,
+    *,
+    infra: tuple[str, ...] = (),
 ) -> str | None:
-    """Run one fix commit's tests on its parent. Returns None (proved) or the reason; a
+    """Run one commit's tests on its parent. Returns None (proved) or the reason; a
     NotProven reason when the tests skipped, ran nothing or left no record (D-GATE-963).
 
     A Conviction (the new tests pass on the parent, or still fail on the fix) may be a flake, so
     the whole pair runs once more in fresh worktrees (D-GATE-998). It stands only when the second
     attempt convicts the same way; when the two disagree the commit is NOT PROVEN (waivable,
     never ok), so the retry can turn a false conviction into not proven and never a failure into
-    a pass. Each attempt's record is appended to `attempts` when it is given."""
+    a pass. Each attempt's record is appended to `attempts` when it is given.
+
+    infra: the commit's shared test infrastructure when that is its only code (#290,
+    D-GATE-29003). With every changed file under tests/ copied on, the parent IS the fix, so when
+    the tests pass there the run that decides is a second one: the parent keeps its own
+    infrastructure (_withheld), and a new test must fail there by its own assertion."""
     repo = repo or ROOT
     browser = head_browser_path(repo) if any(_is_browser_test(f) for f in test_files) else None
-    reason, first = _red_first_attempt(sha, test_files, scratch, repo, browser)
+    keep = False
+    reason, first = _red_first_attempt(sha, test_files, scratch, repo, browser, infra)
+    if infra and isinstance(reason, PassesOnParent):
+        keep = True
+        reason, first = _red_first_attempt(
+            sha, test_files, scratch / "kept", repo, browser, infra, keep
+        )
     runs = [first]
     if isinstance(reason, Conviction):
-        again, second = _red_first_attempt(sha, test_files, scratch / "retry", repo, browser)
+        again, second = _red_first_attempt(
+            sha, test_files, scratch / "retry", repo, browser, infra, keep
+        )
         runs.append(second)
         if not (isinstance(again, Conviction) and again.kind == reason.kind):
             reason = NotProven(
@@ -1181,6 +1702,94 @@ def red_first_commit(
     if attempts is not None:
         attempts.extend(runs)
     return reason
+
+
+def _line_to_head(sha: str, repo: Path) -> list[str]:
+    """One line of commits from the child of `sha` up to HEAD, each the parent of the next."""
+    parents: dict[str, list[str]] = {}
+    out = _git("rev-list", "--ancestry-path", "--parents", f"{sha}..HEAD", cwd=repo).stdout
+    for row in out.splitlines():
+        commit, *rest = row.split()
+        parents[commit] = rest
+    line: list[str] = []
+    at = _git("rev-parse", "HEAD", cwd=repo).stdout.strip()
+    while at in parents:
+        line.append(at)
+        at = next((p for p in parents[at] if p in parents), "")
+    return line[::-1]
+
+
+def red_commit_proof(
+    sha: str, test_files: list[str], scratch: Path, repo: Path, deadline: float
+) -> tuple[dict | None, str]:
+    """(the proof, why there is none) for a commit that changes only tests/ (D-GATE-29007). When
+    its own tests fail on the commit itself, every one by assertion, it is the red half of a
+    later change, and it is proven when a later commit makes all of them pass, their source
+    unchanged. That commit is searched for in doubling steps and then by halving, so a range of n
+    commits costs about 2 log2(n) runs. ("", with no proof) means nothing fails on the commit."""
+    browser = head_browser_path(repo) if any(_is_browser_test(f) for f in test_files) else None
+    targets = [f for f in test_files if _is_test_module(f)]
+
+    def run(rev: str, name: str, ids: list[str] | None = None) -> RunOutcome | None:
+        worktree = _make_worktree(rev, scratch / name, repo)
+        try:
+            return _pytest(worktree, targets, ids=ids, browser_path=browser)[1]
+        finally:
+            _git("worktree", "remove", "--force", str(worktree), cwd=repo)
+
+    here = run(sha, "red")
+    if here is None:
+        return None, ""
+    here = only_own(here, own_tests(sha, test_files, repo), test_files)
+    red = here.ids("failed", "error")
+    if not red:
+        return None, ""
+    how = _how(here, red)
+    errors = [f"{n.split('::')[-1]}: {why}" for n, why in how.items()
+              if why not in ASSERTION_REASONS]
+    if errors:
+        return None, ("its tests also fail on the commit itself, not all by assertion ("
+                      + ", ".join(errors[:3]) + ")")
+
+    def sources(rev: str) -> dict[str, str | None]:
+        found = {}
+        for path in {n.split("::")[0] for n in red}:
+            text = _git("show", f"{rev}:{path}", cwd=repo)
+            tests = _test_sources(text.stdout if text.returncode == 0 else None)
+            found.update({n: tests.get(n.partition("::")[2].split("[")[0])
+                          for n in red if n.startswith(f"{path}::")})
+        return found
+
+    line, wanted, seen = _line_to_head(sha, repo), sources(sha), {}
+
+    def state(i: int) -> str:
+        """ "green" when every red test passes there, "changed" when its source is another."""
+        if i not in seen:
+            if sources(line[i]) != wanted:
+                seen[i] = "changed"
+            elif time.monotonic() > deadline:
+                raise TimeoutError
+            else:
+                after = run(line[i], f"later{i}", red)
+                green = after is not None and all(_passes_on_fix(n, after) for n in red)
+                seen[i] = "green" if green else "red"
+        return seen[i]
+
+    last = len(line) - 1
+    try:
+        low, high = -1, 0
+        while high <= last and state(high) == "red":
+            low, high = high, last + 1 if high == last else min(last, 2 * high + 1)
+        while high <= last and high - low > 1:
+            middle = (low + high) // 2
+            low, high = (middle, high) if state(middle) == "red" else (low, middle)
+    except TimeoutError:
+        return None, ("its tests are red on the commit itself, and the stage's budget ended before "
+                      "the commit that makes them pass was found")
+    if high > last or state(high) != "green":
+        return None, ("its tests are red on the commit itself, and no later commit makes all of "
+                      "them pass unchanged (" + ", ".join(n.split("::")[-1] for n in red[:3]) + ")")
+    return {"proof": "red commit", "green_at": line[high], "red": how}, ""
 
 
 def _registered_worktrees(repo: Path) -> list[str]:
@@ -1389,40 +1998,238 @@ def read_waivers(text: str | None, decisions: str) -> tuple[list[dict], list[str
 def red_first_problems(
     base: str, *, budget: float | None = None, log=print, repo: Path | None = None
 ) -> tuple[list[str], list[str]]:
-    """(problems, warnings) for every `fix:` commit on base..HEAD that adds or changes tests."""
+    """(problems, warnings) for every behavior-changing commit on base..HEAD."""
     result = red_first_run(base, budget=budget, log=log, repo=repo)
     return result.problems, result.warnings
 
 
-def _fix_commits(revs: list[str], repo: Path, log) -> list[tuple[str, str, list[str], bool]]:
-    """(sha, subject, changed files under tests/, has a browser test) for each fix commit that
-    changes a test module."""
-    out: list[tuple[str, str, list[str], bool]] = []
+class StageCommit(NamedTuple):
+    """One commit the stage checks: `files` are the files it adds or changes under tests/ (empty
+    when it has no test module), `infra` its test infrastructure when that is its only code,
+    `named` the tests its Red-test: lines name, and `tests_only` whether nothing outside tests/
+    but docs and records changed (red_commit_proof)."""
+
+    sha: str
+    subject: str
+    files: list[str]
+    browser: bool
+    infra: tuple[str, ...]
+    named: tuple[str, ...]
+    tests_only: bool = False
+
+
+def _subject(sha: str, repo: Path) -> str:
+    return _git("show", "-s", "--format=%s", sha, cwd=repo).stdout.strip()
+
+
+def _branch_range(base: str, repo: Path) -> list[str]:
+    """rev-list arguments for the commits this branch adds: base..HEAD without anything already
+    on origin/main, whatever the base. A rule never judges a merged commit (KF-094)."""
+    on_main = _git("rev-parse", "--verify", "-q", "origin/main^{commit}", cwd=repo).returncode == 0
+    return [f"{base}..HEAD", *(["^origin/main"] if on_main else [])]
+
+
+def _new_rule(sha: str, repo: Path) -> bool:
+    """The commit was written at or after NEW_RULE_START; one with no readable date counts."""
+    at = _git("show", "-s", "--format=%at", sha, cwd=repo).stdout.strip()
+    return not at.isdigit() or int(at) >= NEW_RULE_START
+
+
+def _earlier_rule(sha: str, subject: str, repo: Path, log) -> list[StageCommit]:
+    """The commit as the stage judged it before NEW_RULE_START: a lowercase fix: that changes a
+    test module, on its own tests. Anything else was not judged."""
+    if not is_fix_subject(subject) or not subject.startswith("fix"):
+        return []
+    files = [f for f in _paths("--diff-filter=AM", sha, cwd=repo) if f.startswith("tests/")]
+    tests = [f for f in files if _is_test_module(f)]
+    if not tests:
+        log(f"    red-first {sha[:10]} {subject[:60]}: no test file changed, skipped")
+        return []
+    return [StageCommit(sha, subject, files, any(_is_browser_test(f) for f in tests), (), ())]
+
+
+def _fix_commits(
+    revs: list[str],
+    repo: Path,
+    log,
+    warnings: list[str] | None = None,
+    unproven: list[dict] | None = None,
+    same: list[dict] | None = None,
+) -> list[StageCommit]:
+    """The commits the stage checks (#290, D-GATE-29002). What a commit changes decides, never its
+    label: product code, a gate rule or test infrastructure is behavior, and a commit that
+    changes any is checked on its own test modules or on the tests its Red-test: lines name. One
+    with neither is added to `unproven`, a problem unless a waiver names it (D-GATE-962). A fix:
+    commit with a test module is checked whatever it changes, as before. A checked commit under
+    another label is listed in `warnings`, and one that provably leaves the code as it was
+    (same_code) in `same`: it needs no proof. A commit from before NEW_RULE_START is judged by
+    the earlier rule alone (_earlier_rule)."""
+    warnings = warnings if warnings is not None else []
+    unproven = unproven if unproven is not None else []
+    same = same if same is not None else []
+    out: list[StageCommit] = []
     for sha in revs:
-        subject = _git("show", "-s", "--format=%s", sha, cwd=repo).stdout.strip()
+        subject = _subject(sha, repo)
+        if not _new_rule(sha, repo):
+            out += _earlier_rule(sha, subject, repo, log)
+            continue
+        changed = _paths(sha, cwd=repo)
+        infra = [f for f in changed if is_infra_path(f)]
+        if "pyproject.toml" in changed and pyproject_pytest_changed(sha, repo):
+            infra.append("pyproject.toml")
+        gate = [f for f in changed if is_gate_rule_path(f)]
+        product = [f for f in changed if is_product_path(f) and f not in infra]
+        behavior = [*product, *gate, *infra]
+        files = [f for f in _paths("--diff-filter=AM", sha, cwd=repo) if f.startswith("tests/")]
+        tests = [f for f in files if _is_test_module(f)]
+        if not behavior and not (tests and is_fix_subject(subject)):
+            continue
+        if behavior and same_code(sha, changed, repo):
+            same.append({"sha": sha, "subject": subject, "kind": "plain", "verdict": "ok",
+                         "seconds": 0.0, "proof": "same code"})
+            log(f"    red-first {sha[:10]} {subject[:60]}: ok (comments and docstrings only)")
+            continue
+        message = _git("show", "-s", "--format=%B", sha, cwd=repo).stdout
+        named = tuple(dict.fromkeys(RED_TEST_LINE.findall(message))) if behavior else ()
+        if not tests and not named:
+            unproven.append({
+                "sha": sha, "subject": subject, "kind": "plain",
+                "why": f"it changes {', '.join(behavior[:3])} and adds no test module or named "
+                       "red test, so nothing proves it",
+            })
+            log(f"    red-first {sha[:10]} {subject[:60]}: no test module or named red test")
+            continue
         if not is_fix_subject(subject):
-            continue
-        files = [
-            f
-            for f in _git(
-                "diff-tree",
-                "--no-commit-id",
-                "--name-only",
-                "-r",
-                "--diff-filter=AM",
-                sha,
-                cwd=repo,
-            ).stdout.splitlines()
-            if f.startswith("tests/")
-        ]
-        tests = [
-            f for f in files if PurePosixPath(f).name.startswith("test_") and f.endswith(".py")
-        ]
-        if not tests:
-            log(f"    red-first {sha[:10]} {subject[:60]}: no test file changed, skipped")
-            continue
-        out.append((sha, subject, files, any(_is_browser_test(f) for f in tests)))
+            warnings.append(
+                f"WARNING red-first: {sha[:10]} is labeled {subject.split(':')[0][:30]!r} but it "
+                f"changes {_what(product, gate, infra)}; checked as a fix (D-GATE-29002)."
+            )
+        browser = any(_is_browser_test(f) for f in [*tests, *(n.split("::")[0] for n in named)])
+        out.append(StageCommit(
+            sha, subject, files if tests else [], browser,
+            tuple(infra) if infra and not product and not gate else (), named,
+            all(f.startswith(("tests/", "docs/")) or f in RECORD_FILES for f in changed),
+        ))
     return out
+
+
+def _what(product: list[str], gate: list[str], infra: list[str]) -> str:
+    for kind, paths in (("product code", product), ("the gate's own rules", gate),
+                        ("shared test infrastructure", infra)):
+        if paths:
+            return f"{kind} ({', '.join(paths[:3])})"
+    return "nothing"
+
+
+_CONFLICT = re.compile(r"(<{7}|\|{7}|={7}|>{7})( |$)")
+
+
+def _merge_sides(text: str) -> tuple[Counter[str], list[list[str]]]:
+    """One file as git's automatic merge left it, conflicts in diff3 style: (every line it took
+    from either side, once where both added it; the texts that keep both sides of every conflict,
+    ours first or theirs first). There is no such text without a conflict marker (a deleted or
+    binary file), or where a conflict replaces lines of the common base: there a resolution is a
+    choice."""
+    first: list[str] = []
+    second: list[str] = []
+    ours: list[str] = []
+    theirs: list[str] = []
+    part, conflicts, choice = "", 0, False
+    taken: Counter[str] = Counter()
+    for line in text.splitlines():
+        mark = _CONFLICT.match(line)
+        after = {("", "<"): "ours", ("ours", "|"): "base", ("base", "="): "theirs",
+                 ("theirs", ">"): "end"}.get((part, line[0] if mark else ""))
+        if after == "ours":
+            part, ours, theirs = after, [], []
+        elif after == "end":
+            part, conflicts = "", conflicts + 1
+            taken += Counter(ours) | Counter(theirs)
+            first += ours + theirs
+            second += theirs + ours
+        elif after:
+            part = after
+        elif part == "base":
+            choice = True
+        elif part:
+            (ours if part == "ours" else theirs).append(line)
+        else:
+            taken[line] += 1
+            first.append(line)
+            second.append(line)
+    return taken, [first, second] if conflicts and not choice and not part else []
+
+
+def _own_merge_paths(sha: str, parents: list[str], repo: Path) -> tuple[list[str], str]:
+    """(the paths where a merge of two parents carries unproven work of its own, "") or ([], why
+    git could not say). Git's own automatic merge of the parents is the measure (D-GATE-29002):
+    each side's commits carry the proof of everything in it, so the same tree is no change. In a
+    file that differs from it, or that git left in conflict, behavior is unproven unless the
+    resolution kept both sides' added lines and nothing else, and a file under tests/ is when a
+    line of either side is gone (blank lines, comments and imports aside)."""
+    redo = _git("-c", "merge.conflictStyle=diff3", "merge-tree", "--write-tree", "--name-only",
+                "--no-messages", "-z", *parents, cwd=repo)
+    tree, *conflicted = [part for part in redo.stdout.split("\0") if part] or [""]
+    if redo.returncode not in (0, 1) or not re.fullmatch(r"[0-9a-f]{40,64}", tree):
+        return [], (f"git could not redo this merge (merge-tree ended with {redo.returncode}), so "
+                    "nothing proves it; the check needs git 2.38 or newer and both parents")
+
+    def text(rev: str, path: str) -> str:
+        return _git("show", f"{rev}:{path}", cwd=repo).stdout
+
+    own = []
+    for path in dict.fromkeys([*_paths(tree, f"{sha}^{{tree}}", cwd=repo), *conflicted]):
+        behavior = _is_behavior(path)
+        if not behavior and not path.startswith("tests/"):
+            continue
+        merged = text(sha, path).splitlines()
+        taken, both = _merge_sides(text(tree, path))
+        if behavior:
+            fine = path in conflicted and any(
+                [ln for ln in merged if ln.strip()] == [ln for ln in kept if ln.strip()]
+                for kept in both
+            )
+        else:
+            fine = not any(line.strip() and not line.lstrip().startswith(("#", "import ", "from "))
+                           for line in taken - Counter(merged))
+        if not fine:
+            own.append(path)
+    return own, ""
+
+
+def _is_behavior(path: str) -> bool:
+    return is_product_path(path) or is_gate_rule_path(path) or is_infra_path(path)
+
+
+def _merge_changes(merges: list[str], repo: Path, log) -> list[dict]:
+    """The unproven changes a merge commit carries of its own (a conflict resolution, a side
+    dropped, an "evil" merge): they appear in no non-merge commit and have no single parent to
+    prove them against (_own_merge_paths). A merge git cannot redo is unproven too, and so is one
+    of more than two parents that changes behavior or a test. Unproven is a problem unless
+    waived (D-GATE-962). A merge from before NEW_RULE_START is not judged (D-GATE-29009)."""
+    unproven: list[dict] = []
+    for sha in merges:
+        if not _new_rule(sha, repo):
+            continue
+        parents = _git("rev-list", "--parents", "-n", "1", sha, cwd=repo).stdout.split()[1:]
+        if len(parents) == 2:
+            own, why = _own_merge_paths(sha, parents, repo)
+        else:
+            changed = dict.fromkeys(p for parent in parents for p in _paths(parent, sha, cwd=repo))
+            own = [p for p in changed if _is_behavior(p) or p.startswith("tests/")]
+            why = ""
+        if own:
+            why = (f"the merge itself changes {', '.join(own[:3])} beyond the clean merge of its "
+                   "parents; nothing proves the resolution")
+            if len(parents) != 2:
+                why += f" (it has {len(parents)} parents, and git redoes only a merge of two)"
+        if why:
+            unproven.append(
+                {"sha": sha, "subject": _subject(sha, repo), "kind": "plain", "why": why}
+            )
+        else:
+            log(f"    red-first {sha[:10]}: clean combined merge, no change of its own")
+    return unproven
 
 
 # ---- inherited red-first debt (D-GATE-1001) -----------------------------------------------------
@@ -1573,6 +2380,9 @@ def red_first_class(entry: dict) -> str:
 _CALL_PLUGIN = """\
 import json
 import os
+import traceback
+
+import pytest
 
 _TESTS = {}
 
@@ -1582,10 +2392,13 @@ def pytest_collectreport(report):
         _TESTS[report.nodeid] = ["error", ""]
 
 
+""" + _HOW_HOOK + """\
+
+
 def pytest_runtest_logreport(report):
     if report.when == "call":
         if _TESTS.get(report.nodeid, [""])[0] != "error":
-            _TESTS[report.nodeid] = [report.outcome, ""]
+            _TESTS[report.nodeid] = [report.outcome, getattr(report, "kestrel_how", "")]
     elif report.failed:
         _TESTS[report.nodeid] = ["error", ""]
     elif report.skipped:
@@ -1618,10 +2431,28 @@ def _not_as(run: RunOutcome | None, ids: list[str], wanted: str) -> list[str]:
     return wrong
 
 
+def _strict_named(run: RunOutcome, sha: str, repo: Path, infra: tuple[str, ...]) -> RunOutcome:
+    """A named run on the parent of an infrastructure commit: a failure that is not an assertion
+    that depends on the infrastructure is not "failed" (red_ids, D-GATE-29003)."""
+    marked = _mark_presence_only(run, sha, repo, infra)
+    return RunOutcome({
+        n: (f"failed by {why or 'an error'}, not an assertion on what it does", why)
+        if kind == "failed" and why not in ASSERTION_REASONS else (kind, why)
+        for n, (kind, why) in marked.tests.items()
+    })
+
+
 def _named_attempt(
-    sha: str, ids: list[str], files: list[str], scratch: Path, repo: Path, browser: str | None
+    sha: str,
+    ids: list[str],
+    files: list[str],
+    scratch: Path,
+    repo: Path,
+    browser: str | None,
+    infra: tuple[str, ...] = (),
 ) -> str | None:
-    """The named tests on the parent (all failed) and on the fix (all passed), or why not."""
+    """The named tests on the parent (all failed) and on the fix (all passed), or why not. The
+    reason is NotProven when a skip is all that is wrong (D-GATE-963)."""
     for rev, folder, wanted, where in (
         (f"{sha}^", "parent", "failed", "the parent"),
         (sha, "fix", "passed", "the fix"),
@@ -1633,9 +2464,15 @@ def _named_attempt(
             )
         finally:
             _git("worktree", "remove", "--force", str(worktree), cwd=repo)
+        if infra and run and wanted == "failed":
+            run = _strict_named(run, sha, repo, infra)
         wrong = _not_as(run, ids, wanted)
         if wrong:
-            return f"on {where} not {wanted}: {'; '.join(wrong[:5])}"
+            why = f"on {where} not {wanted}: {'; '.join(wrong[:5])}"
+            if all(w.endswith(" (skipped)") for w in wrong):
+                return NotProven(why)
+            passed = wanted == "failed" and all(w.endswith(" (passed)") for w in wrong)
+            return PassesOnParent(why) if passed else why
     return None
 
 
@@ -1659,11 +2496,20 @@ def red_test_corrections(sha: str, repo: Path | None = None) -> list[str]:
     return list(dict.fromkeys(found))
 
 
-def new_fix_problems(sha: str, repo: Path | None = None, scratch: Path | None = None) -> list[str]:
-    """A fix: after the baseline is proven only by the tests its Red-test: lines name: they
-    precede it, fail on its parent as committed and pass on it, twice (D-GATE-1001)."""
+def new_fix_problems(
+    sha: str,
+    repo: Path | None = None,
+    scratch: Path | None = None,
+    *,
+    infra: tuple[str, ...] = (),
+    rule: str = "inherited debt",
+) -> list[str]:
+    """A commit is proven by the tests its Red-test: lines name: they precede it, fail on its
+    parent as committed and pass on it, twice (D-GATE-1001; every branch since D-GATE-29005).
+    infra: its test infrastructure when that is its only code, which makes only an assertion
+    count. The problem is NotProven when the tests only skipped or the two attempts disagree."""
     repo = repo or ROOT
-    head = f"RULE inherited debt: {sha[:10]}"
+    head = f"RULE {rule}: {sha[:10]}"
     message = _git("show", "-s", "--format=%B", sha, cwd=repo).stdout
     ids = list(dict.fromkeys(RED_TEST_LINE.findall(message)))
     if not ids:
@@ -1679,7 +2525,7 @@ def new_fix_problems(sha: str, repo: Path | None = None, scratch: Path | None = 
     changed = _git("diff-tree", "--no-commit-id", "--name-only", "--no-renames", "-r", "-z", sha,
                    cwd=repo).stdout.split("\0")
     changed = [name for name in changed if name]
-    if all(_is_test_or_doc(name) for name in changed):
+    if not infra and all(_is_test_or_doc(name) for name in changed):
         return [f"{head} is a fix: that changes only tests and docs; that cannot satisfy red-first"]
     files = list(dict.fromkeys(nodeid.split("::")[0] for nodeid in ids))
     for name in files:
@@ -1696,7 +2542,7 @@ def new_fix_problems(sha: str, repo: Path | None = None, scratch: Path | None = 
     browser = head_browser_path(repo) if any(_is_browser_test(f) for f in files) else None
     try:
         outcomes = [
-            _named_attempt(sha, ids, files, scratch / f"{sha[:12]}-{n}", repo, browser)
+            _named_attempt(sha, ids, files, scratch / f"{sha[:12]}-{n}", repo, browser, infra)
             for n in (1, 2)
         ]
     finally:
@@ -1706,7 +2552,12 @@ def new_fix_problems(sha: str, repo: Path | None = None, scratch: Path | None = 
     if not failed:
         return []
     disagreed = " (the two attempts disagree)" if len(failed) == 1 else ""
-    return [f"{head}: not proven by its named tests{disagreed}: {failed[0]}"]
+    problem = f"{head}: not proven by its named tests{disagreed}: {failed[0]}"
+    unsure = disagreed or all(isinstance(why, NotProven) for why in failed)
+    if unsure:
+        return [NotProven(problem)]
+    passed = all(isinstance(why, PassesOnParent) for why in failed)
+    return [PassesOnParent(problem) if passed else problem]
 
 
 def _debt_verdict(
@@ -1756,7 +2607,7 @@ def red_first_only(sha: str, repo: Path | None = None, platform: str | None = No
         print("Red-first only: refused; name the sha of a fix: commit that is on HEAD.")
         return 1
     commits = _fix_commits([full], repo, print)
-    if not commits:
+    if not commits or not commits[0].files:
         print(f"Red-first only: {full[:10]} not_run on {platform}; not proven.")
         return 1
     files = commits[0][2]
@@ -1807,7 +2658,9 @@ def red_first_run(
     manifest=None,
     platform: str | None = None,
 ) -> RedFirstResult:
-    """Check every `fix:` commit on base..HEAD that adds or changes a test module (D-TEST-6).
+    """Check every commit on base..HEAD, and not on origin/main, that changes behavior, whatever
+    its label (D-TEST-6, D-GATE-29002): on its own test modules, or on the tests its Red-test:
+    lines name. While inherited debt is in range, only the fix: commits D-GATE-1001 lists.
 
     Commits without a browser test run in a pool, each in its own temporary worktrees; browser
     commits run one at a time after them. `budget` None scales it with the work
@@ -1817,7 +2670,8 @@ def red_first_run(
 
     `records` (a redfirst_sign.Store) turns on signed records (D-GATE-997): a commit whose
     stored record verifies against facts derived now, with verdict ok, counts as checked without
-    a run; every other commit runs as before and its result is signed and kept. `only` limits
+    a run; every other commit runs as before and its result is signed and kept. Tests a commit
+    names are part of its record; a red commit's proof is not kept (D-GATE-29009). `only` limits
     the run to those full shas (the post-commit precheck). `check_browser` None follows
     RED_FIRST_CHECK_BROWSER; a precheck passes its own choice instead of changing that global."""
     repo = repo or ROOT
@@ -1828,11 +2682,16 @@ def red_first_run(
     stale = remove_red_first_worktrees(repo)
     if stale:
         log(f"    red-first: removed {len(stale)} worktree(s) an earlier run left behind")
-    revs = _git("rev-list", "--no-merges", "--reverse", f"{base}..HEAD", cwd=repo).stdout.split()
-    started = time.monotonic()
-    commits = _fix_commits(revs, repo, log)
+    mine = _branch_range(base, repo)
+    revs = _git("rev-list", "--no-merges", "--reverse", *mine, cwd=repo).stdout.split()
+    merges = _git("rev-list", "--merges", *mine, cwd=repo).stdout.split()
     if only is not None:
-        commits = [c for c in commits if c[0] in only]
+        revs, merges = [r for r in revs if r in only], [m for m in merges if m in only]
+    started = time.monotonic()
+    warnings: list[str] = []
+    unproven: list[dict] = []
+    same: list[dict] = []
+    commits = _fix_commits(revs, repo, log, warnings, unproven, same)
     browser_on = RED_FIRST_CHECK_BROWSER if check_browser is None else check_browser
     # Inherited debt (D-GATE-1001). `only` is the post-commit precheck, which gives no verdict.
     debt: dict | None = None
@@ -1854,7 +2713,11 @@ def red_first_run(
         if refused:  # no test runs: the list cannot be accepted here
             return RedFirstResult(refused, [], [], [], [], 0.0, 0.0, workers, debt=debt)
         inherited = {sha for sha, _kind in manifest.INHERITED}
-        commits = [c for c in commits if _is_ancestor(c[0], manifest.BASELINE, repo)]
+        # The frozen classes were measured under the rule of that time, so it is what runs here.
+        commits = [c._replace(infra=(), named=(), tests_only=False) for c in commits
+                   if c.files and is_fix_subject(c.subject)
+                   and _is_ancestor(c.sha, manifest.BASELINE, repo)]
+        warnings, unproven, merges, same = [], [], [], []
         # Every fix: after the baseline, with or without a test file of its own, except the
         # ones the manifest lists as merged before the Red-test rule (D-GATE-2086).
         excused = merged_before_rule(manifest)
@@ -1865,26 +2728,32 @@ def red_first_run(
                     debt["merged_before_rule"].append(sha)
                 else:
                     new_commits.append((sha, subject))
+    unproven += _merge_changes(merges, repo, log)
     if records is not None:
         records.key(create=False)
         if records.key_note:
             log(f"    red-first: {records.key_note}")
+    # A waiver cannot stand beside the debt manifest (_debt_verdict).
+    waivers, waiver_warnings = read_waivers(
+        _file_text(repo / RED_FIRST_WAIVERS), _file_text(repo / "the private decision log") or ""
+    )
+    if debt is not None:
+        waivers = []
     counts = {"verified": 0, "recomputed": 0, "refused": 0}
     counts_lock = threading.Lock()
-    plain = [c for c in commits if not c[3]]
-    browser = [c for c in commits if c[3]]
+    plain = [c for c in commits if not c.browser]
+    browser = [c for c in commits if c.browser]
     if budget is None:
         budget = red_first_budget(
             len(plain), len(browser) if browser_on else 0, workers
         )
     problems: list[str] = []
-    warnings: list[str] = []
-    checked: list[dict] = []
-    unchecked: list[dict] = []
+    checked: list[dict] = list(same)
+    unchecked: list[dict] = list(unproven)
     stop = threading.Event()
     scratch = Path(tempfile.mkdtemp(prefix=RED_FIRST_SCRATCH_PREFIX, dir=_scratch_parent()))
 
-    def one(item: tuple[str, str, list[str], bool]) -> None:
+    def one(item: StageCommit) -> None:
         if stop.is_set():  # interrupted or timed out: start nothing new
             return
         try:
@@ -1893,12 +2762,14 @@ def red_first_run(
             stop.set()  # a timeout or crash anywhere in one commit's step starts no other
             raise
 
-    def proved_by_record(sha: str, files: list[str], is_browser: bool):
-        """(the facts a record must match, whether a stored record already proves them)."""
+    def proved_by_record(item: StageCommit):
+        """(the facts a record must match, the stored record that already proves them or None)."""
         if records is None:
-            return None, False
+            return None, None
+        sha, is_browser = item.sha, item.browser
         env = red_first_env(head_browser_path(repo) if is_browser else None, live=is_browser)
-        facts = records.facts(sha, files, list(RED_FIRST_PYTEST_ARGS), env)
+        facts = records.facts(sha, item.files, list(RED_FIRST_PYTEST_ARGS), env,
+                              list(item.named), named_corrections(item, repo))
         record, refused = records.lookup(facts)
         with counts_lock:
             counts["refused"] += 1 if refused else 0
@@ -1906,20 +2777,27 @@ def red_first_run(
         if refused:
             log(f"    red-first {sha[:10]}: stored record(s) refused "
                 f"({', '.join(dict.fromkeys(refused))}); running it")
-        return facts, record is not None
+        return facts, record
 
-    def check(item: tuple[str, str, list[str], bool]) -> None:
-        sha, subject, files, is_browser = item
-        entry = {"sha": sha, "subject": subject, "kind": "browser" if is_browser else "plain"}
+    def check(item: StageCommit) -> None:
+        sha, subject, files, is_browser, infra, named, tests_only = item
+        entry = {"sha": sha, "subject": subject, "kind": "browser" if is_browser else "plain",
+                 **({"infra_files": list(infra)} if infra else {})}
         facts, proved = (
-            (None, False) if sha in inherited else proved_by_record(sha, files, is_browser)
+            (None, None) if sha in inherited else proved_by_record(item)
         )
 
         def classed(**run) -> dict:
             return {} if debt is None else {"class": red_first_class(run)}
 
+        def how(runs) -> dict:
+            """How the commit was proven by its own tests: which failed on the parent, and how."""
+            last = runs[-1] if runs else {}
+            return {"proof": "own tests", **{k: last[k] for k in ("mode", "red") if k in last}}
+
         if proved:
             checked.append({**entry, "verdict": "ok", "seconds": 0.0, "source": "record",
+                            **(proved.get("proof") or how(proved.get("attempts"))),
                             **classed(reason=None)})
             log(f"    red-first {sha[:10]} {subject[:60]}: ok (a signed record proves it)")
             return
@@ -1935,9 +2813,28 @@ def red_first_run(
         own = scratch / sha[:12]
         own.mkdir()
         attempts: list[dict] = []
-        reason = red_first_commit(sha, files, own, repo, attempts)
+        reason: str | None = None
+        red_proof, not_red = None, ""
+        if tests_only and files:
+            red_proof, not_red = red_commit_proof(sha, files, own / "line", repo, started + budget)
+        if files and not red_proof:
+            # Only an infrastructure commit is told so: every other call stays as it was.
+            reason = red_first_commit(sha, files, own, repo, attempts,
+                                      **({"infra": infra} if infra else {}))
+        proof = red_proof or how(attempts)
+        if named and (reason is not None or not files):
+            found = new_fix_problems(sha, repo, own / "named", infra=infra, rule="red-first")
+            if not found:
+                reason = None
+                proof = {"proof": "named tests",
+                         "named": red_test_corrections(sha, repo) or list(named)}
+            elif reason is None or (
+                isinstance(reason, NotProven) and not isinstance(found[0], NotProven)
+            ):
+                reason = found[0]  # a conviction outranks "not proven" (D-GATE-962)
         seconds = round(time.monotonic() - began, 1)
-        if records is not None and facts is not None:
+        # A red commit is proven by a later one, so its record could never stand on its own.
+        if records is not None and facts is not None and not red_proof:
             kept = records.save({
                 "v": records.version,
                 "origin": facts.origin,
@@ -1947,6 +2844,9 @@ def red_first_run(
                 "tests": facts.tests,
                 "argv": facts.argv,
                 "env": facts.env,
+                "named": facts.named,
+                "corrections": facts.corrections,
+                "proof": proof if reason is None else {},
                 "verdict": _verdict_word(reason),
                 "reason": "" if reason is None else str(reason),
                 "attempts": attempts,
@@ -1957,7 +2857,13 @@ def red_first_run(
         if len(attempts) > 1:
             log(f"    red-first {sha[:10]}: retried once; attempts: "
                 + ", ".join(a["verdict"] for a in attempts))
-        if isinstance(reason, NotProven):
+        if reason is not None and not_red:
+            reason = type(reason)(f"{reason}; {not_red}")
+        # A refactor's test passes on the parent by design, so a recorded waiver covers it. A fix:
+        # commit whose test passes there fixed nothing the test can see: no waiver (D-GATE-962).
+        refactor = (isinstance(reason, PassesOnParent) and not is_fix_subject(subject)
+                    and _waiver_for(sha, waivers) is not None)
+        if isinstance(reason, NotProven) or refactor:
             # A skip proves nothing: the commit counts as not checked, so it fails the gate
             # unless a waiver names it (D-GATE-963, D-GATE-960, D-GATE-962).
             unchecked.append({**entry, "why": str(reason), "seconds": seconds,
@@ -1969,10 +2875,15 @@ def red_first_run(
             return
         verdict = "ok" if reason is None else "failed"
         checked.append({**entry, "verdict": verdict, "seconds": seconds,
+                        **(proof if reason is None else {}),
                         **classed(reason=reason, attempts=attempts)})
         if reason is None:
             log(
-                f"    red-first {sha[:10]} {subject[:60]}: ok (a new test fails on the parent)"
+                f"    red-first {sha[:10]} {subject[:60]}: ok ("
+                + {"own tests": "a new test fails on the parent",
+                   "named tests": "its named tests, twice",
+                   "red commit": f"red until {proof.get('green_at', '')[:10]}",
+                   }[proof["proof"]] + ")"
                 f" [{entry['kind']}, {seconds:.0f}s]"
             )
             return
@@ -1981,7 +2892,8 @@ def red_first_run(
             f"RULE red-first: commit {sha[:10]} ({subject[:70]}): {reason}. Fix: write a "
             f"test that drives the real route or entry point and fails on the old code "
             f"(run `git stash` or check out {sha[:10]}^ and run the test to see it fail), "
-            "then amend the commit; see D-TEST-6."
+            "then amend the commit, or commit the red test first and name it on a "
+            "`Red-test: tests/<file>.py::<test>` line; see D-TEST-6 and D-GATE-29002."
         )
 
     pool: ThreadPoolExecutor | None = None
@@ -2017,7 +2929,8 @@ def red_first_run(
         if pool is not None:
             pool.shutdown(wait=True, cancel_futures=True)
         remove_red_first_worktrees(repo, scratch)
-    order = {sha: i for i, sha in enumerate(revs)}
+    everything = _git("rev-list", "--reverse", *mine, cwd=repo).stdout.split()
+    order = {sha: i for i, sha in enumerate(everything)}
     checked.sort(key=lambda e: order[e["sha"]])
     unchecked.sort(key=lambda e: order[e["sha"]])
     problems.sort()
@@ -2030,29 +2943,22 @@ def red_first_run(
             f"{len(debt['inherited'])} found; merged before the Red-test rule: "
             f"{len(merged_before_rule(manifest))} listed, {len(debt['merged_before_rule'])} "
             f"in range; new fix commits: {len(new_commits)}, new failures: {len(new_failures)}")
-        _waivers, warned = read_waivers(
-            _file_text(repo / RED_FIRST_WAIVERS),
-            _file_text(repo / "the private decision log") or "",
-        )
         return RedFirstResult(
-            problems + new_failures, warned, checked, unchecked, [], budget,
+            problems + new_failures, waiver_warnings, checked, unchecked, [], budget,
             time.monotonic() - started, workers, counts, debt=debt,
         )
-    waivers, waiver_warnings = read_waivers(
-        _file_text(repo / RED_FIRST_WAIVERS), _file_text(repo / "the private decision log") or ""
-    )
     warnings += waiver_warnings
     waived: list[dict] = []
     still_open: list[dict] = []
     for entry in unchecked:
-        match = next((w for w in waivers if entry["sha"].startswith(w["commit"])), None)
+        match = _waiver_for(entry["sha"], waivers)
         if match:
             waived.append({**entry, "decision": match["decision"], "reason": match["reason"]})
         else:
             still_open.append(entry)
     if waived:
         warnings.append(
-            f"WARNING red-first: {len(waived)} fix commit(s) NOT checked, waived in "
+            f"WARNING red-first: {len(waived)} commit(s) NOT checked, waived in "
             f"{RED_FIRST_WAIVERS}: "
             + "; ".join(
                 f"{e['sha'][:10]} {e['subject'][:60]} ({e['decision']}: {e['reason']})"
@@ -2061,10 +2967,12 @@ def red_first_run(
         )
     if still_open:
         problems.append(
-            f"RULE red-first: {len(still_open)} fix commit(s) were NOT checked or NOT proven "
+            f"RULE red-first: {len(still_open)} commit(s) were NOT checked or NOT proven "
             f"(budget {budget:.0f}s, {len(checked)} checked): "
             + "; ".join(f"{e['sha'][:10]} {e['subject'][:60]} ({e['why']})" for e in still_open)
-            + ". Fix: run the full gate on a machine with time, and where a test was skipped, "
+            + ". Fix: where a commit has no test, commit the red test first and name it on a "
+            "`Red-test: tests/<file>.py::<test>` line; run the full gate on a machine with "
+            "time, and where a test was skipped, "
             "on one where it can run (the reason says why it skipped), or record a waiver for each "
             f"commit in {RED_FIRST_WAIVERS} (commit, a decision recorded in "
             "the private decision log, reason); see D-GATE-960."
@@ -2080,6 +2988,15 @@ def red_first_run(
         workers,
         counts,
     )
+
+
+def _waiver_for(sha: str, waivers: list[dict]) -> dict | None:
+    return next((w for w in waivers if sha.startswith(w["commit"])), None)
+
+
+def named_corrections(item: StageCommit, repo: Path) -> list[str]:
+    """What a record of `item` must hold as its corrections: none where no test is named."""
+    return red_test_corrections(item.sha, repo) if item.named else []
 
 
 def gate_records(repo: Path):
@@ -2242,6 +3159,18 @@ def _quality_lint(
                 (warnings if finding.warning else problems).append(str(finding))
 
 
+def branch_history_problems(base: str) -> list[str]:
+    """scripts/history_rules.py on base..HEAD (private; absent from the public tree)."""
+    here = Path(__file__).resolve().parent
+    if not (here / "history_rules.py").is_file():
+        return [] if public_export_note(here.parent) else ["RULE history_rules.py is missing"]
+    if str(here) not in sys.path:
+        sys.path.insert(0, str(here))
+    import history_rules  # noqa: PLC0415
+
+    return history_rules.history_problems(base, ROOT)
+
+
 def run_static(
     base: str, changed_lines: dict[str, set[int]], changed_names: list[str]
 ) -> tuple[list[str], list[str]]:
@@ -2296,6 +3225,7 @@ def run_static(
     )
 
     problems += changelog_problems(base)
+    problems += branch_history_problems(base)
     _quality_lint(changed_lines, problems, warnings, base=base)
     return problems, warnings
 

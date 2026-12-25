@@ -2,7 +2,7 @@
 <div class="ap-draft" data-testid="follow-up-dialog"{% if pending %}
      hx-get="/pursuits/{{ pid }}/follow-up" hx-trigger="every 2s" hx-target="this" hx-swap="outerHTML"{% endif %}>
   <p>You review, edit and copy the draft. Kestrel never sends it.</p>
-  {% if error %}<p class="ap-sherr" role="alert">{{ error }}</p>{% endif %}
+  {% if error %}<p class="ap-sherr" role="alert" data-k-refused>{{ error }}</p>{% endif %}
   {% if pending %}
   <p role="status" data-testid="follow-up-pending">{{ 'Writing your draft' if task.status == 'leased' else 'Draft queued' }}. You can close this dialog and return later.</p>
   {% elif result %}
@@ -13,7 +13,7 @@
   <button type="button" class="k-btn k-btn--primary" data-follow-up-copy>Copy draft</button>
   <p class="ap-v" role="status" id="ap-copy-status"></p>
   {% elif task and task.status == 'dead' %}
-  <p role="alert">The draft could not be written. Check Models, then try again.</p>
+  <p role="alert" data-k-refused>The draft could not be written. Check Models, then try again.</p>
   {% endif %}
   {% if not pending and not result and eligible %}
   <details><summary>Facts used for this draft</summary><dl class="ap-draft-facts">

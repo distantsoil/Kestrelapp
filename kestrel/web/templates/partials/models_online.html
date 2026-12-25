@@ -3,13 +3,15 @@
 {# The online setup drawer body: pick a provider, paste a key, Test or Save. The key is never
    echoed; the route shows only its last four characters. #}
 <div id="mo-online-form" data-testid="mo-online-form">
-  {% if on_message %}<p class="mo-msg {{ 'is-good' if on_ok else 'is-bad' }}" role="status" data-testid="mo-online-message">{{ on_message }}</p>{% endif %}
+  {% if on_message %}<p class="mo-msg {{ 'is-good' if on_ok else 'is-bad' }}" role="status"{% if not on_ok %} data-k-refused{% endif %} data-testid="mo-online-message">{{ on_message }}</p>{% endif %}
   {% call lo.fence(request) %}
   <form hx-post="/models/online/key" hx-target="#mo-online-body" hx-swap="innerHTML" autocomplete="off">
     <div class="k-field"><label for="mo-provider">Provider</label>
       <div class="k-select"><select id="mo-provider" name="provider" data-testid="mo-provider">
         {% for p in on_providers %}<option value="{{ p.id }}"{% if p.id == on_selected %} selected{% endif %}>{{ p.label }}{% if p.saved %} (key saved){% endif %}</option>{% endfor %}
       </select></div></div>
+    {# A typed key is for the address shown on this page (issue 321). #}
+    {% for sv in on_services %}<input type="hidden" name="address.{{ sv.id }}" value="{{ sv.address }}">{% endfor %}
     <div class="k-field"><label for="mo-key">Key</label>
       <input id="mo-key" class="k-input mo-keyinput" type="password" name="api_key" placeholder="Paste your key here" autocomplete="off" spellcheck="false" data-testid="mo-key"></div>
     <div class="mo-actions">
@@ -20,18 +22,22 @@
   </form>
   {% endcall %}
   <p class="k-muted mo-note">Stored only on this computer. Never in backups. <a class="k-link" href="/settings#computer">Set up another service in Settings</a>.</p>
-  {% if on_other %}
+  {% if on_services %}
   {% from "partials/hosted_disclosure.html" import disclosure_text with context %}
-  <details class="mo-note" data-testid="mo-other-connect" open>
-    <summary>Use Other service</summary>
-    <p class="k-muted">Service: {{ on_other.base_url }}. Connect checks the key and lists models, then picks defaults. You can change each model on this page. No profile or role text is sent by Connect.</p>
+  {# One form per own service (issue 321): the tick is for this service at this address. #}
+  {% for sv in on_services %}
+  <details class="mo-note" data-testid="mo-other-connect"{% if on_services|length == 1 or sv.id == on_selected %} open{% endif %}>
+    <summary>Use {{ sv.name }}</summary>
+    <p class="k-muted" data-testid="mo-other-address">Service: {{ sv.address }}. Connect checks the key and lists models, then picks defaults. You can change each model on this page. No profile or role text is sent by Connect.</p>
     {{ disclosure_text(modern=true) }}
     <form hx-post="/models/online/connect" hx-target="#mo-online-body" hx-swap="innerHTML">
+      <input type="hidden" name="service" value="{{ sv.id }}"><input type="hidden" name="address" value="{{ sv.address }}">
       <div class="k-field"><label><input type="checkbox" name="ack" value="on"> I understand what each online step sends and that the provider's retention rules apply.</label></div>
       <div class="k-field"><label><input type="checkbox" name="switch" value="on"> Switch Kestrel to online models now</label></div>
-      <button type="submit" class="k-btn k-btn--primary" data-testid="mo-other-approve">Connect Other service</button>
+      <button type="submit" class="k-btn k-btn--primary" data-testid="mo-other-approve">Connect {{ sv.name }}</button>
     </form>
   </details>
+  {% endfor %}
   {% endif %}
   <ul class="mo-keys">
     {% for p in on_providers %}<li><span class="mo-badge-letter" aria-hidden="true">{{ p.mono }}</span><span class="k-grow">{{ p.label }}</span>{% if p.saved %}{{ ui.pill('Key saved', 'good') }}{% endif %}<a class="k-link" href="{{ p.console }}" target="_blank" rel="noopener">Get a key</a></li>{% endfor %}

@@ -196,17 +196,25 @@ class ProviderStatus:
 
 # ------------------------------------------------------------------------------- secrets (.env)
 def presets(settings: Settings) -> dict[str, dict[str, str]]:
-    """Named services plus Other once its private address has been saved."""
-    from kestrel.services.other_service import BACKEND, PRESET
+    """Named services plus each service of the person's own, under its backend name."""
+    from kestrel.services.other_service import presets as own_services
 
-    return {**PRESETS, **({"other": PRESET} if BACKEND in settings.llm.backends else {})}
+    return {**PRESETS, **own_services(settings)}
 
 
 def online_key_env_names() -> frozenset[str]:
-    """Every key name an online provider uses: the presets' and the Other service's."""
-    from kestrel.services.other_service import KEY_ENV
+    """Every key name an online provider uses: the presets' and each own service's."""
+    from kestrel.services.other_service import key_env_names
 
-    return frozenset({p["env"] for p in PRESETS.values()} | {KEY_ENV})
+    return frozenset({p["env"] for p in PRESETS.values()} | key_env_names())
+
+
+def own_key_elsewhere(env_name: str | None, address: str | None) -> bool:
+    """True when `env_name` is the key of a service of the person's own and `address` is not
+    the address that key was entered for (kestrel.llm.consent.key_at_home)."""
+    from kestrel.llm import consent
+
+    return not consent.key_at_home(env_name, address)
 
 
 def secret_present(env_name: str | None) -> bool:

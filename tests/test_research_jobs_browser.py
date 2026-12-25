@@ -60,3 +60,52 @@ def test_queue_progress_cancel_and_reload_fit(live, theme, width):
         assert not errors, errors
     finally:
         ctx.close()
+
+
+# Presses a control the moment htmx has put it on the page, before htmx binds it (its settle step,
+# 20 ms later, or longer on a busy computer). No timing: the press runs inside the swap itself.
+_PRESS_AS_SWAPPED = """sel => document.addEventListener('htmx:afterSwap', function once() {
+    document.removeEventListener('htmx:afterSwap', once);
+    document.querySelector(sel).click();
+})"""
+
+
+def test_a_press_right_after_a_swap_is_sent(live):
+    """Issue 371: Find contacts pressed as the first job's answer redrew the tab was lost."""
+    ctx, page, errors = role_browser._page(live, "light", 1280, "/organization")
+    sent: list[str] = []
+    page.on("request", lambda r: sent.append(r.post_data)
+            if r.method == "POST" and r.url.endswith("/role/research") else None)
+    try:
+        page.evaluate(_PRESS_AS_SWAPPED, "[data-testid=org-contacts-btn]")
+        page.get_by_test_id("org-research-btn").click()
+        page.wait_for_function(
+            "document.querySelectorAll('[data-testid=research-job]').length === 2"
+        )
+        assert sent == ["kind=company", "kind=contacts"]
+        role_browser.wait_for_layout(page)
+        with page.expect_response("**/role/research"):
+            page.get_by_test_id("org-contacts-btn").click()
+        assert sent == ["kind=company", "kind=contacts", "kind=contacts"]  # bound once, not twice
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+def test_a_form_submitted_right_after_a_swap_goes_through_htmx(live):
+    """The same moment on a form: unbound, its button would leave the page instead of sending."""
+    ctx, page, errors = role_browser._page(live, "light", 1280, "/organization")
+    try:
+        page.route("**/swapped-form", lambda r: r.fulfill(body="ok", content_type="text/html"))
+        page.evaluate(_PRESS_AS_SWAPPED, "#swapped-go")
+        with page.expect_request("**/swapped-form") as got:
+            page.evaluate("""() => { window.__same = 1;
+                htmx.swap(document.getElementById('rl-orgtab'),
+                '<form hx-post="/swapped-form" hx-swap="none">' +
+                '<button id="swapped-go">Go</button></form>',
+                {swapStyle: 'afterbegin', swapDelay: 0, settleDelay: 20}); }""")
+        assert got.value.headers.get("hx-request") == "true"
+        assert page.evaluate("window.__same") == 1
+        assert not errors, errors
+    finally:
+        ctx.close()

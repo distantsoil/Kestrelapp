@@ -462,6 +462,8 @@
       if (inp) inp.value = svc;
       var fields = $('#st-other-fields');
       if (fields) fields.hidden = svc !== 'other';
+      var own = $('#st-own');
+      if (own) own.hidden = svc !== 'other' || !own.querySelector('.st-own__row');
       var test = $('[data-testid="st-key-test"]');
       if (test) test.textContent = svc === 'other' ? 'Test connection' : 'Test key';
       var save = $('[data-testid="st-key-save"]');

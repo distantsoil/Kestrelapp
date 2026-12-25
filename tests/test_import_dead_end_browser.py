@@ -184,6 +184,23 @@ def test_removing_after_a_read_clears_everything_and_frees_the_form(page, how):
     assert page.sent.source() == "paste" and page.sent.file() == ""
 
 
+def test_an_import_left_midway_can_be_started_again(page):
+    """Leaving Documents ends the import, so a new one is sent and shows it (D-UI-20313)."""
+    imports = []
+    page.on("request", lambda r: imports.append(r.url)
+            if r.url.endswith("/api/documents/import") else None)
+    _read_once(page)
+    page.wait_for_selector('[data-testid="import-working"]')
+    assert len(imports) == 1
+    page.evaluate("() => document.querySelector('a[href=\"/runs\"]').click()")
+    page.wait_for_selector("#rn-dialog", state="attached")
+    page.go_back()
+    page.wait_for_selector("#import-form")
+    _read_once(page)
+    page.wait_for_selector('[data-testid="import-working"]')
+    assert len(imports) == 2
+
+
 def test_the_controls_are_reachable_by_tab_and_the_status_is_live(page):
     assert page.get_attribute('[data-testid="import-source"]', "aria-live") == "polite"
     page.set_input_files("#import-form input[type=file]", _FILE)

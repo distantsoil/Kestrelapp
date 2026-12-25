@@ -753,7 +753,7 @@ def _parse_qual(form: Any) -> dict[str, float] | None:
 def _form_error(message: str) -> HTMLResponse:
     """A problem with the sheet, shown inside it (the sheet stays open and keeps what was typed)."""
     return HTMLResponse(
-        f'<span class="k-pill k-pill--warn" role="alert">{escape(message)}</span>',
+        f'<span class="k-pill k-pill--warn" role="alert" data-k-refused>{escape(message)}</span>',
         headers={"HX-Retarget": "#of-form-error", "HX-Reswap": "innerHTML"},
     )
 

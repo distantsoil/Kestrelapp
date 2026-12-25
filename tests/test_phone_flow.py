@@ -174,9 +174,10 @@ def test_documents_print_the_stored_number_with_its_digits_unchanged():
     assert re.sub(r"\D", "", header["phone"]) == "5555550123"  # digits never changed
 
 
-def test_contact_phone_shows_formatted_and_the_stored_text_is_untouched():
+def test_contact_phone_shows_formatted_and_the_stored_text_is_untouched(monkeypatch):
     from kestrel.web import company_view
 
+    monkeypatch.setenv("LC_ALL", "en_US.UTF-8")  # the home country (D-TEST-18904)
     assert company_view._phone_shown("5555550123") in ("555-555-0123", "+1 555-555-0123")
     assert company_view._phone_shown("front desk") == "front desk"
     assert company_view._phone_shown(None) is None

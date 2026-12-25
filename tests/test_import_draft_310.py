@@ -14,12 +14,13 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
 import subprocess
 import zipfile
 from pathlib import Path
 
 import pytest
+
+from tests.host_tools import require
 
 ROOT = Path(__file__).resolve().parents[1]
 JS = ROOT / "kestrel" / "web" / "static" / "js" / "import-source.js"
@@ -300,9 +301,7 @@ console.log(JSON.stringify(r));
 
 @pytest.fixture(scope="module")
 def run(tmp_path_factory) -> dict:
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node is not installed")
+    node = require("node")
     harness = tmp_path_factory.mktemp("draft") / "harness.js"
     harness.write_text(_HARNESS, encoding="utf-8")
     done = subprocess.run([node, str(harness), str(JS), DRAFT, KEY, EVENT, str(KHEAD)],

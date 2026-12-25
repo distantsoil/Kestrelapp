@@ -297,6 +297,8 @@ async def online_ctx(message: str = "", ok: bool = True, *, open_: bool = False)
 
 
 def online_view(settings: Settings, message: str = "", ok: bool = True, open_: bool = False):
+    from kestrel.services.other_service import services as own_services
+
     externals = prov.external_backends(settings)
     providers = []
     for pid, preset in prov.presets(settings).items():
@@ -311,7 +313,9 @@ def online_view(settings: Settings, message: str = "", ok: bool = True, open_: b
     return {
         "on_providers": providers, "on_connected": connected,
         "on_message": message, "on_ok": ok, "on_open": open_,
-        "on_other": externals.get("other"),
+        # The person's own services that have an address (issue 321): each gets its own
+        # Connect form, which names it and shows the address the tick is for.
+        "on_services": [s for s in own_services() if s.address and s.id in externals],
         "tier_sends": settings.llm.hosted_mode.disclosure_terms()["sends"],
     }
 
@@ -335,16 +339,22 @@ async def online_key(request: Request):
         if preset is None or backend is None or not backend.api_key_env:
             ctx = online_view(settings, "Choose a provider first.", False, True)
         else:
-            if pid == "other" and op != "remove":
-                from kestrel.services.other_service import key_action
+            from kestrel.services.other_service import ADDRESS_CHANGED, is_service, key_action
 
+            if is_service(pid) and op != "remove":
                 if not backend.base_url:
                     result = {"ok": False, "text": (
                         "Set the Other service address in Settings > Computer first, "
                         "then return here to test the connection."
                     )}
                 else:
-                    result = await key_action(op, backend.base_url, value, s, settings)
+                    # A typed key is for the address this page showed (issue 321): the form
+                    # posts it, and key_action compares it with the saved one as it reads it.
+                    # With no typed key the saved pair is used, which is its own.
+                    shown = str(form.get(f"address.{pid}") or "") if value else backend.base_url
+                    result = await key_action(
+                        op, shown, value, s, settings, service=str(pid), edit=False,
+                    ) if shown else {"ok": False, "text": ADDRESS_CHANGED}
             else:
                 result = await _keybox_op(op, backend, preset["label"], value)
             log.info("models_online_key", provider=pid, op=op, ok=result["ok"],
@@ -359,20 +369,26 @@ async def online_key(request: Request):
 
 @router.post("/models/online/connect", response_class=HTMLResponse, dependencies=[LOCAL_ONLY])
 async def online_connect(request: Request) -> HTMLResponse:
-    """Connect the saved custom service through the existing hosted acknowledgement gate."""
+    """Connect one of the person's own services through the existing hosted acknowledgement
+    gate. The tick is for the address the form showed: when that is no longer the saved one,
+    nothing is asked of the service and nothing is saved (issue 321, D-UI-32102)."""
     from kestrel.services.hosted_connect import connect_provider
+    from kestrel.services.other_service import BACKEND, is_service
     from kestrel.web.pages.settings import _active_profile_name
 
     form = await request.form()
+    service = str(form.get("service") or BACKEND)
+    service = service if is_service(service) else BACKEND
     async with sessionmaker()() as s:
         settings = await load_settings_with_db(s)
         out = await connect_provider(
-            s, settings, provider="other", api_key="", acknowledged=form.get("ack") == "on",
+            s, settings, provider=service, api_key="", acknowledged=form.get("ack") == "on",
             free_only=False, switch=form.get("switch") == "on", profile=_active_profile_name(),
+            shown_address=str(form.get("address") or ""),  # a form without it accepts nothing
         )
         settings = await load_settings_with_db(s)
     ctx = online_view(settings, out.message, out.ok, True)
-    ctx.update(on_selected="other", oob=True, choice=(await _state())[0].choice)
+    ctx.update(on_selected=service, oob=True, choice=(await _state())[0].choice)
     return _frag(request, "models_online.html", ctx)
 
 

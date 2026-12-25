@@ -238,6 +238,9 @@ async def fetch_models(
     why_not = await _online_not_in_use()
     if why_not is not None:
         raise ModelListError(why_not)
+    why_service = consent.service_held(backend)  # an own service: accepted for this address
+    if why_service is not None:
+        raise ModelListError(why_service)
     if not refresh:
         hit = cached(name, backend)
         if hit is not None:

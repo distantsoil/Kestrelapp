@@ -342,7 +342,7 @@ async def render_pdf(request: Request, prep_pack_id: int):
             log.warning("prep_pdf_failed", prep_pack_id=prep_pack_id,
                         error_type=type(exc).__name__, error=str(exc))
             return HTMLResponse(
-                '<div class="pp-pdf-error" role="alert" data-testid="pp-pdf-error">'
+                '<div class="pp-pdf-error" role="alert" data-k-refused data-testid="pp-pdf-error">'
                 "The PDF needs Microsoft Edge on this computer, and it could not be started: "
                 f"{_esc(fixed_reason(exc))}</div>"
             )

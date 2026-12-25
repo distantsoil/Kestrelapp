@@ -239,7 +239,9 @@ async def _queue(sm, settings, **kw):
             s.add(Label(opportunity_id=o.id, track="employment", verdict="apply", score=4.0))
         await s.commit()
     async with sm() as s:
-        return await check.queue_check(s, settings=settings, **kw)
+        # What the card shows for Rating, posted with the tick (D-PRIV-36804).
+        return await check.queue_check(
+            s, settings=settings, **{"rating_shown": check.rating_sends(settings), **kw})
 
 
 def _online_settings(*, approved: bool = True, key: bool = True):
@@ -379,7 +381,11 @@ def test_the_card_states_the_confidential_employer_rule_and_uses_the_disclosure_
     page = html.unescape(client.get("/bench").text)
     sends = tier_sends(load_settings())
     assert f"for Quick screen, {sends['tier1']}" in page
-    assert sends["tier3"] in page  # Deeper read, and in the Advanced confirm
+    # Deeper read has its own words, on the card and in the Advanced confirm: the tier3 line is
+    # the cover letter and drafts line and names nothing a check sends (issue 370, D-PRIV-36803).
+    assert page.count(f"for Deeper read, {check.deeper_read_sends(load_settings())}.") == 1
+    assert page.count(f"for Deeper read {check.deeper_read_sends(load_settings())}.") == 1
+    assert sends["tier3"] not in page
     assert 'data-testid="ck-adv-confirm"' in page
 
 
