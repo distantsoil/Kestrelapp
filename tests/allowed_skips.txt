@@ -202,8 +202,10 @@ win32 | tests/test_reranker_signing.py::test_a_refused_signing_key_is_set_aside_
 win32 | tests/test_reranker_signing.py::test_a_signing_key_that_is_a_link_is_not_used | this Windows account cannot create file symlinks (no administrator rights or Developer Mode)
 win32 | tests/test_reranker_signing.py::test_an_ml_folder_swapped_for_a_link_after_the_check_is_not_followed | this OS cannot work relative to an open folder; the path checks cover it
 win32 | tests/test_reranker_signing.py::test_the_key_file_is_owner_only_on_posix | POSIX permission bits
+win32 | tests/test_restore_stopped.py::test_a_file_the_restore_refused_is_never_put_in_place_later | no links here: OSError
 win32 | tests/test_review_today_round.py::test_port_free_is_not_fooled_by_time_wait | SO_REUSEADDR is left alone on Windows
 win32 | tests/test_runs_browser.py::test_this_run_only_asks_before_anything_goes_online | the menu is only there while idle
+win32 | tests/test_second_kestrel.py::test_a_disk_without_file_locks_is_named_not_a_running_kestrel | Windows holds a mutex, not a file lock
 win32 | tests/test_signing_recovery.py::test_a_link_at_the_temporary_name_is_never_written_through | this Windows account cannot create file symlinks (no administrator rights or Developer Mode)
 win32 | tests/test_test_floor.py::test_a_pytest_timeout_is_not_proof_a_rule_was_wrong_on_the_parent | no SIGALRM here; test_a_timeout_shaped_failure_record_is_not_proof_on_any_platform covers every platform
 win32 | tests/test_today.py::test_ghosting_counts_the_local_day_of_the_last_activity | TZ switching is POSIX only
