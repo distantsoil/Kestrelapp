@@ -175,6 +175,7 @@ def _small_group(sources):
 
 
 @pytest.mark.parametrize("size", [3, 4])
+@pytest.mark.timeout(240)  # near 60 s on GitHub's Windows computer (D-TEST-40495)
 async def test_a_small_old_group_ends_the_same_in_every_order(sm, size):
     want = {3: {frozenset({0, 2}), frozenset({1})}, 4: {frozenset({0, 2, 3}), frozenset({1})}}
     seen = set()
@@ -197,6 +198,7 @@ async def test_a_small_old_group_ends_the_same_in_every_order(sm, size):
 
 
 @pytest.mark.parametrize("some", [False, True], ids=["all_seen_again", "some_seen_again"])
+@pytest.mark.timeout(240)  # near 60 s on GitHub's Windows computer (D-TEST-40495)
 async def test_a_larger_old_group_ends_the_same_in_many_random_orders(sm, some):
     results = set()
     async with sm() as session:

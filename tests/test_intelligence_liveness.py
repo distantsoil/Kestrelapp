@@ -445,6 +445,7 @@ async def test_one_site_that_cannot_be_reached_waits_when_others_answer(sm):
     assert len(site.asked) == 3
 
 
+@pytest.mark.timeout(240)  # near 60 s on GitHub's Windows computer (D-TEST-40495)
 async def test_unreachable_roles_do_not_keep_the_others_from_being_checked(sm):
     ids = await _seed_many(sm, [None] * 201)
     site = _Site({f"https://x/1/{i}": httpx.ConnectError("no route") for i in range(200)})

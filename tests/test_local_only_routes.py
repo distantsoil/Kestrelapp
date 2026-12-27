@@ -944,6 +944,7 @@ def leaky(client, table) -> list[str]:
     return out
 
 
+@pytest.mark.timeout(240)  # near 60 s on GitHub's Windows computer (D-TEST-40495)
 def test_no_unguarded_get_route_hands_a_key_holder_a_file_or_a_host_path(
         route_table, monkeypatch, no_network):
     auth.set_cached_key(KEY)
