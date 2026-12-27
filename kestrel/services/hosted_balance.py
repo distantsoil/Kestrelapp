@@ -32,6 +32,7 @@ from kestrel.config import BackendConfig, Settings
 from kestrel.db.models import FrontierTransmission, Setting
 from kestrel.llm import egress
 from kestrel.llm import providers as prov
+from kestrel.llm.client import ExternalBackendError
 from kestrel.services import viewer
 
 log = structlog.get_logger()
@@ -138,8 +139,11 @@ async def _fetch(backend: BackendConfig) -> Reading:
     url = f"{backend.base_url.rstrip('/')}/key"
     try:
         async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT_S) as http:
+            # The door is told whose key this is: a service of the person's own that was
+            # never accepted, or has moved, is not read from (D-PRIV-39205).
             r = await egress.send(http, url, purpose="provider_read", method="GET",
-                                  headers={"Authorization": f"Bearer {_key_value(backend)}"})
+                                  headers={"Authorization": f"Bearer {_key_value(backend)}"},
+                                  backend=backend, what="this service")
         if r.status_code != 200:
             log.info("balance_http_status", provider="openrouter", status=r.status_code)
             return Reading(False)
@@ -149,7 +153,7 @@ async def _fetch(backend: BackendConfig) -> Reading:
             remaining=_num(data.get("limit_remaining")),
             usage_monthly=_num(data.get("usage_monthly")),
         )
-    except httpx.HTTPError as exc:
+    except (httpx.HTTPError, ExternalBackendError) as exc:  # unreachable, or the door refused
         log.info("balance_unreachable", provider="openrouter", error_type=type(exc).__name__)
         return Reading(False)
     except (ValueError, AttributeError, TypeError) as exc:  # a 200 that is not the expected JSON

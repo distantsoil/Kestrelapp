@@ -6,18 +6,29 @@ an `embed` task must be enqueued. All arithmetic and field extraction, no model 
 
 from __future__ import annotations
 
+import functools
 import html
+import itertools
 import re
+import unicodedata
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
 from markdownify import markdownify as _md
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kestrel.db.base import utcnow_iso
 from kestrel.db.enums import APPLIED_OR_LATER
-from kestrel.db.models import CompObservation, Opportunity, Org, Pursuit, Source
+from kestrel.db.models import (
+    CompObservation,
+    Opportunity,
+    Org,
+    Pursuit,
+    ScrapeRun,
+    Source,
+    Task,
+)
 from kestrel.ingest.base import RawPosting
 from kestrel.ingest.comp import Comp, parse_comp, to_annual
 from kestrel.ingest.dedup import (
@@ -30,6 +41,7 @@ from kestrel.ingest.dedup import (
 from kestrel.ingest.ghost import compute_ghost_score
 from kestrel.ingest.location import classify_remote, parse_location
 from kestrel.ingest.orgs import infer_org_attrs, resolve_org
+from kestrel.ingest.places import is_known_place
 from kestrel.ingest.tokens import count_tokens
 from kestrel.rules.helpers import seniority_rank
 
@@ -160,41 +172,291 @@ async def _recompute_canonical(session: AsyncSession, group_id: str) -> None:
         m.is_canonical = m.id == canonical.id
 
 
+# A place text that names several places, or none in particular, is not a known place. "or" and
+# "and" count in lower case only: "Portland, OR" is Oregon.
+_SEVERAL_PLACES = re.compile(
+    r"[;|/&+]|\b(?-i:or|and)\b"
+    r"|\b(?:multiple|various|several|locations|nationwide|anywhere|remote)\b",
+    re.I,
+)
+_CITY_NOISE = re.compile(r"\b(?:greater|metropolitan|metro|area|region|city|of)\b|[^a-z0-9]+")
+_PLACE_COLUMNS = (
+    Opportunity.country, Opportunity.state, Opportunity.city, Opportunity.location_raw,
+    Opportunity.remote_type,
+)
+_REPOST_PREFIX = "Re-post of "  # how every stage reason suppress_if_applied writes starts
+
+
+@functools.lru_cache(maxsize=4096)
+def _place(country, state, city, location_raw, remote_type) -> tuple | None:
+    """(country, state, city), each as far as it is known, or None when the posting has no one
+    known place: a remote job, several places, no place (SPEC.md 5.5, D-SRC-39692). There is no
+    geocoder: a US city is known only when the bundled table holds it in that state, so another
+    spelling of a town is unknown and groups as before; elsewhere a city is compared by name."""
+    if remote_type == "remote" or not location_raw:
+        return None
+    if location_raw.islower():
+        # The shared parser reads a lower-case "ma" or "me" as a country code (Morocco,
+        # Montenegro). Here it is the state when the table holds that town in it (D-SRC-39701).
+        us_country, us_state, us_city = parse_location(location_raw.upper())
+        if us_country == "US" and us_state and us_city and is_known_place(us_city, us_state):
+            return ("US", us_state, us_city.strip().lower())
+    if _SEVERAL_PLACES.search(location_raw):
+        return None
+    known_city = None
+    if city and country == "US":
+        if state and is_known_place(city, state):
+            known_city = city.strip().lower()
+    elif city and country:
+        folded = unicodedata.normalize("NFKD", city).encode("ascii", "ignore").decode().lower()
+        known_city = " ".join(_CITY_NOISE.sub(" ", folded).split()) or None
+    return (country, state, known_city)
+
+
+def _place_of(opp: Opportunity) -> tuple | None:
+    return _place(opp.country, opp.state, opp.city, opp.location_raw, opp.remote_type)
+
+
+def _places_differ(a: tuple | None, b: tuple | None) -> bool:
+    """Both known and different: a country, a state or a city that both state and disagree on."""
+    if a is None or b is None:
+        return False
+    return any(x and y and x != y for x, y in zip(a, b, strict=True))
+
+
+def _candidates(exact: list, tset: set[str] | None, titled) -> list:
+    """The groups a posting could join, best first: those holding its exact copy, in the order
+    given, then (tset is None for a posting with no employer name) those holding a same-org
+    title above 0.85, closest first. `titled` is (title, group) pairs."""
+    best: dict = {}
+    if tset is not None:
+        tokens: dict = {}  # an employer's titles repeat: tokenize each once
+        for cand_title, cand_group in titled:
+            if cand_title not in tokens:
+                tokens[cand_title] = title_tokens(cand_title)
+            j = jaccard(tset, tokens[cand_title])
+            if j > 0.85 and j > best.get(cand_group, 0.0):
+                best[cand_group] = j
+    return list(dict.fromkeys([*exact, *sorted(best, key=lambda g: -best[g])]))
+
+
+def _first_open(place: tuple | None, candidates: list, places_of) -> object | None:
+    """The first candidate group with no member in a known, different place (D-SRC-39693)."""
+    for group in candidates:
+        if not any(_places_differ(place, other) for other in places_of(group)):
+            return group
+    return None
+
+
 async def _assign_dedup_group(
     session: AsyncSession, opp: Opportunity, org, title, hash_: str
 ) -> None:
-    group_id: str | None = None
-    exact = (
-        await session.execute(
-            select(Opportunity.dedup_group_id)
-            .where(Opportunity.content_hash == hash_, Opportunity.id != opp.id)
-            .limit(1)
-        )
-    ).scalar_one_or_none()
-    if exact is not None:
-        group_id = exact
-    if group_id is None and org is not None:
-        # Near-exact within the SAME org AND SAME track (never merge across tracks). Select only
-        # id/title/group to avoid materializing every same-org row's description + raw payload.
-        tset = title_tokens(title)
-        rows = (
+    """SPEC.md 5.5. Never across tracks (D0021), and never into a group that holds a posting in
+    a known, different place (D-SRC-39691). A posting with no employer name is grouped only with
+    one of the same title and text, and not at all when it has no text (D-SRC-39694)."""
+    near_org = org if opp.org_name else None  # no employer name: no title matching
+    exact: list = []
+    if near_org is not None or normalize_desc(opp.description_md):
+        # The track is compared here, not in the query: with "track = ?" beside the hash,
+        # SQLite walked the track index, every posting of the track (D-SRC-39702).
+        exact = [
+            group
+            for group, track in (
+                await session.execute(
+                    select(Opportunity.dedup_group_id, Opportunity.track)
+                    .where(Opportunity.content_hash == hash_, Opportunity.id != opp.id)
+                    .order_by(Opportunity.id)
+                )
+            ).all()
+            if track == opp.track
+        ]
+    place = _place_of(opp)
+
+    async def first_open(candidates: list) -> str | None:
+        """Places are read only for the members of the few groups it could join."""
+        if not candidates:
+            return None
+        members: dict[str, list] = {}
+        for group, *columns in (
             await session.execute(
-                select(Opportunity.title, Opportunity.dedup_group_id).where(
-                    Opportunity.org_id == org.id,
-                    Opportunity.track == opp.track,
-                    Opportunity.id != opp.id,
+                select(Opportunity.dedup_group_id, *_PLACE_COLUMNS).where(
+                    Opportunity.dedup_group_id.in_(candidates), Opportunity.id != opp.id
                 )
             )
-        ).all()
-        best_group, best_j = None, 0.0
-        for cand_title, cand_group in rows:
-            j = jaccard(tset, title_tokens(cand_title))
-            if j > 0.85 and j > best_j:
-                best_group, best_j = cand_group, j
-        if best_group is not None:
-            group_id = best_group
-    opp.dedup_group_id = group_id or hash_[:16]
-    await _recompute_canonical(session, opp.dedup_group_id)
+        ).all():
+            members.setdefault(group, []).append(_place(*columns))
+        found = _first_open(place, candidates, lambda g: members.get(g, ()))
+        return found if isinstance(found, str) else None
+
+    exact = list(dict.fromkeys(g for g in exact if g is not None))
+    group_id = await first_open(exact)
+    if group_id is None and near_org is not None:
+        # Only when no exact copy took it, as before the place rule. Title and group only,
+        # never every same-org row's description and raw payload; the track is compared here
+        # for the same reason as above.
+        titled = [
+            (cand_title, group)
+            for cand_title, group, track in (
+                await session.execute(
+                    select(Opportunity.title, Opportunity.dedup_group_id, Opportunity.track)
+                    .where(Opportunity.org_id == near_org.id, Opportunity.id != opp.id)
+                )
+            ).all()
+            if track == opp.track and group is not None and group not in exact
+        ]
+        group_id = await first_open(_candidates([], title_tokens(title), titled))
+    if group_id is None:
+        group_id = await _own_group_id(session, opp, hash_)
+    opp.dedup_group_id = group_id
+    await _recompute_canonical(session, group_id)
+
+
+def _hash_of(opp: Opportunity) -> str:
+    return opp.content_hash or content_hash(opp.org_name, opp.title, opp.description_md)
+
+
+async def _own_group_id(session: AsyncSession, opp: Opportunity, hash_: str) -> str:
+    """The id of a group of its own: the hash, unless a group it may not join already has it."""
+    n = 0
+    while True:
+        group_id = hash_[:16] if n == 0 else f"{hash_[:16]}-{opp.id}-{n}"
+        in_use = await session.execute(
+            select(Opportunity.id)
+            .where(Opportunity.dedup_group_id == group_id, Opportunity.id != opp.id)
+            .limit(1)
+        )
+        if in_use.first() is None:
+            return group_id
+        n += 1
+
+
+def _divide(members: list[Opportunity]) -> list[list[Opportunity]]:
+    """The members of one group (in id order) divided as a fresh ingest in that order would
+    group them, by the rule _assign_dedup_group applies to a new posting. Pure: it reads the
+    rows and writes nothing, so the answer is the same whichever member was seen."""
+    parts: list[list[Opportunity]] = []
+    part_of: dict[int, int] = {}
+    for opp in members:
+        hash_ = _hash_of(opp)
+        named = bool(opp.org_name) and opp.org_id is not None
+        earlier = [m for m in members if m.id in part_of and m.track == opp.track]
+        exact = (
+            [part_of[m.id] for m in earlier if _hash_of(m) == hash_]
+            if named or normalize_desc(opp.description_md) else []
+        )
+        titled = [(m.title, part_of[m.id]) for m in earlier if m.org_id == opp.org_id]
+        candidates = _candidates(exact, title_tokens(opp.title) if named else None,
+                                 titled if named else [])
+        found = _first_open(_place_of(opp), candidates,
+                            lambda i: [_place_of(m) for m in parts[i]])
+        if isinstance(found, int):
+            parts[found].append(opp)
+            part_of[opp.id] = found
+        else:
+            part_of[opp.id] = len(parts)
+            parts.append([opp])
+    return parts
+
+
+async def _hidden_by_kestrel(session: AsyncSession, opp: Opportunity) -> bool:
+    """Whether this posting's hide is plainly the one suppress_if_applied made on arrival, by
+    what a person's action cannot leave behind (D-SRC-39700): hidden no later than its first
+    embed task was made, and that task made within the scan that first stored the posting. The
+    scan writes the hide, then the task, then commits; a person can act only after that
+    commit, so a hide of theirs is always later than that task. A posting with no scan, no
+    embed task or an unfinished scan (pasted by hand, a restored database) is not plain, and
+    its hide is never undone."""
+    if (
+        opp.archive_reason != "applied"
+        or not opp.archived_at
+        or not (opp.stage_reason or "").startswith(_REPOST_PREFIX)
+        or opp.scrape_run_id is None
+    ):
+        return False
+    task_at = (
+        await session.execute(
+            select(func.min(Task.created_at)).where(
+                Task.type == "embed", Task.opportunity_id == opp.id
+            )
+        )
+    ).scalar()
+    scan_end = (
+        await session.execute(
+            select(ScrapeRun.finished_at).where(ScrapeRun.id == opp.scrape_run_id)
+        )
+    ).scalar()
+    return bool(task_at and scan_end and opp.archived_at <= task_at <= scan_end)
+
+
+async def _repair_group(session: AsyncSession, opp: Opportunity) -> None:
+    """SPEC.md 5.5 "Old groups" (D-SRC-39698): when a re-seen posting sits in a group that
+    breaks the grouping rule (two tracks, two known places, postings with no employer name and
+    other text), the whole group is divided in this one step, so the result does not depend on
+    which posting was seen first. The part with the oldest posting keeps the group id; each
+    part gets its listed copy by the usual rule. Rows keep their ids and every other field, so
+    what a person did stays where it is. Only a hide that is plainly Kestrel's own re-post hide
+    is undone, and only when its part holds no application (D-SRC-39699)."""
+    old = opp.dedup_group_id
+    if not old:
+        return
+    rows = (
+        await session.execute(
+            select(Opportunity.track, Opportunity.org_name, *_PLACE_COLUMNS)
+            .where(Opportunity.dedup_group_id == old)
+            .distinct()  # a sound group is one row or a few, however many copies it holds
+        )
+    ).all()
+    places = {_place(*place) for _track, _name, *place in rows}
+    if not (
+        len({track for track, *_rest in rows}) > 1
+        or any(not name for _track, name, *_place_columns in rows)
+        or any(_places_differ(a, b) for a, b in itertools.combinations(places, 2))
+    ):
+        return
+    members = list(
+        (
+            await session.execute(
+                select(Opportunity).where(Opportunity.dedup_group_id == old)
+                .order_by(Opportunity.id)
+            )
+        ).scalars()
+    )
+    parts = _divide(members)
+    if len(parts) < 2:
+        return
+    own_hides = {m.id for m in members if await _hidden_by_kestrel(session, m)}
+    applied = set(
+        (
+            await session.execute(
+                select(Pursuit.opportunity_id).where(
+                    Pursuit.opportunity_id.in_([m.id for m in members]),
+                    Pursuit.status.in_(APPLIED_OR_LATER),
+                )
+            )
+        ).scalars()
+    )
+    for part in parts[1:]:
+        for member in part:
+            member.dedup_group_id = None
+    await session.flush()
+    await _recompute_canonical(session, old)
+    for part in parts[1:]:
+        group_id = await _own_group_id(session, part[0], _hash_of(part[0]))
+        for member in part:
+            member.dedup_group_id = group_id
+        await session.flush()
+        await _recompute_canonical(session, group_id)
+    for part in parts:
+        # An application in the part, or a posting someone hid as applied, keeps its re-posts
+        # hidden, as suppress_if_applied would on arrival.
+        if any(
+            m.id in applied or (m.archive_reason == "applied" and m.id not in own_hides)
+            for m in part
+        ):
+            continue
+        for member in part:
+            if member.id in own_hides:
+                member.archived_at = member.archive_reason = member.stage_reason = None
 
 
 def _comp_observation(opp, org, comp: Comp, comp_source, country, state, city) -> CompObservation:
@@ -233,7 +495,7 @@ async def _handle_reseen(session, existing, raw, description, now, *, source) ->
             first_seen_at=existing.first_seen_at,
             last_seen_at=now,
             version=existing.version,
-            has_comp=existing.comp_min is not None,
+            has_comp=existing.comp_min is not None or existing.comp_max is not None,
             has_location=bool(existing.location_raw),
             has_team=_mentions_team(existing.description_md),
         )
@@ -313,7 +575,7 @@ async def _handle_reseen(session, existing, raw, description, now, *, source) ->
         first_seen_at=existing.first_seen_at,
         last_seen_at=now,
         version=existing.version,
-        has_comp=existing.comp_min is not None,
+        has_comp=existing.comp_min is not None or existing.comp_max is not None,
         has_location=bool(existing.location_raw),
         has_team=_mentions_team(existing.description_md),
     )
@@ -356,7 +618,7 @@ async def attach_description(session: AsyncSession, opp: Opportunity, text: str)
         first_seen_at=opp.first_seen_at,
         last_seen_at=opp.last_seen_at,
         version=opp.version,
-        has_comp=opp.comp_min is not None,
+        has_comp=opp.comp_min is not None or opp.comp_max is not None,
         has_location=bool(opp.location_raw),
         has_team=_mentions_team(opp.description_md),
     )
@@ -372,7 +634,9 @@ async def normalize_and_store(
 
     existing = await _find_same_posting(session, source, raw)
     if existing is not None:
-        return await _handle_reseen(session, existing, raw, description, now, source=source)
+        res = await _handle_reseen(session, existing, raw, description, now, source=source)
+        await _repair_group(session, existing)
+        return res
 
     attrs = infer_org_attrs(raw, description)
     org = await resolve_org(session, name=org_name, domain=_domain(raw), attrs=attrs)

@@ -7,7 +7,7 @@ Detail: GET https://apply.workable.com/api/v2/accounts/{slug}/jobs/{shortcode}
 
 GOTCHAS this adapter handles:
   - The LIST has no description, so one detail request is made per posting. A failing detail
-    skips only that posting; a 429 anywhere makes the whole run partial.
+    skips only that posting, and the run says so (BoardRead).
   - Results with `isInternal` true or a `state` other than "published" are skipped.
   - The location text is built from `location.city`, `region` and `country`; `city` can be ""
     and `region` null, and empty parts are dropped.
@@ -16,7 +16,7 @@ GOTCHAS this adapter handles:
   - PAGINATION IS UNVERIFIED. The captured board had total == len(results). If a response
     carries `nextPage`, the next request POSTs `{"token": <nextPage>}`, up to _MAX_PAGES. If
     `total` exceeds what was collected and there is no token, the adapter returns what it has
-    and logs a warning; it never raises for that.
+    and the run says how many are missing; it never raises for that.
   - Only the API on apply.workable.com is called (its robots.txt allows everything). The
     www.workable.com `/j/` pages, which its robots.txt disallows, are never fetched.
   - The board slug is the first path segment of the public page (apply.workable.com/{slug}/).
@@ -25,26 +25,21 @@ GOTCHAS this adapter handles:
 from __future__ import annotations
 
 import re
+from collections.abc import AsyncGenerator
 from typing import Any
 
 import httpx
-import structlog
 
 from kestrel.ingest.base import (
     AdapterError,
-    PostingBatch,
     RawPosting,
     ShapeError,
     SourceConfigError,
-    details_not_read,
     rate_limited_problem,
-    robots_refused,
 )
-
-log = structlog.get_logger(__name__)
+from kestrel.ingest.board_read import BoardRead, Page
 
 _BASE = "https://apply.workable.com"
-_REFUSED = object()  # a detail robots.txt disallows
 _DEFAULT_MAX_RESULTS = 200
 _MAX_PAGES = 20
 _SLUG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
@@ -72,52 +67,27 @@ class WorkableAdapter:
         self.validate_config(config)
         slug = config["slug"]
         max_results = config.get("max_results") or _DEFAULT_MAX_RESULTS
-        rows = await self._fetch_list(slug, client)
+        read = BoardRead("Workable", slug, max_results)
+        await read.pages(
+            self._pages(slug, client), _keep, lambda row: row["shortcode"], by_token=True)
+        return await read.details(
+            lambda row: self._detail(slug, row["shortcode"], client),
+            lambda row, detail: self._to_posting(row, detail, config),
+        )
 
-        postings = PostingBatch()
-        skipped = refused = 0  # details that failed, and details robots.txt refused
-        for row in rows[:max_results]:
-            detail = await self._fetch_detail(slug, row["shortcode"], client)
-            if detail is _REFUSED:
-                refused += 1
-                continue
-            if detail is None:
-                skipped += 1  # a single failing DETAIL skips only this posting, and is said
-                continue
-            postings.append(self._to_posting(row, detail, config))
-        if refused:
-            postings.add(robots_refused())
-        if skipped:
-            postings.add(details_not_read("Workable", skipped, slug))
-        return postings
-
-    async def _fetch_list(self, slug: str, client: Any) -> list[dict]:
-        """Published, non-internal rows with a shortcode, in board order, across any pages."""
+    async def _pages(self, slug: str, client: Any) -> AsyncGenerator[Page, None]:
         url = f"{_BASE}/api/v3/accounts/{slug}/jobs"
         body: dict = {}
-        rows: list[dict] = []
-        seen = 0
-        total: Any = None
-        token: str | None = None
         for _page in range(_MAX_PAGES):
             data = await self._post_page(url, body, slug, client)
             results = data.get("results")
             if not isinstance(results, list):
                 raise ShapeError(f"Workable list for {slug} had an unexpected shape")
-            seen += len(results)
-            total = data.get("total", total)
-            for row in results:
-                if _wanted(row):
-                    rows.append(row)
             token = _str(data.get("nextPage"))
+            yield results, data.get("total"), token is not None
             if token is None:
-                break
+                return
             body = {"token": token}
-        if token is None and isinstance(total, int) and total > seen:
-            log.warning("workable.list_incomplete", slug=slug, total=total, collected=seen)
-        elif token is not None:
-            log.warning("workable.page_cap_reached", slug=slug, pages=_MAX_PAGES)
-        return rows
 
     async def _post_page(self, url: str, body: dict, slug: str, client: Any) -> dict:
         try:
@@ -130,19 +100,9 @@ class WorkableAdapter:
             raise ShapeError(f"Workable list for {slug} had an unexpected shape")
         return data
 
-    async def _fetch_detail(self, slug: str, shortcode: str, client: Any) -> Any:
-        """The parsed detail, or None on a non-429 failure so the caller skips the posting."""
+    async def _detail(self, slug: str, shortcode: str, client: Any) -> dict:
         url = f"{_BASE}/api/v2/accounts/{slug}/jobs/{shortcode}"
-        try:
-            detail = await client.get_json(url, rate_per_sec=_RATE, check_robots=True)
-        except httpx.HTTPError as exc:
-            if _is_429(exc):
-                raise _failure("detail", slug, exc) from exc
-            return None
-        except PermissionError:
-            return _REFUSED
-        except ValueError:
-            return None
+        detail = await client.get_json(url, rate_per_sec=_RATE, check_robots=True)
         return detail if isinstance(detail, dict) else {}
 
     def _to_posting(self, row: dict, detail: dict, config: dict) -> RawPosting:
@@ -166,14 +126,15 @@ class WorkableAdapter:
         )
 
 
-def _wanted(row: Any) -> bool:
-    return (
-        isinstance(row, dict)
-        and isinstance(row.get("shortcode"), str)
-        and bool(_SHORTCODE.fullmatch(row["shortcode"]))
-        and row.get("isInternal") is not True
-        and row.get("state") == "published"
-    )
+def _keep(row: Any) -> bool | None:
+    """A published, public row with a shortcode; None for one the board does not show."""
+    if not isinstance(row, dict):
+        return False
+    if row.get("isInternal") is True or row.get("state") not in (None, "published"):
+        return None
+    code = row.get("shortcode")
+    return (row.get("state") == "published" and isinstance(code, str)
+            and bool(_SHORTCODE.fullmatch(code)))
 
 
 def _description(detail: dict) -> str | None:
@@ -191,12 +152,8 @@ def _location(value: Any) -> str | None:
     return ", ".join(p for p in parts if p) or None
 
 
-def _is_429(exc: Exception) -> bool:
-    return isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429
-
-
 def _failure(part: str, slug: str, exc: Exception) -> AdapterError:
-    if _is_429(exc):
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429:
         return AdapterError(rate_limited_problem("Workable", 429, where=slug))
     return AdapterError(f"Workable {part} fetch failed for {slug}: {exc}")
 

@@ -20,9 +20,12 @@
           var done = function () {
             if (root.KUI) root.KUI.toast('Details copied.');
           };
+          var refused = function () {
+            if (root.KUI) root.KUI.toast('Could not copy. Select the text and copy it yourself.');
+          };
           if (root.navigator.clipboard && root.navigator.clipboard.writeText) {
-            root.navigator.clipboard.writeText(text).then(done, function () {});
-          }
+            root.navigator.clipboard.writeText(text).then(done, refused);
+          } else { refused(); }
         });
       }
     });

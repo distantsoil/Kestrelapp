@@ -21,8 +21,8 @@ owner = "none: each site builds its own (LLMClient._new_client in kestrel/llm/cl
 planned = "kestrel/llm/egress.py, step 5 (5a under LLMClient.complete and embed, 5b the other request sites)"
 
 [clients.sites]
-# 49 sites in 28 files
-"kestrel/cli.py" = 8
+# 48 sites in 28 files
+"kestrel/cli.py" = 7
 "kestrel/desktop/mac_menu.py" = 1
 "kestrel/desktop/shell.py" = 5
 "kestrel/ingest/http.py" = 2
@@ -62,7 +62,6 @@ owner = "none: the kind is decided at each site"
 planned = "kestrel/llm/egress.py owns kind model, step 5b (then a hard test, memo 2.5)"
 
 [outbound.sites]
-"kestrel/cli.py::_app_is_running" = "local-self"
 "kestrel/cli.py::_bench" = "model"
 "kestrel/cli.py::_doc_import" = "model"
 "kestrel/cli.py::_escalate" = "model"
@@ -110,7 +109,7 @@ planned = "kestrel/llm/egress.py owns kind model, step 5b (then a hard test, mem
 
 [outbound.counts]
 "local" = 7
-"local-self" = 8
+"local-self" = 7
 "model" = 29
 "other" = 2
 "source" = 2
@@ -179,7 +178,7 @@ owner = "kestrel/services/setup_state.py (the two rules), kestrel/services/onlin
 planned = "kestrel/llm/consent.py, step 4; call sites retargeted in step 9"
 
 [consent_checks.sites]
-# 221 sites in 70 files
+# 222 sites in 70 files
 "kestrel/analytics/progress.py" = 1
 "kestrel/analytics/summary.py" = 1
 "kestrel/bench/check.py" = 4
@@ -197,7 +196,7 @@ planned = "kestrel/llm/consent.py, step 4; call sites retargeted in step 9"
 "kestrel/interview/story_task.py" = 3
 "kestrel/learning/correction_lines.py" = 1
 "kestrel/llm/client.py" = 1
-"kestrel/llm/consent.py" = 12
+"kestrel/llm/consent.py" = 13
 "kestrel/llm/egress.py" = 1
 "kestrel/negotiation/scripts.py" = 1
 "kestrel/pipeline/_shared.py" = 7
@@ -231,8 +230,7 @@ planned = "kestrel/llm/consent.py, step 4; call sites retargeted in step 9"
 "kestrel/web/pages/models_ui.py" = 2
 "kestrel/web/pages/needs_try.py" = 4
 "kestrel/web/pages/offers.py" = 2
-"kestrel/web/pages/opportunity_actions.py" = 1
-"kestrel/web/pages/orgs.py" = 2
+"kestrel/web/pages/orgs.py" = 4
 "kestrel/web/pages/pipeline.py" = 1
 "kestrel/web/pages/prep.py" = 1
 "kestrel/web/pages/profile.py" = 3
@@ -242,12 +240,12 @@ planned = "kestrel/llm/consent.py, step 4; call sites retargeted in step 9"
 "kestrel/web/pages/runs_page.py" = 4
 "kestrel/web/pages/settings.py" = 8
 "kestrel/web/pages/settings_computer.py" = 4
-"kestrel/web/pages/sources.py" = 5
+"kestrel/web/pages/sources.py" = 4
 "kestrel/web/pages/sources_ui.py" = 2
 "kestrel/web/pages/stories.py" = 1
 "kestrel/web/pages/tailored_resume.py" = 1
 "kestrel/web/prep_view.py" = 2
-"kestrel/web/routes_control.py" = 3
+"kestrel/web/routes_control.py" = 2
 "kestrel/web/routes_pages.py" = 3
 "kestrel/web/score_again_ask.py" = 2
 

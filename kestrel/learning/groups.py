@@ -5,12 +5,23 @@ labeled once any copy is rated or overridden."""
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Iterator
+
 from sqlalchemy import ColumnElement, String, cast, func, literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kestrel.db.models import Opportunity
 
 _CHUNK = 500
+
+
+def id_chunks(ids: Iterable[int]) -> Iterator[list[int]]:
+    """The distinct ids in ascending order, a statement's worth at a time. SQLite refuses a
+    statement with more than 32,766 values, and a long history has more roles and ratings than
+    that (D-LEARN-39932)."""
+    ordered = sorted(set(ids))
+    for start in range(0, len(ordered), _CHUNK):
+        yield ordered[start:start + _CHUNK]
 
 
 def group_key(opportunity_id: int, dedup_group_id: str | None) -> str:
@@ -29,9 +40,7 @@ def group_key_expr() -> ColumnElement[str]:
 async def group_keys(session: AsyncSession, opportunity_ids: list[int]) -> dict[int, str]:
     """The group key of each role id (ids that no longer exist are left out)."""
     out: dict[int, str] = {}
-    ids = sorted(set(opportunity_ids))
-    for start in range(0, len(ids), _CHUNK):
-        chunk = ids[start:start + _CHUNK]
+    for chunk in id_chunks(opportunity_ids):
         for oid, gid in (
             await session.execute(
                 select(Opportunity.id, Opportunity.dedup_group_id).where(Opportunity.id.in_(chunk))

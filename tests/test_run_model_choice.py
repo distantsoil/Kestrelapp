@@ -518,7 +518,7 @@ async def test_model_groups_put_the_configured_model_first_then_the_largest(sm):
     assert len(groups) == 3
     seen = []
     async with sm() as s:
-        for where in groups:
+        for where, _at_once, _online in groups:
             rows = (await s.execute(select(Task).where(where))).scalars().all()
             seen.append(sorted({(t.payload.get("model_override") or {}).get("model")
                                 for t in rows}, key=str))

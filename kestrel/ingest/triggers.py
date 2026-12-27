@@ -27,13 +27,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from kestrel.config import Settings
 from kestrel.db.base import utcnow_iso
-from kestrel.db.models import Opportunity, Org, Quarantine
+from kestrel.db.models import Opportunity, Org
 from kestrel.ingest.orgs import normalized_name, resolve_org
 from kestrel.ingest.signal_base import RawSignal
 from kestrel.llm.client import LLMClient
-from kestrel.llm.guard import QuarantineHook
 from kestrel.llm.prompts import PromptSpec, load_prompt
-from kestrel.pipeline._shared import run_prompt_hosted
+from kestrel.pipeline._shared import make_quarantine_hook, run_prompt_hosted
 from kestrel.rules.helpers import age_days, org_signal_count
 
 log = structlog.get_logger()
@@ -84,26 +83,6 @@ def _render_user(spec: PromptSpec, *, source_kind: str, source_url: str, signal_
 
 def _sha(*parts: str) -> str:
     return hashlib.sha256("|".join(p or "" for p in parts).encode("utf-8")).hexdigest()
-
-
-def make_trigger_quarantine_hook(
-    session: AsyncSession, *, opportunity_id: int | None = None
-) -> QuarantineHook:
-    async def hook(messages: list[dict], raw_response: str, error: str, model: str) -> None:
-        prompt_text = "\n\n".join(f"[{m.get('role')}]\n{m.get('content')}" for m in messages)
-        session.add(
-            Quarantine(
-                opportunity_id=opportunity_id,
-                tier=0,  # P10 runs on the "trigger" tier, ahead of the Tier 0-3 pipeline
-                model=model,
-                prompt=prompt_text[:20000],
-                raw_response=(raw_response or "")[:20000],
-                error=(error or "")[:4000],
-                attempts=2,
-            )
-        )
-
-    return hook
 
 
 def _signal_key(signal: RawSignal, org: Org, event_type: str, evidence: str) -> str:
@@ -234,7 +213,8 @@ async def classify_and_store(
         signal_text=text,
     )
     messages = [{"role": "system", "content": spec.system}, {"role": "user", "content": user}]
-    hook = make_trigger_quarantine_hook(session)
+    # P10 runs on the "trigger" tier, ahead of the Tier 0-3 pipeline: its rows are tier 0.
+    hook = make_quarantine_hook(session, tier=0, opportunity_id=None, keep_kind=False)
     result = await run_prompt_hosted(
         session, client, spec, messages, quarantine_tier=0, on_quarantine=hook
     )
@@ -267,8 +247,8 @@ async def classify_and_store(
         "observed_at": utcnow_iso(),
     }
     # Carry the investor identity through when the source knows it (PE portfolio signals set
-    # raw={"firm": ...}). This is what the networking graph keys tier-3 warm paths on, so it must
-    # survive onto the org.signals record rather than being lost at classification.
+    # raw={"firm": ...}): it must survive onto the org.signals record rather than being lost at
+    # classification.
     firm = (signal.raw or {}).get("firm") if isinstance(signal.raw, dict) else None
     if firm:
         record["firm"] = firm

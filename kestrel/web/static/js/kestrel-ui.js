@@ -1,7 +1,7 @@
 /* Kestrel UI runtime (UI overhaul, Phase 1). Plain script, no build step, no dependencies.
    Works beside HTMX and Alpine: behavior is bound once, by delegation on the document, so
    nothing needs re-binding after a swap; init(root) only re-runs the parts that need a fresh
-   look at new markup (scene bands, overlay centering). It runs again on htmx:load (the swapped content).
+   look at new markup (scene bands). It runs again on htmx:load (the swapped content).
 
    Public API: window.KUI
      setTheme('light'|'dark'|'auto')  setScheme('indigo'|'teal'|'plum'|'graphite')  applyStored()
@@ -9,7 +9,6 @@
      openFlyout(el|selector, {trigger})  closeFlyout()    right side, vertically centered
      openSlideOver(el|selector, {trigger})  closeSlideOver()   modal: focus trapped, page inert
      openModal(el|selector, {trigger})  closeModal()      closeAll()
-     center(el)  centerTop(windowHeight, elementHeight)   overlay-centering helpers
      setText(el, text)  foldOut(el, done)  arrive(el)  prepend(list, el)  moveTo(el, list, opts)
      saved(el, {text, tick})  fold(details, open)  ink(tabsEl)  paneIn(el)   motion primitives
      frame.{init, wire, state, closing}   the frameless window's controls and closing screen
@@ -30,13 +29,15 @@
   var doc = root.document || null;
   var SCHEMES = ['indigo', 'teal', 'plum', 'graphite', 'contrast'];
   var THEMES = ['light', 'dark', 'auto'];
-  var MARGIN = 12;
 
   /* ------------------------------------------------------------------ small helpers */
   function lsGet(key) { try { return root.localStorage.getItem(key); } catch (e) { return null; } }
   function lsSet(key, value) { try { root.localStorage.setItem(key, value); } catch (e) { /* private window */ } }
+  // The system setting or the app's own Reduce motion switch (Settings): every script asks this.
   function reduced() {
-    return !!(root.matchMedia && root.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    var h = root.document && root.document.documentElement;
+    return !!(root.matchMedia && root.matchMedia('(prefers-reduced-motion: reduce)').matches) ||
+      !!h && h.getAttribute('data-reduce-motion') === '1';
   }
   function el$(ref) {
     if (!ref) return null;
@@ -233,13 +234,30 @@
       if (!seen) toast(words, { tone: 'warn', timeout: 8000 });
     }, 500);
   }
+  // While an answer is handled, when its request was sent: what the answer closes was open by then
+  // (closeKind), so a sheet the person opened since keeps its place and its text (D-UI-37505).
+  var answering = 0;
+  var PERSON = /^(click|submit|change|input|search|keyup|keydown|k-now)$/;
+  // What the person worked to send this: the button of a submit, else what was pressed or changed.
+  function workedBy(d) {
+    var ev = (d.requestConfig || d).triggeringEvent;
+    if (!ev || !PERSON.test(ev.type)) return null;
+    var t = ev.target;
+    return ev.submitter || (t.closest && t.closest('button, a, [role="button"]')) || t;
+  }
+  function tellNotSent() {
+    toast('The page changed while you were pressing, so nothing was sent. Check it and press again.',
+      { tone: 'warn', timeout: 8000 });
+  }
   function redeliverWhenDetached(e) {
     var d = e.detail || {};
-    var sender = d.elt, xhr = d.xhr;
+    var sender = d.elt, xhr = d.xhr, sentAt = root.performance.now();
     if (!sender || !xhr || e.target !== sender || !sender.addEventListener) return;
+    sender.__kSentBy = workedBy(d);
     function onLoad(ev) {
       if (ev.target !== sender || !ev.detail || ev.detail.xhr !== xhr) return;
       sender.removeEventListener('htmx:beforeOnLoad', onLoad);
+      answering = sentAt;
       tellRefusal(ev.detail);
       if (sender.isConnected || !root.htmx) return;
       senderEvents(xhr.getResponseHeader('HX-Trigger')).forEach(function (t) {
@@ -255,66 +273,128 @@
     sender.addEventListener('htmx:sendError', onFail);
     // A request that ends with no answer (aborted, a network error) takes its watcher with it.
     xhr.addEventListener('loadend', function () {
+      // The end of a request whose sender is gone reaches nobody, and the loading bar ran on.
+      if (!sender.isConnected && !xhr.__kdone) {
+        answering = sentAt;
+        doc.body.dispatchEvent(new CustomEvent('htmx:afterRequest', { bubbles: true, detail: d }));
+      }
+      answering = 0;
+      // Pressed or changed while this one was on its way, htmx kept it for afterwards and drops it
+      // when the answer took its sender away. The same button again was the same press.
+      var next = sender.__kNext;
+      sender.__kNext = null;
+      if (next && !sender.isConnected &&
+          (next !== sender.__kSentBy || /^(INPUT|SELECT|TEXTAREA)$/.test(next.nodeName))) tellNotSent();
       sender.removeEventListener('htmx:beforeOnLoad', onLoad);
       sender.removeEventListener('htmx:responseError', onFail);
       sender.removeEventListener('htmx:sendError', onFail);
     });
   }
 
+  /* A request a script makes, not an element's own hx-post (D-UI-39811). htmx.ajax with no
+     `source` files every one of them under the page body, which keeps one waiting: a third press
+     replaced the second without a word. Here the requests of one part of the page (`queue`, else
+     the target, else the address) go one at a time in the order pressed, so all are sent, the
+     last save wins and an older answer is never drawn over a newer one. Each has a sender of its
+     own beside the page, which no answer takes away. A request belongs to the place it was made
+     for (`placeOf`): when that has gone as its turn or its answer comes, a read is dropped and a
+     write is sent but draws nothing. A write that fails is told (`failed`), and so is a request
+     with no answer after `limit` seconds, which then lets the next one go. The promise settles
+     when that request has ended.
+     opts: target (a selector), swap, values, headers, queue, limit (seconds, 30), again() (asks
+     once for what the server has when the limit is over, as the change may be saved: D-UI-39820),
+     quiet (no word when there is no answer),
+     shows() (what a target that stays on the page shows, such as its tab: another value is
+     another place), replaces (a later one waiting with the same address makes this one moot). */
+  var sends = {};
+  // Whether what a request was made for is still there. An answer may have drawn the target again
+  // (outerHTML), so it is known by the page and by the element around it.
+  function placeOf(opts) {
+    var at = opts.target ? doc.querySelector(opts.target) : null;
+    var around = at && at.parentElement, page = nav.inst, shows = opts.shows && opts.shows();
+    return function () {
+      if (!opts.target) return true;
+      return !!around && around.isConnected && (page === nav.inst || !around.closest('#main')) &&
+        !!doc.querySelector(opts.target) && (!opts.shows || opts.shows() === shows);
+    };
+  }
+  function send(method, url, opts) {
+    opts = opts || {};
+    var write = !/^get$/i.test(method), there = placeOf(opts);
+    var key = opts.queue || opts.target || url, line = sends[key] || (sends[key] = []);
+    return new Promise(function (resolve, reject) {
+      function end(settle) {
+        return function (v) {
+          settle(v);
+          if (going && settle === reject) sendWaiting();
+          Promise.resolve().then(function () {  // after what the caller does with this answer
+            line.shift();
+            if (line.length) line[0].go(); else delete sends[key];
+          });
+        };
+      }
+      line.push({ write: write, method: method, url: url, values: opts.values, replaces: opts.replaces, go: function () {
+        var target = opts.target && there() ? doc.querySelector(opts.target) : null;
+        if (!root.htmx || (opts.target && !target && !write)) { end(resolve)(); return; }
+        var el = doc.createElement('span');
+        el.hidden = true;
+        var quiet = el.__kQuiet = !!(opts.quiet || (opts.headers && opts.headers['X-Kestrel-Background']));
+        el.__kWrite = write && !quiet;
+        doc.body.appendChild(el);
+        var late = setTimeout(function () {
+          if (!quiet) toast('Kestrel is taking too long to answer. Check that your last change is there before you press again.',
+            { tone: 'warn', timeout: 8000 });
+          root.htmx.trigger(el, 'htmx:abort');  // an answer that still comes is dropped
+          if (opts.again && there()) opts.again();
+        }, (opts.limit || 30) * 1000);
+        el.addEventListener('htmx:beforeOnLoad', function (e) {
+          if (there()) return;
+          e.detail.target.addEventListener('htmx:beforeSwap', function (s) {  // sent to the target only
+            if (s.detail.xhr === e.detail.xhr) s.detail.shouldSwap = false;
+          });
+        });
+        var done = function (settle) { return function (v) { clearTimeout(late); el.remove(); end(settle)(v); }; };
+        // An answer that could not be drawn: htmx's promise never settles then.
+        el.addEventListener('htmx:onLoadError', function (e) { done(reject)(e.detail.error); });
+        root.htmx.ajax(method, url, { source: el, target: target || doc.body,
+          swap: target ? opts.swap : 'none', values: opts.values, headers: opts.headers })
+          .then(done(resolve), done(reject));
+      } });
+      if (line.length === 1) line[0].go();
+    });
+  }
+  // The window loads another document. While a change waits for the one before it the browser asks
+  // first: staying keeps their order. Leaving all the same, what still waits goes at once and
+  // outlives the page; of changes that replace each other only the last. WebKit
+  // ends the request under way as the load starts, long before `pagehide`, and would end each
+  // next one too, so there it goes at that first failure. (`going` ends for a download, which
+  // starts like a load and leaves the page here.)
+  var going = false;
+  function sendWaiting() {
+    Object.keys(sends).forEach(function (key) {
+      sends[key].splice(1).forEach(function (r, i, rest) {
+        if (!r.write) return;
+        if (r.replaces && rest.slice(i + 1).some(function (n) { return n.url === r.url; })) return;
+        root.fetch(r.url, { method: r.method, credentials: 'same-origin', keepalive: true,
+          headers: { 'HX-Request': 'true' }, body: new root.URLSearchParams(r.values || {})
+        }).catch(function () {});
+      });
+    });
+  }
+  if (root.addEventListener) {
+    root.addEventListener('beforeunload', function (e) {
+      going = true;
+      if (Object.keys(sends).some(function (key) {
+        return sends[key].slice(1).some(function (r) { return r.write; });
+      })) { e.preventDefault(); e.returnValue = true; }
+      setTimeout(function () { going = false; }, 2000);
+    });
+    root.addEventListener('pagehide', sendWaiting);
+  }
+
   function dismissToasts() {
     var r = doc.getElementById('k-toasts');
     if (r) Array.prototype.slice.call(r.querySelectorAll('.k-toast')).forEach(function (t) { t.parentNode.removeChild(t); });
-  }
-
-  /* -------------------------------------------------------- overlay centering (the rule)
-     Anything that slides in on the right opens at the middle of the right side of the window,
-     never pinned to the top. .k-flyout does it in CSS (top 50% and translateY(-50%)). This
-     covers elements that opt in with data-k-center and are positioned absolute or fixed, such
-     as a panel inside a screen-specific container. Port of the mockups' observer, with the
-     synchronous-reposition fix: the position is set in the mutation callback itself and by the
-     open functions BEFORE the open class is added, so the panel never paints at the top and
-     then jumps. A requestAnimationFrame pass follows only to catch late layout. */
-  function centerTop(windowHeight, elementHeight) {
-    var avail = windowHeight - 2 * MARGIN;
-    if (elementHeight >= avail) return MARGIN;
-    return Math.round((windowHeight - elementHeight) / 2);
-  }
-  function windowOf(el) {
-    return el.closest ? el.closest('[data-k-window]') : null;
-  }
-  function center(el) {
-    if (!el || !el.isConnected || el.getAttribute('data-k-center') === null) return false;
-    var cs = root.getComputedStyle(el);
-    if (cs.position !== 'absolute' && cs.position !== 'fixed') return false;
-    var win = windowOf(el);
-    var wr = win ? win.getBoundingClientRect()
-                 : { top: 0, height: root.innerHeight, right: root.innerWidth };
-    var h = el.getBoundingClientRect().height;
-    if (h < 60) return false;
-    var top = centerTop(wr.height, h);
-    var off = 0;
-    if (cs.position === 'absolute' && el.offsetParent && el.offsetParent !== win) {
-      off = el.offsetParent.getBoundingClientRect().top - wr.top;
-    }
-    el.style.top = (top - off) + 'px';
-    el.style.bottom = 'auto';
-    return true;
-  }
-  function scanCenter(scope) {
-    var list = (scope && scope.querySelectorAll ? scope : doc).querySelectorAll('[data-k-center]');
-    for (var i = 0; i < list.length; i++) center(list[i]);
-  }
-  var centerWatch = null;
-  function watchCenter() {
-    if (centerWatch || !root.MutationObserver || !doc.body) return;
-    centerWatch = new root.MutationObserver(function () {
-      scanCenter(doc);  // synchronous: runs before the next paint
-      if (root.requestAnimationFrame) root.requestAnimationFrame(function () { scanCenter(doc); });
-    });
-    centerWatch.observe(doc.body, {
-      childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden']
-    });
-    root.addEventListener('resize', function () { scanCenter(doc); });
   }
 
   /* --------------------------------------------------------------------- overlay stack */
@@ -599,24 +679,38 @@
   }
   if (doc && doc.addEventListener) doc.addEventListener('htmx:beforeSwap', onBeforeSwapLayer);
 
+  var pressed = null;  // the control pressed last
+  if (doc && doc.addEventListener) {
+    doc.addEventListener('click', function (e) {
+      pressed = e.target.closest('button, a[href], summary, [role="button"]');
+    }, true);
+  }
   function open(kind, ref, opts) {
     var el = el$(ref);
     opts = opts || {};
     if (!el) return null;
     // One overlay of a kind at a time. A flyout opens over a slide-over or a modal and leaves
     // them open; closing it returns to them.
-    stack.slice().forEach(function (o) { if (o.kind === kind) close(o, true); });
-    var opener = doc.activeElement;
+    // One drawn again in place has been open since the first.
+    var since = root.performance.now();
+    stack.slice().forEach(function (o) {
+      if (o.kind !== kind) return;
+      if (o.el === el || (el.id && o.el.id === el.id)) since = o.since;
+      close(o, true);
+    });
+    // WebKit gives a clicked button no focus: then what was pressed last is the opener.
+    var opener = doc.activeElement === doc.body && pressed ? pressed : doc.activeElement;
     var trigger = opts.trigger || null;
+    var from = [];
+    for (var n = trigger || opener; n && n !== doc.body; n = n.parentElement) from.push(n);
     if (kind === 'modal' || kind === 'slideover') mountInLayer(el);
     settleArrival(el);
     anchor(el);
     if (anchored.indexOf(el) < 0) anchored.push(el);
-    if (el.getAttribute('data-k-center') !== null) center(el);  // before the class: no jump
     el.setAttribute('aria-hidden', 'false');
     el.classList.add('is-open');
     markTrigger(trigger, true);
-    stack.push({ el: el, kind: kind, trigger: trigger, opener: opener });
+    stack.push({ el: el, kind: kind, trigger: trigger, opener: opener, from: from, since: since });
     lockScroll();
     syncScrim();
     syncInert();
@@ -645,14 +739,24 @@
     markTrigger(entry.trigger, false);
     syncScrim();
     syncInert();
-    var back = entry.trigger || entry.opener;  // focus returns to what opened it
-    if (back && back.isConnected && back.focus) {
+    // Focus returns to what opened it, or, when the person closed it, to the first control beside
+    // where that was. It stays where the person is if that is somewhere else.
+    var at = doc.activeElement;
+    var back = !at || at === doc.body || entry.el.contains(at) ? entry.trigger || entry.opener : null;
+    if (back && !back.isConnected && replaced !== true) {
+      back = entry.from.reduce(function (hit, p) {
+        return hit || (p.isConnected && focusable(p)[0]) || null;
+      }, null);
+    }
+    if (back && back.focus) {
       try { back.focus({ preventScroll: true }); } catch (e) { /* element gone */ }
     }
     entry.el.dispatchEvent(new CustomEvent('k-closed', { bubbles: true }));
   }
   function closeKind(kind) {
-    stack.slice().forEach(function (o) { if (o.kind === kind) close(o); });
+    stack.slice().forEach(function (o) {
+      if (o.kind === kind && !(answering && o.since > answering)) close(o);
+    });
   }
   function closeAll() { stack.slice().reverse().forEach(close); }
 
@@ -878,13 +982,13 @@
     state: function (v) { frameState(!!v); },
     closing: function () { closingScreen(); },
     open_update: function () {
-      if (root.htmx) root.htmx.ajax('GET', '/updates/details', { target: '#update-modal', swap: 'innerHTML' });
+      send('GET', '/updates/details', { target: '#update-modal', swap: 'innerHTML' });
     },
     // The extension stored a new role (issue #267, D-EXT-997): claim its notice now, the same
     // POST the status rail renders, whose answer raises the toast. A second window's claim
     // finds nothing (the server hands each notice out once).
     capture: function () {
-      if (root.htmx) root.htmx.ajax('POST', '/notifications/captured/claim', { swap: 'none' });
+      send('POST', '/notifications/captured/claim', { headers: { 'X-Kestrel-Background': '1' } });
     }
   };
   function pollWindow(misses) {
@@ -1108,21 +1212,122 @@
   /* A press on a control htmx has just put on the page is sent (issue 371): htmx binds new
      content in its settle step, 20 ms after the swap and later on a busy computer, and until then
      (class htmx-added) a press did nothing and a submit left the page, with what was typed in the
-     address. Bound early: the control pressed or changed, and the form it sends, which can be
-     elsewhere (form="..."). One that loads or polls by itself is not, or it would run twice. */
+     address. Bound early: the control pressed, typed in or changed, and the form it sends, which
+     can be elsewhere (form="..."). One that loads or polls by itself is not, or it would run
+     twice. */
   if (doc) {
-    var bindEarly = function (e) {
-      var t = e.target;
-      if (!root.htmx || !t || !t.closest) return;
-      var sel = '[' + NAV_HX.join('],[') + ']', control = t.closest('button, input, select, textarea');
-      [t.closest(sel), control && control.form].forEach(function (el) {
-        if (!el || !el.matches(sel) || !el.closest('.htmx-added')) return;
-        if (/\b(every|load|revealed|intersect)\b/.test(el.getAttribute('hx-trigger') || '')) return;
-        root.htmx.process(el);
+    var hxSel = function () { return '[' + NAV_HX.join('],[') + ']'; };
+    var sendersOf = function (t) {
+      if (!t || !t.closest) return [];
+      var control = t.closest('button, input, select, textarea'), form = control && control.form;
+      return [t.closest(hxSel()), form].filter(function (el, i, all) {
+        return el && el.matches(hxSel()) && all.indexOf(el) === i;
       });
     };
-    doc.addEventListener('click', bindEarly, true);
-    doc.addEventListener('change', bindEarly, true);
+    var bindEarly = function (e) {
+      var t = e.target;
+      if (!root.htmx) return;
+      sendersOf(t).forEach(function (el) {
+        if (!el.closest('.htmx-added')) return;
+        if (/\b(every|load|revealed|intersect)\b/.test(el.getAttribute('hx-trigger') || '')) return;
+        // `input changed` compares with the value htmx reads as it binds, and the first letter is
+        // already in the field: for that moment the field reads as having none.
+        var typed = e.type === 'input' && !(el['htmx-internal-data'] || {}).initHash;
+        if (typed) Object.defineProperty(t, 'value', { configurable: true, value: undefined });
+        try { root.htmx.process(el); } finally { if (typed) delete t.value; }
+      });
+    };
+    ['click', 'change', 'input', 'submit'].forEach(function (n) { doc.addEventListener(n, bindEarly, true); });
+
+    /* A field that waits a moment after the last letter (`input changed delay`) and names k-now in
+       its hx-trigger is sent at once when the person leaves it, because the next press can take
+       the field away before the wait ends. k-now also ends the wait, so it is sent once. */
+    doc.addEventListener('input', function (e) {
+      sendersOf(e.target).forEach(function (el) {
+        if (/\bk-now\b/.test(el.getAttribute('hx-trigger') || '')) el.__kWaiting = true;
+      });
+    }, true);
+    doc.addEventListener('htmx:trigger', function (e) { e.target.__kWaiting = false; });
+    doc.addEventListener('focusout', function (e) {
+      sendersOf(e.target).forEach(function (el) { if (el.__kWaiting) root.htmx.trigger(el, 'k-now'); });
+    }, true);
+
+    /* Enter in a form that saves on its own (no button, sent on change) is a browser submit: with
+       no action it reloads the page with the field in the address. No form here means that. */
+    doc.addEventListener('submit', function (e) {
+      if (!e.target.hasAttribute('action') && e.target.getAttribute('method') !== 'dialog') e.preventDefault();
+    });
+
+    /* A press acts only on the very control that was pressed (D-UI-37504). Drawn again or taken
+       away between down and up, that control gets no click, and its replacement may stand for
+       something else, so nothing is pressed in its place: the person is told. */
+    var PRESSED = 'button, summary, a[href], [role="button"], input[type="checkbox"], ' +
+      'input[type="radio"], input[type="submit"], input[type="button"]';
+    var held = null;
+    // What the press works: a label works its tick box. Null when pressing it does nothing.
+    var worked = function (c) {
+      var n = c.nodeName === 'LABEL' ? c.control : c;
+      return n && n.matches(PRESSED) && !n.matches(':disabled, [aria-disabled="true"]') &&
+        !(n.type === 'radio' && n.checked) ? n : null;
+    };
+    doc.addEventListener('htmx:confirm', function (e) {
+      var d = e.detail, el = d.elt;
+      if (e.defaultPrevented || d.verb === 'get' || !(el['htmx-internal-data'] || {}).xhr) return;
+      el.__kNext = workedBy(d) || el.__kNext;
+    });
+    var hold = function (e) {
+      var c = e.target.closest(PRESSED + ', label'), n = c && worked(c);
+      held = null;
+      if (!c) return;  // a row or a card: its click stays as the browser has it
+      // Pressed again while its first press is still on its way: that one is the press.
+      held = { c: c, down: e, box: c.getBoundingClientRect(), quiet: !n || sendersOf(n).some(function (el) {
+        return (el['htmx-internal-data'] || {}).xhr && (el === n || n.contains(el.__kSentBy));
+      }) };
+    };
+    var lost = function (h) {
+      if (!h.quiet) tellNotSent();
+    };
+    var letGo = function (e) {
+      var h = held, b = h && h.box, finger = e.pointerType && e.pointerType !== 'mouse';
+      if (!h) return;
+      if (e.pointerType && (e.clientX < b.left || e.clientX > b.right || e.clientY < b.top ||
+          e.clientY > b.bottom)) h.quiet = true;  // let go elsewhere
+      // The browser's click, if any, comes with the release, and a little later from a finger.
+      setTimeout(function () {
+        if (held !== h) return;
+        held = null;
+        // Space canceled by a script was that script's press. A long touch makes no click.
+        if (!(h.down.key && h.down.defaultPrevented) && !(finger && h.c.isConnected)) lost(h);
+      }, finger ? 500 : 0);
+    };
+    doc.addEventListener('pointerdown', function (e) { if (e.button === 0) hold(e); else held = null; }, true);
+    // The second press of a double press: its first was already sent.
+    doc.addEventListener('mousedown', function (e) { if (held && e.detail > 1) held.quiet = true; }, true);
+    doc.addEventListener('selectionchange', function () {
+      if (held && !doc.getSelection().isCollapsed) held.quiet = true;
+    });
+    // A scroll, a drag or a menu took the press over.
+    ['pointercancel', 'contextmenu'].forEach(function (n) {
+      doc.addEventListener(n, function () { held = null; }, true);
+    });
+    // pointerup: a control disabled meanwhile gets no mouseup.
+    doc.addEventListener('pointerup', letGo, true);
+    doc.addEventListener('keydown', function (e) {
+      if (e.repeat) return;
+      if (e.key === ' ' && e.target.matches('button, summary, input')) hold(e); else held = null;
+    }, true);
+    doc.addEventListener('keyup', function (e) { if (e.key === ' ') letGo(e); }, true);
+    // On the window, so before every other click listener.
+    root.addEventListener('click', function (e) {
+      var h = held;
+      if (!h || !e.isTrusted) return;
+      held = null;
+      if (!h.c.isConnected) {  // a finger's click goes to whatever is there now
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        lost(h);
+      } else if (h.c.nodeName === 'LABEL' && !worked(h.c)) lost(h);
+    }, true);
   }
 
   /* A poll that brings back exactly what is on screen changes nothing: no swap, so no reflow and
@@ -1146,14 +1351,13 @@
     });
     // A request a person made that fails (an error answer, or no answer) always says so: htmx
     // swaps nothing on an error, so without this a press looked like it did nothing (issue #50).
-    // Only a press, a submit, a change or a key counts: polls, lazy loads and background
-    // htmx.ajax calls stay quiet. A page that explains its own failure sets detail.kHandled.
-    var PERSON = /^(click|submit|change|input|search|keyup|keydown)$/;
+    // Only a press, a submit, a change, a key or a write a script sends for one (`send`) counts:
+    // polls, lazy loads and background requests stay quiet. A page that explains its own failure sets detail.kHandled.
     var FAILED_CODE = 'APP-002';  // kestrel/error_codes.py: "An action did not go through"
     var failed = function (e) {
       var d = e.detail || {};
       var ev = d.requestConfig && d.requestConfig.triggeringEvent;
-      if (!ev || !PERSON.test(ev.type)) return;
+      if (!(e.target && e.target.__kWrite) && (!ev || !PERSON.test(ev.type))) return;
       // An error answer that carries its own toast (HX-Trigger k-toast, e.g. the "busy saving"
       // 503) has already said what happened: a second, generic toast would double it (#89).
       var hdr = d.xhr && d.xhr.getResponseHeader ? d.xhr.getResponseHeader('HX-Trigger') : '';
@@ -2399,11 +2603,8 @@
     }).catch(report);
   }
   function navCommit(p) {
-    var h = doc.documentElement;
-    var still = h.getAttribute('data-reduce-motion') === '1' ||
-      !!(root.matchMedia && root.matchMedia('(prefers-reduced-motion: reduce)').matches);
     p.vt = false;
-    if (doc.startViewTransition && !still && !doc.hidden) {
+    if (doc.startViewTransition && !reduced() && !doc.hidden) {
       try {
         // The same cross-fade as a page load (components.css): the sidebar and the art hold
         // still, the page column fades in over the old one.
@@ -2586,15 +2787,13 @@
     if (!doc) return;
     topTips();  // an out-of-band swap (the avatar) can bring a native title back
     if (root.KSceneBand) root.KSceneBand.renderAll(scope || doc);
-    scanCenter(scope || doc);
-    // A swapped-out overlay must not stay in the stack.
-    stack.slice().forEach(function (o) { if (!o.el.isConnected) { stack.splice(stack.indexOf(o), 1); } });
+    sweepStale();  // a swapped-out overlay must not hold the page
     syncScrim();
   }
 
   var KUI = {
     setTheme: setTheme, setScheme: setScheme, applyStored: applyStored,
-    toast: toast, dismissToasts: dismissToasts, answerCode: answerCode,
+    toast: toast, dismissToasts: dismissToasts, answerCode: answerCode, send: send, reduced: reduced,
     openFlyout: function (r, o) { return open('flyout', r, o); },
     closeFlyout: function () { closeKind('flyout'); },
     openSlideOver: function (r, o) { return open('slideover', r, o); },
@@ -2603,7 +2802,6 @@
     closeModal: function () { closeKind('modal'); },
     closeOverlay: function (el) { stack.filter(function (o) { return o.el === el; }).forEach(close); },
     closeAll: closeAll,
-    center: center, centerTop: centerTop,
     setText: setText, foldOut: foldOut, arrive: arrive, prepend: prepend, moveTo: moveTo,
     init: init, SCHEMES: SCHEMES.slice(), THEMES: THEMES.slice(),
     frame: { init: frameInit, wire: wireFrame, state: frameState, closing: closingScreen, edgeAt: edgeAt },
@@ -2708,7 +2906,7 @@
       });
     });
     var ready = function () {
-      applyStored(); motionTargets(); topTips(); init(doc); watchCenter(); frameInit();
+      applyStored(); motionTargets(); topTips(); init(doc); frameInit();
       watchDialogs();
       if (doc.querySelector('.k-main')) {
         cue(null);

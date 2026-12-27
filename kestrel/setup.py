@@ -942,8 +942,8 @@ def step_hosted(st: SetupState) -> bool:
             st.fail("Online models",
                     "disclosure not accepted; nothing was turned on and no row written")
             return False
-    from kestrel.db import migrate
     from kestrel.db.base import utcnow_iso
+    from kestrel.services import unfinished
 
     now = utcnow_iso()
     rows = hosted_rows(
@@ -956,7 +956,7 @@ def step_hosted(st: SetupState) -> bool:
         terms=settings.llm.hosted_mode.disclosure_terms(),
     )
     try:
-        migrate.run_migrations()
+        unfinished.open_database()
         _write_rows(rows)
     except Exception as exc:  # one line; the DB file and its reason are the operator's to fix
         st.fail("Online models", f"could not write {paths.db_path()}: {type(exc).__name__}: {exc}")

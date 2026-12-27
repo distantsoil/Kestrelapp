@@ -1563,7 +1563,7 @@ def test_the_dmg_script_lays_out_the_window_and_keeps_the_plain_fallback():
         for line in (ROOT / "packaging" / "build_dmg.sh").read_text(encoding="utf-8").splitlines()
         if not line.lstrip().startswith("#")
     )
-    laid = code.index('$DMGBUILD -s "$MACOS/dmg_settings.py"')
+    laid = code.index('"${DMGBUILD_CMD[@]}" -s "$MACOS/dmg_settings.py"')
     for define in (
         '-D background="$BACKGROUND"',
         '-D volume_icon="$ROOT/packaging/kestrel.icns"',
@@ -1761,6 +1761,26 @@ def test_without_dmgbuild_the_build_says_so_loudly_and_makes_the_plain_image(tmp
     assert "with the Kestrel window" not in done.stdout and "dmgbuild " not in calls
     plain = [c for c in calls.splitlines() if c.startswith("hdiutil create")]
     assert len(plain) == 1 and "-format UDZO" in plain[0]
+
+
+@posix_tools
+def test_the_window_is_built_by_a_python_whose_path_holds_a_space(tmp_path):
+    env = _build_tree(tmp_path)
+    del env["DMGBUILD"]
+    folder = tmp_path / "Ann Lee"
+    folder.mkdir()
+    _tool(
+        folder,
+        "python",
+        'if [ "$1 $2" = "-m dmgbuild" ]; then\n'
+        '  shift 2; echo "dmgbuild $*" >> "$CALLS"; touch "${@: -1}"\n'
+        'elif [ "$1" != -c ]; then exec "$REAL_PYTHON" "$@"; fi\n',
+    )
+    env["PYTHON"], env["REAL_PYTHON"] = str(folder / "python"), sys.executable
+    done, calls = _run_build(env)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "dmgbuild failed" not in done.stdout, done.stdout + done.stderr
+    assert "-s " in calls and "hdiutil create" not in calls
 
 
 def test_the_local_build_steps_install_dmgbuild_and_show_the_window_in_both_modes():

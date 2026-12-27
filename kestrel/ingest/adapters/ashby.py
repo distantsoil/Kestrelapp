@@ -22,7 +22,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from kestrel.ingest.base import RawPosting, SourceConfigError, path_segment
+from kestrel.ingest.base import RawPosting, ShapeError, SourceConfigError, path_segment
+from kestrel.ingest.board_read import read_records
 
 _BASE = "https://api.ashbyhq.com/posting-api/job-board"
 
@@ -45,12 +46,11 @@ class AshbyAdapter:
         token = config["token"]  # case sensitive: pass through unchanged
         url = f"{_BASE}/{token}?includeCompensation=true"
         data = await client.get_json(url)
-        jobs = data.get("jobs", []) if isinstance(data, dict) else []
-        return [
-            self._to_posting(j, config, token)
-            for j in jobs
-            if isinstance(j, dict) and j.get("isListed") is not False
-        ]
+        jobs = data.get("jobs") if isinstance(data, dict) else None
+        if not isinstance(jobs, list):
+            raise ShapeError(f"Ashby reply for {token} had an unexpected shape")
+        listed = [j for j in jobs if not (isinstance(j, dict) and j.get("isListed") is False)]
+        return read_records("Ashby", token, listed, lambda j: self._to_posting(j, config, token))
 
     def _to_posting(self, j: dict, config: dict, token: str) -> RawPosting:
         org_name = config.get("company_name") or config.get("company") or token

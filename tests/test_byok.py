@@ -35,6 +35,7 @@ from kestrel.llm.client import (
     raise_for_provider_status,
     responses_output_text,
 )
+from tests.approval_helper import approved_call, approved_guard
 
 _MSGS = [{"role": "system", "content": "sys"}, {"role": "user", "content": "hi"}]
 _SCHEMA = {"type": "object", "properties": {"x": {"type": "string"}}, "required": ["x"]}
@@ -177,7 +178,7 @@ def test_responses_protocol_posts_to_responses_and_parses(monkeypatch):
     async def go():
         async with httpx.AsyncClient() as http:
             return await LLMClient(s, http=http).complete(
-                tier="frontier", messages=_MSGS, schema=_SCHEMA, allow_external=True
+                tier="frontier", schema=_SCHEMA, **approved_call(_MSGS)
             )
 
     res = asyncio.run(go())
@@ -206,7 +207,7 @@ def test_openrouter_cost_is_captured_and_key_comes_from_env(monkeypatch):
     async def go():
         async with httpx.AsyncClient() as http:
             return await LLMClient(s, http=http).complete(
-                tier="frontier", messages=_MSGS, schema=_SCHEMA, allow_external=True
+                tier="frontier", schema=_SCHEMA, **approved_call(_MSGS)
             )
 
     res = asyncio.run(go())
@@ -531,7 +532,7 @@ def test_200_with_error_object_is_a_provider_error(monkeypatch):
     async def go():
         async with httpx.AsyncClient() as http:
             return await LLMClient(s, http=http).complete(
-                tier="frontier", messages=_MSGS, allow_external=True
+                tier="frontier", **approved_call(_MSGS)
             )
 
     with pytest.raises(ProviderError) as ei:
@@ -610,7 +611,7 @@ def test_messages_protocol_posts_to_messages_with_x_api_key(monkeypatch):
     async def go():
         async with httpx.AsyncClient() as http:
             return await LLMClient(s, http=http).complete(
-                tier="frontier", messages=_MSGS, schema=_SCHEMA, allow_external=True
+                tier="frontier", schema=_SCHEMA, **approved_call(_MSGS)
             )
 
     res = asyncio.run(go())
@@ -731,7 +732,7 @@ def test_anthropic_posts_with_x_api_key_only_and_parses_the_text_block(monkeypat
     async def go():
         async with httpx.AsyncClient() as http:
             return await LLMClient(s, http=http).complete(
-                tier="frontier", messages=_MSGS, schema=_SCHEMA, allow_external=True
+                tier="frontier", schema=_SCHEMA, **approved_call(_MSGS)
             )
 
     res = asyncio.run(go())
@@ -776,11 +777,11 @@ def test_anthropic_refusal_quarantines_once_with_its_category_and_never_retries(
             client = LLMClient(s, http=http)
             with pytest.raises(ModelDeclined):
                 await client.complete(
-                    tier="frontier", messages=_MSGS, schema=_SCHEMA, allow_external=True
+                    tier="frontier", schema=_SCHEMA, **approved_call(_MSGS)
                 )
             return await run_guarded(
-                client, tier="frontier", messages=_MSGS, model_cls=P1Triage,
-                allow_external=True, on_quarantine=hook,
+                client, tier="frontier", model_cls=P1Triage,
+                on_quarantine=hook, **approved_guard(_MSGS),
             )
 
     res = asyncio.run(go())
@@ -962,7 +963,7 @@ def test_openai_completion_posts_to_chat_completions_with_a_bearer(monkeypatch):
     async def go():
         async with httpx.AsyncClient() as http:
             return await LLMClient(s, http=http).complete(
-                tier="frontier", messages=_MSGS, schema=_SCHEMA, allow_external=True
+                tier="frontier", schema=_SCHEMA, **approved_call(_MSGS)
             )
 
     res = asyncio.run(go())
@@ -1018,7 +1019,7 @@ def test_openai_refusal_is_declined_with_its_reason(monkeypatch):
     async def go():
         async with httpx.AsyncClient() as http:
             return await LLMClient(s, http=http).complete(
-                tier="frontier", messages=_MSGS, schema=_SCHEMA, allow_external=True
+                tier="frontier", schema=_SCHEMA, **approved_call(_MSGS)
             )
 
     with pytest.raises(ModelDeclined) as exc:

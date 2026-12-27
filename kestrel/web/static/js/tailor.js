@@ -10,9 +10,7 @@
    Undo answers. */
 (function (root) {
   'use strict';
-  function reduced() {
-    return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-  }
+  function reduced() { return window.KUI.reduced(); }
   function smooth() { return reduced() ? 'auto' : 'smooth'; }
   var doc = root.document;
   if (!doc || !root.KUI || !root.KUI.page) return;
@@ -317,7 +315,7 @@
       var nm = $('#tl-dl');
       saveFrom('/renders/' + id + '/download?anyway=1', nm ? nm.getAttribute('data-name') : '');
     } else if (root.htmx) {
-      root.htmx.ajax('POST', '/renders/' + id + '/attach', { target: '#tl-head', swap: 'none', values: { anyway: '1' } });
+      root.KUI.send('POST', '/renders/' + id + '/attach', { target: '#tl-head', swap: 'none', values: { anyway: '1' } });
     }
     gate = null;
   }
@@ -418,7 +416,8 @@
   /* ------------------------------------------------------------------ toasts and Undo */
   function refresh() {
     if (!root.htmx || !$('#tl-body')) return;
-    root.htmx.ajax('GET', root.location.pathname + root.location.search, { target: '#tl-body', swap: 'innerHTML' });
+    root.KUI.send('GET', root.location.pathname + root.location.search, { target: '#tl-body', swap: 'innerHTML',
+      shows: function () { return root.location.pathname; } });
   }
   function onToast(e) {
     var d = e.detail || {};

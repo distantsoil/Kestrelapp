@@ -208,28 +208,6 @@ VERB_LABELS: dict[str, dict[str, str]] = {
 }
 
 
-def verbs_for_card(track: str, status: str) -> list[str]:
-    """The verb keys shown on a card in `status`, in button order. The primary verb is first."""
-    key = column_key(track, status)
-    if track == "consulting":
-        if key == "to_contact":
-            return ["applied"]
-        if key == "conversation":
-            keys = ["heard_back"] if status == "outreach_sent" else []
-            return [*keys, "proposal", "call", "follow_again"]
-        if key == "proposal":
-            return ["offer", "rejected", "follow_again"]
-        return []  # won and the closed group: outcome capture only
-    if key == "to_apply":
-        return ["applied"]
-    if key == "applied":
-        keys = ["heard_back"] if status == "applied" else []
-        return [*keys, "follow_again", "interview"]
-    if key == "interviewing":
-        return ["offer", "rejected", "withdrew"]
-    return []
-
-
 def today() -> date:
     """Today, or the day this request pinned (one_day_per_request), so a request that records a
     date and then draws it never mixes two days across midnight (issue #299)."""

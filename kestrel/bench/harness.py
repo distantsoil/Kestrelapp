@@ -38,7 +38,7 @@ import structlog
 from pydantic import BaseModel, ConfigDict
 
 from kestrel import paths
-from kestrel.config import Settings
+from kestrel.config import Settings, apply_profile_concurrency
 from kestrel.db.enums import TRACKS
 from kestrel.llm.client import LLMClient
 from kestrel.llm.guard import run_prompt
@@ -669,7 +669,10 @@ async def run_bench(
             continue
 
         profile = load_profile(track)
-        concurrency = getattr(settings.concurrency, "tier2", 2)
+        # A local candidate does not take the online step's count (D-LLM-39403).
+        run = settings.model_copy(deep=True)
+        apply_profile_concurrency(run)
+        concurrency = run.concurrency.tier2
         for variant in variants:
             reports.append(
                 await _run_variant(make_client, settings, variant, entries, profile, concurrency,
@@ -736,6 +739,7 @@ def online_bench_refusal(settings: Settings, *, allow: str | None, interactive: 
     service and confirms this run; without a terminal to ask in, only `--allow-online <service>`
     naming that same service lets it run, and the same disclosure is still shown (through `show`)
     and logged before anything is sent (round 5). The answer is never remembered."""
+    from kestrel.llm import providers as prov
     from kestrel.llm.consent import tier_goes_online
     from kestrel.llm.service_name import service_name
 
@@ -743,7 +747,14 @@ def online_bench_refusal(settings: Settings, *, allow: str | None, interactive: 
         return None
     tcfg = settings.llm.tiers.get("tier2")
     backend = settings.llm.backends.get(tcfg.backend) if tcfg is not None else None
-    service = service_name(getattr(backend, "base_url", None)) or "the online service"
+    name = service = service_name(getattr(backend, "base_url", None)) or "the online service"
+    # A service of the person's own by the name they gave it, with its exact address in the text:
+    # two of them may share a host (D-UI-37601).
+    if tcfg is not None and backend is not None and tcfg.backend not in prov.PRESETS:
+        own = prov.presets(settings).get(tcfg.backend)
+        if own is not None:
+            name, service = own["label"], f"{own['label']} ({backend.base_url})"
+    flag = f'--allow-online "{name}"' if " " in name else f"--allow-online {name}"
     # What this run sends, from the prompt versions it actually runs (never the app setting):
     # a v4 run sends resume lines even while the app scores with v3 (D-SCORE-30, round 4).
     from kestrel.config import sends_resume_lines
@@ -754,22 +765,22 @@ def online_bench_refusal(settings: Settings, *, allow: str | None, interactive: 
     what = (f"kestrel bench sends each gold posting, once per model and prompt version, to "
             f"{service}, with {sends}.")
     if allow is not None:
-        if allow.strip().lower() != service.lower():
+        if allow.strip().lower() != name.lower():
             return (f"--allow-online names {allow!r}, but tier 2 sends to {service}. "
                     "Nothing was sent.")
         # Named on the command line, so nobody is asked; the person still sees, and the log
         # still records, exactly what goes where before the first send (round 5).
-        notice = f"Sending (--allow-online {service}): {what}"
+        notice = f"Sending ({flag}): {what}"
         show(notice)
-        log.info("bench_online_disclosure", service=service, resume_lines=resume,
+        log.info("bench_online_disclosure", service=name, resume_lines=resume,
                  disclosure=notice)
         return None
     text = f"{what} Send it?"
     if not interactive:
         return (f"Tier 2 is online ({service}). Run kestrel bench in a terminal to confirm, or "
-                f"pass --allow-online {service}. Nothing was sent.")
+                f"pass {flag}. Nothing was sent.")
     if not confirm(text):
         return "Not confirmed. Nothing was sent."
-    log.info("bench_online_disclosure", service=service, resume_lines=resume,
+    log.info("bench_online_disclosure", service=name, resume_lines=resume,
              disclosure=text, confirmed=True)
     return None

@@ -172,9 +172,9 @@ class _Request:
 
 def _fake_restore_steps(state, monkeypatch, *, refuse_at_wait: bool, refuse_at_stop: bool = False):
     from kestrel.services import backup as backup_mod
+    from kestrel.services import import_draft
     from kestrel.services import reset as reset_mod
     from kestrel.web import auth as auth_mod
-    from kestrel.web import import_draft
 
     result = SimpleNamespace(parts_failed=[], summary_lines=lambda: ["Invented summary line."])
     monkeypatch.setattr(backup_mod, "check_backup", _record_sync(state, "check_backup"))
@@ -203,7 +203,7 @@ def _fake_reset_steps(state, monkeypatch, *, refuse_at_wait: bool, refuse_at_sto
         made.write_bytes(b"PK")
         return made
 
-    async def empty_tables(_sm, on_emptied=None):
+    async def empty_tables(_sm, on_emptied=None, *, keep_keys=None):
         state.calls.append("_empty_tables")
         await asyncio.sleep(0)
         if on_emptied is not None:

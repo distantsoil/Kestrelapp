@@ -8,7 +8,6 @@
    with this panel again, and the bell count swaps out of band. Styles:
    static/css/pages/surfaces.css. #}
 {% from "ui/macros.html" import icon %}
-<link rel="stylesheet" href="{{ static_url('css/pages/surfaces.css') }}">
 <div id="sf-np" class="sf-np" data-testid="notifications-panel" data-tab="{{ tab }}">
   <span id="bellcount" hx-swap-oob="innerHTML">{{ bell_label }}</span>
   <div class="sf-tabs" role="tablist" aria-label="Notifications">

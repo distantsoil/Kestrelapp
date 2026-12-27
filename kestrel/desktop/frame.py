@@ -112,6 +112,13 @@ class WindowApi:
         if w is not None:
             w.minimize()
 
+    def _unminimize(self) -> None:
+        """Bring a minimized window back at the size it had. Windows' own Restore remembers
+        whether that was maximized; pywebview's restore() there always sets the normal size."""
+        if self._os == "win" and _win_syscommand(self._native(), SC_RESTORE):
+            return
+        self._get_window().restore()
+
     def window_toggle_maximize(self) -> bool:
         """Maximize or restore; returns the new state for the button's icon."""
         w = self._get_window()
@@ -424,8 +431,32 @@ def frame_style(style: int) -> int:
     return style | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU
 
 
-def install_resizable_frame(window: Any) -> None:
-    """Give the frameless WinForms window back its frame styles with no visible frame."""
+WM_QUERYENDSESSION = 0x0011
+WM_ENDSESSION = 0x0016
+
+
+def session_end_answer(msg: int, wparam: int, on_end: Callable[[], None] | None) -> int | None:
+    """The window procedure's answer when Windows signs out, restarts or shuts down (D-UI-39603);
+    None for every other message. The question (WM_QUERYENDSESSION) is answered yes and not
+    passed on: WinForms turns it into the closing event, whose close-to-tray answer is a refusal,
+    and Windows then says Kestrel is stopping the shutdown. The notice that the session is ending
+    (WM_ENDSESSION with a true wparam) runs `on_end`, the quit, which must come back within a few
+    seconds: Windows may end the process as soon as this returns. A false wparam means the
+    shutdown was called off, and Kestrel stays open."""
+    if msg == WM_QUERYENDSESSION:
+        return 1
+    if msg == WM_ENDSESSION:
+        if wparam and on_end is not None:
+            on_end()
+        return 0
+    return None
+
+
+def install_resizable_frame(
+    window: Any, on_session_end: Callable[[], None] | None = None
+) -> None:
+    """Give the frameless WinForms window back its frame styles with no visible frame, and
+    answer Windows when the session ends (session_end_answer)."""
     global _subclass_proc
     form = getattr(window, "native", None)
     if form is None:
@@ -475,6 +506,9 @@ def install_resizable_frame(window: Any) -> None:
 
         def proc(hwnd, msg, wparam, lparam, _uid, _data):  # noqa: ANN001, ANN202
             try:
+                answer = session_end_answer(msg, wparam, on_session_end)
+                if answer is not None:
+                    return answer
                 if msg == WM_NCCALCSIZE and wparam:
                     return 0  # the whole window is client area: no border, no caption
                 if msg == WM_NCHITTEST and not user32.IsZoomed(hwnd):

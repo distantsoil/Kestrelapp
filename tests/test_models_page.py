@@ -6,9 +6,11 @@ recent history, the gold-set status in place of a stored bench run, and GET /mod
 from __future__ import annotations
 
 import asyncio
+import re
 from datetime import UTC, datetime, timedelta
 
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from kestrel import paths
@@ -180,6 +182,40 @@ def test_since_window_and_track_filter():
     assert asyncio.run(_with_session(lambda s: model_summary(s, track="consulting"))) == []
 
 
+async def test_model_summary_counts_only_the_sends_of_the_evaluations_it_shows(sm):
+    """One send per evaluation: two tracks, inside and outside the window."""
+    from sqlalchemy import insert
+
+    old = iso(datetime.now(UTC) - timedelta(days=100))
+    new = iso(datetime.now(UTC) - timedelta(days=10))
+    where = [("employment", new, 1.0), ("employment", old, 2.0), ("consulting", new, 4.0),
+             ("consulting", old, 8.0)]
+    async with sm() as s:
+        await s.execute(insert(Opportunity), [
+            {"id": i, "track": track, "opp_type": "job_posting", "title": f"Invented role {i}"}
+            for i, track in ((1, "employment"), (2, "consulting"))])
+        for i, (track, at, cost) in enumerate(where, 1):
+            await s.execute(insert(Evaluation), [
+                {"id": i, "opportunity_id": 1 if track == "employment" else 2, "tier": 2,
+                 "track": track, "model": "m", "prompt_version": "v1", "created_at": at}])
+            await s.execute(insert(FrontierTransmission), [
+                {"opportunity_id": 1, "provider": "p", "base_url": "https://example.invalid",
+                 "model": "m", "payload_sha256": f"h{i}", "status": "sent", "evaluation_id": i,
+                 "cost_usd": cost}])
+        await s.commit()
+    got = {}
+    async with sm() as s:
+        for track in (None, "employment", "consulting"):
+            for days in (None, 30):
+                (row,) = await model_summary(s, track=track, since_days=days)
+                got[track, days] = (row.n, row.n_hosted_sends, row.cost_usd)
+    assert got == {
+        (None, None): (4, 4, 15.0), (None, 30): (2, 2, 5.0),
+        ("employment", None): (2, 2, 3.0), ("employment", 30): (1, 1, 1.0),
+        ("consulting", None): (2, 2, 12.0), ("consulting", 30): (1, 1, 4.0),
+    }
+
+
 def test_best_by_tier_requires_five_labels():
     asyncio.run(_seed())
     rows = asyncio.run(_with_session(lambda s: model_summary(s, since_days=30)))
@@ -253,6 +289,25 @@ def test_get_models_page_renders_the_comparison():
     assert "local" in body and "$0.0123" in body
     assert 'href="/models"' in body  # the nav link
     assert "last 30 days" in body
+
+
+def test_the_models_page_opens_on_a_history_past_one_statements_limit():
+    """SQLite takes at most 32,766 values in one statement (D-DB-39931)."""
+    from sqlalchemy import insert
+
+    async def grow(s):
+        await s.execute(insert(Evaluation), [
+            {"opportunity_id": 1, "tier": 1, "track": "employment", "model": "invented-screen",
+             "prompt_version": "v1", "verdict": "keep"} for _ in range(33_000)])
+        await s.commit()
+
+    asyncio.run(_seed())
+    asyncio.run(_with_session(grow))
+    with _client() as c:
+        for since in ("", "?since=7"):
+            r = c.get(f"/models{since}")
+            assert r.status_code == 200, since
+            assert "invented-screen" in r.text and "$0.0123" in r.text and "75% of 8" in r.text
 
 
 def test_get_models_page_redacts_under_confidential_mode():
@@ -331,3 +386,93 @@ def test_labeled_roles_count_groups_and_a_role_without_a_group_is_its_own():
     assert row.n_labeled == 5 and row.insufficient is False
     # The group's newest label wins ("pass" against the model's "apply"); 4 solos agree.
     assert row.agreement_rate == 0.8
+
+
+# ------------------------------------------------------- Quick screen speaks in keep and kill
+async def _seed_quick_screen(pairs: list[tuple[int, str, str]]) -> None:
+    """One role per (tier, the model's verdict, the person's rating)."""
+    await reset_engine()
+    engine = _fresh_engine()
+    sm = async_sessionmaker(engine, expire_on_commit=False)
+    async with sm() as s:
+        for i, (tier, said, yours) in enumerate(pairs):
+            o = Opportunity(track="employment", opp_type="job_posting", title=f"Role {i}",
+                            org_name="Acme", url=f"https://x/qs-{i}", stage="t2_done")
+            s.add(o)
+            await s.flush()
+            s.add(Evaluation(opportunity_id=o.id, tier=tier, track="employment", model=_LOCAL,
+                             prompt_version=f"step{tier}", verdict=said))
+            s.add(Label(opportunity_id=o.id, track="employment", verdict=yours, score=3.0))
+        await s.commit()
+    await engine.dispose()
+    forget_engine()
+
+
+_QUICK = [(1, "keep", "apply"), (1, "keep", "pursue"), (1, "keep", "consider"),
+          (1, "kill", "pass"), (1, "keep", "pass"), (1, "kill", "apply")]
+_FIT = [(2, "apply", "apply"), (2, "pass", "pass"), (2, "consider", "apply"),
+        (2, "pursue", "apply"), (2, "consider", "consider")]
+
+
+def test_quick_screen_agreement_is_keep_or_skip_and_a_rating_still_needs_the_same_verdict():
+    asyncio.run(_seed_quick_screen(_QUICK + _FIT))
+    rows = asyncio.run(_with_session(lambda s: model_summary(s)))
+    by_tier = {r.tier: r for r in rows}
+    assert by_tier[1].n_labeled == 6 and by_tier[1].agreement_rate == 4 / 6
+    assert by_tier[2].n_labeled == 5 and by_tier[2].agreement_rate == 3 / 5  # unchanged
+    history = asyncio.run(_with_session(lambda s: recent_history(s, limit=50)))
+    said = {(h.tier, h.verdict, h.operator_verdict): h.agreed for h in history}
+    assert [said[p] for p in _QUICK] == [True, True, True, True, False, False]
+    assert [said[p] for p in _FIT] == [True, True, False, False, True]
+
+
+def test_quick_screen_agreement_under_five_ratings_is_still_too_few():
+    asyncio.run(_seed_quick_screen(_QUICK[:4]))
+    (row,) = asyncio.run(_with_session(lambda s: model_summary(s)))
+    assert row.n_labeled == 4 and row.insufficient and row.agreement_rate is None
+
+
+def test_ratings_without_a_verdict_to_compare_do_not_make_agreement_solid():
+    """Hard rule 6: six ratings, one of them comparable, is a sample of one. Quick screen has one
+    verdict to compare, the fit step six; both have two scores."""
+    pairs = {1: [("apply" if i == 0 else None, 4.0 if i < 2 else None) for i in range(6)],
+             2: [("apply", 4.0 if i < 2 else None) for i in range(6)]}
+    asyncio.run(_seed_quick_screen([(t, "keep" if t == 1 else "apply", "apply")
+                                    for t in (1, 2) for _ in range(6)]))
+
+    async def unrate(s):
+        for tier in (1, 2):
+            evs = (await s.execute(select(Evaluation).where(Evaluation.tier == tier)
+                                   .order_by(Evaluation.id))).scalars().all()
+            for ev, (verdict, score) in zip(evs, pairs[tier], strict=True):
+                ev.score = 4.0
+                lbl = (await s.execute(select(Label).where(
+                    Label.opportunity_id == ev.opportunity_id))).scalar_one()
+                lbl.verdict, lbl.score = verdict, score
+        await s.commit()
+
+    asyncio.run(_with_session(unrate))
+    rows = asyncio.run(_with_session(lambda s: model_summary(s)))
+    assert [(r.tier, r.n_labeled, r.insufficient, r.agreement_rate, r.n_scored,
+             r.mean_abs_score_error) for r in rows] == [
+        (1, 1, True, None, 2, None), (2, 6, False, 1.0, 2, None)]
+    assert best_by_tier(rows)[1] is None
+    with _client() as c:
+        models, check = c.get("/models").text, c.get("/bench").text
+    models = models.partition('<h4>Where things stand</h4>')[2]
+    assert set(re.findall(r"\d+% of \d+", models)) == {"100% of 6"}  # the fit step only
+    assert "too few to judge (1 of 5 needed)" in models
+    assert models.count("too few to judge (2 of 5 needed)") == 2  # score error
+    table = check.split('id="bench-results"')[1].split("</table>")[0]
+    assert table.count("<td>1 <span class=\"k-pill\">too few, under 5</span></td>") == 1
+    assert table.count("100%") == 1 and "0.00" not in table
+
+
+def test_the_models_page_and_the_model_check_table_show_that_agreement():
+    asyncio.run(_seed_quick_screen(_QUICK + _FIT))
+    with _client() as c:
+        models, check = c.get("/models").text, c.get("/bench").text
+    assert "67% of 6" in models and "60% of 5" in models
+    assert "For Quick screen it is keep or skip" in models
+    table = check.split('id="bench-results"')[1].split("</table>")[0]
+    assert "67%" in table and "60%" in table and "Exact-verdict" not in table

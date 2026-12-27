@@ -1,7 +1,6 @@
-"""The Today page (docs/UI_PROPOSAL.html Screen 1) and its data functions: the review queue with
-the disagreement flag, next actions bucketed by due date, the overnight counts from one Run and
-the rows since it started, the system's asks in priority order, redaction under confidential
-mode, and the page itself rendering the three cards plus the asks. Cloud-safe: a migrated SQLite
+"""The Today page (docs/UI_PROPOSAL.html Screen 1) and its data functions: next actions bucketed
+by due date, the roles worth a look, the system's asks in priority order, redaction under
+confidential mode, and the page itself. Cloud-safe: a migrated SQLite
 file and the test client only; no model, no network."""
 
 from __future__ import annotations
@@ -17,12 +16,8 @@ from kestrel import paths
 from kestrel.analytics.today import (
     act_summary,
     actions_due,
-    disagrees,
     due_label,
-    honest_line,
-    overnight,
     progress_view,
-    review_queue,
     summary_line,
     system_asks,
     worth_a_look,
@@ -212,49 +207,8 @@ def _client() -> TestClient:
     return TestClient(build_app(worker=False))
 
 
-# ------------------------------------------------------------------------------------ review
-def test_review_queue_since_last_run_with_disagreement_flag():
-    ids = asyncio.run(_seed())
-    out = asyncio.run(_with_session(lambda s: review_queue(s, "employment")))
-    # a and b are shortlisted since the run; c has a pursuit; d predates the run.
-    assert out["n"] == 2 and out["needs_review"] == 1
-    assert [r["id"] for r in out["items"]] == [ids["a"], ids["b"]]  # score desc
-    top, second = out["items"]
-    assert top["score"] == 4.6 and top["needs_review"] is False and top["verdict"] == "apply"
-    assert top["summary"] == f"Head of IT at {_EMPLOYER}."
-    assert second["needs_review"] is True and second["verdict_model"] == "apply"
-    assert top["org"] == _EMPLOYER  # confidential mode off: nothing redacted
-    assert asyncio.run(_with_session(lambda s: review_queue(s, "employment", limit=1)))["n"] == 2
-    assert asyncio.run(_with_session(lambda s: review_queue(s, "consulting")))["n"] == 0
-
-
-def test_review_queue_never_lists_a_hidden_opportunity():
-    """Hide (archived_at) takes a row out of the pipeline everywhere, including Today's review
-    queue; otherwise the operator is asked to decide on something they already set aside."""
-    ids = asyncio.run(_seed())
-
-    async def _hide(s):
-        opp = await s.get(Opportunity, ids["a"])
-        opp.archived_at = _ago(minutes=5)
-        opp.archive_reason = "applied"
-        await s.commit()
-
-    asyncio.run(_with_session(_hide))
-    out = asyncio.run(_with_session(lambda s: review_queue(s, "employment")))
-    assert [r["id"] for r in out["items"]] == [ids["b"]]
-    assert out["n"] == 1
-
-
-def test_review_queue_falls_back_to_24h_without_a_run():
-    asyncio.run(_seed(with_run=False))
-    out = asyncio.run(_with_session(lambda s: review_queue(s, None)))
-    assert out["n"] == 2  # d is three days old and still out of the window
-
-
-def test_disagreement_and_summary_helpers():
-    assert disagrees(Evaluation(verdict="consider", verdict_model="apply", needs_review=False))
-    assert disagrees(Evaluation(verdict="apply", verdict_model="apply", needs_review=True))
-    assert not disagrees(Evaluation(verdict="apply", verdict_model="apply", needs_review=False))
+# ----------------------------------------------------------------------------------- helpers
+def test_summary_line_helper():
     assert summary_line({"a_situation": {"stated": "Post-close integration."}}) == (
         "Post-close integration."
     )
@@ -273,44 +227,6 @@ def test_actions_due_buckets_and_labels():
     assert [a["opp_id"] for a in out["items"]][0] == ids["f"]  # overdue first
     assert by_opp[ids["c"]]["action"] == "Follow up with recruiter"
     assert due_label(date(2026, 10, 15), date(2026, 10, 12)) == ("week", "Thu")
-
-
-# --------------------------------------------------------------------------------- overnight
-def test_overnight_from_the_run_and_rows_since_it(monkeypatch):
-    # A run that started before the 24 h floor is counted whole (here the floor is 4 h, so the
-    # 6 h old run spans the window and its own Tier 0 counts are used).
-    monkeypatch.setattr("kestrel.analytics.today._WINDOW_HOURS", 4)
-    asyncio.run(_seed())
-    out = asyncio.run(_with_session(lambda s: overnight(s, None, ghosting_days=21, today=_today())))
-    assert out["run"]["status"] == "done" and out["mode"] == "hosted"
-    assert out["sources_scanned"] == 1 and out["new_postings"] == 4
-    assert out["tier0"]["in"] == 5 and out["tier0"]["kept"] == 2 and out["tier0"]["blocked"] == 3
-    assert out["tier0"]["reasons"] == [{"rule": "stale", "n": 2}, {"rule": "geography", "n": 1}]
-    assert out["tier1"] == {"in": 2, "kept": 1, "rejected": 1}
-    # Tier 2 since the run: a, b, c evaluated; a and c shortlisted (b's weighted verdict is
-    # consider), d is older than the run.
-    assert out["tier2"] == {"evaluated": 3, "shortlisted": 2}
-    assert out["quarantine_open"] == 1
-    assert out["ghosting"] == {"n": 1, "days": 21}
-
-
-def test_overnight_without_a_run_says_so_and_derives_tier0_from_rows():
-    asyncio.run(_seed(with_run=False))
-    out = asyncio.run(_with_session(lambda s: overnight(s, "employment", today=_today())))
-    assert out["run"] is None and out["mode"] is None
-    # Derived from opportunities first seen in the window: 3 rejects, 7 that went on.
-    assert out["tier0"] == {
-        "in": 10, "kept": 7, "blocked": 3,
-        "reasons": [{"rule": "stale", "n": 2}, {"rule": "geography", "n": 1}],
-    }
-
-
-# ------------------------------------------------------------------------------------- honest
-def test_honest_line_carries_n_and_insufficient_flag():
-    asyncio.run(_seed())
-    out = asyncio.run(_with_session(lambda s: honest_line(s, "employment")))
-    assert out["n"] == 0 and out["insufficient"] is True and out["discriminating"] is None
-    assert out["meter"] == 0 and "error" not in out
 
 
 # --------------------------------------------------------------------------------------- asks
@@ -411,15 +327,16 @@ def test_system_asks_redaction_map_and_track_scope(tmp_path, monkeypatch):
 
 
 # --------------------------------------------------------------------------------- redaction
-def test_confidential_mode_redacts_org_title_and_summary():
+def test_confidential_mode_redacts_the_company_in_both_lists():
     asyncio.run(_seed(confidential=True))
     async def _both(s):
-        return await review_queue(s, None), await actions_due(s, None, today=_today())
+        return await worth_a_look(s, None, top=5), await actions_due(s, None, today=_today())
 
-    review, act = asyncio.run(_with_session(_both))
-    for r in review["items"]:
+    worth, act = asyncio.run(_with_session(_both))
+    assert len(worth["top"]) == 3 and len(act["items"]) == 3
+    for r in worth["top"]:
         assert r["org"] == _PLACEHOLDER
-        assert _EMPLOYER not in (r["summary"] or "") and _PLACEHOLDER in r["summary"]
+        assert _EMPLOYER not in str(r)
     for a in act["items"]:
         assert a["org"] == _PLACEHOLDER
 
@@ -491,15 +408,6 @@ def test_a_failing_search_is_the_first_ask_with_its_last_error():
     first = asks[0]
     assert first["key"] == "searches_failing" and first["href"] == "/sources"
     assert first["title"] == "1 search failing" and "tls-client-64.dll" in first["line"]
-
-
-def test_a_short_recent_run_never_narrows_overnight_below_24_hours():
-    """D-UI-34 opens a desktop run per working cycle; the window must not shrink to it."""
-    asyncio.run(_seed())
-    out = asyncio.run(_with_session(lambda s: overnight(s, None, ghosting_days=21, today=_today())))
-    # The 6 h old run's own Tier 0 counts cover only part of the window, so the rows decide.
-    assert out["tier0"]["in"] >= 5
-    assert out["window_hours"] == 24
 
 
 # ------------------------------------------------------------------------- review and act

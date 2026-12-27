@@ -147,18 +147,6 @@ def test_first_open_builds_the_pack_and_notes_come_first():
     assert 'data-testid="prep-auto-build"' not in page
 
 
-def test_a_pack_built_from_the_role_actions_is_announced_with_a_primary_button():
-    c = _fresh()
-    ids = _seed(status="preparing", title="Prep role")
-    with c:
-        r = c.post(f"/opportunities/{ids[0]}/prep")
-    assert "Your interview prep is ready." in r.text
-    assert re.search(
-        r'<a class="btn primary" href="/prep/\d+" data-testid="open-interview-prep">'
-        r"Open interview prep</a>", r.text)
-    assert "Open prep pack page" not in r.text
-
-
 def _tmsg(resp) -> str:
     import json as _json
 

@@ -385,6 +385,54 @@ def test_models_can_manage_the_saved_other_key(monkeypatch):
         assert config.load_settings().llm.backends["other"].base_url == URL
 
 
+def test_models_removes_a_services_key_under_the_lock_every_writer_takes(monkeypatch):
+    """Remove saved key on Models, for a service of the person's own, writes the private store
+    under the lock Save, Remove and Connect take (D-UI-37605, D-UI-39202)."""
+    from kestrel.llm import consent
+    from kestrel.services import hosted_models, setup_state
+
+    monkeypatch.setattr(setup_state, "probe_ollama", lambda settings: (None, []))
+    monkeypatch.setattr(hosted_models, "STATE_LOCK", asyncio.Lock())
+    seen: list[tuple[str, bool]] = []
+    real = consent.remove_key
+
+    def spy(name):
+        seen.append((name, hosted_models.STATE_LOCK.locked()))
+        real(name)
+
+    with _client() as c:
+        _post(c)
+        monkeypatch.setattr(consent, "remove_key", spy)
+        r = c.post("/models/online/key", data={"provider": "other", "op": "remove"})
+    assert "removed" in r.text.lower()
+    assert not prov.secret_present(KEY_ENV)
+    assert seen == [(KEY_ENV, True)]
+
+
+def test_a_blank_save_on_the_settings_key_route_removes_a_key_under_the_same_lock(monkeypatch):
+    """/settings/hosted/key with a blank value removes the key. No page posts there now, and it
+    still takes the lock every writer of a service's entries takes (D-UI-39202)."""
+    from kestrel.llm import consent
+    from kestrel.services import hosted_models, setup_state
+
+    monkeypatch.setattr(setup_state, "probe_ollama", lambda settings: (None, []))
+    monkeypatch.setattr(hosted_models, "STATE_LOCK", asyncio.Lock())
+    seen: list[tuple[str, str, bool]] = []
+    real = consent.save_key
+
+    def spy(name, value):
+        seen.append((name, value, hosted_models.STATE_LOCK.locked()))
+        real(name, value)
+
+    with _client() as c:
+        _post(c)
+        monkeypatch.setattr(consent, "save_key", spy)
+        r = c.post("/settings/hosted/key", data={"backend": "other", "api_key": ""})
+    assert "removed" in r.text.lower()
+    assert not prov.secret_present(KEY_ENV)
+    assert seen == [(KEY_ENV, "", True)]
+
+
 def test_other_action_consent_names_the_destination_and_uses_tier_sends():
     from kestrel.services import online_consent as oc
 

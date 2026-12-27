@@ -157,49 +157,43 @@ def test_thinking_arriving_in_content_with_no_tags_and_an_empty_reasoning_field_
     assert row.status == FAIL
 
 
-@respx.mock
-async def test_a_tier_switch_unloads_the_previous_tier_model_once():
+def _switching_worker(settings):
+    """A worker whose Tier 1 model this process has already sent to the Ollama here."""
+    from kestrel.llm.client import note_used
     from kestrel.pipeline.worker import Worker
 
-    gen = respx.post(f"{BASE}/api/generate").mock(return_value=Response(200, json={}))
     w = Worker.__new__(Worker)
-    w._settings = get_settings()
-    pending = {"t1": 3, "t2": 2}
+    w._settings, w._local_models = settings, {}
+    note_used(settings.llm.tiers["tier1"].model, f"{BASE}/v1")
+    return w
 
-    async def count(task_type):
-        return pending[task_type]
 
-    w._pending_count = count
-    await w._unload_previous_tier("t1")  # nothing was loaded before
+@respx.mock
+async def test_a_tier_switch_unloads_the_previous_tier_model_once():
+    gen = respx.post(f"{BASE}/api/generate").mock(return_value=Response(200, json={}))
+    w = _switching_worker(get_settings())
+    await w._unload_previous_tier("t1", w._settings)  # nothing was loaded before
     assert gen.call_count == 0
-    await w._unload_previous_tier("t1")  # same tier again: nothing
+    await w._unload_previous_tier("t1", w._settings)  # same tier again: nothing
     assert gen.call_count == 0
-    await w._unload_previous_tier("t2")  # t1 -> t2: unload the tier1 model, once
+    await w._unload_previous_tier("t2", w._settings)  # t1 -> t2: unload the tier1 model, once
     assert gen.call_count == 1
     sent = json.loads(gen.calls.last.request.content)
     assert sent == {"model": w._settings.llm.tiers["tier1"].model, "keep_alive": 0}
-    await w._unload_previous_tier("t2")
+    await w._unload_previous_tier("t2", w._settings)
     assert gen.call_count == 1
 
 
 @respx.mock
-async def test_a_tier_with_no_queued_work_is_not_the_next_tier():
-    from kestrel.pipeline.worker import Worker
+def test_a_tier_with_no_queued_work_is_not_the_next_tier():
+    """Through the real worker: a Tier 2 drain with nothing queued unloads nothing."""
+    from tests.test_recovery_this_computer import _drain
 
+    respx.post(CHAT).mock(return_value=OK)
     gen = respx.post(f"{BASE}/api/generate").mock(return_value=Response(200, json={}))
-    w = Worker.__new__(Worker)
-    w._settings = get_settings()
-    pending = {"t1": 1, "t2": 0}
-
-    async def count(task_type):
-        return pending[task_type]
-
-    w._pending_count = count
-    await w._unload_previous_tier("t1")
-    await w._unload_previous_tier("t2")  # t2 has nothing queued: nothing to switch to
+    _drain(get_settings(), ("t1", [None]), ("t2", []))  # nothing to switch to
     assert gen.call_count == 0
-    pending["t2"] = 1
-    await w._unload_previous_tier("t2")
+    _drain(get_settings(), ("t1", [None]), ("t2", [None]))
     assert gen.call_count == 1
 
 
@@ -290,10 +284,12 @@ def test_the_doctor_probes_when_no_run_is_active(monkeypatch):
 # ---------------------------------------- no recovery request to an internet native address
 # INVARIANT (D-VRAM-3 round 4): the native recovery requests (/api/ps and keep_alive 0, after a
 # load crash, on a tier switch, and in the doctor's probes) are never sent to an Ollama address
-# that classifies as the internet; this computer and the local network are unchanged.
+# that classifies as the internet, nor to one on the local network (the owner's decision,
+# D-VRAM-11: tests/test_recovery_this_computer.py); on this computer they are unchanged.
 INTERNET_NATIVE = ["http://localhost ", "https://ollama.example.com",
                    "http://127.0.0.1%2e.evil.example:11434", "http://localhost\t:11434"]
-NOT_INTERNET_NATIVE = [BASE, "http://localhost:11434", "http://192.168.1.50:11434"]
+THIS_COMPUTER_NATIVE = [BASE, "http://localhost:11434"]
+LAN_NATIVE = ["http://192.168.1.50:11434", "http://[fd00::7]:11434"]
 
 
 def _every_request(mock) -> list[httpx.Request]:
@@ -335,9 +331,20 @@ async def test_a_load_crash_sends_no_recovery_request_to_an_internet_native_addr
     assert {r.url.host for r in seen} == {"127.0.0.1"}
 
 
-@pytest.mark.parametrize("native", NOT_INTERNET_NATIVE)
-async def test_a_load_crash_still_recovers_on_this_computer_and_the_local_network(native):
-    """Unchanged: whether a LAN Ollama keeps crash recovery is the owner's open decision."""
+@pytest.mark.parametrize("native", LAN_NATIVE)
+async def test_a_load_crash_sends_no_recovery_request_to_a_local_network_native_address(native):
+    """D-VRAM-11: an Ollama elsewhere on the network is another computer's memory. The retry
+    still runs on loopback; nothing goes to the native address."""
+    with respx.mock(assert_all_called=False) as mock:
+        seen = _every_request(mock)
+        await LLMClient(_with_native(native)).complete(tier="tier1", messages=MSGS)
+    assert [r.url.path for r in seen] == ["/v1/chat/completions", "/v1/chat/completions"]
+    assert {r.url.host for r in seen} == {"127.0.0.1"}
+
+
+@pytest.mark.parametrize("native", THIS_COMPUTER_NATIVE)
+async def test_a_load_crash_still_recovers_on_this_computer(native):
+    """Unchanged: the native address is this computer's."""
     with respx.mock(assert_all_called=False) as mock:
         seen = _every_request(mock)
         await LLMClient(_with_native(native)).complete(tier="tier1", messages=MSGS)
@@ -348,20 +355,11 @@ async def test_a_load_crash_still_recovers_on_this_computer_and_the_local_networ
 
 @pytest.mark.parametrize("native", INTERNET_NATIVE)
 async def test_a_tier_switch_sends_no_unload_to_an_internet_native_address(native):
-    from kestrel.pipeline.worker import Worker
-
     with respx.mock(assert_all_called=False) as mock:
         seen = _every_request(mock)
-        w = Worker.__new__(Worker)
-        w._settings = _with_native(native)
-        pending = {"t1": 3, "t2": 2}
-
-        async def count(task_type):
-            return pending[task_type]
-
-        w._pending_count = count
-        await w._unload_previous_tier("t1")
-        await w._unload_previous_tier("t2")  # t1 -> t2 would unload the tier1 model
+        w = _switching_worker(_with_native(native))
+        await w._unload_previous_tier("t1", w._settings)
+        await w._unload_previous_tier("t2", w._settings)  # t1 -> t2 would unload the tier1 model
     assert seen == []
 
 

@@ -123,12 +123,10 @@ async def _record(*, track: str = "employment", **extra) -> int:
 # --------------------------------------------------------------------------------------- O1
 async def test_o1_ratings_never_cross_the_two_offer_tables():
     """`Offer.id` and `EngagementOffer.id` are independent sequences, so both tables hand out id 1
-    to their first row. The route resolves a bare `offer_id` against `Offer` first, so rating the
-    consulting offer silently writes to the EMPLOYMENT offer.
+    to their first row. A bare `offer_id` looked up in `Offer` first meant rating the
+    consulting offer silently wrote to the EMPLOYMENT offer. The track is in the path now.
 
-    Posts to the route that exists today and asserts on the OUTCOME, not on a URL shape: the rated
-    offer must change and the other must not. Any fix that resolves the ambiguity (track in the
-    path, track in the form, a lookup across both tables) satisfies this; none is prescribed.
+    Asserts on the OUTCOME: the rated offer must change and the other must not.
     """
     await _record(track="employment", base="185000")
     await _record(track="consulting", day_rate="1500", days_committed="120")
@@ -139,8 +137,8 @@ async def test_o1_ratings_never_cross_the_two_offer_tables():
 
     with _client() as c:
         r = c.post(
-            f"/offers/{con.id}/qual",
-            data={"qual_level_scope": "4", "track": "consulting"},
+            f"/offers/consulting/{con.id}/rate",
+            data={"axis": "payment_terms", "value": "4"},
         )
     assert r.status_code == 200, f"rating a valid offer was refused: {r.status_code} {r.text[:200]}"
 
@@ -148,7 +146,7 @@ async def test_o1_ratings_never_cross_the_two_offer_tables():
     con_after = (await _rows(EngagementOffer))[0]
     rated = [o for o in (emp_after, con_after) if o.qual_json]
     assert len(rated) == 1, f"exactly one offer may carry the rating, got {rated}"
-    assert con_after.qual_json == {"level_scope": 4.0}, (
+    assert con_after.qual_json == {"payment_terms": 4.0}, (
         "the offer the operator rated did not receive the rating; it landed on its id twin"
     )
     assert emp_after.qual_json is None, "a different offer sharing this id was overwritten"
@@ -542,6 +540,7 @@ async def test_t1_a_provider_that_returned_an_http_error_is_not_retryable(monkey
     """
     from kestrel.llm.guard import run_guarded
     from kestrel.pipeline import tier3
+    from tests.approval_helper import approved_guard
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
 
@@ -549,9 +548,8 @@ async def test_t1_a_provider_that_returned_an_http_error_is_not_retryable(monkey
         res = await run_guarded(
             _RaisesProviderError(),
             tier=tier3._FRONTIER_TIER,
-            messages=[{"role": "user", "content": "x"}],
             model_cls=_p3_model(),
-            allow_external=True,
+            **approved_guard([{"role": "user", "content": "x"}]),
         )
     assert res.error and res.error.startswith("request error:"), (
         "this test is only meaningful while an HTTP error DOES get the request error label; if "
@@ -567,6 +565,7 @@ async def test_t1_a_connection_failure_is_retryable_through_the_real_guard(monke
     """A refused connection DID never leave the machine, and says so explicitly."""
     from kestrel.llm.guard import run_guarded
     from kestrel.pipeline import tier3
+    from tests.approval_helper import approved_guard
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
 
@@ -574,9 +573,8 @@ async def test_t1_a_connection_failure_is_retryable_through_the_real_guard(monke
         res = await run_guarded(
             _FailsTransport(),
             tier=tier3._FRONTIER_TIER,
-            messages=[{"role": "user", "content": "x"}],
             model_cls=_p3_model(),
-            allow_external=True,
+            **approved_guard([{"role": "user", "content": "x"}]),
         )
     assert res.egressed is False, (
         "a refused connection means nothing reached the provider, so the payload is safe to "

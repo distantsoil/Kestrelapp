@@ -51,6 +51,7 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import allowed_skips  # noqa: E402  (same folder)
 import diff_gate  # noqa: E402  (sits beside this script; the path is added just above)
 import error_code_base  # noqa: E402  (same folder)
 import static_checks  # noqa: E402  (same folder)
@@ -88,7 +89,8 @@ class RecordTestsMissing(RuntimeError):
 
 
 # CI's environment (ci.yml `env:`); without it a desktop session takes the tray/browser paths.
-CI_ENV = {"KESTREL_HEADLESS": "1"}
+# A caller's PYTEST_ADDOPTS or PYTEST_PLUGINS could pick which tests run (D-GATE-37702).
+CI_ENV = {"KESTREL_HEADLESS": "1", "PYTEST_ADDOPTS": "", "PYTEST_PLUGINS": ""}
 # The full gate also runs the clock-boundary run (D-TEST-3, #116): the "today" and "this month"
 # modules again with the clock frozen just after midnight. --quick and CI leave it off.
 FULL_GATE_ENV = {"KESTREL_BOUNDARY": "1"}
@@ -384,6 +386,32 @@ def _diff_coverage_gate(cov_json: Path, lines: dict[str, set[int]]) -> bool:
         for path, nums in uncovered.items():
             print(f"  {path}: {', '.join(map(str, nums))}")
     return ok
+
+
+SKIP_REPORTS = diff_gate.ROOT / ".gate"  # the full gate's reports, kept for the command below
+
+
+def _skips_allowed(junit: Path) -> bool:
+    """Every test this stage skipped is in tests/allowed_skips.txt for this system, with the same
+    reason (#328, D-GATE-37701). A report that cannot be read fails: nothing was checked."""
+    try:
+        new, _old = allowed_skips.difference([junit])
+    except (OSError, ValueError, SyntaxError) as exc:  # a broken report is a SyntaxError
+        print(f"Not ready to push: the skipped tests could not be checked ({exc}).")
+        return False
+    if not new:
+        return True
+    print(f"{len(new)} skipped test(s) that tests/allowed_skips.txt does not list for "
+          f"{sys.platform}:")
+    for test, reason in sorted(new):
+        print(f"  {test} | {reason}")
+    if sys.platform not in {system for system, _test, _reason in allowed_skips.read_list()}:
+        print(f"The list has no lines for {sys.platform} yet, because no full gate has finished "
+              'there since the list was made. The steps are under "Tests the full gate may '
+              'skip" in docs/DEVELOPERS.md.')
+    print("Not ready to push: make them run here, or, if they cannot, list them: "
+          f"python scripts/allowed_skips.py --write {junit}")
+    return False
 
 
 def _browser_evidence_gate(junit: Path, files: list[str]) -> bool:
@@ -1084,12 +1112,13 @@ def _gate(args: argparse.Namespace) -> int:
               flush=True)
     pytest_args = [py, "-m", "pytest", "-q", "-rs", "-p", "no:cacheprovider",
                    "-n", str(args.workers), "--dist", "worksteal", "--max-worker-restart", "0"]
-    junit_main = args.junitxml or _junit_path(args, "s7-suite", None)
+    light = args.quick or args.fast  # no coverage, no browser stage
+    junit_main = args.junitxml or _junit_path(
+        args, "s7-suite", None if light else SKIP_REPORTS / "s7-suite.xml")
     if junit_main:
         pytest_args.extend(["--junitxml", str(junit_main)])
     scratch = tempfile.TemporaryDirectory(prefix="kestrel-cov-")
     cov_env = {"COVERAGE_FILE": str(Path(scratch.name) / ".coverage")}
-    light = args.quick or args.fast  # no coverage, no browser stage
     if light:
         label = "quick tests" if args.quick else "S7 suite"
         ok, skips, _first = _timed(label, lambda: _failfast_stage(
@@ -1175,7 +1204,7 @@ def _full_stages(
         stages.append(("S5 last failures", lambda: _last_failures_stage(py, args, browser)))
         if browser and len(browser) <= EARLY_BROWSER_MAX:
             stages.append(("S6 browser", lambda: _browser_stage(
-                py, args, browser, cov_env, scratch, "S6 browser", fail_fast)))
+                py, args, browser, cov_env, "S6 browser", fail_fast)))
     cov_args = ["--cov=kestrel", "--cov-append", "--cov-report="] if fail_fast \
         else ["--cov=kestrel", "--cov-report="]
     def suite() -> bool:
@@ -1189,13 +1218,14 @@ def _full_stages(
         _report_skips(skips)
         if not ok:
             print("Not ready to push: fix the failure above first.")
-        return ok
+            return False
+        return _skips_allowed(diff_gate.ROOT / suite_cmd[suite_cmd.index("--junitxml") + 1])
 
     stages.append(("S7 suite", suite))
     stages.append(("S8 stress", lambda: _stress_gate(py)))
     if browser and (not fail_fast or len(browser) > EARLY_BROWSER_MAX):
         stages.append(("S9 browser", lambda: _browser_stage(
-            py, args, browser, cov_env, scratch, "S9 browser", fail_fast)))
+            py, args, browser, cov_env, "S9 browser", fail_fast)))
     stages.append(("S10 coverage", lambda: _coverage_step(py, cov_env, scratch, changed_lines)))
     stages.append(("S11 red-first", _red_first_gate))
     return stages, browser
@@ -1265,12 +1295,12 @@ def _last_failures_stage(py: str, args: argparse.Namespace, browser: list[str]) 
 
 
 def _browser_stage(py: str, args: argparse.Namespace, browser: list[str],
-                   cov_env: dict[str, str], scratch: Path, stage: str, fail_fast: bool) -> bool:
+                   cov_env: dict[str, str], stage: str, fail_fast: bool) -> bool:
     """S6 or S9: the selected browser files, live, adding to the coverage data, then the per-file
     evidence check (every file has a passed test, D-TEST-7). Browser tests are gated off in the
     main run."""
     key = "s6-browser" if stage.startswith("S6") else "s9-browser"
-    junit = _junit_path(args, key, scratch / "browser-junit.xml")
+    junit = _junit_path(args, key, SKIP_REPORTS / f"{key}.xml")
     assert junit is not None  # the fallback is never None
     browser_args = [py, "-m", "pytest", "-q", "-rs", "-p", "no:cacheprovider",
                     "-n", str(args.browser_workers), "--dist", "worksteal",
@@ -1286,7 +1316,7 @@ def _browser_stage(py: str, args: argparse.Namespace, browser: list[str],
     if not ok:
         print("Not ready to push: a browser test for a touched page failed.")
         return False
-    return _browser_evidence_gate(junit, browser)
+    return _browser_evidence_gate(junit, browser) and _skips_allowed(junit)
 
 
 # ---- quick before full (D-PROC-65) --------------------------------------------------------------

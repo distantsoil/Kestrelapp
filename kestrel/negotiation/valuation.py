@@ -10,14 +10,19 @@ from typing import Any
 
 _VEST_YEARS = 4
 _WEEKS_PER_YEAR = 52
+# Far above any real pay, and small enough that no product of two amounts overflows.
+MAX_AMOUNT = 1e12
 
 
-def _num(value: Any) -> float | None:
-    if isinstance(value, bool) or value is None:
+def usable_number(value: Any) -> float | None:
+    """The value as a float, or None when it is no usable amount. An older version could store
+    infinity (D-UI-39757): it reads as not recorded."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    if isinstance(value, (int, float)):
-        return float(value)
-    return None
+    return float(value) if abs(value) <= MAX_AMOUNT else None
+
+
+_num = usable_number
 
 
 def bonus_amount(offer: Any) -> float:

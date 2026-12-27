@@ -34,6 +34,7 @@ from kestrel.llm.guard import (
 )
 from kestrel.llm.schemas import P1Triage, P2Legitimacy
 from kestrel.pipeline import _shared
+from tests.approval_helper import approved_call, approved_guard
 from tests.host_tools import require
 from tests.page_source import inline_static
 
@@ -81,8 +82,9 @@ def test_a_400_on_a_structured_call_quarantines_with_the_provider_text(monkeypat
     async def hook(messages, raw, error, model):
         seen.update(raw=raw, error=error)
 
-    res = asyncio.run(run_guarded(LLMClient(get_settings()), tier="frontier", messages=_MSGS,
-                                  model_cls=P1Triage, allow_external=True, on_quarantine=hook))
+    res = asyncio.run(run_guarded(LLMClient(get_settings()), tier="frontier",
+                                  model_cls=P1Triage, on_quarantine=hook,
+                                  **approved_guard(_MSGS)))
     assert not res.ok and res.quarantined and route.call_count == 1  # no repair, no retry
     assert "HTTP 400" in seen["error"] and "maxItems must be 0 or 1" in seen["error"]
     assert "maxItems must be 0 or 1" in seen["raw"]
@@ -123,7 +125,8 @@ async def test_assignment_with_no_cached_list_fetches_or_records_unknown(sm, mon
 
     monkeypatch.setattr(hm, "fetch_models", failing)
     async with sm() as s:
-        caps = await hm.caps_for_picks(s, settings, {"tier1": ("frontier", "x/never-listed")})
+        picks = {"tier1": ("frontier", "x/never-listed")}
+        caps = await hm.caps_for_picks(s, settings, picks, await hm.lists_for(settings, picks))
     assert calls == ["frontier"] and caps["x/never-listed"]["json_mode"] == "unknown"
 
     jm = prov.ModelInfo(id="x/json", context_length=65536, json_mode="json_object",
@@ -134,7 +137,8 @@ async def test_assignment_with_no_cached_list_fetches_or_records_unknown(sm, mon
 
     monkeypatch.setattr(hm, "fetch_models", listing)
     async with sm() as s:
-        caps = await hm.caps_for_picks(s, settings, {"tier2": ("frontier", "x/json")})
+        picks = {"tier2": ("frontier", "x/json")}
+        caps = await hm.caps_for_picks(s, settings, picks, await hm.lists_for(settings, picks))
     assert caps["x/json"]["json_mode"] == "json_object"
     assert caps["x/json"]["context_length"] == 65536
 
@@ -312,8 +316,8 @@ def test_reasoning_exhaustion_is_checked_before_the_loop_detector(monkeypatch):
                   "completion_tokens_details": {"reasoning_tokens": 7000}}}))
     with pytest.raises(ModelDeclined) as info:
         asyncio.run(LLMClient(get_settings()).complete(
-            tier="frontier", messages=_MSGS, schema=json_schema_for(P1Triage),
-            allow_external=True))
+            tier="frontier", schema=json_schema_for(P1Triage),
+            **approved_call(_MSGS)))
     assert info.value.reasoning_exhausted and not info.value.degenerate
     assert info.value.completion_tokens == 8000  # billed, so carried for the record
 

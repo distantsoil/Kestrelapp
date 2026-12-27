@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
 import ipaddress
 import re
 import secrets
@@ -127,6 +128,14 @@ def backend_label(name: str | None, *, address: bool = False) -> str:
     shipped = next(
         (str(p["label"]) for p in prov.PRESETS.values() if p["backend"] == name), None)
     return shipped or label(name, address=address) or name or ""
+
+
+def used_backend(settings: Settings) -> str | None:
+    """The online backend the Full review uses (in Both, the one saved for it online), for a
+    page that names the online model in use: never merely the first one there is."""
+    external = {name for name, b in settings.llm.backends.items() if b.external}
+    steps = (settings.llm.tiers.get("tier2"), settings.llm.hosted_tiers.get("tier2"))
+    return next((t.backend for t in steps if t is not None and t.backend in external), None)
 
 
 def key_env_names() -> set[str]:
@@ -304,91 +313,98 @@ async def key_action(
     """Test writes nothing. Save stores the values privately; no model sends or consent. A key
     is only tested against, and kept for, the address it was entered for (D-UI-32103). With
     `edit` false (the Models page, which has no address field) `base_url` is the address the
-    page showed: when it is not the saved one now, nothing is tested or saved."""
+    page showed: when it is not the saved one now, nothing is tested or saved. Save and Remove
+    take the lock Connect writes under, and read what is saved inside it, so two changes at one
+    moment happen one after the other (D-UI-37605)."""
     from pydantic import ValidationError
 
     from kestrel.llm import consent
     from kestrel.llm import providers as prov
     from kestrel.services import hosted_models
 
-    if op == "remove":
-        return remove(service, settings)
-    saved = services()
-    found = next((s for s in saved if s.id == service), None)
-    if service != NEW and found is None and service != BACKEND:
-        return {"ok": False, "text": "Choose a service first."}
-    target = None if service == NEW else service
-    try:
-        candidate = Connection(base_url=base_url, api_key=api_key)
-    except ValidationError as exc:
-        # ValidationError itself contains input values. Only our authored reason is safe.
-        return {
-            "ok": False,
-            "text": str(exc.errors(include_input=False)[0]["msg"]).removeprefix("Value error, "),
-        }
-    old_address = found.address if found else ""
-    changed = old_address != candidate.base_url
-    if changed and not edit:
-        return {"ok": False, "text": ADDRESS_CHANGED}
-    if not candidate.api_key and (changed or not (found and found.has_key)):
-        return {"ok": False, "text": "Enter the key again for this address."
-                if old_address and changed else "Paste your service key first."}
-    twin = next((s for s in saved if s.id != target and s.address == candidate.base_url), None)
-    if twin is not None:
-        return {"ok": False, "text": f"You already have a service at this address: {twin.name}."}
-    if op == "test":
-        from kestrel.private_logging import private_values
+    writes_now = op in ("save", "remove")  # a test asks the service and writes nothing
+    async with hosted_models.STATE_LOCK if writes_now else contextlib.nullcontext():
+        if op == "remove":
+            return remove(service, settings)
+        saved = services()
+        found = next((s for s in saved if s.id == service), None)
+        if service != NEW and found is None and service != BACKEND:
+            return {"ok": False, "text": "Choose a service first."}
+        target = None if service == NEW else service
+        try:
+            candidate = Connection(base_url=base_url, api_key=api_key)
+        except ValidationError as exc:
+            # ValidationError itself contains input values. Only our authored reason is safe.
+            return {
+                "ok": False,
+                "text": str(exc.errors(include_input=False)[0]["msg"]).removeprefix(
+                    "Value error, "),
+            }
+        old_address = found.address if found else ""
+        changed = old_address != candidate.base_url
+        if changed and not edit:
+            return {"ok": False, "text": ADDRESS_CHANGED}
+        if not candidate.api_key and (changed or not (found and found.has_key)):
+            return {"ok": False, "text": "Enter the key again for this address."
+                    if old_address and changed else "Paste your service key first."}
+        twin = next((s for s in saved if s.id != target and s.address == candidate.base_url), None)
+        if twin is not None:
+            return {"ok": False,
+                    "text": f"You already have a service at this address: {twin.name}."}
+        if op == "test":
+            from kestrel.private_logging import private_values
 
-        key_name = key_env(target) if target else KEY_ENV
-        with private_values(candidate.base_url, candidate.api_key):
-            status = await prov.verify_key(candidate.backend(key_name), purpose="key_check")
-        return {
-            "ok": status.ok,
-            "text": "The connection works. Press Save to keep it."
-            if status.ok
-            else "The connection failed. Check the address and key and try again.",
-        }
-    if op != "save":
-        return {"ok": False, "text": "Choose Test connection or Save."}
-    label = name.strip() or (found.name if found else PRESET["label"])
-    problem = _name_problem(label, target, saved)
-    if problem:
-        return {"ok": False, "text": problem}
-    if target is None:
-        taken = {s.id for s in saved}
-        target = next(t for t in iter(lambda: "other_" + secrets.token_hex(3), None)
-                      if t not in taken)
-    key_name, stem = key_env(target), _stem(target)
-    old = settings.llm.backends.get(target)
-    # Hold existing assignments before changing their destination, including on a partial write.
-    if old and old.base_url != candidate.base_url:
-        await consent.clear_tick(session)
-        await session.commit()
-    writes = [(key_name, candidate.api_key)] if candidate.api_key else []
-    address = (stem + "URL_SECRET", candidate.base_url)
-    try:
-        if changed and found:
-            # The acceptance and the key belong to the old address: both go before the new
-            # address is written, so no stop in between pairs a key with another address.
-            consent.withdraw_service(key_name)
-            consent.remove_key(key_name)
-            writes.insert(0, address)
-        else:
-            writes.append(address)  # a first save: the key, then the address, as before
-        if label != PRESET["label"] or stem + "NAME_SECRET" in _store():
-            writes.append((stem + "NAME_SECRET", base64.urlsafe_b64encode(
-                label.encode("utf-8")).decode("ascii").rstrip("=")))
-        for entry, value in writes:
-            if entry == key_name:
-                consent.save_key(entry, value)
+            key_name = key_env(target) if target else KEY_ENV
+            with private_values(candidate.base_url, candidate.api_key):
+                status = await prov.verify_key(candidate.backend(key_name), purpose="key_check")
+            return {
+                "ok": status.ok,
+                "text": "The connection works. Press Save to keep it."
+                if status.ok
+                else "The connection failed. Check the address and key and try again.",
+            }
+        if op != "save":
+            return {"ok": False, "text": "Choose Test connection or Save."}
+        label = name.strip() or (found.name if found else PRESET["label"])
+        problem = _name_problem(label, target, saved)
+        if problem:
+            return {"ok": False, "text": problem}
+        if target is None:
+            taken = {s.id for s in saved}
+            target = next(t for t in iter(lambda: "other_" + secrets.token_hex(3), None)
+                          if t not in taken)
+        key_name, stem = key_env(target), _stem(target)
+        old = settings.llm.backends.get(target)
+        # Hold existing assignments before changing their destination, including on a partial write.
+        # `settings` was read before the lock, so what is saved now is asked as well.
+        if old and (changed or old.base_url != candidate.base_url):
+            await consent.clear_tick(session)
+            await session.commit()
+        writes = [(key_name, candidate.api_key)] if candidate.api_key else []
+        address = (stem + "URL_SECRET", candidate.base_url)
+        try:
+            if changed and found:
+                # The acceptance and the key belong to the old address: both go before the new
+                # address is written, so no stop in between pairs a key with another address.
+                consent.withdraw_service(key_name)
+                consent.remove_key(key_name)
+                writes.insert(0, address)
             else:
-                prov.write_secret(entry, value)
-    except (ValueError, OSError):
-        return {"ok": False, "id": target, "text": "The connection was not saved. Try again."}
-    hosted_models.clear_cache()
-    return {
-        "ok": True,
-        "id": target,
-        "text": "Service address and key saved. Choose models and approve "
-        "what is sent on Models before using this service.",
-    }
+                writes.append(address)  # a first save: the key, then the address, as before
+            if label != PRESET["label"] or stem + "NAME_SECRET" in _store():
+                writes.append((stem + "NAME_SECRET", base64.urlsafe_b64encode(
+                    label.encode("utf-8")).decode("ascii").rstrip("=")))
+            for entry, value in writes:
+                if entry == key_name:
+                    consent.save_key(entry, value)
+                else:
+                    prov.write_secret(entry, value)
+        except (ValueError, OSError):
+            return {"ok": False, "id": target, "text": "The connection was not saved. Try again."}
+        hosted_models.clear_cache()
+        return {
+            "ok": True,
+            "id": target,
+            "text": "Service address and key saved. Choose models and approve "
+            "what is sent on Models before using this service.",
+        }

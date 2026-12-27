@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from kestrel.db.base import utcnow_iso
 from kestrel.db.models import Opportunity, Setting
+from kestrel.ingest.http import is_linkedin  # noqa: F401  the one rule, beside the fetch it stops
 from kestrel.web.fit import EMPTY_POSTING_STAGE_REASON
 
 # ---------------------------------------------------------------------------- feature switches
@@ -86,15 +87,6 @@ def page_problem(text: str) -> str | None:
     if words < MIN_WORDS:
         return "too_short"
     return None
-
-
-_LINKEDIN = ("linkedin.com", "linkedin.cn", "lnkd.in")
-
-
-def is_linkedin(url: str | None) -> bool:
-    """LinkedIn is never read (D-SRC-5): a LinkedIn posting is pasted by hand in Kestrel."""
-    host = host_of(url)
-    return any(host == d or host.endswith("." + d) for d in _LINKEDIN)
 
 
 def first_lines(text: str, count: int = FIRST_LINES) -> str:

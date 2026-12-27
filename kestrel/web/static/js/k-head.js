@@ -341,7 +341,7 @@
 })();
 /* #310 draft epoch: start */
 // D-UI-998 amendment 2: the import paste box's local draft is saved with the data epoch of the
-// page it was typed on (<html data-k-epoch>, kestrel/web/import_draft.py). A reset or a restore
+// page it was typed on (<html data-k-epoch>, kestrel/services/import_draft.py). A reset or a restore
 // writes a new epoch, so on any page of the new data a draft of another epoch is discarded: only
 // the epoch is kept (no text), which also tells a tab still showing the old data to stop saving
 // (import-source.js). Nothing else is touched and nothing is sent.
@@ -397,7 +397,12 @@ window.KDialog = (function () {
     var at = stops.indexOf(document.activeElement);
     var next = at < 0 ? (e.shiftKey ? stops.length - 1 : 0)
       : (at + (e.shiftKey ? -1 : 1) + stops.length) % stops.length;
-    stops[next].focus();
+    var stop = stops[next];
+    stop.focus();
+    // WebKit can leave a field partly out of view. One in full view does not move. A tick box is
+    // its label.
+    var row = /^(checkbox|radio)$/.test(stop.type) && stop.labels[0] || stop;
+    row.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
   }
   /* A dialog a person closed stays closed until they open it (D-UI-20312): an answer asked for
      before the close is dropped when it lands. `asked`: when each request was pressed (htmx keeps

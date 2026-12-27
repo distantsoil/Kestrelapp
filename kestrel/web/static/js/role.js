@@ -22,11 +22,7 @@
 
   function $(sel, scope) { return (scope || doc).querySelector(sel); }
   function $$(sel, scope) { return Array.prototype.slice.call((scope || doc).querySelectorAll(sel)); }
-  // The OS setting or the app's own Reduce motion switch (data-reduce-motion="1", as profile.js reads it).
-  function reduced() {
-    return !!(root.matchMedia && root.matchMedia('(prefers-reduced-motion: reduce)').matches) ||
-      doc.documentElement.getAttribute('data-reduce-motion') === '1';
-  }
+  function reduced() { return root.KUI.reduced(); }
   function body() { return $('#rl-body'); }
   function oppId() { var p = $('#role'); return p ? p.getAttribute('data-opp') : ''; }
   function toast(msg, opts) { if (root.KUI) root.KUI.toast(msg, opts || {}); }
@@ -460,7 +456,7 @@
   function onSimilar(e) {
     var h = e.detail && e.detail.hash;
     if (!h || !root.htmx) return;
-    root.htmx.ajax('GET', '/opportunities/' + oppId() + '/role/similar?hash=' + encodeURIComponent(h), { target: '#rl-offer', swap: 'innerHTML' });
+    root.KUI.send('GET', '/opportunities/' + oppId() + '/role/similar?hash=' + encodeURIComponent(h), { target: '#rl-offer', swap: 'innerHTML' });
   }
   function closeOffer() {
     var host = $('#rl-offer'), o = host && $('[data-rl-offer]', host);
@@ -634,7 +630,7 @@
     if (!root.htmx) return;
     (items || []).forEach(function (it) {
       if (it && it.url && it.target && forThisRole(it.url)) {
-        root.htmx.ajax('GET', it.url, { target: it.target, swap: it.swap || 'outerHTML' });
+        root.KUI.send('GET', it.url, { target: it.target, swap: it.swap || 'outerHTML' });
       }
     });
   }
@@ -644,8 +640,9 @@
   }
   function onRefresh() {
     var b = body(); if (!b || !root.htmx) return;
-    root.htmx.ajax('GET', '/opportunities/' + oppId() + '/tab/' + (b.getAttribute('data-tab') || 'evaluation'),
-      { target: '#rl-pane', swap: 'innerHTML' });
+    root.KUI.send('GET', '/opportunities/' + oppId() + '/tab/' + (b.getAttribute('data-tab') || 'evaluation'),
+      { target: '#rl-pane', swap: 'innerHTML',
+        shows: function () { var now = body(); return now && now.getAttribute('data-tab'); } });
   }
 
   /* ------------------------------------------------------------ Being scored again (issue #74)

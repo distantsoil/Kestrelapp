@@ -24,14 +24,8 @@ PACKAGE = ROOT / "kestrel"
 
 # "module:Class" -> why it shows no code yet. Each batch of #174 removes its own entries.
 # The DAT errors left this list in batch D2 (DAT-001 to DAT-007), the IMP errors in D3.
-UNCODED: dict[str, str] = {
-    # The three consent-owner classes wait for #230 step 9 (call sites retargeted); their
-    # codes ONL-007, ONL-002 and ONL-009 are registered (W6, item 115), not yet set on the class.
-    "kestrel.config:HostedModeError": "ONL-007, set after #230 step 9 retargets its call sites",
-    "kestrel.llm.credit:OutOfCredit": "ONL-002, set after #230 step 9 retargets its call sites",
-    "kestrel.llm.providers:SecretWriteError": (
-        "ONL-009, set after #230 step 9 retargets its call sites"),
-}
+# The last three, the online ones, left it with D-ERR-38101; it is empty.
+UNCODED: dict[str, str] = {}
 
 
 def _module_name(path: Path) -> str:
@@ -118,7 +112,8 @@ def test_every_listed_class_still_exists_and_still_has_no_code():
         assert reason.strip(), qualified
 
 
-# The seven classes coded by W6 (item 115, owner-approved 2026-12-04): class -> its own code.
+# The ten classes coded with the wording of W6 (item 115, owner-approved 2026-12-04): class -> its
+# own code. The three online ones were set last (D-ERR-38101).
 W6_CODES: dict[str, str] = {
     "kestrel.services.hosted_models:ModelListError": "ONL-008",
     "kestrel.llm.inprocess_embed:EmbedModelMissing": "MDL-008",
@@ -127,6 +122,9 @@ W6_CODES: dict[str, str] = {
     "kestrel.services.backup:DatabaseUnchecked": "DAT-008",
     "kestrel.errors:RobotsDisallowed": "SRC-005",
     "kestrel.ingest.base:SourceConfigError": "SRC-001",
+    "kestrel.config:HostedModeError": "ONL-007",
+    "kestrel.llm.credit:OutOfCredit": "ONL-002",
+    "kestrel.llm.providers:SecretWriteError": "ONL-009",
 }
 
 

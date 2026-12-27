@@ -16,6 +16,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from kestrel.config import Settings
+from kestrel.db import send_mark
 from kestrel.db.base import utcnow_iso
 from kestrel.db.models import Opportunity, Org, Pursuit, Task
 from kestrel.docs.current_employer import load_employer_map
@@ -246,6 +247,7 @@ async def drain(
                              worker_id=worker_id, retry=True,
                              engine_wait=engine_unreachable(exc))
         finally:
+            send_mark.ended(task.id)  # it can write its own last status, with no queue call
             beat.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await beat

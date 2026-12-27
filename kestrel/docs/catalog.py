@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from kestrel.config import Settings
 from kestrel.db.models import DocLayout, DocMaster, DocSection, DocSlot, DocVariant
 from kestrel.privacy import EmployerMap, from_pairs
 from kestrel.services import names
@@ -61,6 +62,7 @@ class MasterCatalog:
     master: DocMaster
     sections: list[SectionView]
     layouts: list[DocLayout]
+    settings: Settings  # as they were when this was loaded
     # D-PRIV-1: the confidential employer map across EVERY document (the same object as
     # web.redact.redaction_map), so a name marked on the resume is also hidden in a capability
     # statement that mentions it. Empty for a catalog built by hand.
@@ -79,6 +81,8 @@ class MasterCatalog:
 
 
 async def load_catalog(session: AsyncSession, master_id: int) -> MasterCatalog | None:
+    from kestrel.services.setting_overrides import load_settings_with_db
+
     master = await session.get(DocMaster, master_id)
     if master is None:
         return None
@@ -125,20 +129,23 @@ async def load_catalog(session: AsyncSession, master_id: int) -> MasterCatalog |
     kind_layouts = [
         lay for lay in layouts if _layout_kind(lay) is None or _layout_kind(lay) == master.doc_kind
     ]
+    settings = await load_settings_with_db(session)
     return MasterCatalog(
         master=master, sections=section_views, layouts=kind_layouts or list(layouts),
-        redaction=await _employer_map(session, master_id),
+        redaction=await _employer_map(session, master_id, settings),
+        settings=settings,
     )
 
 
-async def _employer_map(session: AsyncSession, master_id: int) -> EmployerMap | None:
+async def _employer_map(
+    session: AsyncSession, master_id: int, settings: Settings
+) -> EmployerMap | None:
     """THIS document's employer map (D-PRIV-1: its marks or inference, plus other documents'
     marks only for names that are current here), or None when confidential mode is off (a
     per-render redact_orgs flag then uses the document's own marks)."""
     from kestrel.docs.current_employer import load_employer_map
-    from kestrel.services.setting_overrides import load_settings_with_db
 
-    if not (await load_settings_with_db(session)).confidential_mode:
+    if not settings.confidential_mode:
         return None
     return await load_employer_map(session, master_id=master_id)
 

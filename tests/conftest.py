@@ -731,6 +731,7 @@ def pytest_runtest_teardown(item):
 
 def pytest_configure(config):
     browser_launch_guard.pytest_configure(config)
+    browser_launch_guard.retry_a_stuck_launch()
     config.addinivalue_line(
         "markers",
         "fakes_leave_thread_waiting(name, reason): the test's own fakes leave the named Kestrel "

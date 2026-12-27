@@ -16,7 +16,7 @@ from sqlalchemy import select
 
 from kestrel import paths
 from kestrel.analytics.progress import scoring_progress
-from kestrel.analytics.today import happening_now, overnight, system_asks
+from kestrel.analytics.today import happening_now, system_asks
 from kestrel.config import get_settings
 from kestrel.db.base import iso
 from kestrel.db.models import Evaluation, Opportunity, Quarantine, Task
@@ -84,7 +84,6 @@ async def _surfaces(sm, monkeypatch) -> dict:
             "fix_now": sum(int(n) for n in re.findall(r"\d+", ask["title"])) if ask else 0,
             "now_line": now["quarantined"],
             "runs_page": (await live_activity(s))["quarantined"],
-            "overnight": (await overnight(s, None, ghosting_days=21))["quarantine_open"],
             "rows": await _quarantine_rows(s),
         }
 
@@ -159,7 +158,7 @@ async def test_only_a_later_score_at_the_same_or_higher_tier_resolves(sm, monkey
 
 
 async def test_every_surface_agrees_across_kinds_of_failure(sm, monkeypatch):
-    """Fix now, the rail, the Now line, the Runs pages, the tray and overnight read one number
+    """Fix now, the rail, the Now line, the Runs pages and the tray read one number
     (failure_summary): parked roles, failed screens, failed score-agains, other failures and
     orphan rows, once per role. The Pipeline group counts only the parked roles among them."""
     parked = await _role(sm, title="Parked")

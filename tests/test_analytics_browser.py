@@ -112,6 +112,47 @@ def test_no_overlap_no_wrapping_no_sideways_scroll(live, theme, width):
         ctx.close()
 
 
+def _turn_down(n: int) -> None:
+    """The first `n` applications still waiting are turned down, with no reply date recorded."""
+    import asyncio
+
+    from sqlalchemy import select
+
+    from kestrel.db.engine import get_sessionmaker
+    from kestrel.db.models import Pursuit
+
+    async def go() -> None:
+        async with get_sessionmaker()() as s:
+            rows = (await s.execute(select(Pursuit).where(Pursuit.status == "applied")
+                                    .order_by(Pursuit.id).limit(n))).scalars().all()
+            assert len(rows) == n
+            for p in rows:
+                p.status = "rejected"
+            await s.commit()
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_a_rejection_is_counted_as_a_reply_on_the_page(live, width):
+    """Twelve sent, six talking and three turned down: nine replies (D-UI-39844)."""
+    import threading
+
+    # The browser fixture owns this thread's event loop, so the write runs on a thread of its own.
+    worker = threading.Thread(target=_turn_down, args=(3,))
+    worker.start()
+    worker.join()
+    ctx, page, errors = _page(live, "light", width)
+    try:
+        assert page.inner_text('[data-testid="an-kpi-4"] .an-kpi__n').strip() == "9"
+        sources = page.locator('[data-testid="an-sources"]').text_content()
+        assert "75%" in sources and "(9 of 12)" in sources, sources
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth") is True
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
 def test_the_range_swaps_the_body_in_place_and_table_view_swaps_charts_for_tables(live):
     ctx, page, errors = _page(live, "light", 1680)
     try:

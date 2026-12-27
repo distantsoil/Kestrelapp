@@ -15,7 +15,7 @@ from sqlalchemy.sql.elements import ColumnElement
 from kestrel.db.models import MlModel, Task
 from kestrel.errors import failure_record, shown_failure
 from kestrel.learning import reranker, signing
-from kestrel.learning.capture import labeled_examples
+from kestrel.learning.capture import labeled_count, labeled_examples
 from kestrel.queue.queue import TaskQueue
 from kestrel.services.setting_overrides import load_settings_with_db
 from kestrel.services.tracks import load_enabled
@@ -57,7 +57,7 @@ async def request_training(session: AsyncSession, track: str, *, automatic: bool
     settings = await load_settings_with_db(session)
     if not settings.learning.build_model:
         return "Nothing queued. Turn on your sorting model in Settings > Scoring and learning."
-    n = len(await labeled_examples(session, track))
+    n = await labeled_count(session, track)  # asked every worker cycle, 5 s when idle
     if n < settings.learning.min_labels_for_reranker:
         return (f"Nothing queued. Rate {settings.learning.min_labels_for_reranker - n} more roles "
                 f"first ({n} ratings so far).")

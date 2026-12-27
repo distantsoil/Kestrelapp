@@ -52,7 +52,6 @@ class FakeP10LLM:
         max_tokens=None,
         schema_name: str = "response",
         timeout: float = 180.0,
-        allow_external: bool = False,
     ) -> ChatResult:
         text = "\n".join(m.get("content", "") for m in messages)
         return ChatResult(

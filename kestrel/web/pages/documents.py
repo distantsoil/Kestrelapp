@@ -19,6 +19,7 @@ from fastapi.responses import HTMLResponse
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from kestrel import paths
 from kestrel.config import ONLINE_CONSENT_HOW
 from kestrel.db.models import (
     DocMaster,
@@ -30,6 +31,7 @@ from kestrel.db.models import (
     SelectionOverride,
 )
 from kestrel.docs import convert as convert_mod
+from kestrel.docs.stored_pdf import remove_left
 from kestrel.errors import error_code
 from kestrel.services.other_service import backend_label
 from kestrel.web.deps import sessionmaker, templates
@@ -812,33 +814,6 @@ async def preview(request: Request, master_id: int):
         )
 
 
-@router.post("/documents/{master_id}/accent", response_class=HTMLResponse)
-async def save_accent(request: Request, master_id: int):
-    """Save the document's accent color (D-DOC-4) on the master, so the preview, every test
-    render and the pipeline's renders of it use the same color. A preset, a custom #rrggbb, or
-    empty for the layout's own color. Anything else is refused and nothing is saved."""
-    from kestrel.docs.styles import accent_from_params
-
-    form = await request.form()
-    accent, error = accent_from_params(form)
-    if error:
-        return HTMLResponse(f'<span class="warn" role="alert">{escape(error)} '
-                            "Nothing was saved.</span>")
-    async with sessionmaker()() as s:
-        master = await s.get(DocMaster, master_id)
-        if master is None:
-            return HTMLResponse("not found", status_code=404)
-        look = dict(master.look or {})
-        if accent:
-            look["accent"] = accent
-        else:
-            look.pop("accent", None)
-        master.look = look
-        await s.commit()
-    msg = f"Saved {accent}." if accent else "Saved: the layout's own color."
-    return HTMLResponse(f'<span class="saved" role="status">{escape(msg)}</span>')
-
-
 @router.post("/documents/{master_id}/look", response_class=HTMLResponse)
 async def save_look(request: Request, master_id: int):
     """Save the document's Look (D-DOC-1, D-DOC-4): layout, font, header alignment and accent, as
@@ -957,19 +932,6 @@ async def _delete_info(s: AsyncSession, master_id: int) -> dict:
             "blocked": await _pursuits_using(s, master_id)}
 
 
-def _unlink_render_files(paths_to_remove: list[str]) -> None:
-    from kestrel import paths
-
-    for raw in paths_to_remove:
-        target = paths.stored_pdf(raw)  # a path outside the documents folder is never deleted
-        if target is None:
-            continue
-        try:
-            target.unlink(missing_ok=True)
-        except OSError as exc:
-            log.warning("doc_delete_file_left", error=fixed_reason(exc))
-
-
 def choices_result(query) -> str | None:
     """The sentence the Documents page shows after a delete that touched learned choices, from the
     two counts the delete put in the redirect (whole numbers only, never text)."""
@@ -1008,9 +970,8 @@ async def delete_document(request: Request, master_id: str):
             used = await _pursuits_using(s, mid)
             if used:
                 return msg(_delete_blocked(used))
-            files = [p for p in (await s.execute(
-                select(DocRender.pdf_path).where(DocRender.doc_master_id == mid)
-            )).scalars().all() if p]
+            files = [(rid, raw) for rid, raw in await s.execute(
+                select(DocRender.id, DocRender.pdf_path).where(DocRender.doc_master_id == mid))]
             render_ids = select(DocRender.id).where(DocRender.doc_master_id == mid)
             sec_ids = select(DocSection.id).where(DocSection.doc_master_id == mid)
             slot_ids = select(DocSlot.id).where(DocSlot.doc_section_id.in_(sec_ids))
@@ -1051,7 +1012,7 @@ async def delete_document(request: Request, master_id: str):
     except Exception as exc:  # noqa: BLE001 - fixed sentence on the page, the cause in the log
         log.warning("doc_delete_failed", master_id=mid, error=fixed_reason(exc))
         return msg(DELETE_FAILED)
-    _unlink_render_files(files)
+    await remove_left(s, paths.documents_dir(), files)
     if n_choices:
         return _hx_redirect(f"/documents?choices_{'forgot' if forget else 'kept'}={n_choices}")
     return _hx_redirect("/documents")

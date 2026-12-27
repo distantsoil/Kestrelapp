@@ -97,9 +97,6 @@
   border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 .qr-desc__full[hidden] { display: none; }
 .qr-desc__full p { margin: 0 0 .7em; }
-.qr-desc__h { margin: .9em 0 .35em; font-size: var(--fs-md); font-weight: 700; line-height: 1.35;
-  letter-spacing: 0; color: var(--ink); }
-.qr-desc__h:first-child { margin-top: 0; }
 .qr-desc__full:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 .qr-card.is-open .qr-desc__excerpt { display: none; }
 .qr-card.is-open .qr-desc__full { animation: qr-expand .24s var(--ease); }
@@ -208,7 +205,7 @@
 @keyframes qr-pop { from { transform: scale(.4); } to { transform: none; } }
 
 @container kwin (max-width: 700px) {
-  .qr-kbd, .qr-actl kbd, .qr-foot kbd { display: none; }
+  .qr-actl kbd, .qr-foot kbd { display: none; }
   .qr-title { font-size: 22px; }
   .qr-card { padding: 20px 20px 18px; }
 }

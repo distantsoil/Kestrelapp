@@ -22,7 +22,8 @@ def test_prompts_registered():
     # sits beside v3. story_line/v1 (P18, story-drafted resume lines, #242) is new.
     # triage/v3, triage_consulting/v3, evaluate/v5 and evaluate_consulting/v5 (pay with no read,
     # D-SCORE-921) sit beside triage/v2 and evaluate/v4.
-    assert len(all_versions()) == 48
+    # negotiate/v3 (the key of each situation, D-LLM-39753) sits beside v2.
+    assert len(all_versions()) == 49
 
 
 def test_every_prompt_loads_and_substitutes_global_rules():

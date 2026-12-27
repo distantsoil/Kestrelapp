@@ -103,7 +103,8 @@ async def test_a_request_that_lands_during_a_write_back_is_kept(sm, monkeypatch,
     payload = await _payload(sm, tid)
     assert payload.get("requested") is True  # the person's request is still on the row
     # and the write-back still did exactly its own part
-    assert payload == {"opportunity_id": oid, "requested": True, **adds}
+    mark = {} if seed else {"send_started": False}  # set by the lease; the seed replaced it
+    assert payload == {"opportunity_id": oid, "requested": True, **mark, **adds}
 
 
 async def test_write_backs_without_a_race_keep_their_shape(sm):
@@ -149,3 +150,104 @@ async def test_score_anyway_holds_the_write_lock_from_its_stamp_to_the_commit(sm
         other.execute("ROLLBACK")
     finally:
         other.close()
+
+
+async def _held_role(sm, reason: str, *, minutes: int = 5) -> tuple[int, int]:
+    """A role whose t2 task was held `minutes` ago, long enough for the safety sweep."""
+    from datetime import timedelta
+
+    from kestrel.db.base import iso, utcnow
+    from kestrel.services.online_consent import APPROVAL_HOLD
+
+    async with sm() as s:
+        o = Opportunity(track="employment", opp_type="job_posting", title="Invented Clerk",
+                        stage="t1_pass", seen_count=1)
+        s.add(o)
+        await s.flush()
+        t = Task(type="t2", last_error=APPROVAL_HOLD, updated_at=iso(
+                     utcnow() - timedelta(minutes=minutes)),
+                 payload={"opportunity_id": o.id, Q.DEFERRED_KEY: True, Q.DEFER_REASON_KEY: reason})
+        s.add(t)
+        await s.commit()
+        return o.id, t.id
+
+
+def _after_held_read(monkeypatch, then):
+    """Run `then()` once, right after `release_holds` has read the held tasks."""
+    real = AsyncSession.execute
+    fired = []
+
+    async def hooked(self, *args, **kwargs):
+        out = await real(self, *args, **kwargs)
+        if not fired:
+            fired.append(1)
+            await then()
+        return out
+
+    monkeypatch.setattr(AsyncSession, "execute", hooked)
+    return fired
+
+
+APPROVED = {"requested": True, "rescore": True, "requested_at": "2026-12-24T00:00:00+00:00",
+            "online_approval": {"tier2": ["https://example.invalid/v1"]}}
+
+
+@pytest.mark.parametrize("during", [True, False])
+async def test_an_approval_given_while_held_tasks_are_released_is_kept(sm, monkeypatch, during):
+    """D-QUEUE-39934: the person approves a held task between the read and the write of
+    `release_holds`, or just before it. The task is released with the approval on it."""
+    from kestrel.config import get_settings
+    from kestrel.queue.rescore import _reconfirm_held
+
+    oid, tid = await _held_role(sm, Q.REASON_APPROVAL)
+
+    async def approve():
+        async with sm() as s:
+            assert await _reconfirm_held(s, "t2", oid, dict(APPROVED))
+            await s.execute(update(Task).where(Task.id == tid).values(
+                updated_at="2026-01-01T00:00:00.000000+00:00"))
+            await s.commit()
+
+    if during:
+        fired = _after_held_read(monkeypatch, approve)
+    else:
+        await approve()
+        fired = [1]
+    assert await queue_mod.release_holds(sm, get_settings()) == 1
+    assert fired
+    assert await _payload(sm, tid) == {"opportunity_id": oid, **APPROVED}
+
+
+async def test_a_task_held_again_for_another_reason_meanwhile_stays_held(sm, monkeypatch):
+    """The stop it was held for is over, but it now waits for the person's approval: the release
+    read the first reason and must not clear the second hold."""
+    from kestrel.config import get_settings
+
+    oid, tid = await _held_role(sm, Q.REASON_STOPPED)
+    held = {"opportunity_id": oid, Q.DEFERRED_KEY: True, Q.DEFER_REASON_KEY: Q.REASON_APPROVAL}
+    fired = _after_held_read(monkeypatch, lambda: _set_payload(sm, tid, held))
+    assert await queue_mod.release_holds(sm, get_settings()) == 0
+    assert fired
+    assert await _payload(sm, tid) == held
+
+
+@pytest.mark.parametrize("reason", [Q.REASON_STOPPED, None])
+async def test_a_release_without_a_race_only_clears_the_hold(sm, reason):
+    """With a reason, and for a task held before reasons were stored (the sweep's case)."""
+    from kestrel.config import get_settings
+
+    oid, tid = await _held_role(sm, reason)
+    if reason is None:
+        async with sm() as s:
+            await s.execute(update(Task).where(Task.id == tid).values(
+                payload={"opportunity_id": oid, Q.DEFERRED_KEY: True, "rescore": True},
+                updated_at="2026-01-01T00:00:00.000000+00:00"))
+            await s.commit()
+        kept = {"opportunity_id": oid, "rescore": True}
+    else:
+        kept = {"opportunity_id": oid}
+    assert await queue_mod.release_holds(sm, get_settings()) == 1
+    assert await _payload(sm, tid) == kept
+    async with sm() as s:
+        task = await s.get(Task, tid)
+    assert (task.status, task.last_error) == ("pending", None)

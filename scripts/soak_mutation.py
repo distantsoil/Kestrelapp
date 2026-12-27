@@ -201,6 +201,7 @@ def run_tests(checkout: Path, tests: list[Path], timeout: float) -> tuple[str, s
         os.pathsep
     )
     env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env.update({"PYTEST_ADDOPTS": "", "PYTEST_PLUGINS": ""})  # not the caller's (D-GATE-37702)
     cmd = [
         sys.executable,
         "-m",

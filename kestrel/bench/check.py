@@ -40,8 +40,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from kestrel.bench import harness
 from kestrel.config import ONLINE_APPROVE_FIRST, Settings, tick_current
+from kestrel.db import send_mark
 from kestrel.db.base import utcnow_iso
+from kestrel.db.enums import keep_or_skip
 from kestrel.db.models import Label, Setting, Task
+from kestrel.db.send_mark import unsent_words
 from kestrel.errors import failure_record, shown_failure
 from kestrel.llm.engine_cycle import engine_unreachable
 
@@ -120,10 +123,6 @@ def backend_of(settings: Settings, step: str, backend: str | None) -> str:
     return backend or settings.llm.tiers[STEP_TIER[step]].backend
 
 
-def _keep_or_skip(gold_verdict: str) -> str:
-    return "skip" if gold_verdict == "pass" else "keep"
-
-
 async def _quick_screen(
     make_client: ClientFactory, settings: Settings, model: str, backend: str | None,
     gold_dir: Any,
@@ -179,7 +178,7 @@ async def _quick_screen(
                     "keep" if v.verdict == "keep" else "skip")
             else:
                 said = "keep"  # hard rule 4: a quarantined screen escalates, it never rejects
-            right += int(said == _keep_or_skip(entry.gold_verdict))
+            right += int(said == keep_or_skip(entry.gold_verdict))
     return StepResult(
         step="quick_screen", model=model, online=is_online(s, "tier1"), n=total,
         backend=backend_of(settings, "quick_screen", backend),
@@ -893,7 +892,10 @@ async def run_check(
         candidate_settings = _settings_for(settings, step, model, backend)
         why_held = step_held(candidate_settings, [STEP_TIER[step]])
         if why_held is not None:  # a held service of the person's own (issue 321)
-            return RunOutcome("held", error=f"Nothing was sent. {why_held}", ran=ran)
+            async with sm() as s:  # an earlier model of this check may have been sent
+                row = await s.get(Task, task.id)
+            return RunOutcome(
+                "held", error=unsent_words(f"Nothing was sent. {why_held}", row), ran=ran)
         expected = (
             approval_for(candidate_settings, [STEP_TIER[step]])
             if is_online(candidate_settings, STEP_TIER[step]) else {}
@@ -1048,6 +1050,7 @@ async def drain_checks(
                              engine_wait=engine_unreachable(exc))
             continue
         finally:
+            send_mark.ended(task.id)  # it can write its own last status, with no queue call
             beat.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await beat

@@ -14,6 +14,11 @@
     <button type="button" class="k-btn k-btn--sm" data-of-edit data-testid="of-edit">Edit</button>
     <button type="button" class="k-btn k-btn--primary k-btn--sm" data-of-copy data-testid="of-copy">Copy draft</button>
   </div>
+  {#- Written by Kestrel, not the model. For the person only: Copy draft leaves it out (D-LLM-39754). #}
+  {%- if not result.competing %}
+  <p class="of-no-other" data-testid="of-no-other">You have no other open offer recorded, so do not say you do.</p>
+  {%- endif %}
+  {%- if left_out %}<p class="of-no-other">{{ left_out }}</p>{% endif %}
   <div class="of-db" id="of-dbody" data-testid="of-dbody" tabindex="0" aria-label="Draft, editable">
     {%- for para in paras %}<p>{% for text, src in para %}{% if src %}<span class="of-claim" title="{{ src }}" tabindex="0">{{ text }}</span>{% else %}{{ text }}{% endif %}{% endfor %}</p>{% endfor -%}
   </div>
@@ -22,7 +27,7 @@
   <p class="of-foot of-pad">Your walk-away, unchanged: <span class="of-mono-text" data-exact="{{ result.walk_away }}">{{ result.walk_away|typed_amount }}</span></p>
   <details class="of-det of-pad">
     <summary>Show details</summary>
-    <p><strong>Situation read:</strong> {{ result.situation_read }}</p>{{ smk.marks(result.style_flags, 'situation_read') }}
+    {%- if result.situation_read %}<p><strong>Situation read:</strong> {{ result.situation_read }}</p>{{ smk.marks(result.style_flags, 'situation_read') }}{% endif %}
     <p><strong>Basis:</strong> {{ script.justification_basis }}</p>
     <p><strong>Likely pushback:</strong> {{ script.likely_pushback }}</p>{{ smk.marks(script_flags, 'likely_pushback') }}
     {%- if script.response_to_pushback %}<p><strong>If they push back:</strong> {{ script.response_to_pushback }}</p>{{ smk.marks(script_flags, 'response_to_pushback') }}{% endif %}

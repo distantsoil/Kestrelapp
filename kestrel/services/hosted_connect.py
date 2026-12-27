@@ -247,77 +247,79 @@ async def _connect_provider(
             f"{why_list_failed} Nothing was saved.",
             label=label,
         )
-    if not consent.key_at_home(env, backend.base_url):
-        # A service of the person's own was edited or removed while this ran: the key and the
-        # tick were for the address shown, which is no longer its address.
-        return _refused(provider, "address_changed", CHANGED_MEANWHILE, label=label)
-    if value:
-        try:
-            consent.save_key(env, value)
-        except ValueError as exc:
-            return _refused(provider, "key_not_saved", str(exc), label=label)
-    saved = "Key saved. " if value else ""
-    pool = prov.free_models(fit) if free_only else fit
-    picks = setup_mod.default_picks(pool, backend.provider)
-    if len(picks) < len(setup_mod.PICK_TIERS):
-        why = (
-            "no free model here can honor a JSON schema (only OpenRouter reports prices, "
-            "and data collection deny can exclude every free model)"
-            if free_only
-            else "the provider lists no model that can honor a JSON schema"
-        )
-        return _refused(provider, "no_fitting_model", f"{saved}No model fits: {why}.",
-                        label=label)
-    try:
-        rows = setup_mod.hosted_rows(
-            preset["backend"], backend, picks, utcnow_iso(), free_only=free_only, profile=profile,
-            terms=settings.llm.hosted_mode.disclosure_terms(),
-        )
-    except ValueError as exc:
-        return _refused(provider, "rows_refused", f"{saved}{exc}.", label=label)
-    if not standing_consent and consent.service_stem(env):
-        # A service of the person's own: the ticked form named it and showed this address, and
-        # the acceptance is for exactly that address (issue 321, D-UI-32102). Written before
-        # the rows, so a step never points at it on the strength of a write that failed.
-        try:
-            consent.accept_service(env, backend.base_url)
-        except (ValueError, OSError):
-            if not consent.key_at_home(env, backend.base_url):
-                return _refused(provider, "address_changed", CHANGED_MEANWHILE, label=label)
-            return _refused(provider, "acceptance_not_saved",
-                            f"{saved}Your approval could not be saved on this computer. "
-                            "Nothing else was saved.", label=label)
-    if not switch:
-        # Not switching: neither run card row is written, so the choice and the mode stay
-        # together as they are (#227; with the switch both come from the one mapping).
-        for k in RUN_CARD_KEYS:
-            rows.pop(k, None)
-    if standing_consent:
-        # Consent is written only by the form that showed the disclosure and had it ticked.
-        for k in CONSENT_ROWS:
-            rows.pop(k, None)
-    if backend.provider == "openrouter":
-        # The privacy choice follows the model choice: free needs allow; paid goes back to the
-        # private default unless the operator set allow on Settings > Hosted themselves.
-        option = "data_collection"
-        if free_only:
-            rows.update(consent.backend_option_row(preset["backend"], option, "allow"))
-        elif not allow_training and backend.hosted.data_collection == "allow" and \
-                settings.llm.hosted_mode.free_only:
-            rows.update(consent.backend_option_row(preset["backend"], option, "deny"))
-    # Record the automatic picks as the defaults and put every standing Models page override
-    # back into the rows, so connecting again never clobbers one (D-UI-42).
-    # Every kept override is re-checked against the backend as this Connect leaves it (its
-    # data_collection may have just changed), so a now-blocked one falls back to the default.
     from kestrel.services import hosted_models
 
-    hosted_key = f"llm.backends.{preset['backend']}.hosted.data_collection"
-    after = candidate.model_copy(update={"hosted": candidate.hosted.model_copy(
-        update={"data_collection": rows.get(hosted_key, candidate.hosted.data_collection)}
-    )})
-    # One lock with Save all and Reset to default: the state is read, merged and committed
-    # without another writer in between.
+    own = consent.service_stem(env) is not None
+    # One lock with Save all, Reset to default and an edit or Remove of a service of the
+    # person's own, from the last look at the address to the commit: nothing is read, approved
+    # or written here with another writer in between (D-UI-37605).
     async with hosted_models.STATE_LOCK:
+        if not consent.key_at_home(env, backend.base_url):
+            # A service of the person's own was edited or removed while this ran: the key and the
+            # tick were for the address shown, which is no longer its address.
+            return _refused(provider, "address_changed", CHANGED_MEANWHILE, label=label)
+        if value:
+            try:
+                consent.save_key(env, value)
+            except ValueError as exc:
+                return _refused(provider, "key_not_saved", str(exc), label=label)
+        saved = "Key saved. " if value else ""
+        pool = prov.free_models(fit) if free_only else fit
+        picks = setup_mod.default_picks(pool, backend.provider)
+        if len(picks) < len(setup_mod.PICK_TIERS):
+            why = (
+                "no free model here can honor a JSON schema (only OpenRouter reports prices, "
+                "and data collection deny can exclude every free model)"
+                if free_only
+                else "the provider lists no model that can honor a JSON schema"
+            )
+            return _refused(provider, "no_fitting_model", f"{saved}No model fits: {why}.",
+                            label=label)
+        try:
+            rows = setup_mod.hosted_rows(
+                preset["backend"], backend, picks, utcnow_iso(), free_only=free_only,
+                profile=profile, terms=settings.llm.hosted_mode.disclosure_terms(),
+            )
+        except ValueError as exc:
+            return _refused(provider, "rows_refused", f"{saved}{exc}.", label=label)
+        if not standing_consent and consent.service_stem(env):
+            # A service of the person's own: the ticked form named it and showed this address, and
+            # the acceptance is for exactly that address (issue 321, D-UI-32102). Written before
+            # the rows, so a step never points at it on the strength of a write that failed.
+            try:
+                consent.accept_service(env, backend.base_url)
+            except (ValueError, OSError):
+                if not consent.key_at_home(env, backend.base_url):
+                    return _refused(provider, "address_changed", CHANGED_MEANWHILE, label=label)
+                return _refused(provider, "acceptance_not_saved",
+                                f"{saved}Your approval could not be saved on this computer. "
+                                "Nothing else was saved.", label=label)
+        if not switch:
+            # Not switching: neither run card row is written, so the choice and the mode stay
+            # together as they are (#227; with the switch both come from the one mapping).
+            for k in RUN_CARD_KEYS:
+                rows.pop(k, None)
+        if standing_consent:
+            # Consent is written only by the form that showed the disclosure and had it ticked.
+            for k in CONSENT_ROWS:
+                rows.pop(k, None)
+        if backend.provider == "openrouter":
+            # The privacy choice follows the model choice: free needs allow; paid goes back to the
+            # private default unless the operator set allow on Settings > Hosted themselves.
+            option = "data_collection"
+            if free_only:
+                rows.update(consent.backend_option_row(preset["backend"], option, "allow"))
+            elif not allow_training and backend.hosted.data_collection == "allow" and \
+                    settings.llm.hosted_mode.free_only:
+                rows.update(consent.backend_option_row(preset["backend"], option, "deny"))
+        # Record the automatic picks as the defaults and put every standing Models page override
+        # back into the rows, so connecting again never clobbers one (D-UI-42).
+        # Every kept override is re-checked against the backend as this Connect leaves it (its
+        # data_collection may have just changed), so a now-blocked one falls back to the default.
+        hosted_key = f"llm.backends.{preset['backend']}.hosted.data_collection"
+        after = candidate.model_copy(update={"hosted": candidate.hosted.model_copy(
+            update={"data_collection": rows.get(hosted_key, candidate.hosted.data_collection)}
+        )})
         ov = await hosted_models.apply_connect(session, rows, preset["backend"], fit, after)
         for k, v in rows.items():
             await _set(session, k, v)
@@ -340,7 +342,7 @@ async def _connect_provider(
         scope = (
             "Defaults picked from free models only, but your paid override for "
             f"{', '.join(tier_label(t) for t in paid)} is billed by "
-            f"{service_name(backend.base_url)}."
+            f"{label if own else service_name(backend.base_url)}."
         )
     elif free_only:
         scope = "Picked from free models only; to use paid models, connect again with the box " \

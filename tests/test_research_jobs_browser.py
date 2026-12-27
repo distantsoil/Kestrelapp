@@ -109,3 +109,85 @@ def test_a_form_submitted_right_after_a_swap_goes_through_htmx(live):
         assert not errors, errors
     finally:
         ctx.close()
+
+
+def _seed_cut_off(opp_id: int) -> dict[str, int]:
+    """Each kind's newest task closed by the queue because its online send was cut off."""
+    import asyncio
+    from datetime import date
+
+    from kestrel.db import send_mark
+    from kestrel.db.engine import get_sessionmaker
+    from kestrel.db.models import Opportunity, Pursuit, Task
+    from kestrel.services import follow_up
+
+    async def go():
+        async with get_sessionmaker()() as s:
+            opp = await s.get(Opportunity, opp_id)
+            pursuit = Pursuit(opportunity_id=opp_id, track="employment", status="applied",
+                              applied_at="2026-10-01", next_action="Follow up",
+                              next_action_at=date.today().isoformat())
+            s.add(pursuit)
+            await s.flush()
+            both = {"opportunity_id": opp_id, "org_id": opp.org_id, send_mark.KEY: True,
+                    "destination": {"external": True}}
+            facts = await follow_up.facts_for(s, pursuit)
+            kinds = {"org_research": both, "interview_questions": both, "org_summary": both,
+                     "title_suggestions": {}, "build_stories": {},
+                     "follow_up": {"pursuit_id": pursuit.id, "facts": facts}}
+            for kind, payload in kinds.items():
+                s.add(Task(type=kind, status="dead", last_error=send_mark.STOPPED,
+                           payload={**payload, send_mark.KEY: True}))
+            s.add(Task(type="org_contacts", payload=both))
+            await s.commit()
+            return {"org": opp.org_id, "pursuit": pursuit.id}
+
+    return asyncio.run(go())
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("width", [390, 1280])
+def test_a_send_that_was_cut_off_reads_as_stopped_and_fits(
+    live, tmp_path, monkeypatch, theme, width
+):
+    from kestrel.research import org_summary
+    from tests.test_tailored_resume_browser import _clean, _off_loop, _shots
+
+    async def not_now(*_a, **_k):  # opening the company would queue a summary on this computer
+        return False
+
+    monkeypatch.setattr(org_summary, "request_if_needed", not_now)
+    base, _browser, ids = live
+    seeded = _off_loop(lambda: _seed_cut_off(ids["strong"]))
+    ctx, page, errors = role_browser._page(live, theme, width, "/organization")
+    shots = _shots(tmp_path)
+
+    def check(name: str, box, words: str) -> None:
+        box.wait_for()
+        assert words in box.inner_text()
+        assert "othing was sent" not in box.inner_text()
+        box.evaluate("el => el.scrollIntoView({block: 'center'})")
+        page.screenshot(path=str(shots / f"stopped-{name}-{theme}-{width}.png"))
+
+    try:
+        jobs = page.get_by_test_id("research-jobs")
+        check("research", jobs, "Could not finish. Start again to try another pass.")
+        assert "Runs in the background." in jobs.inner_text()
+        _clean(page, "[data-testid=research-jobs]")
+        page.goto(f"{base}/opportunities/{ids['strong']}")
+        check("questions", page.get_by_test_id("questions-card"),
+              "The list stopped partway. Write it again to try once more.")
+        _clean(page, "#questions-card")
+        page.goto(f"{base}/orgs/{seeded['org']}")
+        check("summary", page.locator("#co-sum"),
+              "The summary stopped partway. Refresh to try once more.")
+        _clean(page, "#co-sum")
+        page.goto(f"{base}/stories")
+        check("stories", page.locator("main").first, "it stopped before it finished")
+        page.goto(f"{base}/pursuits")
+        page.locator(f'[data-follow-up="{seeded["pursuit"]}"]').first.click()
+        check("follow-up", page.locator("#ap-follow-up-body"),
+              "The draft stopped partway. Draft again to try once more.")
+        assert not errors, errors
+    finally:
+        ctx.close()

@@ -458,13 +458,9 @@ async def _model_card(
     row = await hosted_balance.rail_row(session, settings) if online else None
     provider = None
     if online:
-        from kestrel.llm import providers as prov
+        from kestrel.services.other_service import backend_label, used_backend
 
-        try:
-            names = [p for p in prov.external_backends(settings)]
-        except (AttributeError, KeyError, TypeError):  # no provider configured: say nothing
-            names = []
-        provider = names[0].replace("_", " ").title() if names else None
+        provider = backend_label(used_backend(settings)) or None  # none in use: say nothing
     spend = estimate = left = None
     if online and run is not None:
         prices = _price_map(settings)

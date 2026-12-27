@@ -121,6 +121,7 @@ def shell(monkeypatch):
     monkeypatch.setattr(shell, "_quitting", False)
     monkeypatch.setattr(shell, "_started", False)
     monkeypatch.setattr(shell, "_hidden", False)
+    monkeypatch.setattr(shell, "_minimized", True)  # Windows restores only a minimized window
     monkeypatch.setattr(shell, "_toast_shown", True)
     monkeypatch.setattr(shell, "_frame_api", None)
     monkeypatch.setattr(shell, "_app_channel", None)

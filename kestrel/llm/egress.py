@@ -240,7 +240,8 @@ async def send(
     seal (kestrel/llm/seal.py, #230 step 7) it must cover them for a send that leaves the
     machine, or `seal.SealRefused` is raised with nothing sent. That is asked before the
     stored online state. The plan's privacy decision is read again after both, as the last
-    step before the request, with nothing awaited in between (`seal.last_look`)."""
+    step before the request, with nothing awaited in between (`seal.last_look`). The leased
+    task is marked as sending around all of it (`seal.marked`)."""
     _local_only(check_purpose(purpose, online=online), url)
     _straight(client, url, headers)
     if method not in ("POST", "GET"):
@@ -249,42 +250,47 @@ async def send(
         if purpose != "inference":
             raise NoPurpose(f"only an inference request carries sealed messages, not {purpose!r}; "
                             "nothing was sent")
-        from kestrel.llm import seal as _seal
+    from kestrel.llm import seal as _seal
 
-        await _seal.check_at_the_door(covered, approval=approval)
-    if online:
-        # Looked up on the module at call time, so a patch of consent.<name> reaches it.
-        from kestrel.llm import consent as _consent
-        from kestrel.llm.client import OnlineSendHeld
+    async with _seal.marked(covered):
+        if covered is not None:
+            await _seal.check_at_the_door(covered, approval=approval)
+        if online:
+            # Looked up on the module at call time, so a patch of consent.<name> reaches it.
+            from kestrel.llm import consent as _consent
+            from kestrel.llm.client import OnlineSendHeld
 
-        held = await _consent.inference_now(settings)  # type: ignore[arg-type]
-        if not held.allowed:
-            raise OnlineSendHeld(
-                f"{what} is external and online models are not in use now ({held.sentence}); "
-                "nothing was sent",
-                _consent.SWITCHED_OFF_REFUSAL if held.reason in _consent.OFF_REASONS else None,
-                _consent.REPAIR_OFF_REFUSAL if held.reason in _consent.OFF_REASONS else None,
-            )
-    if backend is not None:
-        # The backend this request is for (issue 321). A service of the person's own is asked
-        # of the private store before every request, so one made after a remove or an edit is
-        # not sent.
-        from kestrel.llm import consent as _consent
-        from kestrel.llm.client import OnlineSendHeld
+            held = await _consent.inference_now(settings)  # type: ignore[arg-type]
+            if not held.allowed:
+                raise OnlineSendHeld(
+                    f"{what} is external and online models are not in use now ({held.sentence}); "
+                    "nothing was sent",
+                    _consent.SWITCHED_OFF_REFUSAL if held.reason in _consent.OFF_REASONS else None,
+                    _consent.REPAIR_OFF_REFUSAL if held.reason in _consent.OFF_REASONS else None,
+                )
+        if backend is not None:
+            # The backend this request is for (issue 321). A service of the person's own is asked
+            # of the private store before every request, so one made after a remove or an edit is
+            # not sent.
+            from kestrel.llm import consent as _consent
+            from kestrel.llm.client import OnlineSendHeld
 
-        refused = _consent.own_service_refusal(backend, what, confirmed=not online)
-        if refused is not None:
-            raise OnlineSendHeld(refused)
-    kw = _kwargs(json, headers, request_timeout)
-    local = local_address(url) or local_address(_where(client, url))
-    if covered is not None:
-        # The last step before handing the request to the HTTP client, after every check that
-        # waits: is the plan's privacy decision still the stored one? A change made after this,
-        # even while the client is still connecting, applies from the next request (#295).
-        _seal.last_look(covered)
-    if method == "GET":
-        return _answered(await client.get(url, **kw), local)
-    return _answered(await client.post(url, **kw), local)
+            # A read with the saved key needs the acceptance, as an unconfirmed send does; a key
+            # check (Test, Connect) comes before it and needs only the saved address.
+            refused = _consent.own_service_refusal(
+                backend, what, confirmed=not online and purpose != "provider_read")
+            if refused is not None:
+                raise OnlineSendHeld(refused)
+        kw = _kwargs(json, headers, request_timeout)
+        local = local_address(url) or local_address(_where(client, url))
+        if covered is not None:
+            # The last step before handing the request to the HTTP client, after every check that
+            # waits: is the plan's privacy decision still the stored one? A change made after this,
+            # even while the client is still connecting, applies from the next request (#295).
+            _seal.last_look(covered)
+        if method == "GET":
+            return _answered(await client.get(url, **kw), local)
+        return _answered(await client.post(url, **kw), local)
 
 
 def stream(

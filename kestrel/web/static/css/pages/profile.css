@@ -328,7 +328,6 @@ button.danger { background: var(--bad-tint); border: 1px solid transparent; bord
   border-radius: var(--radius) var(--radius) 0 0; }
 .tree .section:not([open]) > summary.role-head { border-radius: var(--radius); }
 .role-head .role-name { font-weight: 700; color: var(--ink); }
-.role-head .role-org { font-weight: 600; color: var(--muted); }
 .role-head .role-dates { font-weight: 400; font-size: .85rem; }
 .role-head .role-count { margin-left: auto; font-weight: 400; font-size: .8rem; }
 .role-bullets { margin: .2rem .8rem .6rem 1.4rem; padding: .1rem 0 .3rem .9rem;
@@ -361,9 +360,6 @@ button.danger { background: var(--bad-tint); border: 1px solid transparent; bord
 .assessment ul { margin: .2rem 0; padding-left: 1.2rem; }
 .assessment li { margin: .25rem 0; }
 .assessment-head { display: flex; gap: .6rem; align-items: baseline; flex-wrap: wrap; }
-.addrole { margin: 0 0 .8rem; }
-.addrole > summary { display: inline-block; cursor: pointer; list-style: none; }
-.addrole > summary::-webkit-details-marker { display: none; }
 .assess-model { background: var(--panel); color: var(--text); border: 1px solid var(--border);
   border-radius: var(--radius-lg); box-shadow: var(--shadow); padding: 0;
   width: min(560px, 94vw); font-family: var(--sans); }

@@ -260,9 +260,7 @@ async def whats_new_card(request: Request):
 @router.post("/updates/whats-new/dismiss", response_class=HTMLResponse)
 async def whats_new_dismiss():
     async with sessionmaker()() as s:
-        state = await updater.load_state(s)
-        state.upgraded_from = None
-        await updater.save_state(s, state)
+        await updater.change_state(s, lambda state: setattr(state, "upgraded_from", None))
     return HTMLResponse("")
 
 
@@ -277,9 +275,7 @@ async def disclosure_card(request: Request):
 
 async def _ack_disclosure(*, turn_off: bool) -> None:
     async with sessionmaker()() as s:
-        state = await updater.load_state(s)
-        state.disclosure_shown = True
-        await updater.save_state(s, state)
+        await updater.change_state(s, lambda state: setattr(state, "disclosure_shown", True))
         if turn_off:
             await _set_row(s, ENABLED_KEY, False)
             await s.commit()

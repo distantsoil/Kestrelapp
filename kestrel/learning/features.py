@@ -95,8 +95,10 @@ class FeatureSpec:
         return names
 
     def tabular_row(self, opp, org) -> list[float]:
-        comp_min = float(opp.comp_min) if opp.comp_min is not None else 0.0
-        comp_max = float(opp.comp_max) if opp.comp_max is not None else 0.0
+        # Pay with one stated end reads as that figure, never as zero (D-SCORE-39661).
+        lo, hi = opp.comp_min, opp.comp_max
+        comp_min = float((hi if lo is None else lo) or 0.0)
+        comp_max = float((lo if hi is None else hi) or 0.0)
         comp_known = 1.0 if (opp.comp_source and opp.comp_source != "none") else 0.0
         soft_hits = self._soft_hits(opp.stage_reason)
         row = [

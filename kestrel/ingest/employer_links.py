@@ -11,15 +11,14 @@ from __future__ import annotations
 
 from urllib.parse import urlsplit
 
-import httpx
 import structlog
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kestrel.db.models import Source
 from kestrel.ingest import board_discovery
-from kestrel.ingest.base import RawPosting
+from kestrel.ingest.base import PAGE_UNREAD, RawPosting
 from kestrel.ingest.employer_page import MAX_PAGE_BYTES, parse_job_posting
-from kestrel.ingest.http import HttpClient, UnsafeURLError
+from kestrel.ingest.http import HttpClient
 
 log = structlog.get_logger()
 
@@ -51,7 +50,7 @@ async def _read_page(url: str, http: HttpClient) -> RawPosting | None:
             "GET", url, check_robots=True, follow_redirects=False, retries=1,
             rate_per_sec=_PAGE_RATE, public_only=True,
         )
-    except (PermissionError, httpx.HTTPError, UnsafeURLError) as exc:
+    except PAGE_UNREAD as exc:
         log.debug("employer_link.unreadable", error=type(exc).__name__)
         return None
     if r.status_code != 200 or len(r.content) > MAX_PAGE_BYTES:
@@ -69,11 +68,6 @@ async def resolve(
     urls_kept = [u for u in urls if not _is_provider_link(u)]
     board_urls = [u for u in urls_kept if _is_board_link(u)]
     other = [u for u in urls_kept if not _is_board_link(u)]
-    found = 0
-    if board_urls:
-        found = await board_discovery.discover_boards(
-            session, [RawPosting(url=u) for u in board_urls], search=source, http=http
-        )
     postings: list[RawPosting] = []
     unreadable = len(own) + max(0, len(other) - MAX_PAGES_PER_RUN)  # own site, or over the cap
     for url in other[:MAX_PAGES_PER_RUN]:
@@ -82,6 +76,12 @@ async def resolve(
             unreadable += 1
         else:
             postings.append(posting)
+    # After the pages: this writes, and a write before them holds the database for every page.
+    found = 0
+    if board_urls:
+        found = await board_discovery.discover_boards(
+            session, [RawPosting(url=u) for u in board_urls], search=source, http=http
+        )
     counts = {
         "links": len(urls),
         "board_links": len(board_urls),

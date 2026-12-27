@@ -15,10 +15,12 @@ from httpx import Response
 
 from kestrel.config import get_settings
 from kestrel.llm.client import LLMClient, ModelDeclined, chat_stop_problem
+from tests.approval_helper import approved_call, approved_guard
 from tests.page_source import as_written
 
 ROOT = Path(__file__).resolve().parents[1]
 OR_URL = "https://openrouter.ai/api/v1/chat/completions"
+_ASK = [{"role": "user", "content": "x"}]
 
 
 # ------------------------------------------------------------------- truncated replies (P7 bug)
@@ -51,8 +53,8 @@ def test_a_length_stop_raises_model_declined_not_an_empty_answer(monkeypatch):
     respx.post(OR_URL).mock(return_value=Response(200, json=_length_reply()))
     client = LLMClient(get_settings())
     with pytest.raises(ModelDeclined, match="hit max_tokens 4000"):
-        asyncio.run(client.complete(tier="frontier", messages=[{"role": "user", "content": "x"}],
-                                    max_tokens=4000, allow_external=True))
+        asyncio.run(client.complete(tier="frontier", max_tokens=4000,
+                                    **approved_call(_ASK)))
 
 
 @respx.mock
@@ -71,8 +73,7 @@ def test_guard_quarantines_a_truncated_reply_without_a_repair_call(monkeypatch):
     route = respx.post(OR_URL).mock(return_value=Response(200, json=cut))
     client = LLMClient(get_settings())
     res = asyncio.run(run_guarded(client, tier="frontier", model_cls=P7ResumeImport,
-                                  messages=[{"role": "user", "content": "x"}], max_tokens=4000,
-                                  allow_external=True))
+                                  max_tokens=4000, **approved_guard(_ASK)))
     assert route.call_count == 2  # the first call and the one larger-budget retry, never a third
     sent = [json.loads(c.request.content) for c in route.calls]
     assert sent[1]["max_tokens"] == 2 * sent[0]["max_tokens"]
@@ -335,8 +336,7 @@ def test_a_whole_object_padded_to_the_cap_is_kept_not_quarantined(monkeypatch):
         return_value=Response(200, json=_length_reply('{"a": 1}' + "\n" * 50, reasoning=None))
     )
     res = asyncio.run(LLMClient(get_settings()).complete(
-        tier="frontier", messages=[{"role": "user", "content": "x"}], max_tokens=4000,
-        allow_external=True))
+        tier="frontier", max_tokens=4000, **approved_call(_ASK)))
     assert json.loads(res.content) == {"a": 1}
 
 
@@ -391,8 +391,8 @@ def test_guard_re_asks_once_with_reasoning_off_then_quarantines(monkeypatch):
         Response(200, json=_length_reply("", reasoning=3000)), Response(200, json=good)])
     client = LLMClient(get_settings())
     res = asyncio.run(run_guarded(client, tier="frontier", model_cls=P7Outline,
-                                  messages=[{"role": "user", "content": "x"}], max_tokens=3000,
-                                  allow_external=True, reasoning_hint="low"))
+                                  max_tokens=3000, reasoning_hint="low",
+                                  **approved_guard(_ASK)))
     assert res.ok and route.call_count == 2
     sent = [json.loads(c.request.content) for c in route.calls]
     assert sent[0]["reasoning"] == {"effort": "low"} and sent[1]["reasoning"] == {"enabled": False}
@@ -400,8 +400,8 @@ def test_guard_re_asks_once_with_reasoning_off_then_quarantines(monkeypatch):
     respx.reset()
     route = respx.post(OR_URL).mock(return_value=Response(200, json=_length_reply("", 3000)))
     res = asyncio.run(run_guarded(client, tier="frontier", model_cls=P7Outline,
-                                  messages=[{"role": "user", "content": "x"}], max_tokens=3000,
-                                  allow_external=True, reasoning_hint="low"))
+                                  max_tokens=3000, reasoning_hint="low",
+                                  **approved_guard(_ASK)))
     assert not res.ok and res.quarantined and route.call_count == 2  # once off, then stop
 
 
@@ -415,15 +415,15 @@ def test_no_re_ask_when_the_operator_set_an_effort_or_the_cut_was_not_reasoning(
     s.llm.backends["frontier"].hosted.reasoning_effort = "high"  # the operator's choice wins
     route = respx.post(OR_URL).mock(return_value=Response(200, json=_length_reply("", 3000)))
     res = asyncio.run(run_guarded(LLMClient(s), tier="frontier", model_cls=P7Outline,
-                                  messages=[{"role": "user", "content": "x"}], max_tokens=3000,
-                                  allow_external=True, reasoning_hint="low"))
+                                  max_tokens=3000, reasoning_hint="low",
+                                  **approved_guard(_ASK)))
     assert res.quarantined and route.call_count == 1
     respx.reset()
     route = respx.post(OR_URL).mock(
         return_value=Response(200, json=_length_reply('{"roles": [', reasoning=50)))
     res = asyncio.run(run_guarded(LLMClient(get_settings()), tier="frontier",
-                                  model_cls=P7Outline, max_tokens=3000, allow_external=True,
-                                  messages=[{"role": "user", "content": "x"}]))
+                                  model_cls=P7Outline, max_tokens=3000,
+                                  **approved_guard(_ASK)))
     # A real truncation: no reasoning re-ask helps, but the one larger-budget retry (D-LLM-7) runs.
     assert res.quarantined and route.call_count == 2
 

@@ -10,11 +10,7 @@
 (function () {
   'use strict';
   if (!window.KUI || !window.KUI.page) return;
-  function reduced() {
-    // The OS setting or the app's own Reduce motion switch (as role.js and profile.js read it).
-    return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) ||
-      document.documentElement.getAttribute('data-reduce-motion') === '1';
-  }
+  function reduced() { return window.KUI.reduced(); }
   function smooth() { return reduced() ? 'auto' : 'smooth'; }
   var doc = document;
   // Per visit: mount starts each of these afresh. cx is the mounted page's context (KUI.page).
@@ -129,7 +125,7 @@
      Heard only while this page is mounted, so an Undo from another page never reloads a card. */
   function onUndone(e) {
     var url = e.detail && e.detail.refresh;
-    if (url && window.htmx) window.htmx.ajax('GET', url, { target: '#cal-card', swap: 'outerHTML' });
+    if (url && window.htmx) window.KUI.send('GET', url, { target: '#cal-card', swap: 'outerHTML' });
   }
 
   /* A role loaded for a change: scroll only if the card is out of view, and remember where the

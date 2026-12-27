@@ -126,25 +126,43 @@ def keep_alive_seconds(value: str) -> float | None:
 class Row:
     name: str
     value: str | None
-    verdict: str  # ok, unset, low, short, unreadable
+    verdict: str  # ok, unset, low, high, short, unreadable
     sentence: str
-    target: str | None  # the value Kestrel would set, None when this row is fine
+    target: str | None  # the value Kestrel would set, None when it has none to offer
 
 
-def judge(name: str, value: str | None, need: int) -> Row:
+def over_limit(count: int, declared: int) -> str:
+    """The approved sentence for a count above what this computer's models fit (W-84)."""
+    return (f"{count} is more than this computer's models fit at once; Kestrel can set it to "
+            f"{declared}.")
+
+
+def judge(name: str, value: str | None, need: int, declared: int | None = None) -> Row:
     """One variable's verdict and the value to set. An unreadable value is offered the
-    recommended one with a general sentence, never a specific claim about what it means."""
+    recommended one with a general sentence, never a specific claim about what it means.
+    `declared` is the most requests at once this computer's models fit at (None: not known);
+    Kestrel never offers more, even when the person's own counts need more (D-LLM-38203)."""
+    from kestrel.llm.profiles import OLLAMA_DEFAULT_PARALLEL
+
     if name == PARALLEL:
-        target = str(need)
+        offer = need if declared is None else min(need, declared)
+        target = str(offer)
         if value is None:
-            return Row(name, None, "unset", f"Not set. Ollama then runs 1 request at a time "
-                       f"per model; Kestrel is set to send up to {need}.", target)
+            # What no value means differs between Ollama versions, as 0 does (D-UI-37611).
+            why = f", and this computer's models fit {offer}" if offer < need else ""
+            return Row(name, None, "unset", "Not set. Ollama then chooses how many requests to "
+                       f"run at once; Kestrel sends up to {need}{why}.", target)
         if not value.strip().isdigit():
             return Row(name, value, "unreadable", "Kestrel could not read this value. Setting "
-                       f"it to {need} replaces it.", target)
+                       f"it to {offer} replaces it.", target)
+        if declared is not None and int(value) > declared:
+            return Row(name, value, "high", over_limit(int(value), declared), str(declared))
+        if int(value) == 0 and need == OLLAMA_DEFAULT_PARALLEL:
+            return Row(name, value, "ok", "0 lets Ollama choose how many requests to run at "
+                       "once.", None)
         if int(value) < need:
             return Row(name, value, "low", f"Below the {need} requests Kestrel is set to send "
-                       "at once, so some wait in line.", target)
+                       "at once, so some wait in line.", target if int(value) < offer else None)
         return Row(name, value, "ok", f"At least {need}, so requests do not wait in line.", None)
     if value is None:
         return Row(name, None, "unset", "Not set. Ollama then unloads a model 5 minutes after "
@@ -931,6 +949,25 @@ def need_for(settings: Any) -> int:
     return _need_for(settings)
 
 
+def parallel_need(settings: Any) -> tuple[int, int | None]:
+    """(the most requests Kestrel sends this computer's Ollama at once, the most its models fit
+    at), the one answer Settings and Models both read (D-LLM-38206): the value to offer is the
+    smaller. Steps that run online or on another computer do not count, and the first is at least
+    1. The second is None, and the first `need_for`, where Kestrel does not know the card: no
+    recorded limit, or Ollama on another computer."""
+    from kestrel import netloc
+    from kestrel.config import profile_limits, runs_on_this_computer
+
+    limits = profile_limits()
+    if (limits is None or limits[2] is None
+            or netloc.classify_url(settings.llm.ollama_native_url) != netloc.THIS_COMPUTER):
+        return need_for(settings), None
+    llm, counts = settings.llm, settings.concurrency
+    return max((int(getattr(counts, t)) for t in ("tier1", "tier2", "embed")
+                if t in llm.tiers and runs_on_this_computer(llm.backends, llm.tiers[t])),
+               default=1), limits[2]
+
+
 # A value read from the person's environment counts only when it is this: 1 to 4 ASCII digits.
 _PARALLEL_VALUE = re.compile(r"[0-9]{1,4}")
 
@@ -982,7 +1019,7 @@ def assess(settings: Any, stored_undo: Any, ollama_url: str | None = None) -> As
     from kestrel.llm.profiles import ollama_needed
     from kestrel.services.setup_state import ollama_remote_host
 
-    need = need_for(settings)
+    need, declared = parallel_need(settings)
     if not ollama_needed(settings):
         return Assessment(False, "No step runs on Ollama.", need, (), None, None, None)
     host = ollama_remote_host(ollama_url)
@@ -990,7 +1027,7 @@ def assess(settings: Any, stored_undo: Any, ollama_url: str | None = None) -> As
         return Assessment(False, f"Ollama runs on {host}; set these on that computer.", need,
                           (), None, None, None)
     be = backend()
-    rows = tuple(judge(n, be.read(n), need) for n in NAMES)
+    rows = tuple(judge(n, be.read(n), need, declared) for n in NAMES)
     changes = tuple(Change(r.name, r.value, r.target) for r in rows if r.target is not None)
     plan = Plan(be.mechanism, be.where, changes) if changes else None
     undo = UndoRecord.from_json(stored_undo)

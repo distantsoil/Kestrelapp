@@ -38,7 +38,7 @@ from typing import Any, Literal
 import httpx
 import structlog
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
 
 from kestrel import paths
 from kestrel.config import ACTIVE_PROFILE_FILENAME, runs_on_ollama
@@ -116,6 +116,18 @@ class Concurrency(BaseModel):
     model_config = ConfigDict(extra="forbid")
     tier1: int = Field(ge=1)
     tier2: int = Field(ge=1)
+    # The most requests at once this profile's models are estimated to fit at, and the GB they
+    # need then (D-LLM-38201, D-LLM-38202). Declared in models.yml; absent means no limit. Strict,
+    # as config._profile_limits_for is (KF-064).
+    parallel: StrictInt | None = Field(default=None, ge=1)
+    parallel_needs_gb: float | None = Field(default=None, gt=0)
+
+    @field_validator("parallel", mode="before")
+    @classmethod
+    def _present_means_a_number(cls, value: Any) -> Any:
+        if value is None:
+            raise ValueError("parallel is absent or a whole number of at least 1, never null")
+        return value
 
 
 class Profile(BaseModel):
@@ -637,13 +649,6 @@ def _derived_tier(model: str) -> str | None:
     """The tier whose derived model `model` is (kestrel-tier2 or kestrel-tier2:latest), or None."""
     name = model[:-7] if model.endswith(":latest") else model
     return next((t for t in DERIVED_TIERS if derived_name(t) == name), None)
-
-
-def _tier_for_model(settings: Any, model: str) -> str | None:
-    for tier in TIERS:
-        if settings.llm.tiers[tier].model == model:
-            return tier
-    return None
 
 
 def check_model_fit(rep: Any, settings: Any, client: Any, parallel: int | None = None) -> None:

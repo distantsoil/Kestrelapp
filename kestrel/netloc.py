@@ -211,6 +211,25 @@ def classify_url(url: str) -> str:
     return classify_host(_host(text))
 
 
+# Endings of names that never leave this computer or its network.
+_LOCAL_NAMES = {"localhost", "localdomain", "local", "lan", "home", "internal", "arpa"}
+
+
+def surely_online(url: str) -> bool:
+    """Whether URL is plainly on the internet, for deciding what uses this computer's memory.
+    classify_url calls everything it cannot place the internet, which is the careful answer for
+    consent and the careless one here (D-LLM-39404): an address with no public meaning, a name
+    with no dot or a local ending, and another spelling of an IP address ("127.1") are not."""
+    if classify_url(url) != INTERNET or _not_as_sent(url):
+        return False
+    host = (_host(url) or "").rstrip(".")
+    try:
+        return ipaddress.ip_address(host).is_global
+    except ValueError:
+        _, dot, ending = host.rpartition(".")
+        return bool(dot) and not ending[:1].isdigit() and ending not in _LOCAL_NAMES
+
+
 def label_for(location: str, host: str = "") -> str:
     """The plain words for where a model runs."""
     if location == THIS_COMPUTER:

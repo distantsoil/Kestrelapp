@@ -239,6 +239,20 @@ def masked(value: str) -> str:
 class SecretWriteError(UserFacingError, ValueError):
     """write_secret refused the name or value; the message is authored and holds no key."""
 
+    code = "ONL-009"
+
+
+# What python-dotenv would change on reading a line back: a `${` (a reference to a variable), a
+# quote at the start, white space at either end, and white space before a `#` (a comment).
+_DOTENV_SPECIAL = re.compile(r"""\$(?=\{)|^['"]|^\s|\s$|\s(?=\#)""")
+
+
+def _dotenv_literal(value: str) -> str:
+    """`value` spelled so that the `.env` file gives back exactly these characters (D-BYOK-39994).
+    Each special one is written as `${:-c}`, python-dotenv's "no such variable, use c instead". An
+    ordinary key holds none and is written as it is."""
+    return _DOTENV_SPECIAL.sub(lambda m: f"${{:-{m[0]}}}", value)
+
 
 def write_secret(env_name: str, value: str) -> None:
     """Persist one secret to `<data home>/.env` and Kestrel's private key store. The file is the
@@ -263,7 +277,7 @@ def write_secret(env_name: str, value: str) -> None:
         path.touch(mode=0o600)
     # Kestrel's private store only; the process environment is never touched (D-BYOK-11).
     if value:
-        set_key(str(path), env_name, value, quote_mode="never")
+        set_key(str(path), env_name, _dotenv_literal(value), quote_mode="never")
         _dotenv_state["secrets"] = {**_dotenv_state["secrets"], env_name: value}  # type: ignore[dict-item]
     else:
         if path.exists():
@@ -463,12 +477,24 @@ def key_shape_problem(key: str) -> str | None:
     return None
 
 
+_WHAT = "this service"  # how the door's refusal names the backend of a key check or a read
+
+
+def _judged(backend: BackendConfig) -> BackendConfig | None:
+    """The backend the door (egress.send) asks about for a key check or a read: `backend` when
+    the request carries its saved key. A key typed into a form goes only to the address typed
+    with it, before anything is saved, so that request is not asked about."""
+    return None if backend.api_key else backend
+
+
 def _key_failure(provider: str, exc: BaseException) -> KeyStatus:
     """A failed key check as a fixed sentence by kind (never the library's text, which carries the
     URL); the type, status and reason code go to the log."""
-    from kestrel.errors import classify_model_failure
+    from kestrel.errors import SERVICE_GONE, SERVICE_NOT_ACCEPTED, classify_model_failure
 
     code, status, sentence = classify_model_failure(exc)
+    # The door refused a service of the person's own: its own sentence says why (D-ERR-39209).
+    sentence = next((s for s in (SERVICE_GONE, SERVICE_NOT_ACCEPTED) if s in str(exc)), sentence)
     log.warning("key_check_failed", provider=provider, error_type=type(exc).__name__,
                 status=status, reason=code)
     return KeyStatus(False, provider, sentence)
@@ -489,6 +515,14 @@ async def verify_key(
     egress.check_purpose(purpose)
     provider = backend.provider
     if not (backend.api_key or secret_present(backend.api_key_env)):
+        from kestrel.llm import consent
+
+        # A service of the person's own that was removed or moved says so (D-ERR-39209); one
+        # that is still at its address with no key keeps the line below.
+        stem = consent.service_stem(backend.api_key_env)
+        if stem and consent.normal_address(secret_value(stem + "URL_SECRET")) != (
+                consent.normal_address(backend.base_url)):
+            return KeyStatus(False, provider, consent.SERVICE_GONE)
         return KeyStatus(False, provider, f"{backend.api_key_env or 'api key'} is not set")
     shape = key_shape_problem(backend.api_key or secret_value(backend.api_key_env or ""))
     if shape:
@@ -498,7 +532,8 @@ async def verify_key(
     try:
         if provider == "openrouter":
             r = await egress.send(client, f"{base}/key", purpose=purpose, method="GET",
-                                  headers=_auth_headers(backend), request_timeout=timeout)
+                                  headers=_auth_headers(backend), request_timeout=timeout,
+                                  backend=_judged(backend), what=_WHAT)
             raise_for_provider_status(r)
             d = (r.json() or {}).get("data") or {}
             return KeyStatus(
@@ -512,7 +547,8 @@ async def verify_key(
                 is_free_tier=d.get("is_free_tier"),
             )
         r = await egress.send(client, _models_url(backend), purpose=purpose, method="GET",
-                              headers=_auth_headers(backend), request_timeout=timeout)
+                              headers=_auth_headers(backend), request_timeout=timeout,
+                              backend=_judged(backend), what=_WHAT)
         raise_for_provider_status(r)
         n = len((r.json() or {}).get("data") or [])
         return KeyStatus(True, provider, f"key accepted; {n} models listed")
@@ -544,7 +580,8 @@ async def list_models(
     client = http or httpx.AsyncClient()
     try:
         r = await egress.send(client, _models_url(backend), purpose=purpose, method="GET",
-                              headers=_auth_headers(backend), request_timeout=timeout)
+                              headers=_auth_headers(backend), request_timeout=timeout,
+                              backend=_judged(backend), what=_WHAT)
         raise_for_provider_status(r)
         data = (r.json() or {}).get("data") or []
     finally:

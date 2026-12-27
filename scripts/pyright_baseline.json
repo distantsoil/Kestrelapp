@@ -1,15 +1,7 @@
 {
  "note": "Recorded pyright errors (D-TEST-8). Only NEW errors in changed files fail. Do not regenerate to silence a failure; fix the code.",
- "total": 941,
+ "total": 826,
  "files": {
-  "kestrel/analytics/today.py": {
-   "reportArgumentType|62b0a784ab|Argument of type \"Sequence[Row[Tuple[str, int]]]\" cannot be assigned to parameter \"iterable\" of type": 1,
-   "reportArgumentType|7677eec6c3|Argument of type \"Literal['t0_reject']\" cannot be assigned to parameter \"key\" of type \"bytes\" in fun": 1,
-   "reportArgumentType|84a505bb48|Argument of type \"list[dict[str, Unknown]]\" cannot be assigned to parameter \"value\" of type \"int\" in": 1,
-   "reportCallIssue|62b0a784ab|No overloads for \"__init__\" match the provided arguments": 1,
-   "reportCallIssue|7677eec6c3|No overloads for \"get\" match the provided arguments": 1,
-   "reportOptionalMemberAccess|e314ac328b|\"counts\" is not a known attribute of \"None\"": 1
-  },
   "kestrel/bench/check.py": {
    "reportArgumentType|035756d9de|Argument of type \"SimpleNamespace\" cannot be assigned to parameter \"opp\" of type \"Opportunity\" in fu": 1,
    "reportArgumentType|451f8da43a|Argument of type \"list[str | _T@fromkeys]\" cannot be assigned to parameter \"steps\" of type \"Sequence": 1,
@@ -77,9 +69,6 @@
    "reportOptionalMemberAccess|ea6ed34139|\"icon\" is not a known attribute of \"None\"": 1,
    "reportPrivateImportUsage|1d6b3179dd|\"initialize\" is not exported from module \"webview\"": 1
   },
-  "kestrel/docs/assess.py": {
-   "reportArgumentType|592216cd8f|Argument of type \"None\" cannot be assigned to parameter \"opportunity_id\" of type \"int\" in function \"": 1
-  },
   "kestrel/docs/catalog.py": {
    "reportReturnType|d1d38a7c7d|Type \"(text: str) -> (str | None)\" is not assignable to return type \"(str) -> str\"": 1
   },
@@ -95,7 +84,6 @@
    "reportReturnType|d3202e3731|Type \"list[Row[Tuple[DocSection, DocMaster]]]\" is not assignable to return type \"list[tuple[DocSecti": 1
   },
   "kestrel/docs/imports.py": {
-   "reportArgumentType|58ae6ba6a3|Argument of type \"None\" cannot be assigned to parameter \"opportunity_id\" of type \"int\" in function \"": 1,
    "reportArgumentType|b64f4a24c7|Argument of type \"list[dict[str, str | Unknown | list[str] | bool]]\" cannot be assigned to parameter": 1,
    "reportAttributeAccessIssue|42f97f5bfa|Cannot access attribute \"variants\" for class \"BaseModel\"": 1,
    "reportGeneralTypeIssues|297bc0998b|\"BaseException\" is not iterable": 2,
@@ -135,7 +123,6 @@
    "reportArgumentType|17e8e488c1|Argument of type \"_ProbeClient\" cannot be assigned to parameter \"client\" of type \"OllamaClient\" in f": 1,
    "reportArgumentType|8609aaeb9f|Argument of type \"_ProbeClient\" cannot be assigned to parameter \"client\" of type \"OllamaClient\" in f": 1,
    "reportArgumentType|c7cdbd6e69|Argument of type \"_ProbeClient\" cannot be assigned to parameter \"client\" of type \"OllamaClient\" in f": 1,
-   "reportGeneralTypeIssues|f55ff46580|Expected mapping for dictionary unpack operator": 1,
    "reportOptionalMemberAccess|e2785c9522|\"backend\" is not a known attribute of \"None\"": 1,
    "reportOptionalMemberAccess|f55ff46580|\"fetch\" is not a known attribute of \"None\"": 1
   },
@@ -215,16 +202,11 @@
   },
   "kestrel/ingest/normalize.py": {
    "reportArgumentType|d92301ff12|Argument of type \"int | None\" cannot be assigned to parameter \"key\" of type \"int\" in function \"get\"": 1,
-   "reportArgumentType|e81d0b1ba5|Argument of type \"str | None\" cannot be assigned to parameter \"group_id\" of type \"str\" in function \"": 1,
    "reportCallIssue|d92301ff12|No overloads for \"get\" match the provided arguments": 1
   },
   "kestrel/ingest/runner.py": {
    "reportArgumentType|5a6e51c38e|Argument of type \"dict[Unknown, Unknown] | None\" cannot be assigned to parameter \"config\" of type \"d": 1,
-   "reportArgumentType|e61b70e8a7|Argument of type \"dict[Unknown, Unknown] | None\" cannot be assigned to parameter \"config\" of type \"d": 1,
-   "reportOptionalMemberAccess|4589f25b6e|\"counts\" is not a known attribute of \"None\"": 1,
-   "reportOptionalMemberAccess|568d4e9305|\"finished_at\" is not a known attribute of \"None\"": 1,
-   "reportOptionalMemberAccess|9728f5c8dc|\"status\" is not a known attribute of \"None\"": 1,
-   "reportOptionalMemberAccess|d4d565b4b9|\"error\" is not a known attribute of \"None\"": 1
+   "reportArgumentType|e61b70e8a7|Argument of type \"dict[Unknown, Unknown] | None\" cannot be assigned to parameter \"config\" of type \"d": 1
   },
   "kestrel/ingest/scheduler.py": {
    "reportAttributeAccessIssue|65a7711b11|Cannot access attribute \"rowcount\" for class \"Result[Any]\"": 1,
@@ -301,7 +283,6 @@
    "reportArgumentType|996fd9c05b|Argument of type \"Literal['opportunity_id']\" cannot be assigned to parameter \"key\" of type \"Supports": 1,
    "reportArgumentType|9f349edb9b|Argument of type \"Literal['changes']\" cannot be assigned to parameter \"key\" of type \"SupportsIndex |": 1,
    "reportArgumentType|9f349edb9b|Argument of type \"Literal['changes']\" cannot be assigned to parameter \"s\" of type \"slice[SupportsInd": 1,
-   "reportArgumentType|a3df325419|Argument of type \"Sequence[Story]\" cannot be assigned to parameter \"existing\" of type \"list[Story]\" ": 1,
    "reportArgumentType|ac8fe3b948|Argument of type \"Literal['id']\" cannot be assigned to parameter \"key\" of type \"SupportsIndex | slic": 1,
    "reportArgumentType|af24a8def0|Argument of type \"Literal['usages']\" cannot be assigned to parameter \"key\" of type \"SupportsIndex | ": 1,
    "reportArgumentType|af24a8def0|Argument of type \"Literal['usages']\" cannot be assigned to parameter \"s\" of type \"slice[SupportsInde": 1,
@@ -396,8 +377,7 @@
    "reportArgumentType|b51566f615|Argument of type \"EmployerMap\" cannot be assigned to parameter \"mapping\" of type \"dict[str, str]\" in": 1,
    "reportCallIssue|27bbcd0d24|No overloads for \"__init__\" match the provided arguments": 1,
    "reportCallIssue|29c5c1e969|No overloads for \"get\" match the provided arguments": 1,
-   "reportCallIssue|3b34d740c3|No overloads for \"get\" match the provided arguments": 1,
-   "reportOperatorIssue|02ab498341|Operator \"+\" not supported for types \"Sequence[Row[Tuple[Label, Opportunity]]]\" and \"Sequence[Row[Tu": 1
+   "reportCallIssue|3b34d740c3|No overloads for \"get\" match the provided arguments": 1
   },
   "kestrel/learning/outcomes.py": {
    "reportArgumentType|53bb341f6d|Argument of type \"Generator[float | None, None, None]\" cannot be assigned to parameter \"iterable\" of": 2,
@@ -406,20 +386,15 @@
    "reportOptionalOperand|c4e0f603f9|Operator \"*\" not supported for \"None\"": 2
   },
   "kestrel/learning/reranker.py": {
-   "reportArgumentType|063950ffe8|Argument of type \"str | None\" cannot be assigned to parameter \"file\" of type \"FileDescriptorOrPath\" ": 1,
    "reportArgumentType|13bd66d050|Argument of type \"int | None\" cannot be assigned to parameter \"key\" of type \"int\" in function \"get\"": 2,
    "reportArgumentType|44518712f9|Argument of type \"int | None\" cannot be assigned to parameter \"key\" of type \"int\" in function \"get\"": 1,
    "reportArgumentType|45c1b463f9|Argument of type \"int | None\" cannot be assigned to parameter \"key\" of type \"int\" in function \"get\"": 1,
-   "reportArgumentType|b2ce5c2d92|Argument of type \"str | None\" cannot be assigned to parameter \"file\" of type \"FileDescriptorOrPath\" ": 1,
    "reportAttributeAccessIssue|13bd66d050|Cannot assign to attribute \"_source_kind\" for class \"Opportunity\"": 2,
    "reportAttributeAccessIssue|98293c77f6|Cannot access attribute \"predict\" for class \"object\"": 1,
    "reportAttributeAccessIssue|9f6901e233|Cannot assign to attribute \"_source_kind\" for class \"Opportunity\"": 1,
-   "reportCallIssue|063950ffe8|No overloads for \"open\" match the provided arguments": 1,
-   "reportCallIssue|b2ce5c2d92|No overloads for \"open\" match the provided arguments": 1,
    "reportOptionalMemberAccess|6d60d9001c|\"get\" is not a known attribute of \"None\"": 1,
    "reportOptionalMemberAccess|b731c06b52|\"get\" is not a known attribute of \"None\"": 1,
-   "reportOptionalMemberAccess|e31a6e2e66|\"get\" is not a known attribute of \"None\"": 1,
-   "reportReturnType|38c4011dee|Type \"dict[int, ndarray[Unknown, Unknown] | None]\" is not assignable to return type \"dict[int, ndarr": 1
+   "reportOptionalMemberAccess|e31a6e2e66|\"get\" is not a known attribute of \"None\"": 1
   },
   "kestrel/learning/training.py": {
    "reportAttributeAccessIssue|787912f626|Cannot access attribute \"rowcount\" for class \"Result[Any]\"": 1,
@@ -431,14 +406,6 @@
    "reportOptionalMemberAccess|c0b5feeac1|\"payload\" is not a known attribute of \"None\"": 1,
    "reportOptionalSubscript|ae1ef4525e|Object of type \"None\" is not subscriptable": 1,
    "reportOptionalSubscript|c0b5feeac1|Object of type \"None\" is not subscriptable": 1
-  },
-  "kestrel/llm/client.py": {
-   "reportArgumentType|76140e9e04|Argument of type \"float | None\" cannot be assigned to parameter \"timeout\" of type \"float\" in functio": 1
-  },
-  "kestrel/llm/guard.py": {
-   "reportArgumentType|8cc1fa7d22|Argument of type \"Any | str\" cannot be assigned to parameter \"max_tokens_cap\" of type \"int | None\" i": 1,
-   "reportArgumentType|8cc1fa7d22|Argument of type \"Any | str\" cannot be assigned to parameter \"repair\" of type \"bool\" in function \"co": 1,
-   "reportArgumentType|8cc1fa7d22|Argument of type \"Any | str\" cannot be assigned to parameter \"timeout\" of type \"float | None\" in fun": 1
   },
   "kestrel/llm/inprocess_embed.py": {
    "reportAttributeAccessIssue|88ae653caf|Cannot access attribute \"astype\" for class \"SparseTensor\"": 1,
@@ -465,14 +432,6 @@
   "kestrel/negotiation/compare.py": {
    "reportArgumentType|103042457a|Argument of type \"list[float | None]\" cannot be assigned to parameter \"values\" of type \"list[float]\"": 1
   },
-  "kestrel/pipeline/_shared.py": {
-   "reportArgumentType|48a10da389|Argument of type \"Sequence[Row[Tuple[str, dict[Unknown, Unknown] | list[Unknown] | str | int | float": 1,
-   "reportCallIssue|48a10da389|No overloads for \"__init__\" match the provided arguments": 1
-  },
-  "kestrel/pipeline/lane.py": {
-   "reportArgumentType|5d83e00c5d|Argument of type \"Opportunity | None\" cannot be assigned to parameter \"opp\" of type \"Opportunity\" in": 1,
-   "reportOptionalSubscript|b88f9d7710|Object of type \"None\" is not subscriptable": 1
-  },
   "kestrel/pipeline/reranker_gate.py": {
    "reportAttributeAccessIssue|1a0a2d9c7b|Cannot assign to attribute \"_source_kind\" for class \"Opportunity\"": 1
   },
@@ -497,7 +456,6 @@
    "reportAttributeAccessIssue|43a0950ee6|Cannot access attribute \"dimensions\" for class \"BaseModel\"": 1,
    "reportAttributeAccessIssue|7075374a87|Cannot access attribute \"legitimacy\" for class \"BaseModel\"": 1,
    "reportAttributeAccessIssue|9ee2ef31f9|Cannot access attribute \"verdict\" for class \"BaseModel\"": 1,
-   "reportAttributeAccessIssue|a07a018cc5|Cannot access attribute \"blocks\" for class \"BaseModel\"": 1,
    "reportAttributeAccessIssue|d0849cf232|Cannot access attribute \"dimensions\" for class \"BaseModel\"": 1,
    "reportAttributeAccessIssue|fdfc6a9239|Cannot access attribute \"legitimacy\" for class \"BaseModel\"": 1
   },
@@ -507,20 +465,14 @@
    "reportAttributeAccessIssue|ba608d8161|Cannot access attribute \"rowcount\" for class \"Result[Any]\"": 1
   },
   "kestrel/pipeline/worker.py": {
-   "reportArgumentType|416dd79ce1|Argument of type \"Unknown | None\" cannot be assigned to parameter \"source_id\" of type \"int\" in funct": 1,
-   "reportArgumentType|f2e4e3a8a9|Argument of type \"Unknown | None\" cannot be assigned to parameter \"source_id\" of type \"int\" in funct": 1
+   "reportArgumentType|416dd79ce1|Argument of type \"Unknown | None\" cannot be assigned to parameter \"source_id\" of type \"int\" in funct": 1
   },
   "kestrel/privacy.py": {
    "reportOptionalOperand|ff90cec7c7|Operator \"-\" not supported for \"None\"": 1
   },
-  "kestrel/private_logging.py": {
-   "reportAttributeAccessIssue|de0c9e007e|Cannot access attribute \"get\" for class \"object\"": 1
-  },
   "kestrel/queue/queue.py": {
    "reportAttributeAccessIssue|1b76bd1092|Cannot access attribute \"rowcount\" for class \"Result[Any]\"": 2,
-   "reportAttributeAccessIssue|818fb0ae89|Cannot access attribute \"rowcount\" for class \"Result[Any]\"": 1,
-   "reportAttributeAccessIssue|b064bbcde8|Cannot access attribute \"rowcount\" for class \"Result[Any]\"": 1,
-   "reportAttributeAccessIssue|cf865102b7|Cannot access attribute \"rowcount\" for class \"Result[Any]\"": 2
+   "reportAttributeAccessIssue|818fb0ae89|Cannot access attribute \"rowcount\" for class \"Result[Any]\"": 1
   },
   "kestrel/queue/rescore.py": {
    "reportAttributeAccessIssue|0064578fc8|Cannot access attribute \"rowcount\" for class \"Result[Any]\"": 1
@@ -553,7 +505,6 @@
    "reportOptionalSubscript|bf94cbcdb3|Object of type \"None\" is not subscriptable": 1
   },
   "kestrel/research/org_summary.py": {
-   "reportArgumentType|592216cd8f|Argument of type \"None\" cannot be assigned to parameter \"opportunity_id\" of type \"int\" in function \"": 1,
    "reportArgumentType|6e89e2db28|Argument of type \"dict[str, PydanticDescriptorProxy[ModelValidatorDecoratorInfo]]\" cannot be assigne": 1,
    "reportArgumentType|7448de4113|Argument of type \"dict[str, PydanticDescriptorProxy[ModelValidatorDecoratorInfo]]\" cannot be assigne": 1,
    "reportCallIssue|0f6d8e34ac|No overloads for \"create_model\" match the provided arguments": 1,
@@ -592,9 +543,6 @@
    "reportCallIssue|fbbc3cf50d|No overloads for \"__init__\" match the provided arguments": 1,
    "reportOptionalMemberAccess|4c88195c4d|\"get\" is not a known attribute of \"None\"": 2
   },
-  "kestrel/services/other_service.py": {
-   "reportAttributeAccessIssue|21ca3774d8|Cannot access attribute \"get\" for class \"object\"": 1
-  },
   "kestrel/services/profile_edit.py": {
    "reportArgumentType|1ad844934a|Argument of type \"dict[bytes, bytes]\" cannot be assigned to parameter \"value\" of type \"bytes\" in fun": 1,
    "reportArgumentType|2a3b07e1b8|Argument of type \"Unknown | dict[str, str] | None\" cannot be assigned to parameter \"iterable\" of typ": 1,
@@ -602,7 +550,6 @@
    "reportArgumentType|4311a2f08e|Argument of type \"bool\" cannot be assigned to parameter \"value\" of type \"bytes\" in function \"__setit": 1,
    "reportArgumentType|461857ccd6|Argument of type \"Unknown | dict[Unknown, Unknown]\" cannot be assigned to parameter \"value\" of type ": 1,
    "reportArgumentType|61661793d8|Argument of type \"bytes\" cannot be assigned to parameter \"iterable\" of type \"Iterable[list[bytes]]\" ": 1,
-   "reportArgumentType|93d093ae96|Argument of type \"Unknown | dict[Unknown, Unknown] | None\" cannot be assigned to parameter \"block\" o": 1,
    "reportArgumentType|a6cde2f479|Argument of type \"Literal['remote_ok']\" cannot be assigned to parameter \"key\" of type \"bytes\" in fun": 1,
    "reportArgumentType|a6cde2f479|Argument of type \"bool\" cannot be assigned to parameter \"value\" of type \"bytes\" in function \"__setit": 1,
    "reportArgumentType|bfa5f64978|Argument of type \"Literal['employment', 'consulting']\" cannot be assigned to parameter \"default\" of ": 1,
@@ -614,7 +561,6 @@
    "reportCallIssue|2a3b07e1b8|No overloads for \"__init__\" match the provided arguments": 1,
    "reportCallIssue|61661793d8|No overloads for \"__init__\" match the provided arguments": 1,
    "reportCallIssue|ceb82a4e77|No overloads for \"__init__\" match the provided arguments": 1,
-   "reportOptionalMemberAccess|06838c3f70|\"get\" is not a known attribute of \"None\"": 1,
    "reportOptionalMemberAccess|3b6fbef086|\"get\" is not a known attribute of \"None\"": 2,
    "reportOptionalMemberAccess|81ace47ae6|\"get\" is not a known attribute of \"None\"": 2,
    "reportOptionalSubscript|e983d35027|Object of type \"None\" is not subscriptable": 1
@@ -623,52 +569,8 @@
    "reportOptionalMemberAccess|7c00a46e20|\"isoformat\" is not a known attribute of \"None\"": 1
   },
   "kestrel/services/pursuit_undo.py": {
-   "reportArgumentType|1ff913d6e3|Argument of type \"Literal['dependents']\" cannot be assigned to parameter \"key\" of type \"SupportsInde": 1,
-   "reportArgumentType|1ff913d6e3|Argument of type \"Literal['dependents']\" cannot be assigned to parameter \"s\" of type \"slice[Supports": 1,
-   "reportArgumentType|265ab6ce39|Argument of type \"Literal['opportunity_id']\" cannot be assigned to parameter \"key\" of type \"Supports": 1,
-   "reportArgumentType|265ab6ce39|Argument of type \"Literal['pursuit']\" cannot be assigned to parameter \"key\" of type \"SupportsIndex |": 1,
-   "reportArgumentType|265ab6ce39|Argument of type \"Literal['pursuit']\" cannot be assigned to parameter \"s\" of type \"slice[SupportsInd": 1,
-   "reportArgumentType|9d8c6e2739|Argument of type \"Literal['id']\" cannot be assigned to parameter \"key\" of type \"SupportsIndex | slic": 1,
-   "reportArgumentType|9d8c6e2739|Argument of type \"Literal['pursuit']\" cannot be assigned to parameter \"key\" of type \"SupportsIndex |": 1,
-   "reportArgumentType|9d8c6e2739|Argument of type \"Literal['pursuit']\" cannot be assigned to parameter \"s\" of type \"slice[SupportsInd": 1,
-   "reportArgumentType|d6bebd6246|Argument of type \"Literal['pursuit']\" cannot be assigned to parameter \"key\" of type \"SupportsIndex |": 1,
-   "reportArgumentType|d6bebd6246|Argument of type \"Literal['pursuit']\" cannot be assigned to parameter \"s\" of type \"slice[SupportsInd": 1,
-   "reportArgumentType|d8c7911c73|Argument of type \"Literal['label_ids']\" cannot be assigned to parameter \"key\" of type \"SupportsIndex": 1,
-   "reportArgumentType|d8c7911c73|Argument of type \"Literal['label_ids']\" cannot be assigned to parameter \"s\" of type \"slice[SupportsI": 1,
    "reportArgumentType|d8c7911c73|Argument of type \"Opportunity | None\" cannot be assigned to parameter \"opp\" of type \"Opportunity\" in": 1,
-   "reportArgumentType|d8c7911c73|Argument of type \"Unknown | str\" cannot be assigned to parameter \"label_ids\" of type \"list[int] | No": 1,
-   "reportAttributeAccessIssue|265ab6ce39|Cannot access attribute \"get\" for class \"bool\"": 1,
-   "reportAttributeAccessIssue|265ab6ce39|Cannot access attribute \"get\" for class \"float\"": 1,
-   "reportAttributeAccessIssue|265ab6ce39|Cannot access attribute \"get\" for class \"int\"": 1,
-   "reportAttributeAccessIssue|265ab6ce39|Cannot access attribute \"get\" for class \"list[Unknown]\"": 1,
-   "reportAttributeAccessIssue|265ab6ce39|Cannot access attribute \"get\" for class \"str\"": 1,
-   "reportCallIssue|1ff913d6e3|No overloads for \"__getitem__\" match the provided arguments": 1,
-   "reportCallIssue|265ab6ce39|No overloads for \"__getitem__\" match the provided arguments": 1,
-   "reportCallIssue|9d8c6e2739|No overloads for \"__getitem__\" match the provided arguments": 1,
-   "reportCallIssue|d6bebd6246|No overloads for \"__getitem__\" match the provided arguments": 1,
-   "reportCallIssue|d8c7911c73|No overloads for \"__getitem__\" match the provided arguments": 1,
-   "reportIndexIssue|1ff913d6e3|\"__getitem__\" method not defined on type \"bool\"": 1,
-   "reportIndexIssue|1ff913d6e3|\"__getitem__\" method not defined on type \"float\"": 1,
-   "reportIndexIssue|1ff913d6e3|\"__getitem__\" method not defined on type \"int\"": 1,
-   "reportIndexIssue|265ab6ce39|\"__getitem__\" method not defined on type \"bool\"": 1,
-   "reportIndexIssue|265ab6ce39|\"__getitem__\" method not defined on type \"float\"": 1,
-   "reportIndexIssue|265ab6ce39|\"__getitem__\" method not defined on type \"int\"": 1,
-   "reportIndexIssue|9d8c6e2739|\"__getitem__\" method not defined on type \"bool\"": 1,
-   "reportIndexIssue|9d8c6e2739|\"__getitem__\" method not defined on type \"float\"": 1,
-   "reportIndexIssue|9d8c6e2739|\"__getitem__\" method not defined on type \"int\"": 1,
-   "reportIndexIssue|d6bebd6246|\"__getitem__\" method not defined on type \"bool\"": 1,
-   "reportIndexIssue|d6bebd6246|\"__getitem__\" method not defined on type \"float\"": 1,
-   "reportIndexIssue|d6bebd6246|\"__getitem__\" method not defined on type \"int\"": 1,
-   "reportIndexIssue|d8c7911c73|\"__getitem__\" method not defined on type \"bool\"": 1,
-   "reportIndexIssue|d8c7911c73|\"__getitem__\" method not defined on type \"float\"": 1,
-   "reportIndexIssue|d8c7911c73|\"__getitem__\" method not defined on type \"int\"": 1,
-   "reportOptionalMemberAccess|265ab6ce39|\"get\" is not a known attribute of \"None\"": 1,
-   "reportOptionalMemberAccess|6c8f5805bf|\"mapper\" is not a known attribute of \"None\"": 1,
-   "reportOptionalSubscript|1ff913d6e3|Object of type \"None\" is not subscriptable": 1,
-   "reportOptionalSubscript|265ab6ce39|Object of type \"None\" is not subscriptable": 1,
-   "reportOptionalSubscript|9d8c6e2739|Object of type \"None\" is not subscriptable": 1,
-   "reportOptionalSubscript|d6bebd6246|Object of type \"None\" is not subscriptable": 1,
-   "reportOptionalSubscript|d8c7911c73|Object of type \"None\" is not subscriptable": 1
+   "reportOptionalMemberAccess|6c8f5805bf|\"mapper\" is not a known attribute of \"None\"": 1
   },
   "kestrel/services/retry_removal.py": {
    "reportAttributeAccessIssue|e683c644d2|Cannot access attribute \"get\" for class \"bool\"": 2,
@@ -688,7 +590,6 @@
    "reportReturnType|4a8c23ba3e|Type \"Unknown | list[Unknown] | str | int | float | bool | None\" is not assignable to return type \"s": 1
   },
   "kestrel/services/title_suggest.py": {
-   "reportArgumentType|76284665b5|Argument of type \"None\" cannot be assigned to parameter \"opportunity_id\" of type \"int\" in function \"": 1,
    "reportAttributeAccessIssue|3d7de88416|Cannot access attribute \"titles\" for class \"BaseModel\"": 1,
    "reportOptionalMemberAccess|3252ec02d2|\"id\" is not a known attribute of \"None\"": 1,
    "reportOptionalMemberAccess|421ca530c3|\"id\" is not a known attribute of \"None\"": 1
@@ -701,13 +602,9 @@
    "reportCallIssue|6100639362|No overloads for \"join\" match the provided arguments": 1
   },
   "kestrel/web/calibrate_view.py": {
-   "reportArgumentType|15e6ffe7e3|Argument of type \"bytes\" cannot be assigned to parameter \"key\" of type \"int\" in function \"get\"": 1,
-   "reportArgumentType|15e6ffe7e3|Argument of type \"bytes\" cannot be assigned to parameter \"said\" of type \"float | None\" in function \"": 1,
    "reportArgumentType|28ed3a797d|Argument of type \"Sequence[Row[Tuple[int, int]]]\" cannot be assigned to parameter \"iterable\" of type": 1,
-   "reportArgumentType|7118a74e74|Argument of type \"Sequence[Row[Tuple[int, float | None]]]\" cannot be assigned to parameter \"iterable": 1,
    "reportArgumentType|b8656030f4|Argument of type \"int\" cannot be assigned to parameter \"key\" of type \"bytes\" in function \"get\"": 1,
    "reportCallIssue|6895cda6b2|No overloads for \"__init__\" match the provided arguments": 1,
-   "reportCallIssue|7118a74e74|No overloads for \"__init__\" match the provided arguments": 1,
    "reportCallIssue|b8656030f4|No overloads for \"get\" match the provided arguments": 1
   },
   "kestrel/web/deps.py": {
@@ -779,26 +676,16 @@
    "reportArgumentType|9c9e4ddd60|Argument of type \"UploadFile | str\" cannot be assigned to parameter \"x\" of type \"ConvertibleToInt\" i": 2
   },
   "kestrel/web/pages/offers.py": {
-   "reportArgumentType|9d863d13d1|Argument of type \"type[Offer] | type[EngagementOffer] | None\" cannot be assigned to parameter \"entit": 1,
    "reportArgumentType|a0de0767da|Argument of type \"float | None\" cannot be assigned to parameter \"v\" of type \"float\" in function \"pc\"": 1,
    "reportArgumentType|aec8e0ede0|Argument of type \"type[Offer] | type[EngagementOffer] | None\" cannot be assigned to parameter \"entit": 1,
    "reportArgumentType|d69a514753|Argument of type \"float | None\" cannot be assigned to parameter \"v\" of type \"float\" in function \"pc\"": 2,
    "reportArgumentType|dff0fdba4e|Argument of type \"Unknown | None\" cannot be assigned to parameter \"key\" of type \"str\" in function \"g": 1,
-   "reportCallIssue|9d863d13d1|No overloads for \"select\" match the provided arguments": 1,
    "reportCallIssue|aec8e0ede0|No overloads for \"select\" match the provided arguments": 1,
    "reportCallIssue|dff0fdba4e|No overloads for \"get\" match the provided arguments": 1,
    "reportOptionalCall|7bf13696b4|Object of type \"None\" cannot be called": 1,
-   "reportOptionalMemberAccess|9d863d13d1|\"id\" is not a known attribute of \"None\"": 1,
-   "reportOptionalMemberAccess|9d863d13d1|\"pursuit_id\" is not a known attribute of \"None\"": 1,
-   "reportOptionalMemberAccess|9d863d13d1|\"received_at\" is not a known attribute of \"None\"": 1,
    "reportOptionalMemberAccess|a8a0899cbb|\"strip\" is not a known attribute of \"None\"": 1,
    "reportOptionalMemberAccess|abf603ca82|\"strip\" is not a known attribute of \"None\"": 1,
-   "reportOptionalMemberAccess|aec8e0ede0|\"status\" is not a known attribute of \"None\"": 1,
-   "reportOptionalMemberAccess|cc9f1a571c|\"id\" is not a known attribute of \"None\"": 1,
-   "reportOptionalMemberAccess|cc9f1a571c|\"received_at\" is not a known attribute of \"None\"": 1
-  },
-  "kestrel/web/pages/opportunity_actions.py": {
-   "reportAttributeAccessIssue|d34a917db6|Cannot access attribute \"decode\" for class \"memoryview[int]\"": 1
+   "reportOptionalMemberAccess|aec8e0ede0|\"status\" is not a known attribute of \"None\"": 1
   },
   "kestrel/web/pages/orgs.py": {
    "reportArgumentType|0b253c3b53|Argument of type \"Org | None\" cannot be assigned to parameter \"org\" of type \"Org\" in function \"_stat": 1,
@@ -810,7 +697,6 @@
    "reportOptionalMemberAccess|87d8cae2cb|\"name\" is not a known attribute of \"None\"": 1
   },
   "kestrel/web/pages/pipeline.py": {
-   "reportArgumentType|8f156fac22|Argument of type \"UploadFile | str | None\" cannot be assigned to parameter \"online_approval\" of type": 1,
    "reportArgumentType|c938939eaf|Argument of type \"Literal['at']\" cannot be assigned to parameter \"key\" of type \"SupportsIndex | slic": 1,
    "reportArgumentType|c938939eaf|Argument of type \"Literal['at']\" cannot be assigned to parameter \"s\" of type \"slice[SupportsIndex | ": 1,
    "reportAttributeAccessIssue|4c680c3b71|Cannot access attribute \"get\" for class \"bool\"": 1,
@@ -910,8 +796,6 @@
    "reportIndexIssue|e694ed95ee|\"__getitem__\" method not defined on type \"bool\"": 1,
    "reportIndexIssue|e694ed95ee|\"__getitem__\" method not defined on type \"float\"": 1,
    "reportIndexIssue|e694ed95ee|\"__getitem__\" method not defined on type \"int\"": 1,
-   "reportOptionalMemberAccess|2444958ef9|\"summary_variants\" is not a known attribute of \"None\"": 1,
-   "reportOptionalMemberAccess|3b907cd5ac|\"summary_variants\" is not a known attribute of \"None\"": 1,
    "reportOptionalMemberAccess|8874d4e8a7|\"get\" is not a known attribute of \"None\"": 1,
    "reportOptionalSubscript|202a4a9694|Object of type \"None\" is not subscriptable": 1,
    "reportOptionalSubscript|2191e4ef85|Object of type \"None\" is not subscriptable": 1,
@@ -924,25 +808,11 @@
    "reportOptionalSubscript|e1f7c86ea4|Object of type \"None\" is not subscriptable": 1,
    "reportOptionalSubscript|e694ed95ee|Object of type \"None\" is not subscriptable": 1
   },
-  "kestrel/web/pages/rescore.py": {
-   "reportArgumentType|8f156fac22|Argument of type \"UploadFile | str | None\" cannot be assigned to parameter \"online_approval\" of type": 1
-  },
   "kestrel/web/pages/role.py": {
    "reportArgumentType|15f62cd14d|Argument of type \"UploadFile | str\" cannot be assigned to parameter \"x\" of type \"ConvertibleToFloat\"": 2,
    "reportArgumentType|200e2a66f4|Argument of type \"dict[str, Any] | None\" cannot be assigned to parameter \"route\" of type \"dict[str, ": 2,
-   "reportArgumentType|2123c50d47|Argument of type \"Unknown | str | None\" cannot be assigned to parameter \"key\" of type \"str\" in funct": 1,
    "reportArgumentType|54c555f8d7|Argument of type \"Unknown | None\" cannot be assigned to parameter \"x\" of type \"ConvertibleToFloat\" i": 2,
-   "reportArgumentType|559d866a42|Argument of type \"UploadFile | str | None\" cannot be assigned to parameter \"online_approval\" of type": 1,
-   "reportArgumentType|6120b2c1a0|Argument of type \"UploadFile | str | None\" cannot be assigned to parameter \"x\" of type \"ConvertibleT": 2,
-   "reportArgumentType|708f766eff|Argument of type \"Unknown | str | None\" cannot be assigned to parameter \"kind\" of type \"str\" in func": 1,
-   "reportArgumentType|7527edc7f3|Argument of type \"Unknown | str | None\" cannot be assigned to parameter \"kind\" of type \"str\" in func": 1,
-   "reportArgumentType|780cfd06ee|Argument of type \"Unknown | str | None\" cannot be assigned to parameter \"kind\" of type \"str\" in func": 1,
-   "reportAttributeAccessIssue|15e6f6171f|Cannot access attribute \"commercial_shape\" for class \"object\"": 1,
-   "reportAttributeAccessIssue|6d5b1b0a89|Cannot access attribute \"claims_used\" for class \"object\"": 1,
-   "reportAttributeAccessIssue|9b81aa3cc6|Cannot access attribute \"assumptions\" for class \"object\"": 1,
-   "reportAttributeAccessIssue|9b81aa3cc6|Cannot access attribute \"exclusions\" for class \"object\"": 1,
-   "reportAttributeAccessIssue|9b89c6037d|Cannot access attribute \"body_md\" for class \"object\"": 2,
-   "reportAttributeAccessIssue|d75b273a61|Cannot access attribute \"body_md\" for class \"object\"": 1
+   "reportArgumentType|6120b2c1a0|Argument of type \"UploadFile | str | None\" cannot be assigned to parameter \"x\" of type \"ConvertibleT": 2
   },
   "kestrel/web/pages/settings.py": {
    "reportArgumentType|22bd368e4e|Argument of type \"UploadFile | str\" cannot be assigned to parameter \"x\" of type \"ConvertibleToFloat\"": 2,
@@ -1014,7 +884,6 @@
    "reportArgumentType|869391098e|Argument of type \"Literal['name']\" cannot be assigned to parameter \"s\" of type \"slice[SupportsIndex ": 1,
    "reportArgumentType|869391098e|Argument of type \"Literal['track']\" cannot be assigned to parameter \"key\" of type \"SupportsIndex | s": 1,
    "reportArgumentType|869391098e|Argument of type \"Literal['track']\" cannot be assigned to parameter \"s\" of type \"slice[SupportsIndex": 1,
-   "reportArgumentType|ddc3dead45|Argument of type \"int | None\" cannot be assigned to parameter \"jobs\" of type \"int\" in function \"reco": 1,
    "reportArgumentType|f4b2686262|Argument of type \"str | None\" cannot be assigned to parameter \"message\" of type \"str\" in function \"t": 1,
    "reportAttributeAccessIssue|1aaed91ab1|Cannot access attribute \"get\" for class \"bool\"": 1,
    "reportAttributeAccessIssue|1aaed91ab1|Cannot access attribute \"get\" for class \"float\"": 1,
@@ -1063,7 +932,6 @@
    "reportArgumentType|42ded6be1d|Argument of type \"Any | None\" cannot be assigned to parameter \"value\" of type \"float\" in function \"_": 1,
    "reportArgumentType|52cf5d6edc|Argument of type \"Unknown | None\" cannot be assigned to parameter \"key\" of type \"str\" in function \"g": 1,
    "reportArgumentType|569e35f473|Argument of type \"Unknown | None\" cannot be assigned to parameter \"x\" of type \"ConvertibleToFloat\" i": 2,
-   "reportArgumentType|a824b66836|Argument of type \"Unknown | None\" cannot be assigned to parameter \"key\" of type \"str\" in function \"g": 1,
    "reportArgumentType|d5ea5f2674|Argument of type \"Unknown | None\" cannot be assigned to parameter \"key\" of type \"str\" in function \"g": 1,
    "reportArgumentType|f132ef5cd8|Argument of type \"Unknown | None\" cannot be assigned to parameter \"key\" of type \"str\" in function \"g": 1,
    "reportCallIssue|52cf5d6edc|No overloads for \"get\" match the provided arguments": 1,
@@ -1120,7 +988,6 @@
    "reportArgumentType|122aafa408|Argument of type \"EmployerMap\" cannot be assigned to parameter \"mapping\" of type \"dict[Unknown, Unkn": 1,
    "reportArgumentType|1d8e6892cc|Argument of type \"EmployerMap\" cannot be assigned to parameter \"mapping\" of type \"dict[Unknown, Unkn": 1,
    "reportArgumentType|4490789237|Argument of type \"EmployerMap\" cannot be assigned to parameter \"mapping\" of type \"dict[str, str]\" in": 1,
-   "reportArgumentType|54a90c8342|Argument of type \"Unknown | None\" cannot be assigned to parameter \"value\" of type \"float\" in functio": 1,
    "reportArgumentType|54e0e7c678|Argument of type \"dict[Unknown, Unknown]\" cannot be assigned to parameter \"mapping\" of type \"Employe": 1
   },
   "kestrel/web/serve.py": {

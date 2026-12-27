@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+import json
 from typing import Any
 from urllib.parse import urlencode
 
@@ -39,7 +40,7 @@ from kestrel.llm.consent import derived_num_ctx, read_approval, switched_on, tic
 from kestrel.pipeline.profile import load_profile
 from kestrel.queue import row_retry
 from kestrel.queue.rescore import MAX_ROLES, enqueue_rescore, parse_ids
-from kestrel.services.online_consent import HOSTED_OFF
+from kestrel.services.online_consent import HOSTED_OFF, SCORING_TIERS
 from kestrel.services.other_service import backend_label
 from kestrel.services.setting_overrides import load_settings_with_db
 from kestrel.web import models_view as mv
@@ -178,10 +179,101 @@ def usual_model_ctx(settings, bases: dict[str, str | None]) -> dict:
     return {
         "current_name": friendly_name(tcfg.model if tcfg else None, bases),
         "current_where": where,
-        "current_online": online,
         # Only OpenRouter's ":free" variants may train on what they receive.
         "current_free": bool(online and tcfg and prov.is_free_variant(str(tcfg.model))),
     }
+
+
+# ------------------------------------------------- which steps a choice sends online (D-UI-40200)
+def run_settings(settings, override: dict | None, replaces: tuple[str, ...] = (_TIER,)):
+    """The settings a run on this choice uses: the usual ones, or the picked model on the steps
+    it replaces (the full review; for Score again the quick screen too). The dialogs ask from
+    this and the routes refuse from it, so the two cannot differ. Raises ValueError for a pick
+    that cannot run."""
+    from kestrel.llm.consent import settings_with_override
+
+    for tier in replaces if override else ():
+        settings = settings_with_override(settings, tier, override)
+    return settings
+
+
+def _effective(settings, override: dict | None, replaces: tuple[str, ...]):
+    """(the settings, the pick) a run ends up on: the usual models for a pick that cannot run, as
+    the worker does."""
+    try:
+        return run_settings(settings, override, replaces), override
+    except ValueError:
+        return settings, None
+
+
+def _sent_steps(
+    settings, tiers: tuple[str, ...], override: dict | None, replaces: tuple[str, ...]
+) -> dict[str, list[str]]:
+    """tier -> where it goes, for the steps this choice sends online. A step on the picked model
+    reads "picked": which model that is, the approval says."""
+    from kestrel.llm.consent import approval_for
+
+    effective, override = _effective(settings, override, replaces)
+    return {t: ["picked"] if override and t in replaces else d
+            for t, d in approval_for(effective, tiers).items()}
+
+
+def ask_ctx(
+    settings, tiers: tuple[str, ...], *, local: list[str], backend: str | None, hosted: list,
+    replaces: tuple[str, ...] = (_TIER,),
+) -> dict[str, Any]:
+    """What a run dialog asks. `asks`: choice ("usual", "local", "hosted") -> the steps it sends
+    online, with only the choices that send any. `asked_json` is the record of what was shown for
+    each choice, posted back and read by `not_shown`."""
+    from kestrel.services.online_consent import step_disclosures
+
+    picks: dict[str, dict | None] = {"usual": None}
+    if local:
+        picks["local"] = {"backend": "local", "model": local[0]}
+    if hosted:
+        picks["hosted"] = {"backend": backend, "model": hosted[0].id}
+    asks: dict[str, dict[str, Any]] = {}
+    asked: dict[str, dict[str, list[str]]] = {}
+    for choice, override in picks.items():
+        asked[choice] = _sent_steps(settings, tiers, override, replaces)
+        effective, override = _effective(settings, override, replaces)
+        steps = [{**st, "picked": bool(override) and st["tier"] in replaces}
+                 for st in step_disclosures(effective, tiers)]
+        if steps:
+            asks[choice] = {
+                "steps": steps,
+                "to": " and ".join(dict.fromkeys(st["provider"] for st in steps)),
+                "providers": len({st["provider"] for st in steps}),
+            }
+    usual = asks.get("usual", {}).get("steps", [])
+    return {
+        "asks": asks,
+        "asked_json": json.dumps(asked, separators=(",", ":")),
+        "current_online": any(st["tier"] == _TIER for st in usual),
+    }
+
+
+def not_shown(
+    settings, tiers: tuple[str, ...], override: dict | None, form,
+    replaces: tuple[str, ...] = (_TIER,),
+) -> bool:
+    """True when this run would send a step online that the dialog did not show for this choice:
+    a setting changed while it was open. The approval alone does not tell, because it covers
+    every online model the dialog offered. A caller that posts no record of what it showed is
+    judged on its approval, as before."""
+    from kestrel.llm.consent import approval_covers
+
+    raw = form.get("asked")
+    if raw is None:
+        return False
+    try:
+        asked = json.loads(str(raw))
+    except ValueError:
+        asked = None
+    choice = "usual" if override is None else (
+        "local" if override.get("backend") == "local" else "hosted")
+    shown = asked.get(choice) if isinstance(asked, dict) else None
+    return not approval_covers(_sent_steps(settings, tiers, override, replaces), shown)
 
 
 async def _last_fit(session, opp_id: int) -> str | None:
@@ -193,10 +285,8 @@ async def _consent(session, settings) -> dict:
     """What the ask-first step states for an online pick: the Tier 2 line of the Hosted mode
     disclosure (the text the operator acknowledged), the employer rule and the credit left.
     Lazy imports: needs_try imports this module."""
-    import json
-
     from kestrel.services import hosted_balance
-    from kestrel.services.online_consent import merge_approvals, step_disclosures
+    from kestrel.services.online_consent import merge_approvals
     from kestrel.web.pages.needs_try import _employer_state, _sentence
 
     sends = settings.llm.hosted_mode.disclosure_terms()["sends"]
@@ -221,9 +311,6 @@ async def _consent(session, settings) -> dict:
             continue
     return {
         "sends": _sentence(sends["tier2"]),
-        # Every online tier the approval covers, from the one shared helper (the quick screen
-        # runs first and is approved with the full review).
-        "steps": step_disclosures(settings, ("tier1", "tier2")),
         "employer": await _employer_state(session, settings),
         "credit": credit_row["label"] if credit_row else None,
         "approval_json": json.dumps(merge_approvals(*approvals), separators=(",", ":")),
@@ -232,14 +319,14 @@ async def _consent(session, settings) -> dict:
 
 def _approval_for_override(settings, override: dict | None) -> dict[str, list[str]]:
     """Destinations for both scoring tiers when a one-off model applies to either task type."""
-    from kestrel.llm.consent import approval_for, settings_with_override
+    from kestrel.llm.consent import approval_for
     from kestrel.services.online_consent import merge_approvals
 
     approvals = [approval_for(settings, ("tier1", "tier2"))]
     if override:
         for tier in ("tier1", "tier2"):
             try:
-                candidate = settings_with_override(settings, tier, override)
+                candidate = run_settings(settings, override, (tier,))
             except ValueError:
                 continue
             approvals.append(approval_for(candidate, (tier,)))
@@ -251,7 +338,6 @@ async def online_refusal(session, settings, form) -> str | None:
     unasked). Not confirmed in the ask-first step, Hosted mode off, or confidential mode with no
     current employer chosen (the send would be held, so it is refused here too, not queued).
     Shared by Score again, Run now and Scan now."""
-    from kestrel.llm.consent import settings_with_override
     from kestrel.services.online_consent import CHANGED, HELD, NOT_CONFIRMED, approval_problem
 
     effective = settings
@@ -273,7 +359,7 @@ async def online_refusal(session, settings, form) -> str | None:
         if override is None:
             return "bad_model"
         try:
-            effective = settings_with_override(settings, "tier2", override)
+            effective = run_settings(settings, override)
         except ValueError:
             effective = settings
     expected = _approval_for_override(
@@ -456,10 +542,8 @@ async def choose(request: Request):
         corr_lines = await lines_for(s, ids)
         corr_digest = await dialog_digest(s, ids)
     local, local_note = await asyncio.to_thread(_local_models, settings)
-    label, _name, _raw, hosted, reasons, hosted_note = await _hosted_models(settings)
+    label, backend, _raw, hosted, reasons, hosted_note = await _hosted_models(settings)
     bases = await _bases()
-    tcfg = settings.llm.tiers.get(_TIER)
-    where, online = tier2_where(settings)
     preselect_id, preselect_note = preselection(
         settings, qp.get("model"), local, hosted, reasons
     )
@@ -476,9 +560,9 @@ async def choose(request: Request):
         "opp_ids": ids,
         "n": len(ids),
         "current_label": tier2_label(settings),
-        "current_name": friendly_name(tcfg.model if tcfg else None, bases),
-        "current_where": where,
-        "current_online": online,
+        **usual_model_ctx(settings, bases),
+        **ask_ctx(settings, SCORING_TIERS, local=local, backend=backend, hosted=hosted,
+                  replaces=SCORING_TIERS),
         "last_fit": last_fit,
         "role_title": role.title if role is not None else None,
         "role_org": (role.org_name or None) if role is not None else None,
@@ -590,6 +674,8 @@ async def rescore(request: Request):
                 override, _label, why = await _override_for(settings, pick)
                 if override is None:
                     return answer(f"Not queued: {why}", ok=False)
+            if not_shown(settings, SCORING_TIERS, override, form, replaces=SCORING_TIERS):
+                return answer(OUTCOMES["not_confirmed"][1], ok=False, code="not_confirmed")
             # An approval rides on the tasks only when something goes online, and then only with
             # the lines this dialog listed, read again here in the session that queues
             # (D-PRIV-674).

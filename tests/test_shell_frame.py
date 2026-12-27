@@ -359,7 +359,8 @@ def test_a_busy_database_is_a_plain_retryable_answer_never_a_500():
     from fastapi.testclient import TestClient
     from sqlalchemy.exc import OperationalError
 
-    from kestrel.web.app import DB_BUSY_MESSAGE, build_app
+    from kestrel.web.app import build_app
+    from kestrel.web.errors import DB_BUSY_MESSAGE
 
     _fresh()
     app = build_app(worker=False)

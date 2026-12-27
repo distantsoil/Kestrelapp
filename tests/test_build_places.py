@@ -111,6 +111,20 @@ def test_the_bundled_tables_are_small_and_documented():
     assert "—" not in notes  # no em dashes
 
 
+def test_the_size_note_states_the_sizes_and_rows_that_ship():
+    """D-TEST-37901: the note said 1.2 MB after the designated places had made it 1.4 MB."""
+    folder = files("kestrel.resources").joinpath("places")
+    notes = folder.joinpath("SOURCES.md").read_text(encoding="utf-8")
+    total = 0
+    for name in ("places.csv", "zips.csv", "metros.csv"):
+        data = folder.joinpath(name).read_bytes().replace(b"\r\n", b"\n")
+        total += len(data)
+        row = next(line for line in notes.splitlines() if line.startswith(f"| `{name}` |"))
+        assert f"| {data.count(b'\n') - 1:,} " in row, row
+        assert f"| {len(data) / 1000:.0f} KB |" in row, row
+    assert f"Total {total:,} bytes (about {total / 1e6:.1f} MB) on disk" in notes
+
+
 # ---- round 1 review: points, names (D-SRC-657) ---------------------------------------------
 
 def _rows(name):

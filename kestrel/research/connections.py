@@ -550,15 +550,13 @@ async def apply_import(
     *,
     file_name: str | None = None,
     keep_missing: bool = True,
-    commit: bool = True,
 ) -> ContactImport:
     """Write the file: new people, changed positions (the earlier one is kept as history), and
     the chosen handling of people not in the file. One transaction; nothing is stored on error.
 
     `keep_missing` True leaves people who are not in the file as they were; False removes them
     and their positions, except anyone with something the operator wrote (an interaction, a
-    draft, notes), who stays. The file itself is not kept. `commit` False flushes only and leaves
-    the transaction to the caller (who rolls back on error)."""
+    draft, notes), who stays. The file itself is not kept."""
     try:
         stored = await _stored_people(session)
         paired, leftover = _pair(parsed, stored)
@@ -615,13 +613,9 @@ async def apply_import(
         if not keep_missing:
             await _remove_contacts(session, [s.contact.id for s in leftover], detach_kept=False)
         batch.n_new, batch.n_changed, batch.n_missing = n_new, n_changed, len(leftover)
-        if commit:
-            await session.commit()
-        else:
-            await session.flush()
+        await session.commit()
     except Exception:
-        if commit:
-            await session.rollback()
+        await session.rollback()
         raise
     # Counts only: no name, company or email ever goes to the log (D-UI-131).
     log.info(
@@ -704,27 +698,6 @@ async def set_match(session: AsyncSession, company_name: str, org_id: int) -> in
 async def reject_match(session: AsyncSession, company_name: str) -> int:
     """Not a match: the company name maps to no organization, and later imports remember it."""
     return await _rule(session, company_name, MATCH_NONE, None)
-
-
-async def adopt_org(
-    session: AsyncSession, company_name: str, org_id: int, *, commit: bool = True
-) -> int:
-    """Link a company name to an organization as a Sure match without the operator's say-so,
-    for callers that create the organization from the name itself (the one-step wrapper in
-    research/graph.py). Never overrides a ruling the operator made. Returns positions changed."""
-    positions = [p for p in await _positions_for(session, company_name)
-                 if not p.operator_decided and p.match != MATCH_SURE]
-    for p in positions:
-        p.match, p.org_id = MATCH_SURE, org_id
-        if p.is_current:
-            contact = await session.get(Contact, p.contact_id)
-            if contact is not None:
-                contact.org_id = org_id
-    if commit:
-        await session.commit()
-    else:
-        await session.flush()
-    return len(positions)
 
 
 async def rematch_undecided(session: AsyncSession) -> int:

@@ -14,6 +14,7 @@ import numpy as np
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from kestrel.db.enums import REPLIED_STATUSES
 from kestrel.db.models import Evaluation, Opportunity, Org, Outcome, Source
 
 _MIN_N = 5  # under five observations is insufficient (hard rule 6)
@@ -61,7 +62,11 @@ class OutcomeReport:
 
 
 def _responded(o: Outcome) -> bool:
-    return o.days_to_first_response is not None
+    """The rule of the Analytics page (funnel._furthest_step), so its table and the sentence
+    above it never disagree: a first-reply date, or an ending or a stage that needs an answer."""
+    return o.days_to_first_response is not None or bool(
+        REPLIED_STATUSES & {o.final_status, o.furthest_stage}
+    )
 
 
 def _band(score: float | None) -> str | None:

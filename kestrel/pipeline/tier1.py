@@ -149,14 +149,15 @@ async def handle_t1(
                     return HandlerOutcome("skip", 1)
         elif opp.stage != "t0_pass":  # already tiered (idempotent resume) or not ready
             return HandlerOutcome("skip", 1)
-        if tier0_override and rescore and opp.stage == "t0_reject":
-            # The operator's Score this role anyway is recorded HERE, in the session whose commit
-            # also moves the stage and stores this Tier 1 result (D-UI-74 amended). A task that
-            # errors (no commit) or dies dead never records it, so the role never says "You
-            # asked to score this" for a score that did not happen, and Tier 0 keeps its rule.
-            from kestrel.services import tier0_override as t0o
+        # The operator's Score this role anyway is recorded in the session whose commit also moves
+        # the stage and stores this Tier 1 result (D-UI-74 amended). A task that errors (no
+        # commit) or dies dead never records it, so the role never says "You asked to score this"
+        # for a score that did not happen, and Tier 0 keeps its rule. It is written after the
+        # model has answered: a write before it holds the database for the whole call (D-DB-1).
+        from kestrel.services import tier0_override as t0o
 
-            await t0o.record(session, opp.id, opp.stage_reason)
+        anyway = tier0_override and rescore and opp.stage == "t0_reject"
+        rule_reason = opp.stage_reason
 
         org = await session.get(Org, opp.org_id) if opp.org_id else None
         source = await session.get(Source, opp.source_id) if opp.source_id else None
@@ -198,6 +199,8 @@ async def handle_t1(
             # Hard rule 4: a refused hosted send keeps the item. Promote to Tier 2 exactly like a
             # quarantined Tier 1 call; nothing was transmitted.
             model_name = settings.llm.tiers[spec.tier].model
+            if anyway:
+                await t0o.record(session, opp.id, rule_reason)
             record_refusal(
                 session, tier=1, opportunity_id=opp.id, model=model_name,
                 reason=plan.refuse, messages=messages,
@@ -230,6 +233,8 @@ async def handle_t1(
                 engine_unreachable=result.engine_unreachable,
             )
 
+        if anyway:
+            await t0o.record(session, opp.id, rule_reason)
         ev = Evaluation(
             opportunity_id=opp.id,
             tier=1,

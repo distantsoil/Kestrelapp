@@ -567,16 +567,28 @@ def _chosen_counts(parsed: Settings, db_overrides: dict | None) -> frozenset[str
 # The record of the hardware profile `kestrel setup` chose, in config_dir (kestrel.llm.profiles
 # writes it; this module only reads its name, so the settings layer needs nothing above it).
 ACTIVE_PROFILE_FILENAME = "hardware_profile.json"
-# The active profile's counts, kept while hardware_profile.json is unchanged: settings are loaded
+# The active profile's limits, kept while hardware_profile.json is unchanged: settings are loaded
 # on every request, and this saves two file reads and a parse each time (D-VRAM-1).
 _counts_cache: dict[str, Any] = {"key": None, "value": None}
 
 
-def profile_counts_for(name: str) -> tuple[int, int] | None:
-    """(tier1, tier2) of models.yml profile `name`, or None for a name that is not a profile, a
-    profile that runs nothing on this computer (kind hosted, or no local model) or counts that are
-    not whole numbers of at least 1. kestrel.llm.profiles parses the same file into its catalog;
-    tests/test_vram_safe.py holds the two to the same answer for every profile."""
+def recorded_memory_gb(hardware: Any) -> float | None:
+    """GB the models may use on the computer in a hardware_profile.json record, or None when it
+    names none. The number of kestrel.llm.profiles.memory_budget_gb, which this module cannot
+    import; tests/test_vram_profiles.py holds the two to the same answer."""
+    hw = hardware if isinstance(hardware, dict) else {}
+    ram, vram = (v if isinstance(v, int | float) and v is not True and v > 0 else None
+                 for v in (hw.get("ram_gb"), hw.get("vram_gb")))
+    if hw.get("gpu_vendor") == "nvidia" and vram:
+        return vram
+    return round(ram * 0.75, 1) if ram else None
+
+
+def _profile_limits_for(name: str, hardware: Any = None) -> tuple[int, int, int | None] | None:
+    """(tier1, tier2, parallel) of models.yml profile `name`: its two counts as written, and the
+    most requests at once its models fit at (None when it declares none; D-LLM-38201).
+    On a recorded computer with less memory than the profile's `parallel_needs_gb` it is 1
+    (D-LLM-38202). None as `profile_counts_for` says."""
     import yaml
 
     try:
@@ -595,12 +607,33 @@ def profile_counts_for(name: str) -> tuple[int, int] | None:
     t1, t2 = counts.get("tier1"), counts.get("tier2")
     if type(t1) is not int or type(t2) is not int or t1 < 1 or t2 < 1:
         return None
-    return t1, t2
+    if "parallel" not in counts:
+        return t1, t2, None
+    cap = counts["parallel"]
+    if type(cap) is not int or cap < 1:
+        return None
+    memory, needs = recorded_memory_gb(hardware), counts.get("parallel_needs_gb")
+    if memory is not None and isinstance(needs, int | float) and memory < needs:
+        cap = 1
+    return t1, t2, cap
 
 
-def profile_counts() -> tuple[int, int] | None:
-    """The active hardware profile's (tier1, tier2) counts (`profile_counts_for`), or None when no
-    profile is recorded or its record cannot be read."""
+def profile_counts_for(name: str) -> tuple[int, int] | None:
+    """(tier1, tier2) of models.yml profile `name`, each at most its declared `parallel`, or None
+    for a name that is not a profile, a profile that runs nothing on this computer (kind hosted,
+    or no local model) or counts that are not whole numbers of at least 1. kestrel.llm.profiles
+    parses the same file into its catalog; tests/test_vram_safe.py holds the two to the same
+    answer for every profile."""
+    limits = _profile_limits_for(name)
+    if limits is None:
+        return None
+    t1, t2, cap = limits
+    return (t1, t2) if cap is None else (min(t1, cap), min(t2, cap))
+
+
+def profile_limits() -> tuple[int, int, int | None] | None:
+    """The active hardware profile's (tier1, tier2, parallel) on the computer it was recorded for
+    (`_profile_limits_for`), or None when no profile is recorded or its record cannot be read."""
     import json
 
     p = paths.config_dir() / ACTIVE_PROFILE_FILENAME
@@ -611,14 +644,15 @@ def profile_counts() -> tuple[int, int] | None:
         key = None
     if key is not None and _counts_cache["key"] == key:
         return _counts_cache["value"]
-    value: tuple[int, int] | None = None
+    value: tuple[int, int, int | None] | None = None
     if key is not None:
         try:
-            name = json.loads(p.read_text(encoding="utf-8")).get("profile")
+            record = json.loads(p.read_text(encoding="utf-8"))
+            name, hardware = record.get("profile"), record.get("hardware")
         except (OSError, ValueError, AttributeError):
-            name = None
+            name = hardware = None
         if isinstance(name, str):
-            value = profile_counts_for(name)
+            value = _profile_limits_for(name, hardware)
     _counts_cache.update(key=key, value=value)
     return value
 
@@ -634,22 +668,38 @@ def runs_on_ollama(backends: Any, tier_cfg: Any) -> bool:
                 and (b.base_url or "").lower().startswith("http"))
 
 
-def _apply_profile_concurrency(settings: Settings) -> None:
+def runs_on_this_computer(backends: Any, tier_cfg: Any) -> bool:
+    """`runs_on_ollama`, and at an address on this computer: a server elsewhere has a card Kestrel
+    knows nothing of (D-LLM-38208), and a network name is never looked up, so it is elsewhere too
+    (D-LLM-39401)."""
+    from kestrel import netloc
+
+    if not runs_on_ollama(backends, tier_cfg):
+        return False
+    b = backends.get(tier_cfg.backend)
+    return b is None or b.location == netloc.THIS_COMPUTER
+
+
+def apply_profile_concurrency(settings: Settings) -> None:
     """D-VRAM-1: a tier on a local model whose count the person did not choose runs at most the
     hardware profile's count (models.yml `concurrency`), so a smaller computer is not sent the
     16 GB card's 4 and Kestrel offers an Ollama parallel setting its profile was sized for. The
     embed tier, which the profile does not name, is held to the larger of the two, since Ollama's
-    parallel setting covers every model at once. Only ever lowers; an online tier, a chosen count
-    and an install with no local profile are unchanged."""
-    cap = profile_counts()
+    parallel setting covers every model at once. On this computer no such count passes the
+    profile's `parallel` (D-LLM-38201). Only ever lowers; an online tier, a chosen count and an
+    install with no local profile are unchanged."""
+    cap = profile_limits()
     if cap is None:
         return
     c = settings.concurrency
-    limits = {"tier1": cap[0], "tier2": cap[1], "embed": max(cap)}
+    t1, t2, fits = cap
+    limits = {"tier1": t1, "tier2": t2, "embed": max(t1, t2)}
     for tier, limit in limits.items():
         cfg = settings.llm.tiers.get(tier)
         if tier in c._chosen or cfg is None or not runs_on_ollama(settings.llm.backends, cfg):
             continue
+        if fits is not None and runs_on_this_computer(settings.llm.backends, cfg):
+            limit = min(limit, fits)
         setattr(c, tier, min(getattr(c, tier), limit))
 
 
@@ -1128,6 +1178,8 @@ def load_dotenv_into_environ() -> bool:
 class HostedModeError(UserFacingError, ValueError):
     """Mode "hosted" was asked for explicitly but cannot run; str(exc) is the reason."""
 
+    code = "ONL-007"
+
 
 # The tiers a hosted assignment must cover before mode "hosted" means anything: without both, a
 # "hosted" run would score on local models while the page said hosted.
@@ -1250,6 +1302,7 @@ def apply_mode(settings: Settings, mode: str | None = None) -> Settings:
             settings.llm.mode = "local"
             if switched_on(settings):
                 settings.llm._fell_back = problem  # said, never a silent switch (D-PRIV-942)
+            apply_profile_concurrency(settings)  # it runs on this computer after all
             return settings
         for tier, hosted in settings.llm.hosted_tiers.items():
             if requested == "both" and tier not in BOTH_ONLINE_TIERS:
@@ -1272,7 +1325,7 @@ def apply_mode(settings: Settings, mode: str | None = None) -> Settings:
     t2_backend = settings.llm.backends.get(t2.backend) if t2 is not None else None
     if t2_backend is not None and t2_backend.external and not settings.concurrency._tier2_chosen:
         settings.concurrency.tier2 = ONLINE_TIER2_CONCURRENCY  # #92: only when nothing was chosen
-    _apply_profile_concurrency(settings)
+    apply_profile_concurrency(settings)
     return settings
 
 

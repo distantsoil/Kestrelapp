@@ -174,10 +174,13 @@ async def test_rippling_429_is_a_partial_run_not_a_crash():
 
 @respx.mock
 async def test_rippling_429_on_a_detail_is_also_partial():
-    respx.get(_BASE).mock(return_value=Response(200, json=_LIST))
+    _mock_all()
     respx.get(f"{_BASE}/{_U1}").mock(return_value=Response(429))
-    with pytest.raises(AdapterError, match="rate limit"):
-        await _fetch()
+    postings = await _fetch()  # the roles that answered are kept (D-SRC-39722)
+    assert len(postings) == len({r['uuid'] for r in _LIST}) - 1
+    assert [n.kind for n in postings.notices] == ["rate_limited"]
+    assert "rate limiting requests" in postings.partial_error
+    assert "1 of its roles was left out" in postings.partial_error
 
 
 @respx.mock

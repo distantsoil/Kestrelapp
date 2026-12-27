@@ -42,6 +42,7 @@ from kestrel.db.models import (
     VerdictOverride,
 )
 from kestrel.learning.capture import labeled_examples, not_bulk
+from kestrel.learning.groups import id_chunks
 from kestrel.web.redact import confidential, redact_name, redact_text
 
 TRACKS: tuple[str, ...] = ("employment", "consulting")
@@ -184,18 +185,16 @@ class LedgerSummary:
 async def _latest_eval_map(session: AsyncSession, opp_ids: list[int]) -> dict[int, Evaluation]:
     """Latest evaluation per opportunity (any tier; the newest row is what the operator saw when
     they decided, which is also what record_override compares against)."""
-    if not opp_ids:
-        return {}
-    rows = (
-        await session.execute(
-            select(Evaluation)
-            .where(Evaluation.opportunity_id.in_(opp_ids))
-            .order_by(Evaluation.opportunity_id, Evaluation.id)
-        )
-    ).scalars()
     latest: dict[int, Evaluation] = {}
-    for ev in rows:  # ascending id: the last write per opportunity wins
-        latest[ev.opportunity_id] = ev
+    for chunk in id_chunks(opp_ids):
+        for ev in (
+            await session.execute(
+                select(Evaluation)
+                .where(Evaluation.opportunity_id.in_(chunk))
+                .order_by(Evaluation.opportunity_id, Evaluation.id)
+            )
+        ).scalars():  # ascending id: the last write per opportunity wins
+            latest[ev.opportunity_id] = ev
     return latest
 
 
@@ -205,15 +204,15 @@ async def _embedded_ids(
     """Opportunities with a vector, counting only the current embed model's when `model` is given:
     after a model switch the old vectors are not usable, and promotion_status excludes them, so
     the ledger must not count them either (D-EMBED-2 review)."""
-    if not opp_ids:
-        return set()
-    q = select(OpportunityEmbedding.opportunity_id).where(
-        OpportunityEmbedding.opportunity_id.in_(opp_ids)
-    )
-    if model:
-        q = q.where(OpportunityEmbedding.model == model)
-    rows = await session.execute(q)
-    return {r[0] for r in rows}
+    out: set[int] = set()
+    for chunk in id_chunks(opp_ids):
+        q = select(OpportunityEmbedding.opportunity_id).where(
+            OpportunityEmbedding.opportunity_id.in_(chunk)
+        )
+        if model:
+            q = q.where(OpportunityEmbedding.model == model)
+        out.update((await session.execute(q)).scalars())
+    return out
 
 
 async def _rows(
@@ -255,13 +254,12 @@ async def _rows(
 
     evals = await _latest_eval_map(session, [o.id for _, o in labels])
     embedded = await _embedded_ids(session, [o.id for _, o in labels], model)
-    org_ids = sorted({o.org_id for _, o in labels + overrides if o.org_id})
     orgs: dict[int, Org] = {}
-    if org_ids:
-        orgs = {
-            o.id: o
-            for o in (await session.execute(select(Org).where(Org.id.in_(org_ids)))).scalars()
-        }
+    for chunk in id_chunks(
+        o.org_id for rows in (labels, overrides) for _, o in rows if o.org_id
+    ):
+        for org in (await session.execute(select(Org).where(Org.id.in_(chunk)))).scalars():
+            orgs[org.id] = org
 
     def _org_name(opp: Opportunity) -> str | None:
         org = orgs.get(opp.org_id) if opp.org_id else None

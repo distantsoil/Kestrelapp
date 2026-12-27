@@ -23,6 +23,7 @@ from kestrel.learning import uncertain_cache
 from kestrel.learning.active import UncertainItem
 from kestrel.learning.capture import labeled_examples
 from kestrel.learning.groups import group_keys
+from kestrel.web.pipeline_view import one_end
 
 log = structlog.get_logger()
 
@@ -108,7 +109,7 @@ def pay_line(opp: Opportunity) -> str:
     est = " est." if opp.comp_source == "inferred" else ""  # a job-board estimate says so
     if lo and hi and round(lo) != round(hi):
         return f"{sym}{lo:,.0f} to {sym}{hi:,.0f}{per}{est}"
-    return f"{sym}{(hi or lo):,.0f}{per}{est}"
+    return f"{sym}{(hi or lo):,.0f}{per}{one_end(lo, hi)}{est}"
 
 
 def place_line(opp: Opportunity) -> str:

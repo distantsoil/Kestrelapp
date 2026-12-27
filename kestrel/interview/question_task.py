@@ -26,6 +26,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from kestrel.config import Settings
+from kestrel.db import send_mark
 from kestrel.db.base import utcnow_iso
 from kestrel.db.models import (
     Evaluation,
@@ -35,6 +36,7 @@ from kestrel.db.models import (
     Pursuit,
     Quarantine,
     Story,
+    Task,
 )
 from kestrel.errors import failure_record
 from kestrel.interview.questions import active_set
@@ -372,6 +374,9 @@ async def drain_interview_questions(
             beat.cancel()
             log.warning("interview_questions_failed", task=task.id,
                         error=f"{type(exc).__name__}: {exc}")
+            if await queue.hold_if_stopped(
+                    task.id, getattr(client, "settings", settings), TIER, worker_id=wid):
+                break  # the send was stopped, the task did not fail
             await queue.fail(task.id, failure_record(exc), worker_id=wid, retry=True,
                              engine_wait=engine_unreachable(exc))
             continue
@@ -387,6 +392,9 @@ async def drain_interview_questions(
             )
             break
         if outcome.status == "error":
+            if await queue.hold_if_stopped(
+                    task.id, getattr(client, "settings", settings), TIER, worker_id=wid):
+                break  # the send was stopped, the task did not fail
             await queue.fail(task.id, outcome.error or "error", worker_id=wid, retry=True,
                              engine_wait=outcome.engine_unreachable)
             continue
@@ -434,6 +442,12 @@ async def question_view(session: AsyncSession, opportunity_id: int) -> dict:
             )
         )
     ).scalar_one_or_none()
+    newest_task = (
+        await session.execute(
+            select(Task).where(Task.type == TASK_TYPE, Task.opportunity_id == opportunity_id)
+            .order_by(Task.id.desc()).limit(1)
+        )
+    ).scalar_one_or_none()
     failed = bool(newest_bad and (qset is None or newest_bad > qset.created_at))
     return {
         "applied": await is_applied(session, opportunity_id),
@@ -441,4 +455,6 @@ async def question_view(session: AsyncSession, opportunity_id: int) -> dict:
         "created_at": qset.created_at if qset is not None else None,
         "pending": await pending(session, opportunity_id),
         "failed": failed,
+        # Its send was cut off or got no answer: it asks again, never sends again by itself.
+        "stopped": send_mark.cut_off(newest_task),
     }

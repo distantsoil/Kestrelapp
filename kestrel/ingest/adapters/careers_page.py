@@ -33,6 +33,7 @@ from kestrel.errors import ROBOTS_SENTENCE
 from kestrel.ingest import board_discovery
 from kestrel.ingest import jobposting as jp
 from kestrel.ingest.base import (
+    PAGE_UNREAD,
     AdapterError,
     Notice,
     NoticeKind,
@@ -42,10 +43,13 @@ from kestrel.ingest.base import (
     Unread,
     failure_kind,
     hedged_refusal,
+    jobs_alike,
     links_capped,
     rate_limited,
+    records_skipped,
     status_kind,
 )
+from kestrel.ingest.board_read import UNREADABLE
 from kestrel.ingest.http import UNSAFE_REFUSALS, UnsafeURLError
 
 log = structlog.get_logger()
@@ -135,7 +139,7 @@ class CareersPageAdapter:
             r = await client.request(
                 "GET", url, rate_per_sec=_RATE, check_robots=True, retries=1, public_only=True
             )
-        except (PermissionError, httpx.HTTPError, UnsafeURLError) as exc:
+        except PAGE_UNREAD as exc:
             log.debug("careers_page.detail_unreadable", error=type(exc).__name__)
             return failure_kind(exc)
         return r.text if r.status_code == 200 else status_kind(r.status_code)
@@ -187,29 +191,42 @@ class CareersPageAdapter:
         if ref is not None:
             return await self._delegate(ref, config, client)
         batch = PostingBatch()
-        seen: set[str] = set()
-        follow: list[str] = []
+        found: list[RawPosting] = []
+        stubs: list[tuple[str, str | None]] = []  # (its own page, its title)
+        unusable = 0  # open jobs that could not be read as one
         for obj in jp.job_postings(html, url):
-            posting = jp.to_raw_posting(obj, url, org_fallback=_org(config))
-            if posting is not None:
-                self._add(batch, posting, seen)
+            if jp.is_expired(obj):
                 continue
-            link = _own_page(obj, url)
-            if link and not jp.is_expired(obj):
-                follow.append(link)  # a posting stub (no description): its own page has the rest
-        if not batch and not follow:
+            posting = self._posting(obj, url, config)
+            link = _own_page(obj, url) if jp.is_stub(obj) else None
+            if posting is not None:
+                found.append(posting)
+            elif link:  # a posting stub (no description): its own page has the rest
+                stubs.append((link, jp.title_of(obj)))
+            else:
+                unusable += 1
+        in_hand = {(p.url, p.title) for p in found}
+        follow = [link for link, title in stubs if (link, title) not in in_hand]
+        if not found and not follow:
             follow = job_links(html, url)  # a list page that only links to its job pages
-        todo = [u for u in dict.fromkeys(follow) if u not in seen and u != url]
+        todo = [u for u in dict.fromkeys(follow) if u != url]
         unread = Unread()  # linked job pages that could not be read, by the kind each failed with
         for detail in todo[:MAX_DETAIL_PAGES]:
             page = await self._get(detail, client)
             if isinstance(page, NoticeKind):
                 unread.add(page)
                 continue
-            for obj in jp.job_postings(page, detail):
-                posting = jp.to_raw_posting(obj, detail, org_fallback=_org(config))
-                if posting is not None:
-                    self._add(batch, posting, seen)
+            objs = [o for o in jp.job_postings(page, detail) if not jp.is_expired(o)]
+            read = [p for o in objs if (p := self._posting(o, detail, config)) is not None]
+            found.extend(read)
+            unusable += 1 if objs and not read else 0  # its job is there, but cannot be read
+        jobs, alike = jp.distinct_ids(found, url)
+        batch.extend(jobs)
+        batch.page_url = url
+        if unusable:
+            batch.add(records_skipped(_site(url), unusable, kept=bool(jobs)))
+        if alike:
+            batch.add(jobs_alike(_site(url), alike))
         for notice in unread.notices(_site(url), None):
             batch.add(notice)
         left = len(todo) - MAX_DETAIL_PAGES
@@ -220,12 +237,14 @@ class CareersPageAdapter:
         return batch
 
     @staticmethod
-    def _add(batch: PostingBatch, posting: RawPosting, seen: set[str]) -> None:
-        key = posting.external_id or ""
-        if key and key in seen:
-            return
-        seen.add(key)
-        batch.append(posting)
+    def _posting(obj: dict, page_url: str, config: dict) -> RawPosting | None:
+        """The job, or None when it has no title or text or holds a value that cannot be read:
+        one odd job never loses the others."""
+        try:
+            return jp.to_raw_posting(obj, page_url, org_fallback=_org(config))
+        except UNREADABLE as exc:
+            log.warning("careers_page.job_unreadable", error_type=type(exc).__name__)
+            return None
 
     async def _delegate(self, ref: board_discovery.BoardRef, config: dict, client: Any):
         """The hiring system's own adapter reads the board (it is richer than the page)."""

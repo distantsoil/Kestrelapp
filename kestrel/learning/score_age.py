@@ -353,22 +353,3 @@ async def corrections_with_archived(s: AsyncSession, opp: Any) -> list[Any]:
         RequirementCorrection.opportunity_id == opp.id,
         and_(RequirementCorrection.scope == PERSON, RequirementCorrection.track == opp.track),
     )))).scalars())
-
-
-@_pinned
-async def older_among(s: AsyncSession, opp_ids: Iterable[int]) -> set[int]:
-    """`older_ids` for roles by id, each with its latest evaluation (highest tier, then newest)."""
-    ids = list(dict.fromkeys(int(i) for i in opp_ids))
-    if not ids:
-        return set()
-    from kestrel.db.models import Evaluation, Opportunity
-    from kestrel.web.queries import _latest_eval_subq
-
-    latest = _latest_eval_subq()
-    pairs = (await s.execute(
-        select(Opportunity, Evaluation)
-        .join(latest, latest.c.opportunity_id == Opportunity.id)
-        .join(Evaluation, Evaluation.id == latest.c.eid)
-        .where(Opportunity.id.in_(ids))
-    )).all()
-    return await older_ids(s, [(o, e) for o, e in pairs])

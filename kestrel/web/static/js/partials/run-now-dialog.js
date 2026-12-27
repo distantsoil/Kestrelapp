@@ -1,5 +1,8 @@
-/* Moved out of templates/partials/run_now_dialog.html for the Content-Security-Policy (D-INST-8). Loaded where the
-   inline script was, so it runs at the same point; inside an htmx swap it runs as the swap lands. */
+/* The run-choice dialogs, Run now and Score again (templates/partials/run_now_dialog.html and
+   score_again_dialog.html): one script, so the step that asks before anything goes online is kept
+   once (D-UI-40180). Each template loads it right after its dialog; inside an htmx swap it runs as
+   the swap lands. What only one of them has is behind its element: the list of searches (Run now)
+   and "Same model" (Score again). */
 (function () {
   // The name of the usual model, from the template (no inline script, D-INST-8).
   const USUAL_NAME = document.currentScript.getAttribute('data-usual-name') || 'your usual model';
@@ -22,7 +25,28 @@
   const sel = dlg.querySelector('.ke-combo input[type="hidden"]') || dlg.querySelector('select');
   const pickBox = dlg.querySelector('.ke-combo [role="combobox"]') || sel;
   const other = dlg.querySelector('input[value="other"]');
-  const usual = dlg.querySelector('input[value="usual"]');
+  const same = dlg.querySelector('input[value="same"]');  // Score again's first choice
+  const usual = same || dlg.querySelector('input[value="usual"]');  // Run now's
+  // Which choice is on, by the names the server uses in data-asks: the choices that send a step
+  // online, whichever step it is (D-UI-40200).
+  const prefix = form ? (form.getAttribute('data-hosted-prefix') || 'hosted:') : 'hosted:';
+  const asks = ((form && form.getAttribute('data-asks')) || '').split(' ');
+  function choice() {
+    if (!(other && other.checked)) return 'usual';
+    return sel && sel.value.indexOf(prefix) === 0 ? 'hosted' : 'local';
+  }
+  // The plain page form: a box that some choices need is live only for those, and a tick given
+  // for one choice is not carried to the next. A box only an online pick needs (its
+  // data-consent-field) is already read that way by kestrel-ui.js.
+  if (form && !form.hasAttribute('hx-post')) {
+    const box = form.querySelector('[data-consent-box]:not([data-consent-field])');
+    if (box) {
+      const sync = () => { box.disabled = asks.indexOf(choice()) < 0; box.checked = false; };
+      [usual, other, sel].forEach((el) => el && el.addEventListener('change', sync, sig));
+      sync();
+    }
+    return;
+  }
   // The tab stops, in order (#306): shown and enabled, no hidden inputs, one per radio group
   // (its checked radio, else its first). WebKit's own Tab skips buttons, so the dialog moves
   // focus itself and Tab reaches Start and Cancel there too.
@@ -126,12 +150,6 @@
   const footMain = dlg.querySelector('[data-sf-foot-main]');
   const footConfirm = dlg.querySelector('[data-sf-foot-confirm]');
   const confirmed = dlg.querySelector('[data-sf-confirmed]');
-  const prefix = form ? (form.getAttribute('data-hosted-prefix') || 'hosted:') : 'hosted:';
-  const usualOnline = form && form.getAttribute('data-usual-online') === '1';
-  function online() {
-    if (usualOnline && usual && usual.checked) return true;  // usual models are online too
-    return !!(other && other.checked && sel && sel.value.indexOf(prefix) === 0);
-  }
   function showConfirm(on) {
     if (!confirmStep) return;
     confirmStep.hidden = !on; mainStep.hidden = on;
@@ -142,7 +160,13 @@
       if (name) {
         name.textContent = (usual && usual.checked) ? USUAL_NAME
                                                      : ((label && label.value) || (sel && sel.value) || '');
+        confirmStep.querySelectorAll('[data-sf-picked]').forEach((n) => { n.textContent = name.textContent; });
       }
+      // Only what the picked choice sends is named.
+      const at = choice();
+      confirmStep.querySelectorAll('[data-sf-ask]').forEach((n) => {
+        n.hidden = n.getAttribute('data-sf-ask').split(' ').indexOf(at) < 0;
+      });
       // Open at the heading, not on Send: a second Enter must not confirm, and in a short
       // window what is sent comes into view first (#306).
       const body = dlg.querySelector('.sf-body');
@@ -158,14 +182,19 @@
   if (backBtn) backBtn.addEventListener('click', () => showConfirm(false), sig);
   if (form) {
     // "A different model" needs a pick (the server refuses an empty one too). An online pick
-    // asks first; only "Send and start" posts confirmed=1.
+    // asks first, and so does any choice that leaves a step online; only the confirm step's Send
+    // posts confirmed=1.
     form.addEventListener('submit', (e) => {
       if (other && other.checked && sel && !sel.value) {
         e.preventDefault(); e.stopImmediatePropagation(); setPickDisabled(false); pickBox.focus();
-      } else if (online() && confirmed && confirmed.disabled) {
+      } else if (asks.indexOf(choice()) >= 0 && confirmed && confirmed.disabled) {
         e.preventDefault(); e.stopImmediatePropagation(); showConfirm(true);
       }
     }, { capture: true, signal: ac.signal });
+    // Score again's "Same model" sends model=same; a disabled picker sends nothing.
+    if (same) form.addEventListener('htmx:configRequest', (e) => {
+      if (!(other && other.checked)) e.detail.parameters['model'] = 'same';
+    }, sig);
     form.addEventListener('htmx:beforeRequest', () => { if (dlg.open) dlg.close(); }, sig);
     form.addEventListener('htmx:afterRequest', () => {
       dlg.remove(); ac.abort(); setTimeout(returnFocus, 0); refocusAfterSwaps();

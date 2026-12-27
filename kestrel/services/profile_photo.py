@@ -47,12 +47,16 @@ def folder() -> Path:
 
 
 def current() -> Path | None:
-    """The stored photo, or None."""
+    """The stored photo, or None. The newest one, when an earlier file of another kind could not
+    be removed (`save`)."""
+    stored = []
     for ext in TYPES:
         path = folder() / f"{STEM}.{ext}"
-        if path.is_file():
-            return path
-    return None
+        try:
+            stored.append((path.stat().st_mtime_ns, path))
+        except OSError:  # not there, or removed this moment by a save
+            continue
+    return max(stored)[1] if stored else None
 
 
 def version() -> str | None:
@@ -112,7 +116,8 @@ def _shrunk(data: bytes, ext: str) -> tuple[bytes, str]:
 
 
 def save(data: bytes) -> Path:
-    """Keep this picture as the photo, replacing any earlier one. Raises PhotoError."""
+    """Keep this picture as the photo, replacing any earlier one. Raises PhotoError, and the
+    earlier photo is then still there: it goes only once the new one is in place (D-UI-39993)."""
     if len(data) > MAX_BYTES:
         raise PhotoError(TOO_BIG)
     ext = kind_of(data)
@@ -122,14 +127,24 @@ def save(data: bytes) -> Path:
     target_dir = folder()
     try:
         target_dir.mkdir(parents=True, exist_ok=True)
-        remove()
         target = target_dir / f"{STEM}.{ext}"
         incoming = target_dir / f"{STEM}.{ext}.part"
-        incoming.write_bytes(data)
-        os.replace(incoming, target)
+        try:
+            incoming.write_bytes(data)
+            earlier = current()  # `current` shows the newest: make this one it, whatever the clock
+            if earlier and earlier.stat().st_mtime_ns >= incoming.stat().st_mtime_ns:
+                stamp = earlier.stat().st_mtime_ns + 2_000_000_000  # 2 s: the coarsest disk clock
+                os.utime(incoming, ns=(stamp, stamp))
+            os.replace(incoming, target)
+        finally:
+            incoming.unlink(missing_ok=True)
     except OSError as exc:
         log.warning("profile_photo_write_failed", error_type=type(exc).__name__)
         raise PhotoError(NOT_SAVED) from exc
+    try:
+        remove(keep=target)
+    except OSError as exc:  # in use (Windows): the new photo shows, the next save tries again
+        log.warning("profile_photo_earlier_kept", error_type=type(exc).__name__)
     return target
 
 
@@ -140,6 +155,8 @@ async def save_async(data: bytes) -> Path:
     return await asyncio.to_thread(save, data)
 
 
-def remove() -> None:
+def remove(keep: Path | None = None) -> None:
     for ext in TYPES:
-        (folder() / f"{STEM}.{ext}").unlink(missing_ok=True)
+        path = folder() / f"{STEM}.{ext}"
+        if path != keep:
+            path.unlink(missing_ok=True)

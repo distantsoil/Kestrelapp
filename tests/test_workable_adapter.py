@@ -198,11 +198,10 @@ async def test_workable_follows_a_next_page_token():
 @respx.mock
 async def test_workable_page_loop_is_capped():
     """CONSTRUCTED: a server that always returns a token cannot loop the adapter forever."""
-    route = respx.post(_LIST_URL).mock(
-        return_value=Response(
-            200, json={"results": _LIST["results"][:1], "total": 999, "nextPage": "again"}
-        )
-    )
+    row = {**_LIST["results"][0], "state": "draft"}  # new on every page, and not public
+    route = respx.post(_LIST_URL).mock(side_effect=lambda _request: Response(200, json={
+        "results": [{**row, "shortcode": f"D{route.call_count:09d}"}],
+        "total": 999, "nextPage": "again"}))
     _mock_details()
     await _fetch()
     assert route.call_count == workable_module._MAX_PAGES
@@ -257,9 +256,13 @@ async def test_workable_429_is_a_partial_run_not_a_crash():
 @respx.mock
 async def test_workable_429_on_a_detail_is_also_partial():
     respx.post(_LIST_URL).mock(return_value=Response(200, json=_LIST))
+    _mock_details()
     respx.get(f"{_DETAIL_URL}/A1B2C3D4E5").mock(return_value=Response(429))
-    with pytest.raises(AdapterError, match="rate limit"):
-        await _fetch()
+    postings = await _fetch()  # the roles that answered are kept (D-SRC-39722)
+    assert len(postings) == len(_CODES) - 1
+    assert [n.kind for n in postings.notices] == ["rate_limited"]
+    assert "rate limiting requests" in postings.partial_error
+    assert "1 of its roles was left out" in postings.partial_error
 
 
 @respx.mock

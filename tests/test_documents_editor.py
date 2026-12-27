@@ -14,6 +14,7 @@ from bs4 import BeautifulSoup
 from sqlalchemy import func, select
 
 from kestrel import paths
+from kestrel.config import get_settings
 from kestrel.db.models import DocLayout, DocMaster, DocSection, DocSlot, DocVariant, Quarantine
 from kestrel.llm.client import ChatResult
 
@@ -181,7 +182,7 @@ def _doc(layout: str | None, **config):
                for k in ("executive", "condensed", "technical")]
     master = NS(doc_kind="resume", track="employment", header={"name": "Pat Example",
                 "headline": "IT leader"}, summary_variants=[], skill_groups=[])
-    catalog = MasterCatalog(master=master, sections=[SectionView(sec, [
+    catalog = MasterCatalog(master=master, settings=get_settings(), sections=[SectionView(sec, [
         SlotView("r1_cost", False, "original", [variant])])], layouts=layouts)
     return resolve(catalog, {"layout": layout, **config} if layout else config)
 

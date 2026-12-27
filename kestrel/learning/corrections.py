@@ -8,7 +8,7 @@ contract the role page, Profile › Corrections and the scoring context use:
 - `apply_corrections` lays the corrections over the rows `kestrel.web.role_view.requirements`
   builds, so the wheel and the counts use the operator's states. It never touches the stored
   Evaluation: the corrected state lives only in the returned rows (invariant 6).
-- `list_for_profile`, `roles_using`, `count_roles` answer Profile and the rescore offer.
+- `list_for_profile` and `roles_using` answer Profile and the rescore offer.
 - `after_evaluation` runs when a new read is stored: it sets `agrees_now` and archives a
   `posting` row whose requirement left that posting.
 
@@ -516,10 +516,6 @@ async def roles_using(s: AsyncSession, track: str, hashes: Iterable[str]) -> dic
         for h in set(requirement_hashes(track, blocks)) & wanted:
             out[h].append(opp_id)
     return out
-
-
-async def count_roles(s: AsyncSession, track: str, requirement_hash_: str) -> int:
-    return len((await roles_using(s, track, [requirement_hash_]))[requirement_hash_])
 
 
 def _matches(item: ProfileItem, q: str) -> bool:

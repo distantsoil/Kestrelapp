@@ -241,6 +241,106 @@ async def test_reply_timing_excludes_the_unanswered_and_buckets_the_wait_by_age(
     assert r["timing"]["oldest"]["days"] == 21
 
 
+# A no is an answer; silence and stepping back are not (SPEC-INTERFACES, /analytics). None of
+# these has a first-reply date, which is how most of them are recorded.
+_ENDINGS = {
+    "employment": (("rejected", "rejected", "screening"), ("ghosted", "withdrawn", "applied")),
+    "consulting": (("lost", "lost", "conversation"),
+                   ("no_response", "no_response", "outreach_sent")),
+}
+
+
+@pytest.mark.parametrize("track", ["employment", "consulting"])
+async def test_a_no_counts_as_a_reply_by_score_and_by_source(sm, track):
+    from kestrel.analytics.funnel import funnel
+
+    heard, silent = _ENDINGS[track]
+    async with sm() as s:
+        sd = Seeder(s, track=track)
+        for status in heard + silent:
+            await sd.pursuit(status, score=4.7)
+        await s.commit()
+    async with sm() as s:
+        r = await rpt.build_report(s, track, "90", now=NOW)
+        steps = {st.name: st.count for st in (await funnel(s, track)).steps}
+    assert next(t for t in r["tiles"] if t["label"] == "Replies")["n"] == 3
+    (band,) = r["bands"]["rows"]
+    assert band["reply"] == {"n": 3, "base": 6, "few": False, "pct": 50}
+    (source,) = r["tabs"]["src"]["rows"]
+    assert (source["replied"], source["sent"], source["rate"]) == (3, 6, 50)
+    assert steps["pursued"] == 6 and steps["first_response"] == 3
+    # A no is still where the application stands, and says nothing about how far it got.
+    assert {x["key"]: x["n"] for x in r["standing"]["segments"]}["rej"] == 2
+    assert steps["screening"] == (1 if track == "employment" else 0)
+    assert r["timing"]["n"] == 0  # no first-reply date, so no day count is made up
+
+
+@pytest.mark.parametrize("track", ["employment", "consulting"])
+async def test_the_score_verdict_counts_the_same_replies(sm, track):
+    """The sentence on whether scores predict replies and the table under it use one rule."""
+    from kestrel.analytics.metrics import collect_metrics
+
+    heard, silent = _ENDINGS[track]
+    async with sm() as s:
+        sd = Seeder(s, track=track)
+        for status in heard + silent:
+            p = await sd.pursuit(status, score=4.7)
+            s.add(Outcome(pursuit_id=p.id, opportunity_id=p.opportunity_id, final_status=status))
+        await s.commit()
+    async with sm() as s:
+        m = await collect_metrics(s, track)
+    top = m["score_vs_outcome"]["by_score_band"][-1]
+    assert (top["responded"], top["n"], top["insufficient"]) == (3, 6, False)
+    source = m["breakdowns"]["by_source"]["Career pages"]
+    assert (source["responded"], source["n"]) == (3, 6)
+    assert m["time"]["first_response_n"] == 0
+
+
+async def test_a_no_among_fewer_than_five_is_still_too_few_for_a_rate(sm):
+    async with sm() as s:
+        sd = Seeder(s)
+        for status in ("rejected", "rejected", "applied", "ghosted"):
+            await sd.pursuit(status, score=4.7)
+        await s.commit()
+    async with sm() as s:
+        r = await rpt.build_report(s, "employment", "90", now=NOW)
+    assert r["bands"]["rows"][0]["reply"]["few"] is True
+    assert r["tabs"]["src"]["rows"][0]["few"] is True
+
+
+async def test_a_closed_lead_that_answered_first_keeps_how_far_it_got(sm):
+    """The furthest stage recorded with a consulting lead is in that track's own words."""
+    async with sm() as s:
+        sd = Seeder(s, track="consulting")
+        for status, stage in (("lost", "scoping"), ("no_response", "conversation"),
+                              ("no_response", "outreach_sent")):
+            p = await sd.pursuit(status)
+            s.add(Outcome(pursuit_id=p.id, opportunity_id=p.opportunity_id, final_status=status,
+                          furthest_stage=stage))
+        await s.commit()
+    async with sm() as s:
+        r = await rpt.build_report(s, "consulting", "90", now=NOW)
+    b = {x["label"]: x["n"] for x in r["funnel"]["b"]}
+    assert (b["Reached out"], b["They replied"], b["Scoping"], b["Proposal sent"]) == (3, 2, 1, 0)
+
+
+def test_analytics_and_the_company_page_agree_on_what_a_reply_is():
+    from kestrel.analytics.funnel import _furthest_step
+    from kestrel.db.enums import PURSUIT_STATUS
+    from kestrel.learning.outcomes import _responded
+    from kestrel.web.company_view import _REPLIED
+
+    for track, statuses in PURSUIT_STATUS.items():
+        heard = {st for st in statuses if _furthest_step(st, None, False, track) >= rpt._REPLY}
+        assert heard == _REPLIED & set(statuses), track
+        # The score verdict judges a recorded ending and furthest stage the same way.
+        for final in statuses:
+            for stage in (None, *statuses):
+                row = Outcome(final_status=final, furthest_stage=stage)
+                assert _responded(row) == (
+                    _furthest_step(final, stage, False, track) >= rpt._REPLY), (final, stage)
+
+
 async def test_breakdown_tabs_and_the_consulting_trigger_tab(sm):
     async with sm() as s:
         sd = Seeder(s)

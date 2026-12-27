@@ -24,12 +24,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from kestrel.config import Settings
 from kestrel.db.base import utcnow_iso
-from kestrel.db.models import Org, OrgResearch, Quarantine
+from kestrel.db.models import Org, OrgResearch
 from kestrel.ingest.orgs import infer_org_attrs
 from kestrel.llm.client import LLMClient
-from kestrel.llm.guard import QuarantineHook
 from kestrel.llm.prompts import load_prompt
-from kestrel.pipeline._shared import run_prompt_hosted
+from kestrel.pipeline._shared import make_quarantine_hook, run_prompt_hosted
 from kestrel.research.errors import raise_if_transport_failure
 from kestrel.research.excerpts import ExcerptSet, acquire_excerpts
 from kestrel.research.validation import valid_source_index
@@ -66,27 +65,6 @@ def _render_user(
     text = text.replace(_FOR_EACH_SOURCE, excerpts.prompt_block())
     text = text.replace('{operator_paste or "none"}', operator_paste or "none")
     return text
-
-
-def _quarantine_hook(session: AsyncSession) -> QuarantineHook:
-    """Record a failed P5 call to the SAME session the caller commits, so the quarantine row and
-    the (insufficient_sources) OrgResearch it produces are written atomically."""
-
-    async def hook(messages: list[dict], raw_response: str, error: str, model: str) -> None:
-        prompt_text = "\n\n".join(f"[{m.get('role')}]\n{m.get('content')}" for m in messages)
-        session.add(
-            Quarantine(
-                opportunity_id=None,
-                tier=5,
-                model=model,
-                prompt=prompt_text[:20000],
-                raw_response=(raw_response or "")[:20000],
-                error=(error or "")[:4000],
-                attempts=2,
-            )
-        )
-
-    return hook
 
 
 def _validate_signals(signals: list, excerpts: ExcerptSet) -> list[dict]:
@@ -181,7 +159,8 @@ async def research_org(
 
     result = await run_prompt_hosted(
         session, client, spec, messages, quarantine_tier=5,
-        on_quarantine=_quarantine_hook(session),
+        on_quarantine=make_quarantine_hook(
+            session, tier=5, opportunity_id=None, keep_kind=False),
     )
 
     if raise_on_transport:

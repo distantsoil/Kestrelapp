@@ -11,13 +11,10 @@ Editing a generated search makes it `custom`: it keeps its name, stops following
 the rebuild does not build that name again. Every row the operator adds here is `custom` too.
 
 Everything else is under "Advanced", collapsed by default:
-- Watch a company's job board: the operator types a company name; kestrel/ingest/board_lookup.py
-  tries the public Greenhouse, Lever, Ashby and SmartRecruiters boards and, on a match, adds a
-  custom source. On no match it says so plainly and points at the manual form.
 - SAM.gov (consulting only): what it is, why it needs a key, how to get one, and a field that
   saves the key to the data-home .env through `providers.write_secret` (the same helper the
   hosted-model keys use) and then enables the source.
-- RSS feeds and PE portfolio pages (consulting only), one line of explanation each.
+- PE portfolio pages (consulting only), one line of explanation.
 - Add a source by hand: the original form. Validation reuses the SAME `validate_config` the scan
   runner calls (kestrel/ingest/runner.py, kestrel/ingest/signal_runner.py), so a structurally
   broken config is refused here with a clear message rather than saved.
@@ -51,7 +48,7 @@ from kestrel.services import tracks as tracks_svc
 from kestrel.web import source_view as sv
 from kestrel.web.auth import LOCAL_ONLY, refuse_unless_local, release_credit_hold
 from kestrel.web.deps import sessionmaker, templates
-from kestrel.web.errors import fixed_reason, plain_error
+from kestrel.web.errors import plain_error
 
 log = structlog.get_logger()
 
@@ -699,69 +696,6 @@ async def _http_client():
     return await source_suggestions.http_client()
 
 
-@router.post("/sources/company-board", response_class=HTMLResponse)
-async def watch_company_board(request: Request):
-    """Find a company's public job board from its name and add it as a custom source."""
-    from kestrel.ingest.board_lookup import find_company_board
-
-    form = await request.form()
-    company = str(form.get("company") or "").strip()[:120]
-    if not company:
-        async with sessionmaker()() as s:
-            ctx = await _panel_ctx(
-                request, s, lookup={"ok": False, "text": "Type a company name first."}
-            )
-        return _panel(request, ctx, 400)
-
-    try:
-        async with await _http_client() as http:
-            result = await find_company_board(company, http)
-    except Exception as exc:  # a dead network is a message, never a 500
-        async with sessionmaker()() as s:
-            ctx = await _panel_ctx(request, s, lookup={
-                "ok": False, "company": company,
-                "text": f"The lookup could not run ({fixed_reason(exc)}). Check the network "
-                        "and try again, or use Add a source with its careers page link.",
-            })
-        return _panel(request, ctx)
-
-    async with sessionmaker()() as s:
-        if result.match is None:
-            ctx = await _panel_ctx(request, s, lookup={
-                "ok": False, "company": company,
-                "text": f"No public Greenhouse, Lever, Ashby or SmartRecruiters board was found "
-                        f"for {company}. The company may use another system, or a different "
-                        "name on its careers page. If you know the board address, use Add a "
-                        "source and paste its careers page link.",
-            })
-            return _panel(request, ctx)
-        m = result.match
-        existing = [
-            r for r in (
-                await s.execute(select(Source).where(Source.kind == m.kind))
-            ).scalars().all()
-            if {k: (r.config or {}).get(k) for k in ("token", "company")}
-            == {k: m.config.get(k) for k in ("token", "company")}
-        ]
-        if existing:
-            text = f"{result.company} on {m.platform} is already on your list."
-        else:
-            s.add(Source(
-                track="employment", kind=m.kind, name=f"{result.company} jobs ({m.platform})",
-                # Off until the operator confirms it is the right company: a slug match is only
-                # "this board has jobs", and "apex" may be someone else's Apex (finding 12).
-                config=m.config, enabled=False, cadence_hours=_DEFAULT_CADENCE, origin=CUSTOM,
-            ))
-            await s.commit()
-            jobs = f" with {m.jobs} open job{'s' if m.jobs != 1 else ''}" if m.jobs else ""
-            ident = m.config.get("token") or m.config.get("company") or ""
-            text = (f"Found a {m.platform} board called {ident}{jobs}. It is added below, "
-                    "switched off. Check it is the right company, then turn it on and Kestrel "
-                    "checks it once a day.")
-        ctx = await _panel_ctx(request, s, lookup={"ok": True, "company": company, "text": text})
-    return _panel(request, ctx)
-
-
 @router.post("/sources/sam-gov/key", response_class=HTMLResponse, dependencies=[LOCAL_ONLY])
 async def save_sam_key(request: Request):
     """Save the SAM.gov key to the data-home .env (never the database, never YAML) through the
@@ -906,20 +840,6 @@ async def save_adzuna_key(request: Request):
             )
         ctx = await _panel_ctx(request, s, adzuna_message=message)
     return _panel(request, ctx)
-
-
-@router.post("/sources/rss", response_class=HTMLResponse)
-async def add_rss(request: Request):
-    form = await request.form()
-    feeds = [u.strip() for u in str(form.get("feeds") or "").splitlines() if u.strip()]
-    name = str(form.get("name") or "").strip() or "News feeds"
-    bad = [u for u in feeds if not u.lower().startswith(("http://", "https://"))]
-    if not feeds or bad:
-        text = "Paste one feed address per line, each starting with https://."
-        async with sessionmaker()() as s:
-            ctx = await _panel_ctx(request, s, add_message=text, add_error=True)
-        return _panel(request, ctx, 400)
-    return await _add_simple(request, "rss", name, {"feeds": feeds}, 24)
 
 
 @router.post("/sources/pe-portfolio", response_class=HTMLResponse)
@@ -1191,6 +1111,11 @@ def _signal_kind(kind: str | None) -> bool:
     return kind in SIGNAL_SOURCE_KINDS
 
 
+def _run_tiers(kind: str | None) -> tuple[str, ...]:
+    """The steps one search's run can reach."""
+    return ("trigger",) if _signal_kind(kind) else ("tier1", "tier2")
+
+
 async def _run_choice(
     s: AsyncSession, src: Source | None, form
 ) -> tuple[dict | None, str | None, tuple[str, str] | None]:
@@ -1242,16 +1167,19 @@ async def run_now_choose(request: Request, source_id: int):
         settings = await load_settings_with_db(s)
         consent = await rs._consent(s, settings)
     local, local_note = await asyncio.to_thread(rs._local_models, settings)
-    label, _name, _raw, hosted, reasons, hosted_note = await rs._hosted_models(settings)
+    label, backend, _raw, hosted, reasons, hosted_note = await rs._hosted_models(settings)
     bases = await rs._bases()
+    can_pick = not _signal_kind(src.kind)
     page = request.query_params.get("page") == "1" and not request.headers.get("HX-Request")
     ctx = {
         **rs.usual_model_ctx(settings, bases),
+        **rs.ask_ctx(settings, _run_tiers(src.kind), local=local if can_pick else [],
+                     backend=backend, hosted=hosted if can_pick else []),
         "consent": consent,
         "local_labels": {m: rs.friendly_name(m, bases) for m in local},
         "source": src,
         "source_label": src.name,
-        "can_pick": not _signal_kind(src.kind),
+        "can_pick": can_pick,
         "scope_note": RUN_SCOPE_NOTE,
         "page": page,
         "current_label": tier2_label(settings),
@@ -1295,16 +1223,13 @@ async def run_now(request: Request, source_id: int):
             return HTMLResponse("source not found", status_code=404)
         override, label, refused = await _run_choice(s, src, form)
         if refused is None:
-            from kestrel.llm.consent import settings_with_override
             from kestrel.services.online_consent import approval_problem
             from kestrel.services.setting_overrides import load_settings_with_db
+            from kestrel.web.pages.rescore import not_shown, run_settings
             settings = await load_settings_with_db(s)
-            effective = settings
-            if override is not None:
-                effective = settings_with_override(settings, "tier2", override)
-            tiers = ("trigger",) if _signal_kind(src.kind) else ("tier1", "tier2")
-            problem = await approval_problem(s, effective, tiers, form)
-            if problem is not None:
+            tiers = _run_tiers(src.kind)
+            problem = await approval_problem(s, run_settings(settings, override), tiers, form)
+            if problem is not None or not_shown(settings, tiers, override, form):
                 refused = (
                     "not_confirmed", "Not run: nothing was sent. Confirm the online send first."
                 )
@@ -1350,7 +1275,7 @@ async def _trigger_run(
             kind = src.kind
             from kestrel.llm.consent import approval_covers, approval_for
 
-            tiers = ("trigger",) if kind in SIGNAL_SOURCE_KINDS else ("tier1", "tier2")
+            tiers = _run_tiers(kind)
             effective = settings
             if override is not None:
                 from kestrel.llm.consent import settings_with_override

@@ -185,7 +185,6 @@ ollama.com was unreachable from the build container; the GitHub docs were fetche
 | pystray | https://pystray.readthedocs.io | Tray icon and menu |
 | PyInstaller | https://pyinstaller.org/en/stable/ | One-folder, not one-file |
 | Inno Setup | https://jrsoftware.org/isinfo.php | Per-user install, no admin |
-| APScheduler | https://apscheduler.readthedocs.io | `AsyncIOScheduler` for recurring scans |
 | simpleeval | https://github.com/danthedeckie/simpleeval | Sandboxed rule expressions, never `eval()` |
 | scikit-learn HGBR | https://scikit-learn.org/stable/modules/generated/sklearn.ensemble.HistGradientBoostingRegressor.html | The reranker. No torch |
 | structlog | https://www.structlog.org | |

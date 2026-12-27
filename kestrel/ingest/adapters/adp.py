@@ -13,7 +13,7 @@ GOTCHAS this adapter handles:
   - `requisitionLocations` repeats entries and carries blank ones (`nameCode: {}`, empty address
     strings). Blanks are dropped, duplicates merged, and the labels joined with "; ".
   - The LIST has no description; each posting's HTML body comes from the detail. A failing detail
-    skips only that posting; a 429 anywhere makes the whole run partial.
+    skips only that posting, and the run says so (BoardRead).
   - The payload names no employer, so org_name is the config `company_name`, else the `cid`.
   - Nothing in the payload carries pay or a remote flag: comp_* stay None, and remote is inferred
     only from a location label containing "Remote" (otherwise None, never False).
@@ -26,19 +26,19 @@ GOTCHAS this adapter handles:
 from __future__ import annotations
 
 import re
+from collections.abc import AsyncGenerator
 from typing import Any
 
 import httpx
 
 from kestrel.ingest.base import (
     AdapterError,
-    PostingBatch,
     RawPosting,
     ShapeError,
     SourceConfigError,
-    details_not_read,
     rate_limited_problem,
 )
+from kestrel.ingest.board_read import BoardRead, Page
 
 _BASE = (
     "https://workforcenow.adp.com/mascsr/default/careercenter/public/events/staffing/v1/"
@@ -86,26 +86,20 @@ class AdpAdapter:
         max_results = config.get("max_results") or _DEFAULT_MAX_RESULTS
         ident = f"cid={cid}&ccId={cc_id}&lang={lang}&locale={lang}"
 
-        items = await self._fetch_list(ident, cid, max_results, client)
-        postings = PostingBatch()
-        skipped = 0  # roles whose detail could not be read
-        for item in items:
-            detail = await self._fetch_detail(ident, cid, str(item["itemID"]), client)
-            if detail is None:
-                skipped += 1  # a single failing DETAIL skips only this posting, and is said
-                continue
-            postings.append(self._to_posting(item, detail, config, cc_id, lang))
-        if skipped:
-            postings.add(details_not_read("ADP", skipped, cid))
-        return postings
+        read = BoardRead("ADP", cid, max_results)
+        await read.pages(
+            self._pages(ident, cid, client),
+            lambda row: isinstance(row, dict) and bool(row.get("itemID")),
+            lambda row: row["itemID"],
+        )
+        return await read.details(
+            lambda item: self._detail(ident, str(item["itemID"]), client),
+            lambda item, detail: self._to_posting(item, detail, config, cc_id, lang),
+        )
 
-    async def _fetch_list(self, ident: str, cid: str, max_results: int, client: Any) -> list[dict]:
-        collected: list[dict] = []
-        skip = 1  # 1-based
-        for _ in range(_MAX_PAGES):
-            if len(collected) >= max_results:
-                break
-            url = f"{_BASE}?{ident}&$top={_PAGE}&$skip={skip}"
+    async def _pages(self, ident: str, cid: str, client: Any) -> AsyncGenerator[Page, None]:
+        for n in range(_MAX_PAGES):
+            url = f"{_BASE}?{ident}&$top={_PAGE}&$skip={n * _PAGE + 1}"  # 1-based
             try:
                 data = await client.get_json(url, rate_per_sec=_RATE)
             except httpx.HTTPError as exc:
@@ -115,27 +109,12 @@ class AdpAdapter:
             rows = data.get("jobRequisitions") if isinstance(data, dict) else None
             if not isinstance(rows, list):
                 raise ShapeError(f"ADP list for {cid} had an unexpected shape")
-            page = [r for r in rows if isinstance(r, dict) and r.get("itemID")]
-            if not rows:
-                break
-            collected.extend(page)
-            skip += _PAGE
             meta = data.get("meta")
             total = meta.get("totalNumber") if isinstance(meta, dict) else None
-            if isinstance(total, int) and not isinstance(total, bool) and skip > total:
-                break
-        return collected[:max_results]
+            yield rows, total, bool(rows)
 
-    async def _fetch_detail(self, ident: str, cid: str, item_id: str, client: Any) -> dict | None:
-        """The parsed detail, or None on a non-429 failure so the caller skips the posting."""
-        try:
-            detail = await client.get_json(f"{_BASE}/{item_id}?{ident}", rate_per_sec=_RATE)
-        except httpx.HTTPError as exc:
-            if _is_429(exc):
-                raise _failure("detail", cid, exc) from exc
-            return None
-        except ValueError:
-            return None
+    async def _detail(self, ident: str, item_id: str, client: Any) -> dict:
+        detail = await client.get_json(f"{_BASE}/{item_id}?{ident}", rate_per_sec=_RATE)
         return detail if isinstance(detail, dict) else {}
 
     def _to_posting(
@@ -161,12 +140,8 @@ class AdpAdapter:
         )
 
 
-def _is_429(exc: httpx.HTTPError) -> bool:
-    return isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429
-
-
 def _failure(part: str, cid: str, exc: httpx.HTTPError) -> AdapterError:
-    if _is_429(exc):
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429:
         return AdapterError(rate_limited_problem("ADP", 429, where=cid))
     return AdapterError(f"ADP {part} fetch failed for {cid}: {exc}")
 

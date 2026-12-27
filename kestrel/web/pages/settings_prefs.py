@@ -11,6 +11,10 @@
   POST /settings/undo                take one change back, only if nothing changed it since
   POST /settings/prefs/page-limit    Resume page limit: a whole number 1 to 5, blank means 2
 
+A save may carry `was`, the values it is meant to replace. When the setting holds another one (a
+second open tab, or a save that arrives after the page gave it up), it is refused and nothing is
+written (D-UI-39621).
+
 Every save answers JSON (settings_io.reply) that the page turns into a message with Undo. A
 refusal is a plain sentence, never a stack trace, and writes nothing. Nothing here sends
 anything anywhere."""
@@ -19,16 +23,19 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import parse_qs
 
 import structlog
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, Response
+from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from kestrel import ui_settings as u
-from kestrel.config import UI_SCHEMES
+from kestrel.config import UI_SCHEMES, Settings
 from kestrel.errors import error_code
 from kestrel.services import alert_sound, profile_photo, ui_state
 from kestrel.services import tracks as tracks_svc
@@ -145,6 +152,33 @@ async def _json(request: Request) -> dict[str, Any]:
     return body if isinstance(body, dict) else {}
 
 
+NOT_SAVED = "Could not save that. Try again."  # the page then shows the value that is saved
+
+
+async def _held(s: AsyncSession) -> Settings:
+    """The settings as they stand, with SQLite's write lock taken first (as settings_io.switch_rule
+    does): nothing changes them between this read and the commit. First statement of `s`."""
+    await s.execute(text("BEGIN IMMEDIATE"))
+    return await load_settings_with_db(s)
+
+
+def _stale(body: dict[str, Any], now: Any, value: Any,
+           clean: Callable[[Any], Any] = lambda v: v) -> bool:
+    """Whether the save was made from a value that is no longer the setting's (`now`). Never for a
+    save without `was`, or for one that asks for what is already there."""
+    if "was" not in body or now == value:
+        return False
+    was = body["was"]
+    for one in was if isinstance(was, list) else ():
+        try:
+            if clean(one) == now:
+                return False
+        except (ValueError, TypeError):
+            continue
+    log.info("settings_save_stale")
+    return True
+
+
 @router.post("/settings/ui")
 async def save_ui_key(request: Request) -> Response:
     """Save one key the interface owns. Unknown key: 404 text. A value that is not allowed is
@@ -161,10 +195,15 @@ async def save_ui_key(request: Request) -> Response:
     quiet = bool(body.get("quiet"))
     io.refuse_remote(request, key, clean)
     async with sessionmaker()() as s:
-        prev = await io.read(s, key)
-        if prev == clean:
-            return io.reply("", noop=True, value=clean)
         try:
+            now: Any = await _held(s)
+            for part in key.split("."):
+                now = getattr(now, part)
+            prev = await io.read(s, key)
+            if prev == clean:
+                return io.reply("", noop=True, value=clean)
+            if _stale(body, now, clean, ui_state.OWNED_KEYS[key]):
+                return io.refuse(NOT_SAVED)
             await ui_state.set_value(s, key, clean)
             await s.commit()
         except SQLAlchemyError as exc:
@@ -228,7 +267,10 @@ async def save_tracks(request: Request) -> Response:
     if not picked:
         return io.refuse("Keep at least one on.")
     async with sessionmaker()() as s:
+        await _held(s)
         before = tuple(await tracks_svc.load_enabled(s))
+        if _stale(body, list(before), picked):
+            return io.refuse(NOT_SAVED)
         after = tuple(await tracks_svc.save_enabled(s, picked))
         await s.commit()
         try:
@@ -284,6 +326,8 @@ async def save_scheme(request: Request) -> Response:
     if scheme not in UI_SCHEMES:
         return io.refuse("Choose one of the color schemes shown.")
     async with sessionmaker()() as s:
+        if _stale(body, (await _held(s)).ui.scheme, scheme):
+            return io.refuse(NOT_SAVED)
         prev = await io.read(s, "ui.scheme")
         await io.write(s, "ui.scheme", scheme)
         await s.commit()
@@ -304,6 +348,8 @@ async def save_notify(request: Request) -> Response:
     on = bool(body.get("on"))
     if group == "desktop":
         async with sessionmaker()() as s:
+            if _stale(body, (await _held(s)).notify.toast, on):
+                return io.refuse(NOT_SAVED)
             prev = await io.read(s, "notify.toast")
             await io.write(s, "notify.toast", on)
             await s.commit()
@@ -315,6 +361,8 @@ async def save_notify(request: Request) -> Response:
         return io.refuse("That kind of alert is not one Kestrel has.")
     kinds = sv.NOTIFY_KINDS[group][2]
     async with sessionmaker()() as s:
+        if _stale(body, sv.notify_on(await _held(s), group), on):
+            return io.refuse(NOT_SAVED)
         was = {k: await io.read(s, f"notify.events.{k}") for k in kinds}
         for k in kinds:
             await io.write(s, f"notify.events.{k}", io.ABSENT if on else False)
@@ -323,6 +371,8 @@ async def save_notify(request: Request) -> Response:
         "matches": ("You will hear about new roles worth a look.",
                     "No more alerts for new roles worth a look."),
         "followups": ("You will hear about follow-ups due.", "No more alerts for follow-ups."),
+        "stories": ("You will hear about new story drafts.",
+                    "No more alerts for new story drafts."),
         "runs": ("You will hear when a run finishes.", "No more alerts when a run finishes."),
         "attention": ("You will hear when something needs attention.",
                       "No more alerts for problems."),

@@ -72,6 +72,13 @@
       "what_to_do": "Choose Try again to start Kestrel, or Quit to close it."
     },
     {
+      "code": "STA-009",
+      "area": "STA",
+      "title": "A Kestrel command is running",
+      "what_happened": "A Kestrel command in a terminal window is working with Kestrel's data, so the app did not start beside it.",
+      "what_to_do": "Wait for the command to finish, or press Ctrl+C in its terminal window, then choose Try again."
+    },
+    {
       "code": "DAT-001",
       "area": "DAT",
       "title": "Backup file not usable",

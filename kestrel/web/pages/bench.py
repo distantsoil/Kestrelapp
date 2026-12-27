@@ -34,6 +34,7 @@ from fastapi.responses import HTMLResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from kestrel.db.enums import verdicts_agree
 from kestrel.db.models import Evaluation, Label, Setting
 from kestrel.llm.prompts import all_versions
 from kestrel.services import hosted_models as hm
@@ -92,11 +93,11 @@ def _online_gate(
 
 async def _comparison_rows(session: AsyncSession) -> list[dict]:
     """Group every (evaluation, label) pair that shares an opportunity_id and track by
-    (tier, model, prompt_version, track) and report exact-verdict agreement and mean absolute score
-    error, with the sample size stated plainly (hard rule 6: n < 5 is labeled insufficient, never
-    rendered as if it were solid). A given opportunity may carry more than one label over time (e.g.
-    a calibration override); every pairing is counted, so this is an approximation of the eventual
-    harness metric, not a precise replacement for it."""
+    (tier, model, prompt_version, track) and report agreement (`verdicts_agree`) and mean absolute
+    score error, with the sample size stated plainly (hard rule 6: n < 5 is labeled insufficient,
+    never rendered as if it were solid). A given opportunity may carry more than one label over
+    time (e.g. a calibration override); every pairing is counted, so this is an approximation of
+    the eventual harness metric, not a precise replacement for it."""
     evaluations = (await session.execute(select(Evaluation))).scalars().all()
     if not evaluations:
         return []
@@ -116,19 +117,18 @@ async def _comparison_rows(session: AsyncSession) -> list[dict]:
 
     rows: list[dict] = []
     for (tier, model, prompt_version, track), pairs in sorted(groups.items()):
-        n = len(pairs)
-        exact = sum(
-            1 for ev, lbl in pairs if ev.verdict and lbl.verdict and ev.verdict == lbl.verdict
-        )
+        agreed = [verdicts_agree(ev.tier, ev.verdict, lbl.verdict)
+                  for ev, lbl in pairs if ev.verdict and lbl.verdict]
+        n = len(agreed)
         scored = [
             (ev.score, lbl.score) for ev, lbl in pairs
             if ev.score is not None and lbl.score is not None
         ]
-        mae = sum(abs(a - b) for a, b in scored) / len(scored) if scored else None
+        mae = sum(abs(a - b) for a, b in scored) / len(scored) if len(scored) >= 5 else None
         rows.append({
             "tier": tier, "model": model, "prompt_version": prompt_version, "track": track,
             "n": n, "sufficient": n >= 5,
-            "exact_match_rate": exact / n if n else None,
+            "exact_match_rate": sum(agreed) / n if n >= 5 else None,
             "mae": mae,
         })
     return rows

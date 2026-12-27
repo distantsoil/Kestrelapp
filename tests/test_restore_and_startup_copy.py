@@ -53,3 +53,18 @@ def _render_preview(other: int) -> str:
 def test_the_preview_counts_one_other_setting_in_the_singular():
     assert "1 other setting of this kind is not listed." in _render_preview(1)
     assert "3 other settings of this kind are not listed." in _render_preview(3)
+
+
+def test_the_internet_warning_does_not_promise_a_question_before_each_send():
+    """Regular scoring is not asked for each time: once online models are approved here, a
+    restored step on an online server sends without a question (D-DATA-39109)."""
+    from kestrel.web.deps import templates
+
+    pv = SettingsPreview(servers=[Item("invented-server", "203.0.113.50:8000", warn=True)])
+    page = templates().env.get_template("partials/st_restore_preview.html").render(pv=pv)
+    assert "asks before each online send" not in page
+    assert ("If online models are already approved on this computer, regular work can go online "
+            "again without asking.") in page
+    quiet = SettingsPreview(servers=[Item("invented-server", "127.0.0.1:8000")])
+    assert "without asking" not in templates().env.get_template(
+        "partials/st_restore_preview.html").render(pv=quiet)

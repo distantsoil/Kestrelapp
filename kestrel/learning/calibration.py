@@ -5,8 +5,6 @@ each. THE OPERATOR ACCEPTS OR REJECTS; weights are never applied silently. Runs 
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-
 import numpy as np
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -28,16 +26,6 @@ _DIMS = {
     ],
 }
 _RIDGE_ALPHA = 0.02
-
-
-@dataclass
-class CalibrationProposal:
-    track: str
-    n_samples: int
-    previous_weights: dict[str, float]
-    proposed_weights: dict[str, float]
-    cv_mae_previous: float
-    cv_mae_proposed: float
 
 
 def dimension_keys(track: str) -> list[str]:

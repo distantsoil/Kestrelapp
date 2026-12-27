@@ -179,7 +179,7 @@ class FakeBenchClient:
 
     async def complete(
         self, *, tier, messages, schema=None, temperature=None, max_tokens=None,
-        schema_name: str = "response", timeout: float = 180.0, allow_external: bool = False,
+        schema_name: str = "response", timeout: float = 180.0,  # noqa: ASYNC109 - as the client
     ) -> ChatResult:
         model = self.settings.llm.tiers[tier].model
         text = "\n".join(m.get("content", "") for m in messages)
@@ -507,3 +507,47 @@ def test_bench_output_names_the_answer_key(tmp_path, monkeypatch):
     )
     assert cli._goldset_is_placeholder("employment") is False
     assert "answer key: {goldset_label(track)}" in inspect.getsource(cli._bench)
+
+
+# ============================================================================= requests at once
+@pytest.mark.parametrize(("backend", "model", "at_once"), [
+    ("local", GOOD_MODEL, 1), ("frontier", "vendor/invented", 4)])
+async def test_a_candidate_runs_at_the_count_of_where_it_runs(
+    gold_dir: Path, monkeypatch, backend, model, at_once
+):
+    """The model check points Rating at each candidate. With Rating online its count is 4; a
+    local candidate still runs at what a 16 GB card fits, and an online one keeps the 4."""
+    import asyncio
+
+    from kestrel.bench import harness
+    from kestrel.config import load_settings
+    from kestrel.llm import profiles
+
+    profiles.save_active_profile("gpu_16gb", "test", profiles.Hardware(
+        os="windows", gpu_vendor="nvidia", vram_gb=16.0, ram_gb=64.0))
+    base = load_settings(db_overrides={
+        "llm": {"tiers": {"tier2": {"backend": "frontier", "model": "vendor/configured"}}}})
+    assert base.concurrency.tier2 == 4
+    base.llm.tiers["tier2"] = base.llm.tiers["tier2"].model_copy(
+        update={"backend": backend, "model": model})
+    now = peak = 0
+    real = harness._run_item
+
+    async def counted(*args, **kw):
+        nonlocal now, peak
+        now += 1
+        peak = max(peak, now)
+        await asyncio.sleep(0.05)
+        try:
+            return await real(*args, **kw)
+        finally:
+            now -= 1
+
+    monkeypatch.setattr(harness, "_run_item", counted)
+    entries = harness.load_goldset("employment", gold_dir=gold_dir)
+    monkeypatch.setattr(harness, "load_goldset", lambda *a, **kw: (entries * 6)[:6])
+    report = await run_bench(settings=base, models=[model], tracks=("employment",),
+                             gold_dir=gold_dir, make_client=_make_client)
+    assert [v.n_items for v in report.variants] == [6]
+    assert peak == at_once
+    assert base.concurrency.tier2 == 4  # the caller's settings are not changed

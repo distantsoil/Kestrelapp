@@ -1,0 +1,209 @@
+# The tests each system may skip, one line per system, test and reason (#328, D-GATE-37701).
+# The full gate stops at any other skip. Written from a real run's report:
+#   python scripts/allowed_skips.py [--write] .gate/s7-suite.xml
+darwin | tests/test_backup_restore.py::test_a_file_name_that_is_not_text_does_not_stop_a_backup | only Linux file systems accept a file name that is not UTF-8
+darwin | tests/test_check_runner.py::test_browser_workers_honor_the_cpus_this_process_may_use_and_the_environment | no CPU affinity on this platform
+darwin | tests/test_diagnostics_log_window.py::test_a_log_name_that_is_not_text_is_named_and_does_not_stop_the_bundle | only Linux file systems accept a file name that is not UTF-8
+darwin | tests/test_extension_browser.py::test_the_windows_drive_letter_is_hashed_in_upper_case | the drive letter rule is Windows only
+darwin | tests/test_extension_browser.py::test_the_windows_extension_id_matches_what_chromium_gave_that_path | the verified vector is a Windows load path
+darwin | tests/test_inprocess_embed.py::test_real_bundled_model_embeds_offline_and_ranks_sensibly | bundled model not installed; run scripts/fetch_embed_model.py
+darwin | tests/test_layout_crawl_browser.py::test_dialog_crawl | soak tier: set KESTREL_LAYOUT_CRAWL=1 to run the layout crawl
+darwin | tests/test_layout_crawl_browser.py::test_fetched_dialog_crawl | soak tier: set KESTREL_LAYOUT_CRAWL=1 to run the layout crawl
+darwin | tests/test_layout_crawl_browser.py::test_layout_crawl | soak tier: set KESTREL_LAYOUT_CRAWL=1 to run the layout crawl
+darwin | tests/test_lost_input_browser.py::test_a_note_composed_by_an_input_method_as_its_box_arrives_is_saved | only Chromium's test protocol can compose text
+darwin | tests/test_lost_input_browser.py::test_a_press_never_acts_on_what_took_its_place | only Chromium's test protocol can hold a finger down
+darwin | tests/test_lost_input_browser.py::test_a_tap_on_a_row_drawn_again_still_opens_it | only Chromium's test protocol can hold a finger down
+darwin | tests/test_packaging.py::test_the_executed_check_checks_a_signed_stubs_digest_before_its_signature | the kit check calls Get-AuthenticodeSignature, which is Windows only (D-TEST-1023)
+darwin | tests/test_packaging.py::test_the_executed_check_passes_a_synthetic_kit | the kit check calls Get-AuthenticodeSignature, which is Windows only (D-TEST-1023)
+darwin | tests/test_packaging.py::test_the_executed_check_rejects_a_file_in_an_unexpected_folder | the kit check calls Get-AuthenticodeSignature, which is Windows only (D-TEST-1023)
+darwin | tests/test_packaging.py::test_the_executed_check_rejects_a_kit_below_the_minimum_count | the kit check calls Get-AuthenticodeSignature, which is Windows only (D-TEST-1023)
+darwin | tests/test_packaging.py::test_the_executed_check_rejects_a_named_stub_with_the_wrong_digest | the kit check calls Get-AuthenticodeSignature, which is Windows only (D-TEST-1023)
+darwin | tests/test_packaging.py::test_the_executed_check_rejects_a_non_NotSigned_status_on_a_stub_path | the kit check calls Get-AuthenticodeSignature, which is Windows only (D-TEST-1023)
+darwin | tests/test_packaging.py::test_the_executed_check_rejects_a_non_file_at_a_pinned_stub_path | the kit check calls Get-AuthenticodeSignature, which is Windows only (D-TEST-1023)
+darwin | tests/test_packaging.py::test_the_executed_check_rejects_a_signer_without_a_cn | the kit check calls Get-AuthenticodeSignature, which is Windows only (D-TEST-1023)
+darwin | tests/test_packaging.py::test_the_executed_check_rejects_a_stub_in_the_wrong_folder_or_path | the kit check calls Get-AuthenticodeSignature, which is Windows only (D-TEST-1023)
+darwin | tests/test_packaging.py::test_the_executed_check_rejects_a_valid_signer_outside_its_file_list | the kit check calls Get-AuthenticodeSignature, which is Windows only (D-TEST-1023)
+darwin | tests/test_packaging.py::test_the_executed_check_rejects_an_unsigned_file_that_is_not_a_stub | the kit check calls Get-AuthenticodeSignature, which is Windows only (D-TEST-1023)
+darwin | tests/test_packaging.py::test_the_executed_check_requires_all_four_pinned_stub_paths | the kit check calls Get-AuthenticodeSignature, which is Windows only (D-TEST-1023)
+darwin | tests/test_packaging.py::test_the_executed_check_scans_a_hidden_unsigned_binary | the kit check calls Get-AuthenticodeSignature, which is Windows only (D-TEST-1023)
+darwin | tests/test_packaging.py::test_the_executed_cn_reader_keeps_the_comma_for_both_string_encodings | the kit check calls Get-AuthenticodeSignature, which is Windows only (D-TEST-1023)
+darwin | tests/test_packaging.py::test_the_executed_cn_reader_rejects_a_cn_that_does_not_decode | the kit check calls Get-AuthenticodeSignature, which is Windows only (D-TEST-1023)
+darwin | tests/test_packaging.py::test_the_executed_cn_reader_rejects_a_duplicate_cn | the kit check calls Get-AuthenticodeSignature, which is Windows only (D-TEST-1023)
+darwin | tests/test_packaging.py::test_the_executed_cn_reader_rejects_a_multi_valued_rdn_with_a_cn | the kit check calls Get-AuthenticodeSignature, which is Windows only (D-TEST-1023)
+darwin | tests/test_packaging.py::test_the_executed_version_check_requires_the_exact_pinned_version | the kit check calls Get-AuthenticodeSignature, which is Windows only (D-TEST-1023)
+darwin | tests/test_packaging.py::test_the_four_named_stubs_pass_the_stub_rule | the kit check calls Get-AuthenticodeSignature, which is Windows only (D-TEST-1023)
+darwin | tests/test_packaging.py::test_the_preflight_finds_git_for_windows_bash_with_no_bash_on_path | Git for Windows' own bash, Windows only
+darwin | tests/test_platform.py::test_same_data_home_different_case_gives_same_name | case-insensitive paths are the Windows rule
+darwin | tests/test_platform.py::test_windows_same_data_home_cannot_hold_twice | Windows mutex test
+darwin | tests/test_platform.py::test_windows_two_different_data_homes_can_both_hold_lock | Windows mutex test
+darwin | tests/test_quick_round_browser.py::test_record_a_swipe_a_snooze_with_undo_and_a_tab_change | set KESTREL_QR_SHOTS to record
+darwin | tests/test_red_first_debt.py::test_an_edited_manifest_is_refused | the public tree carries no debt manifest
+darwin | tests/test_red_first_debt.py::test_an_edited_merged_before_rule_list_is_refused | the public tree carries no debt manifest
+darwin | tests/test_red_first_debt.py::test_the_real_manifest_resolves_here_and_its_digest_matches | the public tree carries no debt manifest
+darwin | tests/test_runs_browser.py::test_this_run_only_asks_before_anything_goes_online | the menu is only there while idle
+darwin | tests/test_sign_rehearsal.py::test_a_cap_below_four_is_refused | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_a_duplicated_step_or_wrong_job_fails | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_a_missing_project_python_names_the_python_switch | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_an_empty_publisher_is_the_shared_rules_binding_error | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_clears_azure_and_identity_environment_variables | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_concurrent_calls_cannot_exceed_the_cap | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_junction_output_directory_is_refused | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_metadata_only_spends_no_signature | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_metadata_only_writes_the_account_argument_not_the_az_object | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_metadata_readback_mismatch_fails | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_metadata_readback_rejects_a_wrong_account | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_missing_output_fails | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_no_script_reassigns_a_parameter_name | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_not_logged_in_stops_before_the_kit_or_a_signature | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_one_drive_output_directory_is_refused | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_output_directory_inside_the_repository_is_refused | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_output_directory_must_be_empty | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_pwsh_output_wrap_is_flattened | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_pwsh_output_wrap_is_flattened_when_the_error_is_coloured | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_refuses_a_profile_that_does_not_exactly_match_expected | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_refuses_a_service_principal_login | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_refuses_an_account_that_is_an_az_object | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_refuses_an_empty_expected_profile | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_refuses_an_empty_production_profile | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_refuses_an_empty_profile | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_refuses_the_production_profile | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_refuses_when_the_user_object_id_cannot_be_read | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_spend_requires_confirming_the_test_profile_type | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_stale_counter_is_refused | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_stale_metadata_is_replaced_and_matches_the_inputs | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_the_cap_cannot_be_raised_above_six | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_the_cap_stops_the_signing_loop | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_the_counting_signtool_counts_with_windows_find_whatever_the_path_holds | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_the_default_cap_is_four_with_a_hard_maximum_of_six | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_the_post_check_passes_test_mode_outputs_with_a_non_empty_publisher | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_the_project_python_is_resolved_from_dot_venv | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_the_real_wrapper_copies_the_inno_uninstaller_temp_file | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_the_real_wrapper_counts_before_it_signs_under_each_shell | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_the_real_wrapper_does_not_copy_a_non_temp_uninstaller_name | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_the_real_wrapper_stops_at_the_cap_under_each_shell | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_the_real_wrapper_without_rehearsal_variables_is_unchanged | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_the_rehearsal_passes_a_non_empty_publisher_to_the_post_check | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_the_rehearsal_uses_the_test_job_bodies_and_they_match_production | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_the_script_extracts_the_workflow_steps_it_runs | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_the_workflow_step_sets_the_stop_preference | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_the_wrapper_uses_no_windows_powershell_5_1_incompatible_apis | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_unc_output_directory_is_refused | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+darwin | tests/test_sign_rehearsal.py::test_without_spend_signatures_nothing_is_called | the rehearsal runs the Windows signing tools; skipped only where os.name is not nt, and Windows runs all of them (D-TEST-1023)
+win32 | tests/test_backup_honesty.py::test_a_database_file_that_is_a_link_is_refused_in_those_words | this Windows account cannot create file symlinks (no administrator rights or Developer Mode)
+win32 | tests/test_backup_page.py::test_a_profile_that_is_a_link_or_hard_link_is_never_exported | this Windows account cannot create file symlinks (no administrator rights or Developer Mode)
+win32 | tests/test_backup_restore.py::test_a_backup_copies_no_file_through_a_link_in_the_ml_folder | this Windows account cannot create file symlinks (no administrator rights or Developer Mode)
+win32 | tests/test_backup_restore.py::test_a_database_that_is_a_link_is_never_copied_into_a_backup | this Windows account cannot create file symlinks (no administrator rights or Developer Mode)
+win32 | tests/test_backup_restore.py::test_a_file_name_that_is_not_text_does_not_stop_a_backup | only Linux file systems accept a file name that is not UTF-8
+win32 | tests/test_backup_restore.py::test_no_link_or_hard_link_anywhere_in_the_data_folder_enters_a_backup | this Windows account cannot create file symlinks (no administrator rights or Developer Mode)
+win32 | tests/test_boundary_clock_plugin.py::test_local_days_ago_counts_calendar_days_across_daylight_saving | TZ switching is POSIX only
+win32 | tests/test_check_runner.py::test_browser_workers_honor_the_cpus_this_process_may_use_and_the_environment | no CPU affinity on this platform
+win32 | tests/test_diagnostics_log_window.py::test_a_link_or_hard_link_in_the_log_folder_never_reaches_the_bundle | this Windows account cannot create file symlinks (no administrator rights or Developer Mode)
+win32 | tests/test_diagnostics_log_window.py::test_a_log_name_that_is_not_text_is_named_and_does_not_stop_the_bundle | only Linux file systems accept a file name that is not UTF-8
+win32 | tests/test_dialog_late_answer_browser.py::test_a_slow_answer_never_opens_on_the_next_page | Playwright's WebKit for Windows crashes on every move to another page of the app, with nothing held; the macOS WebKit is the one that counts
+win32 | tests/test_docs_convert.py::test_doc_converts_through_soffice_in_a_temp_dir | stand-in soffice is a POSIX shell script
+win32 | tests/test_docs_convert.py::test_doc_soffice_failure_is_a_message_not_a_crash | stand-in soffice is a POSIX shell script
+win32 | tests/test_extension_browser.py::test_the_posix_extension_id_is_the_sha256_of_the_utf8_path | the pinned vector is the POSIX rule
+win32 | tests/test_import_dead_end_browser.py::test_a_chosen_file_can_be_removed_in_one_step | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_import_dead_end_browser.py::test_a_file_chosen_after_pasting_can_be_swapped_back_to_the_pasted_text | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_import_dead_end_browser.py::test_a_reload_restores_the_draft_and_the_status | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_import_dead_end_browser.py::test_a_restore_from_settings_in_this_tab_cannot_bring_the_draft_back | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_import_dead_end_browser.py::test_a_second_tab_open_during_a_reset_cannot_bring_the_draft_back | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_import_dead_end_browser.py::test_after_a_reload_the_status_describes_the_box_it_finds | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_import_dead_end_browser.py::test_after_a_reload_the_status_matches_the_boxes | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_import_dead_end_browser.py::test_an_accepted_import_clears_nothing_it_does_not_own | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_import_dead_end_browser.py::test_an_accepted_import_drops_the_draft_and_a_failed_one_keeps_it | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_import_dead_end_browser.py::test_an_import_left_midway_can_be_started_again | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_import_dead_end_browser.py::test_an_in_place_page_of_restored_data_never_restores_the_old_draft | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_import_dead_end_browser.py::test_an_old_draft_never_replaces_what_is_being_typed | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_import_dead_end_browser.py::test_clearing_the_box_drops_the_draft | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_import_dead_end_browser.py::test_edit_with_an_empty_box_just_fills_it | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_import_dead_end_browser.py::test_edit_with_text_in_the_box_adds_the_read_text_below_it_and_says_so | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_import_dead_end_browser.py::test_leaving_settings_mid_restore_and_typing_cannot_re_save_the_old_draft | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_import_dead_end_browser.py::test_nothing_is_kept_outside_the_page | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_import_dead_end_browser.py::test_remove_and_start_again_never_touch_the_box | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_import_dead_end_browser.py::test_removing_after_a_read_clears_everything_and_frees_the_form | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_import_dead_end_browser.py::test_text_pasted_after_a_file_wins_and_the_screen_says_so | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_import_dead_end_browser.py::test_the_controls_are_reachable_by_tab_and_the_status_is_live | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_import_dead_end_browser.py::test_the_read_text_can_be_edited | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_import_dead_end_browser.py::test_typing_after_an_edit_loses_nothing | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_import_progress_browser.py::test_a_chosen_resume_name_is_bold_and_larger_on_profile_documents | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_import_progress_browser.py::test_a_failed_proposal_ends_the_spinner_and_says_so_with_try_again | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_import_progress_browser.py::test_a_hang_shows_the_long_wait_line_then_ends_with_a_message | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_import_progress_browser.py::test_a_refused_upload_shows_its_code_under_the_sentence | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_import_progress_browser.py::test_a_second_send_while_one_runs_is_ignored | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_import_progress_browser.py::test_the_online_path_shows_the_processing_panel_in_the_click | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_import_progress_browser.py::test_try_again_on_the_online_path_asks_for_consent_again_and_never_posts_alone | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_import_progress_browser.py::test_try_again_sends_the_same_import_once_more | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_inprocess_embed.py::test_real_bundled_model_embeds_offline_and_ranks_sensibly | bundled model not installed; run scripts/fetch_embed_model.py
+win32 | tests/test_install_id_contract.py::test_the_socket_guard_records_the_network_and_lets_a_local_unix_socket_through | this platform has no Unix sockets (Windows)
+win32 | tests/test_layout_crawl_browser.py::test_dialog_crawl | soak tier: set KESTREL_LAYOUT_CRAWL=1 to run the layout crawl
+win32 | tests/test_layout_crawl_browser.py::test_fetched_dialog_crawl | soak tier: set KESTREL_LAYOUT_CRAWL=1 to run the layout crawl
+win32 | tests/test_layout_crawl_browser.py::test_layout_crawl | soak tier: set KESTREL_LAYOUT_CRAWL=1 to run the layout crawl
+win32 | tests/test_learning_ledger.py::test_reset_removes_a_planted_link_and_never_the_file_it_points_at | this Windows account cannot create file symlinks (no administrator rights or Developer Mode)
+win32 | tests/test_learning_ledger.py::test_the_learning_tab_lists_a_link_as_a_link_and_credits_only_kestrels_names | this Windows account cannot create file symlinks (no administrator rights or Developer Mode)
+win32 | tests/test_left_out_reporting.py::test_a_backup_names_every_file_it_left_out_and_says_links_are_not_followed | this Windows account cannot create file symlinks (no administrator rights or Developer Mode)
+win32 | tests/test_left_out_reporting.py::test_a_prep_pack_pdf_that_is_a_link_is_said_to_be_a_link_not_missing | this Windows account cannot create file symlinks (no administrator rights or Developer Mode)
+win32 | tests/test_left_out_reporting.py::test_a_profile_yml_that_is_a_link_is_said_to_be_refused_not_missing | this Windows account cannot create file symlinks (no administrator rights or Developer Mode)
+win32 | tests/test_left_out_reporting.py::test_the_diagnostics_bundle_names_every_log_it_left_out | this Windows account cannot create file symlinks (no administrator rights or Developer Mode)
+win32 | tests/test_lost_input_browser.py::test_a_note_composed_by_an_input_method_as_its_box_arrives_is_saved | only Chromium's test protocol can compose text
+win32 | tests/test_lost_input_browser.py::test_a_press_never_acts_on_what_took_its_place | only Chromium's test protocol can hold a finger down
+win32 | tests/test_lost_input_browser.py::test_a_tap_on_a_row_drawn_again_still_opens_it | only Chromium's test protocol can hold a finger down
+win32 | tests/test_ollama_env.py::test_a_rewrite_keeps_the_permission_bits_where_fchmod_exists | this system has no os.fchmod
+win32 | tests/test_ollama_env.py::test_a_symlink_loop_profile_blocks_and_never_crashes | this system cannot create a symlink
+win32 | tests/test_ollama_env.py::test_a_symlinked_profile_keeps_its_link | this system cannot create a symlink
+win32 | tests/test_ollama_env.py::test_undo_keeps_an_empty_symlinked_dotfile | this system cannot create a symlink
+win32 | tests/test_pipeline_view.py::test_new_today_starts_at_local_midnight_not_utc | TZ switching is POSIX only
+win32 | tests/test_platform.py::test_focus_failure_on_second_instance_never_raises | flock path is macOS/Linux
+win32 | tests/test_platform.py::test_lock_file_detects_a_second_instance_and_focuses_it | flock path is macOS/Linux
+win32 | tests/test_profile_browser.py::test_a_box_clicked_at_the_foot_stays_above_the_rising_bar | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_profile_browser.py::test_a_click_in_the_focused_field_never_moves_the_page | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_profile_browser.py::test_a_field_focused_without_the_browser_scrolling_is_brought_above_the_bar | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_profile_browser.py::test_a_help_flyout_taking_focus_never_scrolls_the_page_behind_it | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_profile_browser.py::test_a_shrunken_visible_area_never_moves_the_bar_or_its_toasts | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_profile_browser.py::test_a_tick_box_mostly_behind_the_bar_is_ticked_by_one_click | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_profile_browser.py::test_a_tick_box_that_takes_no_focus_from_the_click_is_still_brought_above_the_bar | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_profile_browser.py::test_tabbing_through_the_profile_form_never_focuses_a_control_under_the_bar | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_profile_browser.py::test_the_bars_scroll_room_goes_after_save_discard_and_leaving | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_profile_browser.py::test_the_phone_bar_never_crosses_the_navigation_while_it_slides | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_profile_browser.py::test_the_phone_toasts_rise_clear_of_the_bar_with_a_gap | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_profile_browser.py::test_the_rising_bar_never_covers_a_box_ticked_at_the_foot | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_profile_browser.py::test_the_rising_bar_never_covers_the_field_being_typed_in | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_profile_browser.py::test_the_save_buttons_are_never_covered_while_the_page_scrolls | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_quick_round_browser.py::test_record_a_swipe_a_snooze_with_undo_and_a_tab_change | set KESTREL_QR_SHOTS to record
+win32 | tests/test_red_first_debt.py::test_an_edited_manifest_is_refused | the public tree carries no debt manifest
+win32 | tests/test_red_first_debt.py::test_an_edited_merged_before_rule_list_is_refused | the public tree carries no debt manifest
+win32 | tests/test_red_first_debt.py::test_the_real_manifest_resolves_here_and_its_digest_matches | the public tree carries no debt manifest
+win32 | tests/test_refusal_told_browser.py::test_a_failed_add_is_told | Playwright's WebKit for Windows crashes on every move to another page
+win32 | tests/test_refusal_told_browser.py::test_a_refused_add_is_told_when_the_page_was_left_with_its_sheet_open | Playwright's WebKit for Windows crashes on every move to another page
+win32 | tests/test_release_macos.py::test_a_failed_retina_merge_uses_a_1x_copy_with_no_2x_beside_it | stand-in tools need a POSIX shell
+win32 | tests/test_release_macos.py::test_a_missing_tap_token_stops_with_its_name_before_the_checkout | stand-in tools need a POSIX shell
+win32 | tests/test_release_macos.py::test_a_release_fails_verification_on_any_wrong_answer_and_says_why | stand-in tools need a POSIX shell
+win32 | tests/test_release_macos.py::test_a_release_passes_verification_only_after_every_check_ran | stand-in tools need a POSIX shell
+win32 | tests/test_release_macos.py::test_a_release_with_secrets_but_no_variables_stops_and_names_them | stand-in tools need a POSIX shell
+win32 | tests/test_release_macos.py::test_a_signed_release_checks_the_tap_token_before_anything_is_published | stand-in tools need a POSIX shell
+win32 | tests/test_release_macos.py::test_a_test_signature_must_be_refused_by_gatekeeper | stand-in tools need a POSIX shell
+win32 | tests/test_release_macos.py::test_an_unreadable_image_size_stops_signing_and_shows_what_hdiutil_said | stand-in tools need a POSIX shell
+win32 | tests/test_release_macos.py::test_an_unsigned_tag_release_says_so_and_a_partial_one_names_every_missing_value | stand-in tools need a POSIX shell
+win32 | tests/test_release_macos.py::test_any_window_failure_or_leak_makes_the_plain_image | stand-in tools need a POSIX shell
+win32 | tests/test_release_macos.py::test_mac_preflight_chooses_the_mode_by_running_its_own_script | stand-in tools need a POSIX shell
+win32 | tests/test_release_macos.py::test_signing_goes_inside_out_with_the_hardened_runtime_then_signs_the_image | stand-in tools need a POSIX shell
+win32 | tests/test_release_macos.py::test_the_build_lays_out_the_window_with_the_retina_background | stand-in tools need a POSIX shell
+win32 | tests/test_release_macos.py::test_the_certificate_file_is_removed_and_nothing_secret_is_printed | stand-in tools need a POSIX shell
+win32 | tests/test_release_macos.py::test_the_keychain_and_key_are_removed_even_after_a_failed_run | stand-in tools need a POSIX shell
+win32 | tests/test_release_macos.py::test_the_layout_image_grows_before_it_is_signed_in_place | stand-in tools need a POSIX shell
+win32 | tests/test_release_macos.py::test_the_notary_key_file_is_removed_and_never_printed | stand-in tools need a POSIX shell
+win32 | tests/test_release_macos.py::test_the_read_write_build_leaves_room_and_names_the_layout_image | stand-in tools need a POSIX shell
+win32 | tests/test_release_macos.py::test_the_window_is_built_by_a_python_whose_path_holds_a_space | stand-in tools need a POSIX shell
+win32 | tests/test_release_macos.py::test_with_no_apple_values_the_preflight_never_stops_a_release | stand-in tools need a POSIX shell
+win32 | tests/test_release_macos.py::test_without_dmgbuild_the_build_says_so_loudly_and_makes_the_plain_image | stand-in tools need a POSIX shell
+win32 | tests/test_reranker_signing.py::test_a_download_folder_swapped_for_a_link_after_the_check_is_not_followed | this OS cannot work relative to an open folder; the path checks cover it
+win32 | tests/test_reranker_signing.py::test_a_link_in_the_ml_folder_to_a_file_outside_is_never_read | this Windows account cannot create file symlinks (no administrator rights or Developer Mode)
+win32 | tests/test_reranker_signing.py::test_a_refused_signing_key_is_set_aside_with_a_warning_never_overwritten | this Windows account cannot create file symlinks (no administrator rights or Developer Mode)
+win32 | tests/test_reranker_signing.py::test_a_signing_key_that_is_a_link_is_not_used | this Windows account cannot create file symlinks (no administrator rights or Developer Mode)
+win32 | tests/test_reranker_signing.py::test_an_ml_folder_swapped_for_a_link_after_the_check_is_not_followed | this OS cannot work relative to an open folder; the path checks cover it
+win32 | tests/test_reranker_signing.py::test_the_key_file_is_owner_only_on_posix | POSIX permission bits
+win32 | tests/test_review_today_round.py::test_port_free_is_not_fooled_by_time_wait | SO_REUSEADDR is left alone on Windows
+win32 | tests/test_runs_browser.py::test_this_run_only_asks_before_anything_goes_online | the menu is only there while idle
+win32 | tests/test_signing_recovery.py::test_a_link_at_the_temporary_name_is_never_written_through | this Windows account cannot create file symlinks (no administrator rights or Developer Mode)
+win32 | tests/test_test_floor.py::test_a_pytest_timeout_is_not_proof_a_rule_was_wrong_on_the_parent | no SIGALRM here; test_a_timeout_shaped_failure_record_is_not_proof_on_any_platform covers every platform
+win32 | tests/test_today.py::test_ghosting_counts_the_local_day_of_the_last_activity | TZ switching is POSIX only

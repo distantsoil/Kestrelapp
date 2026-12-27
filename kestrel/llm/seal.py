@@ -35,12 +35,16 @@ is hardened against someone building one on purpose.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, replace
 from typing import Any
 
+from sqlalchemy.exc import SQLAlchemyError
+
+from kestrel.db import send_mark
 from kestrel.errors import (
     STOP_EMPLOYER_CHANGED,
     STOP_KINDS,
@@ -253,6 +257,31 @@ async def check_at_the_door(messages: list[dict], *, approval: Any = None) -> No
 
         raise SealRefused(ESCALATION_NOT_CONFIRMED,
                           "the approval came with no seal reserved for its request")
+
+
+@contextlib.asynccontextmanager
+async def marked(covered: list[dict] | None) -> AsyncIterator[None]:
+    """Mark the leased task before text for an external backend can leave (D-QUEUE-40021), and
+    take the mark back when nothing left: a refusal here, a check that could not read the
+    database, or a connection that never opened. A cancel or any other failure keeps it and is
+    noted as a send with no answer, which the queue does not repeat (D-QUEUE-40025). With no
+    leased task there is no row to mark."""
+    mark = send_mark.LEASED.get() if covered is not None else None
+    if mark is None:
+        yield
+        return
+    from kestrel.llm.client import OnlineSendHeld, _never_left
+
+    if not await mark.sending():
+        raise OnlineSendHeld("the task is no longer this worker's; nothing was sent")
+    try:
+        yield
+    except BaseException as exc:
+        if isinstance(exc, (OnlineSendHeld, SealRefused, SQLAlchemyError)) or _never_left(exc):
+            await mark.not_sent()
+        else:
+            mark.unanswered = True
+        raise
 
 
 def last_look(messages: list[dict]) -> None:

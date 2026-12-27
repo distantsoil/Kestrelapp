@@ -46,17 +46,10 @@ FORWARDED = {
     ("kestrel/pipeline/tier2.py", "plan.refuse"),
     ("kestrel/pipeline/tier2.py", "result.error"),
     ("kestrel/pipeline/_shared.py", "(error_prefix + reason)[:4000]"),
-    # The same reason, with the guard's typed kind added on its own last line (D-UI-550).
-    ("kestrel/pipeline/_shared.py", "tag((error_prefix + (error or ''))[:3900], kind_of(error))"),
-    # Model-call failures stored by each module's quarantine writer: the reasons come from the
-    # client and guard producers checked in _produced() below.
-    ("kestrel/analytics/summary.py", "(error or '')[:4000]"),
-    ("kestrel/ingest/triggers.py", "(error or '')[:4000]"),
-    ("kestrel/interview/mock.py", "(error or '')[:4000]"),
-    ("kestrel/interview/stories.py", "(error or '')[:4000]"),
-    ("kestrel/negotiation/scripts.py", "(error or '')[:4000]"),
-    ("kestrel/research/company.py", "(error or '')[:4000]"),
-    ("kestrel/research/contacts.py", "(error or '')[:4000]"),
+    # The same reason, with the guard's typed kind added on its own last line (D-UI-550), or alone
+    # for the callers that never stored a kind (D-ARCH-40084).
+    ("kestrel/pipeline/_shared.py",
+     "tag(reason[:3900], kind_of(error)) if keep_kind else reason[:4000]"),
     # A scoring task that used its last try (D-WORKER-5): the row passes on the task's own last
     # error, which the handlers and the client produce (checked below), behind a fixed mark.
     ("kestrel/pipeline/deadletter.py", "(prefix + DEAD_TASK_MARK + error)[:4000]"),

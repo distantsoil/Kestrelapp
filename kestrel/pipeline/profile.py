@@ -146,7 +146,12 @@ def load_profile(track: str) -> SimpleNamespace | None:
     EMPTY profile, never the example. None when the file exists but has no block for the track.
     `requires_sponsorship` is always present (defaults False) so the sponsorship rules never trip
     on a missing attribute."""
-    data = _load_yaml()
+    return track_profile(_load_yaml(), track)
+
+
+def track_profile(data: dict, track: str) -> SimpleNamespace | None:
+    """`load_profile` for a file already read: a save and an Undo ask this before the file
+    becomes the profile (D-UI-39995)."""
     if not data:
         return _build(empty_block(track))
     block = data.get(track)

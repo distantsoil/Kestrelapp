@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -40,6 +41,7 @@ def check(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "_stress_gate", lambda *args: True)
     monkeypatch.setattr(module, "_coverage_step", lambda *args: True)
     monkeypatch.setattr(module, "_red_first_gate", lambda: True)
+    monkeypatch.setattr(module, "_skips_allowed", lambda *args: True, raising=False)
     monkeypatch.setattr(module, "_known_facts_line", lambda: None)
     monkeypatch.setattr(module.test_floor, "debt_history_problems", lambda *a: [], raising=False)
     monkeypatch.setattr(module, "FAILFAST_RECORD", tmp_path / "failfast-last.json")
@@ -77,6 +79,25 @@ def test_a_passing_full_gate_lists_every_stage_and_still_ends_with_its_pass_line
                             "S11 red-first", "total"]
     assert lines[-1] == "Ready to push."
     assert lines.index(HEADER) < len(lines) - 1
+
+
+@pytest.mark.parametrize("stage", ["S7 suite", "S6 browser"])
+def test_a_skip_that_is_not_allowed_stops_the_full_gate_at_its_stage(
+        check, monkeypatch, capsys, stage):
+    """Each stage hands over the report its own pytest run wrote (#328, D-GATE-37701)."""
+    browser = stage == "S6 browser"
+    monkeypatch.setattr(check, "_plan_diff_guards",
+                        lambda: (["tests/test_nav_browser.py"] if browser else [], {}, []))
+    monkeypatch.setattr(check, "_browser_evidence_gate", lambda *args: True)
+    written, read = [], []
+    monkeypatch.setattr(check, "_run_pytest", lambda cmd, extra_env=None: (
+        written.append(cmd[cmd.index("--junitxml") + 1] if "--junitxml" in cmd else None)
+        or True, []))
+    monkeypatch.setattr(check, "_skips_allowed", lambda path: read.append(str(path)) or False,
+                        raising=False)
+    assert check.main([]) == 1
+    assert read == written[:1] and written[0] is not None
+    assert _rows(_lines(capsys))[-2:] == [stage, "total"]
 
 
 def test_a_failing_full_gate_lists_the_stages_that_ran_and_keeps_its_last_line(
@@ -190,6 +211,22 @@ def test_the_recorded_quick_run_still_records_its_pass_line(check, monkeypatch, 
     assert '"last_line": "Quick checks passed; run the full check before pushing."' in record
     assert '"passed": true' in record
     assert HEADER in _lines(capsys)
+
+
+def test_a_callers_pytest_settings_never_choose_what_the_gate_runs(monkeypatch, tmp_path):
+    """PYTEST_ADDOPTS="-k one" in the shell would pass a gate that ran one test (#328)."""
+    (tmp_path / "test_two.py").write_text(
+        "def test_one():\n    pass\n\n\ndef test_other():\n    pass\n", encoding="utf-8")
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-k one")
+    monkeypatch.setenv("PYTEST_PLUGINS", "invented_missing_plugin")
+    spec = importlib.util.spec_from_file_location("check_callers_settings", CHECK)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setattr(module.diff_gate, "ROOT", tmp_path)
+    ok, _skips = module._run_pytest([sys.executable, "-m", "pytest", "-p", "no:cacheprovider",
+                                     "--basetemp", str(tmp_path / "t"), "--rootdir",
+                                     str(tmp_path), str(tmp_path)])
+    assert ok is True and module.LAST_RUN["passed"] == 2
 
 
 def test_every_pytest_run_asks_for_the_slowest_tests_and_keeps_the_command_end(monkeypatch,

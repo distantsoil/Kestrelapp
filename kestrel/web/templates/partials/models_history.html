@@ -26,7 +26,7 @@
     Online sends are opt-in per opportunity and only happen after you confirm the payload. Manage keys under <a class="k-link" href="/settings#hosted">Settings &gt; This computer</a>.</p>
 
   <h4>Comparison by step, model, and prompt version</h4>
-  <p class="k-muted"><span class="mo-sorthint">Click a column header to sort. </span>Agreement is exact-verdict agreement with your latest label on the same opportunity; Rated is its denominator. Cost is summed from online sends; local models show "local".</p>
+  <p class="k-muted"><span class="mo-sorthint">Click a column header to sort. </span>Agreement is exact-verdict agreement with your latest label on the same opportunity; Rated is its denominator. For Quick screen it is keep or skip: only a pass from you counts as skip. Cost is summed from online sends; local models show "local".</p>
   <div class="mo-scroll"><table class="k-table" id="model-compare">
     <thead><tr><th data-sort="num">Step</th><th data-sort="text">Model</th><th data-sort="text">Prompt</th><th data-sort="num">Rated</th><th data-sort="num">Mean score</th><th>Verdicts</th><th data-sort="num">Agreement</th><th data-sort="num">Score error</th><th data-sort="num">Latency ms</th><th data-sort="num">Tokens in / out</th><th data-sort="num">Cost</th></tr></thead>
     <tbody>
@@ -39,7 +39,7 @@
         <td data-label="Mean score" data-v="{{ r.mean_score if r.mean_score is not none else -1 }}">{% if r.mean_score is not none %}{{ '%.2f'|format(r.mean_score) }}{% else %}-{% endif %}</td>
         <td data-label="Verdicts">{% for v, c in r.verdicts.items()|sort %}{{ v }} {{ c }}{% if not loop.last %}, {% endif %}{% endfor %}</td>
         <td data-label="Agreement" data-v="{{ r.agreement_rate if r.agreement_rate is not none else -1 }}">{% if r.insufficient %}<span class="k-pill">{{ too_few_text(r.n_labeled) }}</span>{% elif r.agreement_rate is not none %}{{ '%.0f'|format(r.agreement_rate * 100) }}% of {{ r.n_labeled }}{% else %}too few to judge{% endif %}</td>
-        <td data-label="Score error" data-v="{{ r.mean_abs_score_error if r.mean_abs_score_error is not none else 99 }}">{% if r.insufficient %}<span class="k-pill">{{ too_few_text(r.n_labeled) }}</span>{% elif r.mean_abs_score_error is not none %}{{ '%.2f'|format(r.mean_abs_score_error) }}{% else %}-{% endif %}</td>
+        <td data-label="Score error" data-v="{{ r.mean_abs_score_error if r.mean_abs_score_error is not none else 99 }}">{% if r.mean_abs_score_error is not none %}{{ '%.2f'|format(r.mean_abs_score_error) }}{% elif r.n_scored or r.insufficient %}<span class="k-pill">{{ too_few_text(r.n_scored) }}</span>{% else %}-{% endif %}</td>
         <td data-label="Latency ms" data-v="{{ r.mean_latency_ms or 0 }}">{% if r.mean_latency_ms is not none %}{{ '%.0f'|format(r.mean_latency_ms) }}{% else %}-{% endif %}</td>
         <td data-label="Tokens in / out" data-v="{{ r.mean_prompt_tokens or 0 }}">{% if r.mean_prompt_tokens is not none %}{{ '%.0f'|format(r.mean_prompt_tokens) }} / {{ '%.0f'|format(r.mean_completion_tokens) }}{% else %}-{% endif %}</td>
         <td data-label="Cost" data-v="{{ r.cost_usd if r.cost_usd is not none else -1 }}">{{ r.cost_label }}{% if r.hosted %} <span class="k-muted">({{ r.n_costed_sends }} of {{ r.n_hosted_sends }} sends priced)</span>{% endif %}</td>

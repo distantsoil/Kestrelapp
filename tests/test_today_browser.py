@@ -35,6 +35,7 @@ from tests.browser import (
     wait_for_layout,
 )
 from tests.browser_plugin import browser_artifacts  # noqa: F401
+from tests.test_layout_crawl_browser import _CHECK_JS
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("KESTREL_LIVE_BROWSER") != "1",
@@ -954,7 +955,8 @@ def test_a_day_with_nothing_new_reads_as_the_last_run_not_as_a_failure(live, the
         ctx.close()
 
 
-@pytest.mark.parametrize("theme,width", [("light", 1280), ("dark", 1280), ("light", 390)])
+@pytest.mark.parametrize("theme,width", [("light", 1280), ("dark", 1280), ("light", 390),
+                                         ("dark", 390)])
 def test_the_empty_matches_list_item_keeps_its_text_and_scan_button(live, theme, width):
     _empty_run("done")
     ctx, page, errors = _page(live, theme, width)
@@ -973,6 +975,7 @@ def test_the_empty_matches_list_item_keeps_its_text_and_scan_button(live, theme,
             assert box["l"] <= content["l"] < content["r"] <= box["r"]
             assert box["tp"] <= content["tp"] < content["bt"] <= box["bt"]
         card.scroll_into_view_if_needed()
+        assert page.evaluate(_CHECK_JS) == []  # overlap, clipping, sideways scroll (issue 314)
         _shot(page, f"today-empty-card-{theme}-{width}")
         assert not errors, errors
     finally:

@@ -17,9 +17,29 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, runtime_checkable
 
-from kestrel.ingest.base import AdapterError, SourceConfigError  # re-exported for signal sources
+import httpx
 
-__all__ = ["RawSignal", "SignalSource", "SourceConfigError", "AdapterError"]
+from kestrel.ingest.base import AdapterError, SourceConfigError  # re-exported for signal sources
+from kestrel.netloc import log_host
+
+__all__ = ["RawSignal", "SignalSource", "SourceConfigError", "AdapterError", "site_problem",
+           "was_limited"]
+
+
+def site_problem(url: str, exc: BaseException) -> str:
+    """Why one feed or page was not read, for the person: its host and a reason chosen from the
+    exception's type. Never the full address or the exception's text, which can hold a token."""
+    host = log_host(url)
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"{host} answered {exc.response.status_code}"
+    if isinstance(exc, PermissionError):
+        return f"{host} does not let programs read this page (robots.txt)"
+    return f"{host} could not be reached"
+
+
+def was_limited(exc: BaseException) -> bool:
+    """True for a 429, which slows a check down and is never a failed one."""
+    return isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429
 
 
 @dataclass

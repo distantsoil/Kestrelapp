@@ -226,6 +226,17 @@ async def test_tick_add_and_the_tile_count():
         assert "Write a question first" in _toast(c.post(f"/prep/{opp}/ask", data={"question": " "}))["message"]
 
 
+async def test_a_question_posted_for_a_role_with_no_pack_is_kept_and_answered():
+    """The card is only on a built pack; a tab left open can still post after the pack is gone."""
+    ids = await prep_seed.seed_async(with_pack=False)
+    opp = ids[LARK]["opp"]
+    with _client() as c:
+        r = c.post(f"/prep/{opp}/ask", data={"question": "Who else decides?"})
+        assert r.status_code == 200 and "Added to your questions." in _toast(r)["message"]
+        assert "pp-ready" not in r.text
+        assert c.post(f"/prep/{opp}/ask/tick", data={"i": "0"}).status_code == 200
+
+
 async def test_people_you_add_are_your_own_notes():
     ids = await prep_seed.seed_async(with_pack=True)
     opp = ids[LARK]["opp"]
@@ -439,6 +450,7 @@ async def _fake_submit(session, client, mock_session_id, answer, *, ran_on=None,
     _Fake.calls.append((answer, ran_on, client.settings.llm.tiers["tier2"].backend))
     ms = await session.get(MockSession, mock_session_id)
     t = [dict(x) for x in ms.transcript]
+    t[-1].pop("draft", None)  # as the real one does for the text it judged
     t[-1].update(answer=answer, ran_on=ran_on,
                  critique={"worked_well": "Clear result.", "improvements": ["Cut the setup."]},
                  scores={"structure": 4.5, "specificity": 4.0, "relevance": 4.5, "length": 3.0,

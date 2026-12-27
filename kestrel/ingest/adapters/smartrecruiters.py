@@ -19,26 +19,25 @@ GOTCHAS this adapter handles:
     into "City, Region, Country".
   - `typeOfEmployment` may be an object ({"id", "label"}) or a bare value; employment_type takes
     its `label` when it is an object.
-  - On a LIST HTTP error the run degrades to `partial` via AdapterError (never aborts the batch);
-    a single failing DETAIL skips only that one posting.
+  - An error on the first LIST page degrades the run to `partial` via AdapterError; a later page, a
+    failing DETAIL or an odd record costs only those postings, and the run says so (BoardRead).
 """
 
 from __future__ import annotations
 
+from collections.abc import AsyncGenerator
 from typing import Any
 
 import httpx
 
 from kestrel.ingest.base import (
     AdapterError,
-    NoticeKind,
-    PostingBatch,
     RawPosting,
+    ShapeError,
     SourceConfigError,
-    Unread,
-    failure_kind,
     path_segment,
 )
+from kestrel.ingest.board_read import BoardRead, Page
 
 _BASE = "https://api.smartrecruiters.com/v1/companies"
 _PAGE = 100  # SmartRecruiters caps the postings page at 100.
@@ -62,29 +61,20 @@ class SmartRecruitersAdapter:
         company = config["company"]  # CASE SENSITIVE — pass through unchanged
         max_results = _positive_int(config.get("max_results"), _DEFAULT_MAX_RESULTS)
 
-        items = await self._fetch_list(company, max_results, client)
+        read = BoardRead("SmartRecruiters", company, max_results)
+        await read.pages(
+            self._pages(company, client),
+            lambda item: isinstance(item, dict) and item.get("id") not in (None, ""),
+            lambda item: item["id"],
+        )
+        return await read.details(
+            lambda item: self._detail(company, str(item["id"]), client),
+            lambda item, detail: self._to_posting(item, detail, company),
+        )
 
-        postings = PostingBatch()
-        unread = Unread()  # roles whose detail could not be read, by the kind each failed with
-        for item in items:
-            if not isinstance(item, dict):
-                continue
-            posting_id = item.get("id")
-            if posting_id in (None, ""):
-                continue
-            detail = await self._fetch_detail(company, str(posting_id), client)
-            if isinstance(detail, NoticeKind):
-                unread.add(detail)  # a single failing DETAIL skips only this posting, and is said
-                continue
-            postings.append(self._to_posting(item, detail, company))
-        for notice in unread.notices("SmartRecruiters", company):
-            postings.add(notice)
-        return postings
-
-    async def _fetch_list(self, company: str, max_results: int, client: Any) -> list[dict]:
-        collected: list[dict] = []
+    async def _pages(self, company: str, client: Any) -> AsyncGenerator[Page, None]:
         offset = 0
-        while len(collected) < max_results:
+        while True:
             url = f"{_BASE}/{company}/postings?limit={_PAGE}&offset={offset}"
             try:
                 data = await client.get_json(url)
@@ -92,32 +82,20 @@ class SmartRecruitersAdapter:
                 raise AdapterError(
                     f"SmartRecruiters list fetch failed for {company}: {exc}"
                 ) from exc
-            if not isinstance(data, dict):
-                break
-            content = data.get("content")
-            page = [c for c in content if isinstance(c, dict)] if isinstance(content, list) else []
-            if not page:
-                break
-            collected.extend(page)
+            except ValueError as exc:
+                raise AdapterError(
+                    f"SmartRecruiters list for {company} was not valid JSON"
+                ) from exc
+            page = data.get("content") if isinstance(data, dict) else None
+            if not isinstance(page, list):
+                raise ShapeError(f"SmartRecruiters list for {company} had an unexpected shape")
+            yield page, data.get("totalFound"), bool(page)
             offset += _PAGE
-            total = data.get("totalFound")
-            if isinstance(total, int) and offset >= total:
-                break
-        return collected[:max_results]
 
-    async def _fetch_detail(
-        self, company: str, posting_id: str, client: Any
-    ) -> dict | NoticeKind:
-        """Return the parsed detail body, or the kind of failure (a 429, or anything else as
-        unread) so the caller skips it and says why.
-
-        A successful-but-empty response becomes {}, so the posting is still emitted with no
-        description; a NoticeKind is reserved strictly for a fetch failure."""
-        url = f"{_BASE}/{company}/postings/{posting_id}"
-        try:
-            detail = await client.get_json(url)
-        except httpx.HTTPError as exc:
-            return failure_kind(exc)
+    async def _detail(self, company: str, posting_id: str, client: Any) -> dict:
+        """The detail body; one that is not an object is {}, so the posting is still kept, with
+        no description."""
+        detail = await client.get_json(f"{_BASE}/{company}/postings/{posting_id}")
         return detail if isinstance(detail, dict) else {}
 
     def _to_posting(self, item: dict, detail: dict, company: str) -> RawPosting:

@@ -10,9 +10,8 @@
    static/css/pages/surfaces.css (.sf-*), theme tokens only. #}
 {% from "partials/model_picker.html" import model_select with context %}
 {% from "ui/macros.html" import icon as kicon %}
-{% from "partials/online_ask.html" import consent_check %}
+{% from "partials/online_ask.html" import ask_box, ask_handles, ask_heading, ask_sends, full_review_choices %}
 {% set roles = '1 role' if n == 1 else n ~ ' roles' %}
-<link rel="stylesheet" href="{{ static_url('css/pages/surfaces.css') }}">
 {# D-UI-71: `preselect` (a pick value) checks "A different model" with that model chosen, so a
    Retry from Failed scoring opens on the model that failed; `page` renders it open as a plain
    form (no script needed) that posts to /rescore and returns to `next`. #}
@@ -20,7 +19,7 @@
         aria-labelledby="score-again-title" aria-describedby="score-again-desc">
   <form class="score-again-box sf-form" method="post" action="/rescore"
         {%- if not page %} hx-post="/rescore" hx-target="next .score-again-status" hx-swap="innerHTML"{% endif %}
-        autocomplete="off" data-score-again-form data-hosted-prefix="{{ hosted_prefix }}"{% if current_online %} data-usual-online="1"{% endif %}>
+        autocomplete="off" data-score-again-form data-hosted-prefix="{{ hosted_prefix }}"{% if asks %} data-asks="{{ asks | join(' ') }}"{% endif %}{% if current_online %} data-usual-online="1"{% endif %}>
     <div class="sf-head">
       <span class="sf-ic" aria-hidden="true">{{ kicon('scan') }}</span>
       <h2 id="score-again-title">{% if n == 1 %}Score this role again?{% elif n %}Score {{ roles }} again?{% else %}Score again{% endif %}</h2>
@@ -34,9 +33,11 @@
       {% else %}<button type="button" class="k-btn" data-score-again-cancel>Close</button>{% endif %}
     </div>
     {% else %}
-    {% if role_title %}<p class="sf-sub sf-t" data-testid="score-again-role">{{ role_title }}{% if role_org %} · {{ role_org }}{% endif %}</p>{% endif %}
+    {% if role_title %}<div class="sf-sub"><div class="sf-t" data-testid="score-again-role">{{ role_title }}{% if role_org %} · {{ role_org }}{% endif %}</div></div>{% endif %}
     <input type="hidden" name="opp_ids" value="{{ opp_ids | join(',') }}">
     <input type="hidden" name="online_approval" value='{{ consent.approval_json }}'>
+    {# What this dialog shows for each choice: a step it did not show is refused (D-UI-40201). #}
+    <input type="hidden" name="asked" value="{{ asked_json }}">
     {# The correction lines listed below, bound to the online send (D-SCORE-3). #}
     <input type="hidden" name="corrections_digest" value="{{ corrections_digest }}">
     {% if quarantine_id %}<input type="hidden" name="quarantine_id" value="{{ quarantine_id }}">{% endif %}
@@ -79,15 +80,12 @@
             {% endif %}
           </span>
         </label>
-        {% if page and (hosted_models or current_online) %}
-        {% set ok_text %}<span><b>Allow sending to {{ hosted_label or 'the online service' }}</b><br><span class="sf-small sf-muted">{% if current_online %}Needed: your usual models are online.{% else %}Only needed if you picked an online model.{% endif %} {{ consent.sends }}. Not sent: your name, contact details and your resume file.</span></span>{% endset %}
-        {% if current_online %}{{ consent_check('score-again-ok', ok_text, extra_cls='sf-chk') }}{% else %}{{ consent_check('score-again-ok', ok_text, extra_cls='sf-chk', when_field='model', when_prefix=hosted_prefix) }}{% endif %}
-        {% endif %}
+        {% if page and asks %}{{ ask_box(asks, 'score-again-ok', current_online, hosted_prefix) }}{% endif %}
         <div class="sf-card sf-card--info sf-what" id="score-again-desc">
           {% if current_online %}
-          <div class="sf-ln">{{ kicon('cloud') }}<span>The usual model is online, so the full review goes to your online service as it does for any scan. {{ consent.sends }}.{% for st in consent.steps if st.tier == 'tier1' %} The quick screen also goes to {{ st.provider }}: {{ st.sends }}.{% endfor %}</span></div>
-          {% elif consent.steps %}
-          <div class="sf-ln">{{ kicon('cloud') }}<span data-testid="score-again-online-steps">The full review stays on this computer.{% for st in consent.steps %} The {{ st.label | lower }} goes to {{ st.provider }}: {{ st.sends }}.{% endfor %}</span></div>
+          <div class="sf-ln">{{ kicon('cloud') }}<span>The usual model is online, so the full review goes to your online service as it does for any scan. {{ consent.sends }}.{% for st in asks.usual.steps if st.tier == 'tier1' %} The quick screen also goes to {{ st.provider }}: {{ st.sends }}.{% endfor %}</span></div>
+          {% elif asks.usual %}
+          <div class="sf-ln">{{ kicon('cloud') }}<span data-testid="score-again-online-steps">The full review stays on this computer.{% for st in asks.usual.steps %} The {{ st.label | lower }} goes to {{ st.provider }}: {{ st.sends }}.{% endfor %}</span></div>
           {% else %}
           <div class="sf-ln">{{ kicon('shield') }}<span>The usual model stays on this computer. Nothing is sent anywhere.</span></div>
           {% endif %}
@@ -110,18 +108,18 @@
          refuses an online pick without confirmed=1 whatever the page did. #}
       <div class="sf-stack sf-confirm" data-sf-confirm tabindex="-1" data-testid="score-again-confirm" hidden>
         <div class="sf-card sf-card--warn sf-what">
-          <b>Send this to {{ hosted_label or 'the online service' }}?</b>
-          <div class="sf-ln">{{ kicon('check') }}<span>Model: <b data-sf-model></b>, using your own key.</span></div>
-          <div class="sf-ln">{{ kicon('check') }}<span data-testid="score-again-sends">Sent: {% if current_online or not consent.steps %}{{ consent.sends }}.{% endif %}{% for st in consent.steps if not (current_online and st.tier == 'tier2') %} <span data-testid="score-again-sends-{{ st.tier }}">The {{ st.label | lower }} goes to {{ st.provider }} (model {{ st.model }}): {{ st.sends }}.</span>{% endfor %}</span></div>
+          <b>{{ ask_heading(asks) }}</b>
+          <div class="sf-ln" data-sf-ask="{{ full_review_choices(asks) }}">{{ kicon('check') }}<span>Model: <b data-sf-model></b>, using your own key.</span></div>
+          <div class="sf-ln">{{ kicon('check') }}<span data-testid="score-again-sends">{{ ask_sends(asks, 'score-again-sends') }}</span></div>
           {% if consent.employer == 'hidden' %}
           <div class="sf-ln">{{ kicon('lock') }}<span data-testid="score-again-employer">Confidential mode is on: your current employer is hidden before anything is sent.</span></div>
           {% elif consent.employer == 'held' %}
           <div class="sf-ln">{{ kicon('alert') }}<span data-testid="score-again-employer-held"><b>This send will be held.</b> Confidential mode is on and no current employer is chosen, so Kestrel will not send it. <a class="sf-a" href="/settings">Choose your employer in Settings</a>, then try again.</span></div>
           {% endif %}
-          {% if correction_lines %}<div class="sf-ln">{{ kicon('check') }}<div data-testid="score-again-sends-corrections">Also sent, because you stated them:<ul class="sf-small sf-lines">{% for line in correction_lines %}<li>{{ line }}</li>{% endfor %}</ul></div></div>{% endif %}
+          {% if correction_lines %}<div class="sf-ln" data-sf-ask="{{ full_review_choices(asks) }}">{{ kicon('check') }}<div data-testid="score-again-sends-corrections">Also sent, because you stated them:<ul class="sf-small sf-lines">{% for line in correction_lines %}<li>{{ line }}</li>{% endfor %}</ul></div></div>{% endif %}
           <div class="sf-ln">{{ kicon('x') }}<span>Not sent: your name, contact details and your resume file.</span></div>
           <div class="sf-ln">{{ kicon('clock') }}<span>Cost: charged to your own key{% if consent.credit %}. {{ consent.credit }}{% endif %}.</span></div>
-          <span class="sf-small sf-muted">{{ hosted_label or 'The service' }} handles what it receives under its own terms, and a free model may use it for training.</span>
+          <span class="sf-small sf-muted">{{ ask_handles(asks) }}, and a free model may use it for training.</span>
         </div>
       </div>
     </div>
@@ -130,7 +128,7 @@
       <span class="sf-foot-main" data-sf-foot-main>
         {% if page %}<a class="k-btn" href="{{ next or '/quarantine' }}" data-testid="score-again-cancel">Cancel</a>
         {% else %}<button type="button" class="k-btn" data-score-again-cancel data-testid="score-again-cancel">Cancel</button>{% endif %}
-        <button type="submit" class="k-btn k-btn--primary"{% if page and (hosted_models or current_online) %} data-consent-send{% endif %} data-testid="score-again-go">Score again</button>
+        <button type="submit" class="k-btn k-btn--primary"{% if page and asks %} data-consent-send{% endif %} data-testid="score-again-go">Score again</button>
       </span>
       {% if not page %}
       <span class="sf-foot-confirm" data-sf-foot-confirm hidden>
@@ -142,6 +140,4 @@
     {% endif %}
   </form>
 </dialog>
-{% if not page %}
-<script src="{{ static_url('js/partials/score-again-dialog.js') }}" data-usual-name="{{ current_name or 'your usual model' }}"></script>
-{% endif %}
+<script src="{{ static_url('js/partials/run-now-dialog.js') }}" data-usual-name="{{ current_name or 'your usual model' }}"></script>

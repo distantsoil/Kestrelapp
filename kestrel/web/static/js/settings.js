@@ -28,74 +28,236 @@
   }
 
   /* --------------------------------------------------------------------- talking to the server */
-  function post(url, body) {
-    return root.fetch(url, {
-      method: 'POST', credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {})
-    }).then(function (r) { return r.json(); })
-      .catch(function () { return { ok: false, message: 'Could not save that. Try again.' }; });
+  var UNSAVED = 'Could not save that. Try again.';
+  /* What the queue below waits for is given up after this long, so one request without an answer
+     never holds up the rest. Longer than the server's own wait for its database (5 s), so a busy
+     save is answered, not cut off. */
+  var LIMIT = 15000;
+  function limited(opts) {
+    var ac = new root.AbortController();
+    root.setTimeout(function () { ac.abort(); }, LIMIT);
+    opts.signal = ac.signal;
+    return opts;
+  }
+  /* WebKit drops the requests in flight as soon as the page begins to leave, before `pagehide`.
+     That is not a failed save: the queue stays as it is for leaving() to send. A page still here
+     after LIMIT (it was a download) is told of the failure then. */
+  var unloading = false;
+  root.onbeforeunload = function () {
+    unloading = true;
+    root.setTimeout(function () { unloading = false; }, LIMIT);
+  };
+  function ask(url, opts) {   // resolves to the answer's text
+    return root.fetch(url, opts).then(function (r) { return r.text(); }).catch(function (e) {
+      if (!unloading) throw e;
+      return new Promise(function (_, no) { root.setTimeout(function () { no(e); }, LIMIT); });
+    });
+  }
+  var going = false;   // the window is going: what is posted now has to outlive it
+  function post(url, body, inQueue) {
+    var opts = {
+      method: 'POST', credentials: 'same-origin', keepalive: going,
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) };
+    return ask(url, inQueue ? limited(opts) : opts).then(JSON.parse)
+      .catch(function (e) { return { ok: false, late: e.name === 'AbortError', message: UNSAVED }; });
+  }
+
+  /* Saves and Undos go one at a time, in the order pressed (D-TEST-37907). `saved` is what the
+     server last confirmed (the section's #st-prefs-data); S, which the page draws, is that plus
+     the presses still waiting. So each save is built on the state the one before it confirmed, an
+     older answer never replaces a newer choice, and a failed save leaves what the server has. */
+  var KEYS = {
+    'ui.scene': 'scene', 'ui.scene_daily': 'daily', 'ui.scene_rotation': 'rotation',
+    'ui.scene_animate': 'animate', 'ui.touches_enabled': 'touches', 'ui.touches_off': 'touchesOff',
+    'ui.text_size': 'textSize', 'ui.reduce_motion': 'reduceMotion', 'ui.classic_nav': 'classicNav',
+    'notify.sound': 'sound', 'notify.sound_name': 'soundName', 'notify.quiet_hours': 'quiet',
+    'notify.sound_volume': 'volume', 'ui.avatar': 'avatar', 'ui.scheme': 'scheme',
+    'tracks.enabled': 'tracks', desktop: 'desktop', matches: 'matches', followups: 'followups',
+    stories: 'stories', runs: 'runs', attention: 'attention',
+    'region.date_format': 'dateFormat', 'region.time_format': 'timeFormat' };
+  var saved = null, S = {};
+  var stale = false;         // the last read failed: `saved` may be older than what the server has
+  var jobs = [], turns = 0;  // turns: counted as each job starts and ends, to tell a late read
+  function queued(job) {     // {run, apply(state), after, and for leaving: key, sent, send(was), undo}
+    jobs.push(job);
+    root.onpagehide = leaving;   // while something waits, on whatever page of Kestrel that is
+    restate();
+    if (jobs.length === 1) nextJob();
+  }
+  function nextJob() {
+    var job = jobs[0];
+    if (!job) { root.onpagehide = null; return; }
+    turns++;
+    var end = function () {
+      turns++;
+      jobs.shift();
+      restate();
+      followScheme();
+      if (job.after) job.after();
+      nextJob();
+    };
+    Promise.resolve().then(job.run).then(end, end);
+  }
+  /* The window closes or loads another document with changes waiting: each setting's last value is
+     sent now, without waiting for the save in flight. If that one is for the same setting, this one
+     may replace what it saved as well as what was there before. The one in flight is sent again,
+     since it may go with the window; the server takes the same value twice. A waiting Undo is sent when
+     nothing else of its setting is on the way; with a newer change to the same setting neither can
+     be worked out without the answer, and both are dropped. */
+  function leaving() {
+    var some = false;
+    going = true;
+    jobs.forEach(function (job) {
+      if (!job.key) return;
+      some = true;
+      if (job.undo && 'sent' in job) return;
+      var same = jobs.filter(function (j) { return j.key === job.key; });
+      if (same[same.length - 1] !== job) return;
+      if (same.length > 1 && same.some(function (j) { return j.undo; })) return;
+      job.send('sent' in same[0] ? [same[0].sent] : []);
+    });
+    going = false;
+    // The next document may be drawn before these arrive: it reads the values again (initPrefs).
+    if (some) { try { root.sessionStorage.setItem('stLeft', '1'); } catch (e) { /* private window */ } }
+  }
+  // After the presses still waiting, so none is lost.
+  function reloadLast() { queued({ run: function () { root.location.reload(); } }); }
+  function restate() {
+    if (!saved) return;
+    S = Object.assign({}, saved);
+    jobs.forEach(function (j) { if (j.apply) j.apply(S); });
+    paintPrefs();
+  }
+  /* The saved values, from a fresh render of the section, whichever section is on screen. Only
+     they are taken from it: the controls are drawn in place, from S. A save made since the read
+     was asked for makes it too old: it is asked for again, in its turn. */
+  function readPrefs() {
+    var asked = turns;
+    return ask('/settings/section/preferences', limited({ credentials: 'same-origin' }))
+      .then(function (html) {
+        if (asked !== turns) { queued({ run: readPrefs }); return; }
+        var fresh = new root.DOMParser().parseFromString(html, 'text/html');
+        saved = JSON.parse(fresh.querySelector('#st-prefs-data').textContent);
+        stale = false;
+        var now = $('#st-fmt-preview'), then = fresh.querySelector('#st-fmt-preview');
+        if (now && then) now.textContent = then.textContent;
+        restate();
+      })
+      .catch(function () { stale = true; });
+  }
+  /* What a save of one of KEYS posts. `was` lists the values it may replace: the server refuses it
+     when the setting holds another, so a save that arrives late, or from a second open tab, never
+     replaces a choice it did not know of (D-UI-39621). */
+  function savePref(key, value, was, quiet) {
+    if (key === 'ui.scheme') return post('/settings/prefs/scheme', { scheme: value, was: was }, true);
+    if (key === 'tracks.enabled') {
+      return post('/settings/prefs/tracks', { employment: value.indexOf('employment') >= 0,
+        consulting: value.indexOf('consulting') >= 0, was: was }, true);
+    }
+    if (key.indexOf('.') < 0) return post('/settings/prefs/notify', { group: key, on: value, was: was }, true);
+    var out = function (v) {
+      return key === 'ui.touches_off' ? v.map(function (id) { return JS_TOUCH[id]; }) : v;
+    };
+    return post('/settings/ui', { key: key, quiet: !!quiet, value: out(value), was: was.map(out) }, true);
+  }
+  /* Save one of KEYS. `change` gives the new value from a state, so it is worked out again on the
+     confirmed one when its turn comes. */
+  function saveUi(key, change, quiet) {
+    var name = KEYS[key];
+    var job = {
+      key: key,
+      apply: function (st) { st[name] = change(st); },
+      send: function (was) { savePref(key, S[name], [saved[name]].concat(was), quiet); },
+      run: function run() {
+        // Never worked out from a value known to be old.
+        if (stale) return readPrefs().then(function () { if (stale) toast(UNSAVED); else return run(); });
+        var value = job.sent = change(saved);
+        return savePref(key, value, [saved[name]], quiet).then(function (res) {
+          if (!res.ok) { toast(res.message); return readPrefs(); }
+          saved[name] = value;
+          if (res.reload) {
+            try { root.sessionStorage.setItem('stToast', res.message); } catch (err) { /* private window */ }
+            reloadLast();
+            return;
+          }
+          if (res.preview) { var p = $('#st-fmt-preview'); if (p) p.textContent = res.preview; }
+          if (key === 'ui.avatar') refreshTopAvatar();
+          say(res.message, res.undoUrl, null, 'preferences', key);
+        });
+      },
+      // The dates the section shows follow the format.
+      after: key.indexOf('region.') === 0 ? function () { readPrefs(); } : null
+    };
+    queued(job);
   }
 
   /* The pane that holds the control, so an Undo can load that section again in place. */
   var current = 'computer';
   var shown = false;
 
-  /* One reload per pane at a time (D-UI-860). The pane itself is the request's source: without
+  /* Load a section again; with `card`, only the card of that id, so what is typed in the others
+     stays (D-UI-39624).
+     One reload per pane or card at a time (D-UI-860). The pane itself is the request's source: without
      one, htmx files every reload under the page body, where a later Settings load replaces a
      queued one and the promise settles before the request is even sent. A save answered while
      a reload is on its way asks for another: the reload in flight was rendered before that save,
      so a fresh one follows once it lands (htmx would queue it on the pane it is about to replace
      and then drop it, leaving the older render on screen). */
   var reloading = {};
-  function refreshPane(pane, then) {
-    var busy = reloading[pane];
-    if (busy) { busy.again = true; if (then) busy.thens.push(then); return; }
-    var el = $('#st-pane-' + pane);
+  function refreshPane(pane, card) {
+    var id = card || 'st-pane-' + pane, busy = reloading[id];
+    if (busy) { busy.again = true; return; }
+    var el = doc.getElementById(id);
     if (!el || !root.htmx) return;
     var url = '/settings/section/' + pane;
     var track = $('[data-testid^="st-track-"].is-on', el);
     if (track) url += '?track=' + track.getAttribute('data-testid').replace('st-track-', '');
-    busy = reloading[pane] = { again: false, thens: then ? [then] : [] };
+    busy = reloading[id] = { again: false };
     var landed = function () {
-      reloading[pane] = null;
-      if (busy.again) {
-        refreshPane(pane, function () { busy.thens.forEach(function (fn) { fn(); }); });
-      } else {
-        busy.thens.forEach(function (fn) { fn(); });
-      }
+      reloading[id] = null;
+      if (busy.again) refreshPane(pane, card);
     };
-    root.htmx.ajax('GET', url, { source: el, target: el, swap: 'outerHTML' })
+    root.htmx.ajax('GET', url, { source: el, target: el, swap: 'outerHTML', select: '#' + id })
       .then(landed, landed);
   }
 
   /* A message from a save, with an Undo that asks the server to put back exactly that change and
      says so when it cannot ("This can no longer be undone."). `refresh` names what to load again
-     afterwards: a fragment and where it goes, else the section the control sits in. */
-  function say(message, undoUrl, refresh) {
+     afterwards: a fragment and where it goes, else `pane`, the section the control sits in (not
+     the one on screen when Undo is pressed), or only its `card`. `key` is the one of KEYS it
+     changed. */
+  function say(message, undoUrl, refresh, pane, key, card) {
     if (!message) return;
     var opts = {};
+    pane = pane || current;
     if (undoUrl) {
-      opts.undo = function () {
-        root.fetch(undoUrl, { method: 'POST', credentials: 'same-origin' })
-          .then(function (r) { return r.json(); })
-          .catch(function () { return { ok: false, message: 'This can no longer be undone.' }; })
+      var prefs = pane === 'preferences' && !refresh;
+      var undo = function () {
+        var opts = { method: 'POST', credentials: 'same-origin', keepalive: true };
+        return ask(undoUrl, prefs ? limited(opts) : opts)
+          .then(JSON.parse)
+          .catch(function (e) {
+            return { ok: false, message: e.name === 'AbortError' ? UNSAVED : 'This can no longer be undone.' };
+          })
           .then(function (res) {
             toast(res.ok ? (res.message || 'Put back.') : res.message, res.ok ? {} : { code: res.code });
+            if (res.ok && res.reload) { reloadLast(); return; }
+            if (prefs) return readPrefs();
             if (!res.ok) return;
-            if (res.reload) { root.location.reload(); return; }
             if (refresh && refresh.refresh && root.htmx) {
-              root.htmx.ajax('GET', refresh.refresh, { target: refresh.target, swap: 'outerHTML' });
+              root.KUI.send('GET', refresh.refresh, { target: refresh.target, swap: 'outerHTML' });
             } else {
-              refreshPane(current,
-                          function () {
-                            initPrefs();
-                            if (res.key === 'ui.scheme') {
-                              var selected = $('[data-st-scheme][aria-checked="true"]');
-                              if (selected) paintScheme(selected.getAttribute('data-st-scheme'));
-                            }
-                          });
+              refreshPane(pane, card);
             }
           });
+      };
+      opts.undo = function () {
+        if (!prefs) { undo(); return; }
+        if (key === 'ui.scheme') schemePicked = true;
+        var job = { key: key, undo: true, run: function () { job.sent = true; return undo(); },
+          send: function () { root.fetch(undoUrl, { method: 'POST', credentials: 'same-origin', keepalive: true }); } };
+        queued(job);
+        mgFocus();
       };
     }
     toast(message, opts);
@@ -144,9 +306,7 @@
     target.classList.add('st-glow');
     cx.after(1900, function () { target.classList.remove('st-glow'); });
   }
-  function reducedMotion() {
-    return !!(root.matchMedia && root.matchMedia('(prefers-reduced-motion: reduce)').matches);
-  }
+  function reducedMotion() { return root.KUI.reduced(); }
 
   /* Entry motion (the mockup's applyState): the controls of a section that was just shown or
      swapped are drawn in their default state, the browser commits that, and one frame later they
@@ -236,12 +396,22 @@
       return;
     }
     if (lazy && !host.getAttribute('data-st-loaded') && root.htmx) {
-      host.setAttribute('data-st-loaded', '1');
       host.innerHTML = '<p class="st-dsm" role="status">Loading…</p>';
-      root.htmx.ajax('GET', lazy, { target: '#st-sec-' + sec, swap: 'innerHTML' }).then(land);
+      load(host).then(land, function () {
+        host.innerHTML = '<p class="st-dsm" role="alert">Kestrel could not load this page. Try again in a moment.</p>';
+      });
       return;
     }
     land();
+  }
+  // A section that did not come (KUI.send gives up after its limit, and a refusal draws nothing)
+  // is asked for when opened again.
+  function load(host, headers) {
+    host.setAttribute('data-st-loaded', '1');
+    return root.KUI.send('GET', host.getAttribute('data-st-lazy'),
+      { target: '#' + host.id, swap: 'innerHTML', headers: headers })
+      .then(function () { if (!host.querySelector('.st-panebody')) throw new Error('not loaded'); })
+      .catch(function (e) { host.removeAttribute('data-st-loaded'); throw e; });
   }
   /* The two heavy sections load quietly once the page is up, so opening them shows the section
      (and its entry motion) at once instead of a Loading line. */
@@ -249,8 +419,9 @@
     if (!root.htmx) return;
     $$('[data-st-lazy]').forEach(function (h) {
       if (h.getAttribute('data-st-loaded')) return;
-      h.setAttribute('data-st-loaded', '1');
-      root.htmx.ajax('GET', h.getAttribute('data-st-lazy'), { target: '#' + h.id, swap: 'innerHTML', headers: {'X-Kestrel-Background': '1'} });
+      load(h, {'X-Kestrel-Background': '1'}).catch(function () {
+        if (h.isConnected && !h.hidden) onHash();  // opened meanwhile: ask again, and say Loading
+      });
     });
   }
   function onHash() { var r = route(); show(r.sec, r.find); }
@@ -259,13 +430,7 @@
   function bodyFor(el) {
     var url = el.getAttribute('data-st-url') || '/settings/ui';
     var key = el.getAttribute('data-st-key');
-    if (url === '/settings/ui') return { url: url, body: { key: key, value: el.checked } };
-    if (url === '/settings/prefs/tracks') {
-      return { url: url, body: {
-        employment: $('[data-st-track="employment"]').checked,
-        consulting: $('[data-st-track="consulting"]').checked } };
-    }
-    if (url === '/settings/prefs/notify') return { url: url, body: { group: key, on: el.checked } };
+    if (url === '/settings/ui') return { url: url, body: { key: key, value: el.checked, was: [!el.checked] } };
     return { url: url, body: { key: key, on: el.checked } };
   }
 
@@ -282,41 +447,55 @@
     }
     var el = e.target;
     if (!el || !el.matches) return;
+    if (el.matches('[data-st-quiet], [data-st-quiet-toggle]')) {
+      var part = {};
+      part[el.getAttribute('data-st-quiet') || 'enabled'] = el.type === 'checkbox' ? el.checked : el.value;
+      saveUi('notify.quiet_hours', function (st) { return Object.assign({}, st.quiet, part); });
+      return;
+    }
     if (el.matches('input[type="checkbox"][data-st-key]')) {
       if (el.hasAttribute('data-st-access')) return;
-      var req = bodyFor(el);
-      var tracks = el.hasAttribute('data-st-track');
-      if (tracks && !req.body.employment && !req.body.consulting) {
+      var on = el.checked, track = el.getAttribute('data-st-track');
+      if (track) {
+        var pick = function (st) {
+          return ['employment', 'consulting'].filter(function (t) { return t === track ? on : st.tracks.indexOf(t) >= 0; });
+        };
+        if (pick(S).length) { saveUi('tracks.enabled', pick); return; }
         el.checked = true;
         var note = $('#st-trk-note');
         if (note) { note.textContent = 'Keep at least one on.'; cx.after(3000, function () { note.textContent = ''; }); }
         return;
       }
-      post(req.url, req.body).then(function (res) {
-        if (!res.ok) { el.checked = !el.checked; toast(res.message); return; }
-        if (res.reload) {
-          try { root.sessionStorage.setItem('stToast', res.message); } catch (err) { /* private window */ }
-          root.location.reload();
-          return;
+      var req = bodyFor(el), key = el.getAttribute('data-st-key');
+      if (KEYS[key]) { saveUi(key, function () { return on; }); return; }
+      var pane = el.closest('[data-st-sec]').getAttribute('data-st-sec'), card = el.closest('.st-card').id;
+      // The section may have been loaded again since the press.
+      var draw = function (v) { ($('[data-st-key="' + key + '"]') || el).checked = v; };
+      var job = {
+        key: key,
+        apply: function () { draw(on); },
+        send: function () { post(req.url, req.body, true); },
+        run: function () {
+          job.sent = on;
+          return post(req.url, req.body, true).then(function (res) {
+            if (res.ok) { say(res.message, res.undoUrl, null, pane, key, card); return; }
+            draw(!on);
+            toast(res.message);
+            if (res.late) refreshPane(pane, card);   // the server may still have it
+          });
         }
-        applyKey(el.getAttribute('data-st-key'), el.checked);
-        say(res.message, res.undoUrl);
-      });
+      };
+      queued(job);
       return;
     }
     if (el.matches('select[data-st-ui-sel]')) {
-      var key = el.getAttribute('data-st-ui-sel');
-      post('/settings/ui', { key: key, value: el.value }).then(function (res) {
-        if (!res.ok) { toast(res.message); return; }
-        if (res.preview) { var p = $('#st-fmt-preview'); if (p) p.textContent = res.preview; }
-        say(res.message, res.undoUrl);
-        if (key.indexOf('region.') === 0) refreshPane('preferences');
-      });
+      var picked = el.value;
+      saveUi(el.getAttribute('data-st-ui-sel'), function () { return picked; });
       return;
     }
-    if (el.matches('[data-st-quiet], [data-st-quiet-toggle]')) { saveQuiet(); return; }
     if (el.id === 'st-vol') {
-      post('/settings/ui', { key: 'notify.sound_volume', value: +el.value / 100, quiet: true });
+      var volume = +el.value / 100;
+      saveUi('notify.sound_volume', function () { return volume; }, true);
       return;
     }
     if (el.id === 'st-photo' && el.files && el.files[0]) { uploadPhoto(el); return; }
@@ -337,26 +516,6 @@
         var no = el.value === 'none';
         pill.textContent = no ? 'Not a match' : 'Possible match';
         pill.className = 'k-pill' + (no ? '' : ' k-pill--warn');
-      }
-    }
-  }
-
-  /* What a saved control changes on this page right away. */
-  function applyKey(key, on) {
-    if (key === 'ui.reduce_motion') {
-      doc.documentElement.classList.toggle('st-rm', !!on);
-      doc.documentElement.setAttribute('data-reduce-motion', on ? '1' : '0');
-    }
-    if (key === 'ui.classic_nav') doc.documentElement.setAttribute('data-k-nav', on ? '0' : '1');
-    if (key === 'ui.scene_animate') { S.anim = !!on; paintBand(); }
-    if (key === 'ui.touches_enabled') { S.season = !!on; syncSummary(); }
-    if (key === 'notify.sound') {
-      S.sound = !!on;
-      var f = $('#st-snd-fold');
-      if (f) {
-        f.classList.toggle('is-on', !!on);
-        if (on) { f.removeAttribute('inert'); f.removeAttribute('aria-hidden'); }
-        else { f.setAttribute('inert', ''); f.setAttribute('aria-hidden', 'true'); }
       }
     }
   }
@@ -404,14 +563,7 @@
     if (seg) {
       var b = t.closest('button');
       if (!b) return;
-      var key = seg.getAttribute('data-st-ui-seg');
-      post('/settings/ui', { key: key, value: b.value }).then(function (res) {
-        if (!res.ok) { toast(res.message); return; }
-        if (key === 'ui.text_size') applyTextSize(b.value);
-        if (res.preview) { var p = $('#st-fmt-preview'); if (p) p.textContent = res.preview; }
-        say(res.message, res.undoUrl);
-        if (key.indexOf('region.') === 0) refreshPane('preferences');
-      });
+      saveUi(seg.getAttribute('data-st-ui-seg'), function () { return b.value; });
       return;
     }
     var th = t.closest('[data-st-theme] button');
@@ -423,28 +575,21 @@
     var sc = t.closest('[data-st-scheme]');
     if (sc) {
       var id = sc.getAttribute('data-st-scheme');
-      post('/settings/prefs/scheme', { scheme: id }).then(function (res) {
-        if (!res.ok) { toast(res.message); return; }
-        paintScheme(id);
-        say(res.message, res.undoUrl);
-      });
+      schemePicked = true;
+      if (root.KUI) root.KUI.setScheme(id);
+      saveUi('ui.scheme', function () { return id; });
       return;
     }
     var av = t.closest('[data-st-avatar]');
     if (av) {
       var v = av.getAttribute('data-st-avatar');
-      post('/settings/ui', { key: 'ui.avatar', value: v }).then(function (res) {
-        if (!res.ok) { toast(res.message); return; }
-        paintAvatar(v);
-        refreshTopAvatar();
-        say(res.message, res.undoUrl);
-      });
+      saveUi('ui.avatar', function () { return v; });
       return;
     }
     if (t.closest('#st-photo-remove')) {
       post('/settings/prefs/avatar/photo/remove', {}).then(function (res) {
         toast(res.message);
-        if (res.ok) { refreshPane('preferences', initPrefs); refreshTopAvatar(); }
+        if (res.ok) { queued({ run: readPrefs }); refreshTopAvatar(); }
       });
       return;
     }
@@ -529,18 +674,27 @@
         var go = $('#st-access-go'); if (go) go.disabled = true;
         if (root.KUI) root.KUI.openModal('#st-access-dialog');
       } else if (root.htmx) {
-        root.htmx.ajax('POST', '/settings/privacy/access', {
-          target: '#st-access', swap: 'outerHTML', values: { on: '0' } });
+        // An answer draws the card again. With none, or a refusal, it is on until the server says
+        // otherwise.
+        var redraw = function () {
+          if (!sw.isConnected) return;
+          sw.checked = true;
+          root.KUI.send('GET', '/settings/privacy/access', { target: '#st-access', swap: 'outerHTML',
+            headers: {'X-Kestrel-Background': '1'} }).catch(function () {});
+        };
+        root.KUI.send('POST', '/settings/privacy/access', {
+          target: '#st-access', swap: 'outerHTML', values: { on: '0' } }).then(redraw, redraw);
       }
     }
   }
 
   function copy(text) {
+    var refused = function () { toast('Could not copy. Select the address and copy it.'); };
     try {
       var p = root.navigator.clipboard.writeText(text);
-      if (p && p.then) p.then(function () { toast('Address copied.'); });
+      if (p && p.then) p.then(function () { toast('Address copied.'); }, refused);
       else toast('Address copied.');
-    } catch (e) { toast('Could not copy. Select the address and copy it.'); }
+    } catch (e) { refused(); }
   }
 
   /* Copy key (Browser extension): the key is never in the page. Kestrel hands it over on the
@@ -579,18 +733,7 @@
     doc.documentElement.setAttribute('data-text-size', (v === 'small' || v === 'large') ? v : 'default');
   }
 
-  /* ---------------------------------------------------------------------- quiet hours, sound */
-  function saveQuiet() {
-    var on = $('[data-st-quiet-toggle]');
-    var from = $('[data-st-quiet="start"]');
-    var to = $('[data-st-quiet="end"]');
-    if (!on || !from || !to) return;
-    from.disabled = to.disabled = !on.checked;
-    post('/settings/ui', { key: 'notify.quiet_hours',
-      value: { enabled: on.checked, start: from.value, end: to.value } })
-      .then(function (res) { if (!res.ok) toast(res.message); else say(res.message, res.undoUrl); });
-  }
-
+  /* ----------------------------------------------------------------------------------- sound */
   /* Play auditions the choice on the page (the sound, and the slider's volume as it stands, saved
      or not). Kestrel's own sound is played by the app, not by this window (D-REL-7): the same
      path a delivered alert takes, so the two are the same sound. The window only asks. */
@@ -612,10 +755,13 @@
   function paintAvatar(kind) {
     var big = $('#st-avbig');
     var src = $('[data-st-avatar="' + kind + '"]');
+    var art = src ? src.innerHTML : S.photo && kind === 'photo' ? '<img src="' + esc(S.photo) + '" alt="">' : '';
     if (big) {
       big.className = 'st-av st-big st-a-' + kind;
-      if (src) big.innerHTML = src.innerHTML;
+      if (art && big.innerHTML !== art) big.innerHTML = art;
     }
+    var remove = $('#st-photo-remove');
+    if (remove) remove.hidden = !S.photo;
     $$('[data-st-avatar]').forEach(function (b) {
       var on = b.getAttribute('data-st-avatar') === kind;
       b.classList.toggle('is-on', on); b.setAttribute('aria-checked', on ? 'true' : 'false');
@@ -624,7 +770,7 @@
   // The top bar shows the same picture: ask for it again and swap it in place (it fades in).
   function refreshTopAvatar() {
     if (root.htmx && $('#k-topavatar')) {
-      root.htmx.ajax('GET', '/ui/avatar', { target: '#k-topavatar', swap: 'outerHTML', headers: {'X-Kestrel-Background': '1'} });
+      root.KUI.send('GET', '/ui/avatar', { target: '#k-topavatar', swap: 'outerHTML', headers: {'X-Kestrel-Background': '1'} });
     }
   }
   function uploadPhoto(input) {
@@ -636,8 +782,8 @@
       .then(function (res) {
         input.value = '';
         if (!res.ok) { toast(res.message, { code: res.code }); return; }
-        say(res.message, res.undoUrl);
-        refreshPane('preferences', initPrefs);
+        say(res.message, res.undoUrl, null, 'preferences');
+        queued({ run: readPrefs });   // before the next save, which is worked out from it
         refreshTopAvatar();
       });
   }
@@ -709,6 +855,7 @@
       && e.detail.requestConfig.triggeringEvent.submitter && e.detail.requestConfig.triggeringEvent.submitter.value;
   }
   function onAfterSwap(e) {
+    if (jobs.length) restate();   // what came in was drawn without the waiting presses
     var t = e.detail && e.detail.target;
     if (!t) return;
     if (t.id === 'st-dialog') {
@@ -743,8 +890,6 @@
       if (rp) rp.textContent = '';
     }
   }
-  function onPrefsLoad() { initPrefs(); initFlyouts(); }
-
   /* The one-time messages that survive a reload (a track switch reloads so the sidebar follows). */
   function replayToast() {
     try {
@@ -754,10 +899,6 @@
   }
 
   /* ------------------------------------------------------------ scenes and seasonal touches */
-  var S = { scene: 'mountains', daily: true, rot: [], anim: true, season: true, off: [], order: [],
-            sound: true };
-  var D = null;
-  var SXDATE = {};
   var GROUPS = [['Seasons and nature', 'nature'], ['Civic', 'civic'], ['Lights and lanterns', 'lights']];
   // Server touch ids and the ids the art registers under, both ways.
   var TOUCH_JS = { spring: 'spring', earth_day: 'earthday', longest_day: 'longday', shooting_stars: 'meteors',
@@ -773,7 +914,7 @@
   function seasonById(id) { return seasons().filter(function (s) { return s.id === id; })[0] || null; }
   function rotation() {
     var order = S.order.length ? S.order : scenes().map(function (s) { return s.id; });
-    return order.filter(function (id) { return S.rot.indexOf(id) >= 0; });
+    return order.filter(function (id) { return S.rotation.indexOf(id) >= 0; });
   }
   function ordinal() {
     var d = new Date();
@@ -784,48 +925,93 @@
     var r = rotation();
     return r.length ? r[ordinal() % r.length] : S.scene;
   }
+  /* This browser's own scheme can differ from the saved one and wins (kestrel-ui.js), and every
+     tab shares it. So it is written only by a press here, and once more with what the server
+     holds after that press or its Undo; never by a redraw. */
+  var schemePicked = false;
+  function followScheme() {
+    if (!schemePicked || stale || jobs.some(function (j) { return j.key === 'ui.scheme'; })) return;
+    schemePicked = false;
+    if (root.KUI) root.KUI.setScheme(saved.scheme);
+  }
   function paintScheme(id) {
-    if (root.KUI) root.KUI.setScheme(id);
     $$('[data-st-scheme]').forEach(function (x) {
       var on = x.getAttribute('data-st-scheme') === id;
       x.classList.toggle('is-on', on); x.setAttribute('aria-checked', on ? 'true' : 'false');
     });
   }
-  var prefsTag = null;  // the #st-prefs-data node whose load last owned the html attribute
-  function initPrefs() {
-    var tag = $('#st-prefs-data');
-    if (!tag) return;
-    var fresh = tag !== prefsTag;
-    prefsTag = tag;
-    try { D = JSON.parse(tag.textContent); } catch (e) { return; }
-    S.scene = D.scene; S.daily = D.daily; S.rot = D.rotation.slice(); S.anim = D.animate;
-    S.season = D.touches; S.order = D.order.slice(); S.sound = D.sound;
-    S.off = D.touchesOff.slice();
-    S.todayLabel = D.todayLabel; S.touchLabels = D.touchLabels || {}; SXDATE = D.touchDays || {};
+  function paintTheme() {
     $$('[data-st-theme] button').forEach(function (b) {
       var cur = 'auto';
       try { cur = root.localStorage.getItem('kestrel-theme') || 'auto'; } catch (e) { /* no storage */ }
       var on = b.value === cur;
       b.classList.toggle('is-on', on); b.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
-    applyTextSize(D.textSize);
-    /* The pane's own load owns the html attribute (it brings a fresh snapshot): a status poll
-       swaps in without it and must not rewrite the attribute from the stale one it did not
-       bring - the Reduce motion switch reset itself on every /status/rail poll (D-UI-913). */
-    if (fresh) {
-      doc.documentElement.classList.toggle('st-rm', !!D.reduceMotion);
-      doc.documentElement.setAttribute('data-reduce-motion', D.reduceMotion ? '1' : '0');
+  }
+  /* Read once, when the page mounts: what it loaded with is old after the first save (D-UI-913). */
+  function initPrefs() {
+    var tag = $('#st-prefs-data');
+    if (!tag) return;
+    paintTheme();
+    saved = JSON.parse(tag.textContent);
+    restate();
+    // Presses from an earlier visit still waiting: this page was rendered without them.
+    if (jobs.length) queued({ run: readPrefs });
+    // Or sent as the last document went. They can still be on their way for as long as the server
+    // waits for its database (5 s).
+    var left = null;
+    try { left = root.sessionStorage.getItem('stLeft'); root.sessionStorage.removeItem('stLeft'); } catch (e) { /* private window */ }
+    if (left) [0, 1000, 6000].forEach(function (ms) { cx.after(ms, function () { queued({ run: readPrefs }); }); });
+  }
+  /* Draw S: the controls of KEYS in place, what each changes on this page, and an open manager. */
+  function paintPrefs() {
+    Object.keys(KEYS).forEach(function (key) {
+      var v = S[KEYS[key]];
+      var box = $('[data-st-key="' + key + '"]'), sel = $('[data-st-ui-sel="' + key + '"]');
+      if (box) box.checked = key === 'notify.quiet_hours' ? v.enabled : v;
+      if (sel) sel.value = v;
+      $$('[data-st-ui-seg="' + key + '"] button').forEach(function (b) {
+        b.classList.toggle('is-on', b.value === v);
+        b.setAttribute('aria-pressed', b.value === v ? 'true' : 'false');
+      });
+    });
+    $$('[data-st-quiet]').forEach(function (el) {
+      el.value = S.quiet[el.getAttribute('data-st-quiet')];
+      el.disabled = !S.quiet.enabled;
+    });
+    $$('[data-st-track]').forEach(function (el) {
+      el.checked = S.tracks.indexOf(el.getAttribute('data-st-track')) >= 0;
+    });
+    var vol = $('#st-vol'), pct = String(Math.round(S.volume * 100));
+    if (vol && vol.getAttribute('data-drawn') !== pct) {   // not while it is dragged for another reason
+      vol.setAttribute('data-drawn', pct);
+      vol.value = pct;
+      $('#st-vol-t').textContent = pct + '%';
+    }
+    paintScheme(S.scheme);
+    paintAvatar(S.avatar);
+    var html = doc.documentElement;
+    applyTextSize(S.textSize);
+    html.classList.toggle('st-rm', S.reduceMotion);
+    html.setAttribute('data-reduce-motion', S.reduceMotion ? '1' : '0');
+    html.setAttribute('data-k-nav', S.classicNav ? '0' : '1');
+    var f = $('#st-snd-fold');
+    if (f) {
+      f.classList.toggle('is-on', S.sound);
+      f.toggleAttribute('inert', !S.sound);
+      if (S.sound) f.removeAttribute('aria-hidden'); else f.setAttribute('aria-hidden', 'true');
     }
     syncSummary();
+    if (mg.kind) mgDraw();
   }
   function sceneName(id) { var s = sceneById(id); return s ? s.name : id; }
   function nextTouch() {
-    if (!S.season) return 'Off. Your choices are saved.';
+    if (!S.touches) return 'Off. Your choices are saved.';
     var now = new Date(); now.setHours(0, 0, 0, 0);
     var best = null;
     seasons().forEach(function (s) {
-      var d = SXDATE[s.id];
-      if (!d || S.off.indexOf(s.id) >= 0) return;
+      var d = S.touchDays[s.id];
+      if (!d || S.touchesOff.indexOf(s.id) >= 0) return;
       var dt = new Date(now.getFullYear(), d[0] - 1, d[1]);
       if (dt < now) dt = new Date(now.getFullYear() + 1, d[0] - 1, d[1]);
       if (!best || dt < best.dt) best = { dt: dt, s: s, d: d };
@@ -841,14 +1027,14 @@
     }
     var nx = $('#st-next-touch'); if (nx) nx.textContent = nextTouch();
     var cnt = $('#st-touch-count');
-    if (cnt) { var tot = seasons().length; cnt.textContent = (tot - S.off.length) + ' of ' + tot + ' on'; }
+    if (cnt) { var tot = seasons().length; cnt.textContent = (tot - S.touchesOff.length) + ' of ' + tot + ' on'; }
     paintBand();
   }
   function paintBand() {
     var band = $('.st-page .k-scene');
     if (!band || !root.KSceneBand) return;
     var want = effective();
-    root.KSceneBand.setAnimate(band, S.anim);
+    root.KSceneBand.setAnimate(band, S.animate);
     if (band.getAttribute('data-scene') !== want) {
       band.setAttribute('data-scene', want);
       root.KSceneBand.render(band);
@@ -881,11 +1067,11 @@
     var items = mgItems();
     if (!items.some(function (x) { return x.id === mg.sel; })) mg.sel = items[0] && items[0].id;
     var rot = rotation();
-    var master = sc ? S.daily : S.season;
+    var master = sc ? S.daily : S.touches;
     var radio = sc && !S.daily;
     var cur = items.filter(function (x) { return x.id === mg.sel; })[0] || items[0] || { name: '', sub: '' };
     var onN = sc ? items.filter(function (x) { return rot.indexOf(x.id) >= 0; }).length
-      : items.filter(function (x) { return S.off.indexOf(x.id) < 0; }).length;
+      : items.filter(function (x) { return S.touchesOff.indexOf(x.id) < 0; }).length;
     var title = sc ? 'Scenes' : 'Seasonal touches';
     var desc = sc ? (S.daily ? 'Changes daily. Today: ' + sceneName(effective()) + '.' : 'Shows one scene all the time.')
       : 'Small extras over your scene on a few dates a year.';
@@ -895,7 +1081,7 @@
         '" aria-pressed="' + (g[1] === mg.tab) + '">' + esc(g[0]) + '<i>' + n + '</i></button>';
     }).join('') + '</div>';
     var rows = items.map(function (x) {
-      var checked = sc ? rot.indexOf(x.id) >= 0 : S.off.indexOf(x.id) < 0;
+      var checked = sc ? rot.indexOf(x.id) >= 0 : S.touchesOff.indexOf(x.id) < 0;
       var ctl = radio
         ? '<input type="radio" name="st-mg-r" data-mgrad="' + esc(x.id) + '"' + (S.scene === x.id ? ' checked' : '') + ' aria-label="Use ' + esc(x.name) + '">'
         : '<input type="checkbox" data-mgcb="' + esc(x.id) + '"' + (checked ? ' checked' : '') + ' aria-label="' + (sc ? 'Include ' + esc(x.name) + ' in rotation' : 'Show ' + esc(x.name)) + '">';
@@ -909,36 +1095,66 @@
       ? '<button type="button" class="k-btn k-btn--sm k-btn--primary" data-mguse' + (S.scene === mg.sel ? ' disabled' : '') + '>' + (S.scene === mg.sel ? 'In use' : 'Use this scene') + '</button>'
       : '<button type="button" class="k-btn k-btn--sm" data-mgreplay>Replay preview</button>';
     var touchArt = !sc && !seasonById(cur.id) ? ' (art coming)' : '';
-    body.innerHTML = '<div class="st-mgh"><div class="k-grow"><h3>' + title + '</h3><p>' + esc(desc) + '</p></div>' +
+    var html = '<div class="st-mgh"><div class="k-grow"><h3>' + title + '</h3><p>' + esc(desc) + '</p></div>' +
       '<label class="st-mgon"><span>' + (master ? 'On' : 'Off') + '</span><input type="checkbox" class="st-check" data-mgmaster' + (master ? ' checked' : '') + ' aria-label="' + (sc ? 'Change scene daily' : 'Seasonal touches') + '"></label></div>' +
-      tabs + '<div class="st-mggrid"><div class="st-mgcard' + (!sc && !S.season ? ' is-dim' : '') + '"><p class="st-mghint">' + hint + (!sc && !S.season ? ' Off. Your choices are saved.' : '') + '</p>' +
+      tabs + '<div class="st-mggrid"><div class="st-mgcard' + (!sc && !S.touches ? ' is-dim' : '') + '"><p class="st-mghint">' + hint + (!sc && !S.touches ? ' Off. Your choices are saved.' : '') + '</p>' +
       '<div class="st-mgct"><span>' + esc(count) + '</span>' + acts + '</div><div class="st-mglist">' + rows + '</div></div>' +
       '<div class="st-mgcard st-mgpv"><h4>' + esc(cur.name) + '</h4><p class="st-mgsub">' + esc(cur.sub + touchArt) + '</p>' +
       '<div class="st-mgart"><div class="st-mgttl" aria-hidden="true">Today<small>' + esc(S.todayLabel || '') + '</small></div>' +
-      '<div class="k-scene" id="st-mg-band-' + mg.kind + '" data-scene="' + (sc ? esc(cur.id) : esc(effective())) + '" data-touch="' + (sc ? '' : esc(cur.id)) + '" data-animate="' + (S.anim ? 1 : 0) + '"></div></div>' +
+      '<div class="k-scene" id="st-mg-band-' + mg.kind + '" data-scene="' + (sc ? esc(cur.id) : esc(effective())) + '" data-touch="' + (sc ? '' : esc(cur.id)) + '" data-animate="' + (S.animate ? 1 : 0) + '"></div></div>' +
       '<div class="st-mgfoot"><span class="k-pill k-pill--info">Preview only</span><small>Previewing does not change your choices.</small></div><div class="st-mgfoot">' + useBtn + '</div></div></div>';
+    // The same list: only what changed is written, so focus and the scroll position stay.
+    var shape = mg.kind + mg.tab + radio;
+    var had = body.contains(doc.activeElement) ? doc.activeElement : null;
+    if (body.getAttribute('data-shape') === shape) mgPatch(body, html);
+    else { body.innerHTML = html; body.setAttribute('data-shape', shape); }
     /* The band is looked up inside the body just written: the two managers each have their own
        band (issue 254), so a render for the visible one can never land in the hidden one. */
     var band = body.querySelector('.k-scene');
     if (band && root.KSceneBand) root.KSceneBand.render(band);
+    if (had && (!had.isConnected || had.disabled)) mgFocus(had);
+  }
+  var MG_TEXT = '.st-mgh p, .st-mgon span, .st-mghint, .st-mgct > span:first-child, .st-mgpv h4, ' +
+    '.st-mgsub, .st-mgfoot button';
+  function mgPatch(body, html) {
+    var fresh = doc.createElement('div');
+    fresh.innerHTML = html;
+    var each = function (sel, fn) {
+      var live = $$(sel, body);
+      $$(sel, fresh).forEach(function (n, i) { fn(live[i], n); });
+    };
+    each(MG_TEXT, function (a, b) { if (a.textContent !== b.textContent) a.textContent = b.textContent; });
+    each('.st-mgrow, .st-mgcard', function (a, b) { a.className = b.className; });
+    each('input', function (a, b) { a.checked = b.checked; });
+    each('.st-mgfoot button', function (a, b) { a.disabled = b.disabled; });
+    each('.k-scene', function (a, b) {
+      ['data-scene', 'data-touch', 'data-animate'].forEach(function (n) { a.setAttribute(n, b.getAttribute(n)); });
+    });
+  }
+  /* Keep the keyboard in the open manager when the control it was on goes: its twin in the new
+     list, else the last one used, else the choice in force. */
+  function mgFocus(had) {
+    var body = mg.kind && $('#st-mg-' + mg.kind + '-body');
+    if (!body) return;
+    var at = had && Array.prototype.filter.call(had.attributes, function (a) { return /^data-mg/.test(a.name); })[0];
+    var to = at && $('[' + at.name + '="' + at.value + '"]:not(:disabled)', body);
+    if (!to) to = mg.last && mg.last.isConnected && !mg.last.disabled ? mg.last : null;
+    (to || $('.st-mglist input:checked', body) || $('input', body)).focus({ preventScroll: true });
   }
   function mgMsg(text) {
     mg.msg = text; cx.clear(mg.msgT);
     mg.msgT = cx.after(2600, function () { mg.msg = ''; if (mg.kind) mgDraw(); });
     mgDraw();
   }
-  function saveUi(key, value, quiet) {
-    return post('/settings/ui', { key: key, value: value, quiet: !!quiet }).then(function (res) {
-      if (!res.ok) { toast(res.message); return res; }
-      say(res.message, res.undoUrl);
-      return res;
-    });
+  function withId(list, id, on) {
+    var rest = list.filter(function (x) { return x !== id; });
+    return on ? rest.concat([id]) : rest;
   }
-  function offServer() { return S.off.map(function (id) { return JS_TOUCH[id]; }).filter(Boolean); }
 
   function onMgClick(e) {
     var t = e.target;
     if (!mg.kind || !t || !t.closest || !t.closest('.st-mgbody')) return;
+    mg.last = t.closest('button, input') || mg.last;
     var tab = t.closest('[data-mgtab]');
     if (tab) { mg.tab = tab.getAttribute('data-mgtab'); mg.sel = null; mgDraw(); return; }
     var row = t.closest('[data-mgrow]');
@@ -952,14 +1168,14 @@
     var all = t.closest('[data-mgall]'), clr = t.closest('[data-mgclr]');
     if (all || clr) {
       if (mg.kind === 'scenes') {
-        if (all) { S.rot = (S.order.length ? S.order : scenes().map(function (s) { return s.id; })).slice(); }
-        else { var keep = rotation().indexOf(mg.sel) >= 0 ? mg.sel : rotation()[0]; S.rot = [keep]; mgMsg('Kept ' + sceneName(keep) + '. Tick more to add.'); }
-        saveUi('ui.scene_rotation', rotation()).then(function () { syncSummary(); mgDraw(); });
+        var keep = rotation().indexOf(mg.sel) >= 0 ? mg.sel : rotation()[0];
+        saveUi('ui.scene_rotation', function (st) { return all ? st.order : [keep]; });
+        if (clr) mgMsg('Kept ' + sceneName(keep) + '. Tick more to add.');
       } else {
         var ids = mgItems().map(function (x) { return x.id; });
-        S.off = all ? S.off.filter(function (x) { return ids.indexOf(x) < 0; })
-                    : S.off.filter(function (x) { return ids.indexOf(x) < 0; }).concat(ids);
-        saveUi('ui.touches_off', offServer(), true).then(function () { syncSummary(); mgDraw(); });
+        saveUi('ui.touches_off', function (st) {
+          return ids.reduce(function (list, id) { return withId(list, id, !all); }, st.touchesOff);
+        }, true);
       }
       return;
     }
@@ -967,37 +1183,30 @@
   function onMgChange(e) {
     var t = e.target;
     if (!mg.kind || !t || !t.closest || !t.closest('.st-mgbody')) return;
+    mg.last = t.closest('button, input') || mg.last;
     if (t.hasAttribute('data-mgmaster')) {
-      if (mg.kind === 'scenes') { S.daily = t.checked; saveUi('ui.scene_daily', S.daily).then(function () { syncSummary(); mgDraw(); }); }
-      else { S.season = t.checked; saveUi('ui.touches_enabled', S.season).then(function () { syncSummary(); mgDraw(); }); }
-      var pt = $('[data-st-key="ui.touches_enabled"]'); if (pt && mg.kind !== 'scenes') pt.checked = S.season;
+      var on = t.checked;
+      saveUi(mg.kind === 'scenes' ? 'ui.scene_daily' : 'ui.touches_enabled', function () { return on; });
       return;
     }
     if (t.hasAttribute('data-mgrad')) { useScene(t.getAttribute('data-mgrad')); return; }
     if (t.hasAttribute('data-mgcb')) {
-      var id = t.getAttribute('data-mgcb');
+      var id = t.getAttribute('data-mgcb'), tick = t.checked;
       if (mg.kind === 'scenes') {
-        var has = S.rot.indexOf(id) >= 0;
-        var next = has ? S.rot.filter(function (x) { return x !== id; }) : S.rot.concat([id]);
-        if (!next.length) { t.checked = true; mgMsg('Keep at least one scene.'); return; }
-        S.rot = next;
-        saveUi('ui.scene_rotation', rotation()).then(function () { syncSummary(); mgDraw(); });
+        if (!withId(S.rotation, id, tick).length) { t.checked = true; mgMsg('Keep at least one scene.'); return; }
+        saveUi('ui.scene_rotation', function (st) {
+          var picked = withId(st.rotation, id, tick);
+          return st.order.filter(function (x) { return picked.indexOf(x) >= 0; });
+        });
       } else {
-        S.off = t.checked ? S.off.filter(function (x) { return x !== id; }) : S.off.concat([id]);
-        saveUi('ui.touches_off', offServer(), true).then(function () { syncSummary(); mgDraw(); });
+        saveUi('ui.touches_off', function (st) { return withId(st.touchesOff, id, !tick); }, true);
       }
     }
   }
-  function useScene(id) {
-    S.scene = id;
-    saveUi('ui.scene', id).then(function () { syncSummary(); mgDraw(); });
-  }
+  function useScene(id) { saveUi('ui.scene', function () { return id; }); }
   function onClosed(e) {
     if (e.target && e.target.id && /^st-mg-/.test(e.target.id)) mg.kind = null;
   }
-  // Re-drawn after an Undo reloads the section: the managers read the fresh data.
-  function onAfterSettle() { if (mg.kind) { initPrefs(); mgDraw(); } }
-
   /* ------------------------------------------------------------------------ search entries */
   // The palette (Ctrl K) lists these under "Settings: ...", each with plain synonyms, so a person
   // can type "sleep" or "phone" and land on the control. The target is #section/element.
@@ -1046,8 +1255,6 @@
     return true;
   }
 
-  function initFlyouts() { /* the shared script wires the flyouts; nothing to do here */ }
-
   /* --------------------------------------------------------------------------------- mount */
   function start() {
     initPrefs();
@@ -1063,9 +1270,6 @@
     mount: function (main, ctx) {
       cx = ctx;
       current = 'computer'; shown = false; lastFocus = '';
-      S = { scene: 'mountains', daily: true, rot: [], anim: true, season: true, off: [], order: [],
-            sound: true };
-      D = null; SXDATE = {};
       mg = { kind: null, tab: 'nature', sel: null, msg: '', msgT: 0 };
       ctx.on(doc, 'k-toast', onToastUndo, true);
       ctx.on(doc, 'htmx:load', onSettleLoad);
@@ -1080,11 +1284,9 @@
       ctx.on(doc, 'htmx:beforeRequest', onBeforeRequest);
       ctx.on(doc, 'htmx:afterSwap', onAfterSwap);
       ctx.on(doc, 'htmx:afterRequest', onAfterRequest);
-      ctx.on(doc, 'htmx:load', onPrefsLoad);
       ctx.on(doc, 'click', onMgClick);
       ctx.on(doc, 'change', onMgChange);
       ctx.on(doc, 'k-closed', onClosed);
-      ctx.on(doc, 'htmx:afterSettle', onAfterSettle);
       ctx.on(root, 'hashchange', onHash);
       // The two heavy sections load quietly once the page is up (the window's load, which a page
       // arrived at in place has long had): 600 ms after it.

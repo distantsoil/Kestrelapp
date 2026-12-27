@@ -11,7 +11,7 @@
     <p class="st-dsm" data-testid="st-restore-preview-none">This backup sets no AI or connection settings.</p>
   {% else %}
     <p class="st-dsm"><b>If you turn it on, the backup sets these.</b> Nothing has been sent anywhere to show this list.</p>
-    {% if pv.any_internet %}<p class="st-rp__warn" role="alert" data-testid="st-restore-preview-warn">This backup points a model at an address on the internet. Anything sent to a model there leaves your network. Kestrel still asks before each online send.</p>{% endif %}
+    {% if pv.any_internet %}<p class="st-rp__warn" role="alert" data-testid="st-restore-preview-warn">This backup points a model at an address on the internet. Anything sent to a model there leaves your network. If online models are already approved on this computer, regular work can go online again without asking.</p>{% endif %}
     {% if pv.servers %}<h4 class="st-rp__h">Model servers</h4>{{ rows(pv.servers, 'st-restore-preview-servers') }}{% endif %}
     {% if pv.tiers %}<h4 class="st-rp__h">Which model each step uses</h4>{{ rows(pv.tiers, 'st-restore-preview-tiers') }}{% endif %}
     {% if pv.destinations %}<h4 class="st-rp__h">Where notices, searches and updates go</h4>{{ rows(pv.destinations, 'st-restore-preview-dest') }}{% endif %}

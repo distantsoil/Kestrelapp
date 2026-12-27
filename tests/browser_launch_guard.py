@@ -11,6 +11,9 @@ A browser test, which keeps the real launch, is any of:
   - a test marked `@pytest.mark.real_browser`.
 
 tests/conftest.py imports the fixture, so it applies to every test.
+
+A browser that does not start within STUCK_LAUNCH_MS is started once more, and the test fails by
+name when the second one sticks too (D-TEST-40277, `retry_a_stuck_launch`).
 """
 
 from __future__ import annotations
@@ -31,6 +34,10 @@ BROWSER_LAUNCH_NAMES = {"launch_sync", "launch_async", "sync_playwright", "async
 # webbrowser.open, os.startfile and `open -a` are not. Add them when one of those hangs a gate.
 BROWSER_PROGRAM_WORDS = ("msedge", "microsoft edge", "microsoft-edge", "chrome", "chromium",
                          "headless_shell")
+
+
+# Two of these fit inside the browser tests' own limit (BROWSER_TEST_TIMEOUT_SECONDS in conftest).
+STUCK_LAUNCH_MS = 75_000
 
 
 class RealBrowserInTest(RuntimeError):
@@ -83,6 +90,32 @@ def browser_program(args, executable=None, shell=False) -> str | None:
         program = program.split()[0]
     name = re.split(r"[\\/]", program)[-1].lower()
     return name if any(word in name for word in BROWSER_PROGRAM_WORDS) else None
+
+
+def retry_a_stuck_launch() -> None:
+    """A browser that never finishes starting is the machine, not the page under test. Playwright
+    waits 180 s for it, which is the whole test's limit. A launch that names its own
+    timeout is left alone, and any other launch error passes through as it is."""
+    from playwright._impl._browser_type import BrowserType
+    from playwright._impl._errors import TimeoutError as StuckLaunch
+
+    real = BrowserType.launch
+
+    async def launch(self, *args, **kwargs):
+        if kwargs.get("timeout") is not None:
+            return await real(self, *args, **kwargs)
+        kwargs["timeout"] = STUCK_LAUNCH_MS
+        try:
+            return await real(self, *args, **kwargs)
+        except StuckLaunch:
+            print(f"{self.name} did not start in {STUCK_LAUNCH_MS} ms; starting it once more")
+        try:
+            return await real(self, *args, **kwargs)
+        except StuckLaunch as exc:
+            # pytest.fail, not an Error: launch_sync reads an Error as "no browser here" and skips.
+            pytest.fail(f"{self.name} did not start, twice in a row (D-TEST-40277): {exc}")
+
+    BrowserType.launch = launch
 
 
 @pytest.fixture

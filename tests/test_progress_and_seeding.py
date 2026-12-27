@@ -167,7 +167,6 @@ def test_sources_page_lists_the_shipped_sources_after_seeding():
 _BUSY_EXPECTED = {
     "partials/bench_advanced.html": ["/bench/run"],
     "partials/runs_header.html": ["/runs/start"],
-    "partials/opp_decision.html": ["/escalate"],
     "partials/pp_chat.html": ["/start", "/answer", "/end"],
     "partials/pp_pack.html": ["/build"],
     "partials/pp_preview.html": ["/pdf"],
@@ -177,9 +176,8 @@ _BUSY_EXPECTED = {
     "partials/run_now_dialog.html": ["/run-now"],
 }
 
-# Research the company and Find contacts moved to the Role page (task 11): the decision panel and
-# the actions panel now only link to its Organization tab. Both actions post to one route, told
-# apart by hx-vals kind, so every tag that posts to it is checked, not just the first.
+# Research the company and Find contacts are on the Role page (task 11). Both actions post to one
+# route, told apart by hx-vals kind, so every tag that posts to it is checked, not just the first.
 _ROLE_RESEARCH_TEMPLATES = [
     "partials/role_tab_organization.html",
     "partials/role_side.html",

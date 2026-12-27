@@ -567,9 +567,8 @@ async def test_counts_on_n_roles_is_live_open_roles_on_the_track_by_latest_read(
         )
         await s.commit()
         h = requirement_hash(REQ_SQL)
-        assert await corr.count_roles(s, "employment", h) == 2
         assert (await corr.roles_using(s, "employment", [h]))[h] == [a, a + 1]
-        assert await corr.count_roles(s, "consulting", h) == 1
+        assert len((await corr.roles_using(s, "consulting", [h]))[h]) == 1
         assert await corr.roles_using(s, "employment", []) == {}
 
 

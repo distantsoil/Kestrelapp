@@ -136,6 +136,11 @@ def _load() -> _Data:
         return _Data((), {}, {}, ())
 
 
+def is_known_place(city: str, state: str) -> bool:
+    """Whether the bundled table holds this US city in this state (towns of 1,000 or more)."""
+    return f"{city.strip()}, {state.strip()}".lower() in _load().by_key
+
+
 def miles_between(a: tuple[float, float], b: tuple[float, float]) -> float:
     """Great-circle distance in miles between two (lat, lon) points."""
     lat1, lon1, lat2, lon2 = map(math.radians, (*a, *b))

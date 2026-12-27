@@ -12,7 +12,7 @@ import json
 from datetime import UTC, datetime
 
 import structlog
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import HTMLResponse, Response
 from sqlalchemy import and_, func, select
 
@@ -235,12 +235,21 @@ async def notification_action(request: Request, note_id: int, action: str, tab: 
 _PALETTE_LIMIT = 5
 
 
+def _recent_ids(text: str) -> list[int]:
+    return [int(x) for x in text.split(",")[:8] if x.isascii() and x.isdigit() and len(x) < 12]
+
+
 @router.get("/palette/search")
-async def palette_search(q: str = ""):
+async def palette_search(q: str = "", role_ids: str = Query("", alias="roles"),
+                         org_ids: str = Query("", alias="orgs")):
     """Roles and companies for the command palette (D-UI-91; surfaces-mockup-locked.html): up to
     five of each whose title or name holds the query, the canonical copy of a role only, never a
     hidden company, with the current employer redacted under confidential mode. Read only; the
-    palette navigates, it never sends anything."""
+    palette navigates, it never sends anything.
+
+    `roles` and `orgs` ask for the Recent list instead (D-SEC-39637): the browser keeps only
+    the ids of what was opened, and their words come from here each time, under the same
+    rules, so a mark or Confidential mode set since applies and what is gone is left out."""
     from kestrel.services.hidden_orgs import opp_visible_clause
     from kestrel.services.setting_overrides import load_settings_with_db
     from kestrel.web.redact import redact_name, redact_text, redaction_map
@@ -248,13 +257,17 @@ async def palette_search(q: str = ""):
     term = " ".join(q.split())[:80]
     role_id = parse_role_id(term)
     # An ID query is the one search that skips the two-character minimum (D-UI-770).
-    if len(term) < 2 and role_id is None:
+    recent = bool(role_ids or org_ids)
+    if not recent and len(term) < 2 and role_id is None:
         return {"roles": [], "companies": []}
     like = f"%{term}%"
+    role_match = (Opportunity.id.in_(_recent_ids(role_ids)) if recent
+                  else and_(Opportunity.title.ilike(like), Opportunity.is_canonical.is_(True)))
+    org_match = Org.id.in_(_recent_ids(org_ids)) if recent else Org.name.ilike(like)
     async with sessionmaker()() as s:
         conf = bool((await load_settings_with_db(s)).confidential_mode)
         mapping = await redaction_map(s) if conf else None
-        if role_id is not None:
+        if role_id is not None and not recent:
             found = await _palette_role_by_id(s, role_id, conf, mapping)
             if found:
                 return {"roles": found, "companies": []}
@@ -268,8 +281,7 @@ async def palette_search(q: str = ""):
             await s.execute(
                 select(Opportunity.id, Opportunity.title, Opportunity.org_name, best.c.score)
                 .outerjoin(best, best.c.opportunity_id == Opportunity.id)
-                .where(Opportunity.title.ilike(like), Opportunity.is_canonical.is_(True),
-                       opp_visible_clause())
+                .where(role_match, opp_visible_clause())
                 .order_by(best.c.score.desc().nulls_last(), Opportunity.id.desc())
                 .limit(_PALETTE_LIMIT)
             )
@@ -290,7 +302,7 @@ async def palette_search(q: str = ""):
                     Opportunity,
                     and_(Opportunity.org_id == Org.id, Opportunity.is_canonical.is_(True)),
                 )
-                .where(Org.name.ilike(like), Org.hidden_at.is_(None))
+                .where(org_match, Org.hidden_at.is_(None))
                 .group_by(Org.id)
                 .order_by(n_roles.desc(), Org.name)
                 .limit(_PALETTE_LIMIT)
@@ -345,11 +357,15 @@ async def _palette_role_by_id(s, role_id: int, conf: bool, mapping) -> list[dict
     return roles
 
 
+# A POST goes past the worker, which has nothing to add to one: a page that is leaving can be gone
+# before its worker hands a request back, and the save it sent last was lost (D-UI-39625).
 _SW = """
 const CACHE = 'kestrel-__TOKEN__';
 const ASSETS = __ASSETS__;
-self.addEventListener('install', e =>
-  e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting())));
+self.addEventListener('install', e => {
+  if (e.addRoutes) e.addRoutes({ condition: { requestMethod: 'POST' }, source: 'network' });
+  e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
+});
 self.addEventListener('activate', e => e.waitUntil(
   caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k))))
     .then(() => self.clients.claim())));

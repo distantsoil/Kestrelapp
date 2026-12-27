@@ -14,20 +14,22 @@ A backup zip holds, at these fixed locations:
   documents/prep_packs/*.pdf                   -- generated interview prep-pack PDFs
 
 Restore is an IMPORT, never a file swap of the backup's database (D-SEC-20):
-  1. The archive is fully validated and extracted to a TEMP staging directory first. A truncated
-     zip, an unsafe path entry, or a missing kestrel.db is caught here -- the real data directory
-     is never touched until staging succeeds.
+  1. The archive is fully validated and extracted to a staging folder of its own first
+     (`data/restore-<UTC>`, removed when the restore ends). A truncated zip, an unsafe path entry,
+     or a missing kestrel.db is caught here -- the real data is never touched until staging
+     succeeds.
   2. The staged database is copied to a temp work file, its triggers and views are dropped, and a
      backup from an OLDER Kestrel is migrated to head there; it is then opened read-only and only
      read. A backup from a NEWER Kestrel is refused.
-  3. A brand-new database is built in the data folder from Kestrel's own migrations (the path a
+  3. A brand-new database is built in that folder from Kestrel's own migrations (the path a
      fresh install takes), and rows are copied into it table by table, only for the tables in
      RESTORED_TABLES and only for the columns OUR schema has. Views, triggers, unknown tables and
      the task queue are not restored; they are counted in the result.
   4. The local-only rules (D-SEC-10 to D-SEC-19) run on that new database, the CURRENT database is
      snapshotted to a timestamped kestrel.db.pre-restore-<UTC> file, and only then is the new
      database written into the live one through SQLite (safe with the app's connections open),
-     and the allow-listed config files and the documents copied in.
+     and the allow-listed config files and the documents moved in. A stop after the database is
+     written is finished by the next start (kestrel.services.unfinished, D-DATA-40111).
 Nothing under data_home() other than the database, config, and generated documents is ever touched
 (most importantly: .env is never read, written, or included in a backup -- secrets never leave the
 machine this way, hard rule).
@@ -41,14 +43,21 @@ again on a different computer."""
 
 from __future__ import annotations
 
+import errno
+import hashlib
 import json
 import os
 import re
 import shutil
 import sqlite3
+import stat
+import sys
 import tempfile
+import time
 import zipfile
 import zlib
+from collections.abc import Callable, Iterable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -57,6 +66,7 @@ import structlog
 
 from kestrel import paths
 from kestrel.errors import UserFacingError, yaml_where
+from kestrel.services import unfinished
 from kestrel.services.online_consent import CONSENT_PAYLOAD_KEYS
 
 log = structlog.get_logger()
@@ -165,6 +175,16 @@ BACKENDS_DROPPED = (
     "{n} {servers} in the backup had a name Kestrel does not use and {were} left out."
 )
 
+# D-DATA-37403: how many values were left out, and the two cases where a whole file was.
+SETTINGS_REFUSED = "{settings} had a value Kestrel cannot use and {were} left out."
+SETTINGS_FILE_UNREADABLE = (
+    "The settings file in the backup could not be read, so none of it was restored."
+)
+OWN_FILE_REPLACED = (
+    "This computer's settings file could not be read, so Kestrel replaced it. The old file is "
+    "saved as settings.yml.bak."
+)
+
 
 def counted(n: int, one: str, many: str) -> str:
     """`1 file` / `2 files`: a count with its noun, never `file(s)` (American English copy)."""
@@ -180,6 +200,11 @@ def backends_dropped_note(n: int) -> str:
         n=n, servers="model server" if n == 1 else "model servers",
         were="was" if n == 1 else "were",
     )
+
+
+def settings_refused_note(n: int) -> str:
+    return SETTINGS_REFUSED.format(
+        settings=counted(n, "setting", "settings"), were="was" if n == 1 else "were")
 
 
 def parts_failed_note(parts: list[str]) -> str:
@@ -221,6 +246,16 @@ class RestoreResult:
     # D-INST-12: settings sections the restore could not check for the install ID (too long,
     # nested too deep, not UTF-8) are dropped, never adopted. A count.
     settings_unchecked_dropped: int = 0
+    # D-DATA-37401: values the settings schema does not accept (a word for a number, a row that is
+    # not JSON), from the backup or this computer's own that the restore would have kept, each left
+    # out on its own. A count.
+    settings_refused: int = 0
+    # D-DATA-37403: the backup's settings.yml, or this computer's, could not be read at all.
+    settings_file_unreadable: bool = False
+    own_settings_file_replaced: bool = False
+    # D-DATA-37407: what was lost here may have limited what is sent online, so online models were
+    # turned off.
+    online_turned_off: bool = False
     # D-INST-17: install-shaped values the backup's settings carried (a row keyed as the old
     # install ID key, or such a leaf inside a section row, removed leaf by leaf). A count.
     install_values_removed: int = 0
@@ -261,6 +296,16 @@ class RestoreResult:
             out.append(LOCAL_REFUSED)
         if self.backends_dropped:
             out.append(backends_dropped_note(self.backends_dropped))
+        if refused := self.settings_refused + self.settings_unchecked_dropped:
+            out.append(settings_refused_note(refused))
+        if self.settings_file_unreadable:
+            out.append(SETTINGS_FILE_UNREADABLE)
+        if self.own_settings_file_replaced:
+            out.append(OWN_FILE_REPLACED)
+        if self.online_turned_off:
+            from kestrel.llm.consent import ONLINE_OFF
+
+            out.append(ONLINE_OFF)
         if self.settings_kept:
             out.append(
                 f"{counted(self.settings_kept, 'setting', 'settings')} that only this computer "
@@ -419,7 +464,9 @@ def _settings_yml_for_export(data: bytes) -> bytes | None:
     leaves = [dotted.rsplit(".", 1)[-1] for dotted in THIS_COMPUTER_ONLY]
     try:
         doc = yaml.safe_load(data.decode("utf-8"))
-    except (UnicodeDecodeError, yaml.YAMLError, RecursionError, MemoryError):
+    # ValueError: bytes that are not UTF-8, and a date that cannot exist (`2026-13-45`), which the
+    # parser builds and fails on with no YAML error (D-DATA-39104).
+    except (ValueError, yaml.YAMLError, RecursionError, MemoryError):
         return None if any(_names(data, leaf) for leaf in leaves) else data
     if not isinstance(doc, dict):
         return data
@@ -509,7 +556,7 @@ def create_backup(out_dir: str | Path | None = None, *, left_out: list[str] | No
     # that wait for whatever else is writing, and it cannot run twice at once.
     current = migrate.current_revision()
     if current is None or current != migrate.head_revision():
-        migrate.run_migrations()
+        unfinished.open_database()
     out = Path(out_dir) if out_dir else paths.data_dir()
     out.mkdir(parents=True, exist_ok=True)
     made = datetime.now(UTC)
@@ -522,13 +569,17 @@ def create_backup(out_dir: str | Path | None = None, *, left_out: list[str] | No
     # Written under another name and given the backup's name only when it is whole (D-DATA-20302):
     # a full disk, a refusal or the app closing part way never leaves half a file that reads as a
     # backup, and two backups in the same second never write into one file.
+    _remove_leftover_partials(out)
     archive, partial = _claim_archive_name(out, stamp)
+    held = _hold_partial(partial)
     try:
         _write_archive(partial, archive.name, made_at, db, skipped, noted)
         os.replace(partial, archive)
     except BaseException:
         partial.unlink(missing_ok=True)
         raise
+    finally:
+        _let_go(held)
     if left_out is not None:
         left_out.extend(skipped)
     if db.exists():
@@ -539,15 +590,76 @@ def create_backup(out_dir: str | Path | None = None, *, left_out: list[str] | No
     return archive
 
 
+# The file a backup is written to first, exactly as `_claim_archive_name` names it.
+_PARTIAL_NAME = re.compile(r"kestrel-backup-[0-9]{8}T[0-9]{6}Z(-[0-9]{1,3})?\.zip\.partial")
+_LEFTOVER_AFTER_S = 3600.0
+
+
+def _hold_partial(partial: Path) -> int | None:
+    """Mark PARTIAL as owned by a backup that is running, for `_remove_leftover_partials` in this
+    process or another: a lock on the open file, which ends with the process however it ends.
+    Windows has no such lock and needs none: it refuses to remove a file that is open."""
+    if sys.platform == "win32":
+        return None
+    import fcntl
+
+    try:
+        fd = os.open(partial, os.O_RDONLY)
+    except OSError:
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except OSError:
+        pass
+    return fd
+
+
+def _let_go(held: int | None) -> None:
+    if held is not None:
+        os.close(held)
+
+
+def _remove_leftover_partials(out: Path) -> None:
+    """Remove what a backup that was killed part way left in OUT: a part-written copy of the
+    person's data that nothing else ever removes (D-DATA-39110). Only a plain file with the exact
+    name a backup writes to, that no backup holds (`_hold_partial`) and that was last written to
+    over an hour ago. The hour covers the two moments a running backup's file is not held: just
+    made, and (on Windows) just closed. Whatever cannot be removed is left."""
+    try:
+        entries = list(os.scandir(out))
+    except OSError:
+        return
+    for entry in entries:
+        try:
+            if not _PARTIAL_NAME.fullmatch(entry.name) or not entry.is_file(follow_symlinks=False):
+                continue
+            if time.time() - entry.stat(follow_symlinks=False).st_mtime < _LEFTOVER_AFTER_S:
+                continue
+            if sys.platform == "win32":
+                os.unlink(entry.path)  # refused while any backup has it open
+                continue
+            import fcntl
+
+            fd = os.open(entry.path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # refused while a backup holds it
+                os.unlink(entry.path)
+            finally:
+                os.close(fd)
+        except OSError as exc:
+            log.info("backup_leftover_kept", error_type=type(exc).__name__)
+
+
 def _claim_archive_name(out: Path, stamp: str) -> tuple[Path, Path]:
     """The name this backup will have and the file it is written to first (D-DATA-20304).
 
     The second file is made here, new, for this backup alone and readable only by this account.
     Whoever holds it owns the name: a second backup of the same second (this process or another)
     finds it, or the finished archive, and takes the next name ("-2", "-3"), so no two backups
-    ever write or rename onto one file. Only "that name is taken" moves on to another name; a
-    folder that refuses the file fails here at once with the system's own error (tempfile's
-    helpers try name after name on Windows and never return)."""
+    ever write or rename onto one file. Only "that name is taken" (on Windows also a name another
+    backup is letting go of) moves on to another name; a folder that refuses the file fails here at
+    once with the system's own error (tempfile's helpers try name after name on Windows and never
+    return)."""
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
     for n in range(1, 1000):  # a thousand backups in one second is not a real folder
         archive = out / f"kestrel-backup-{stamp}{'' if n == 1 else f'-{n}'}.zip"
@@ -556,6 +668,12 @@ def _claim_archive_name(out: Path, stamp: str) -> tuple[Path, Path]:
             os.close(os.open(partial, flags, 0o600))
         except FileExistsError:
             continue
+        except PermissionError:
+            # Windows says this, not "exists", while another backup of this second is renaming or
+            # removing its file (D-DATA-37405). With no such file it is the folder that refuses.
+            if any(out.glob(f"kestrel-backup-{stamp}*")):
+                continue
+            raise
         if not os.path.lexists(archive):  # checked while the claim is held, so it stays free
             return archive, partial
         partial.unlink(missing_ok=True)
@@ -800,6 +918,8 @@ def import_profile(data: bytes) -> ProfileImportResult:
     except yaml.YAMLError as exc:
         log.info("profile_upload_invalid_yaml", error=str(exc))
         raise InvalidProfileError(f"The file is not valid YAML{yaml_where(exc)}.") from exc
+    except ValueError as exc:  # a date that cannot exist: no YAML error, no line (D-DATA-39104)
+        raise InvalidProfileError(PROFILE_NOT_YAML) from exc
     if not isinstance(parsed, dict):
         raise InvalidProfileError(PROFILE_NOT_A_MAPPING)
     present = [t for t in TRACKS if isinstance(parsed.get(t), dict)]
@@ -1192,6 +1312,8 @@ DROPPED_SETTING_KEYS = frozenset({
     "pipeline.orphan_requeue", "worker.stop_request", "scheduler.scan_hold_until",
     # Undo for Ollama's environment on the computer that made it (#181): never another one's.
     "ollama_env.undo",
+    # A restore or a clear that was stopped, on the computer that made the backup (D-DATA-40111).
+    *unfinished.KEYS,
 })
 DROPPED_SETTING_PREFIXES = ("run_model.pending.", "undo.", "org_summary_hold.")
 
@@ -1565,7 +1687,8 @@ def _decode(raw: object) -> object:
     """A row's value, or _ABSENT when it is not JSON or nests too deep to parse (D-INST-12):
     hostile input is never a crash."""
     try:
-        return json.loads(raw) if isinstance(raw, str) else raw
+        # Bytes too: the app reads a row stored as bytes, so no filter may pass one by.
+        return json.loads(raw) if isinstance(raw, (str, bytes)) else raw
     except (ValueError, RecursionError):
         return _ABSENT
 
@@ -1604,21 +1727,26 @@ def _relative(path: str, row: str) -> str:
     return path[len(row) + 1:]
 
 
-def _regroup(leaves: dict[str, tuple[str, str, str]]) -> dict[str, tuple[str, str]]:
+def _regroup(
+    leaves: dict[str, tuple[str, str, str]], beside: frozenset[str] = frozenset(),
+) -> dict[str, tuple[str, str]]:
     """Rows from leaves: leaves that came from one row go back into that row (so a server row the
     Models page wrote stays one row it can delete), unless that row would overlap another row's
     key, in which case its leaves are written one per row. A leaf that is a parent of another
-    leaf is dropped (it could only be a scalar standing where a section belongs)."""
-    paths_ = sorted(leaves)
+    leaf is dropped (it could only be a scalar standing where a section belongs, or an empty
+    section). BESIDE names the rows that stay in the table as they are: a section row written after
+    one of them would hide its value, so they clash like any other row and win (D-DATA-37401)."""
     leaves = {
-        p: v for p, v in leaves.items() if not any(_under(q, p) for q in paths_)
+        p: v for p, v in leaves.items()
+        if p not in beside and not any(_under(q, p) for q in (*leaves, *(beside if p else ())))
     }
     origin = {p: v[2] for p, v in leaves.items()}
     while True:
         keys = set(origin.values())
         clash = {
             k for k in keys
-            if any(o != k and (_under(o, k) or _under(k, o)) for o in keys)
+            if any(o != k and (_under(o, k) or _under(k, o))
+                   for o in (keys | beside if k else keys))
             and any(origin[p] == k and p != k for p in origin)
         }
         if not clash:
@@ -1649,6 +1777,7 @@ def _regroup(leaves: dict[str, tuple[str, str, str]]) -> dict[str, tuple[str, st
 def _keep_local_settings(
     staged_db: Path, live_db: Path, opt_in: bool = False, keyed: frozenset[str] = frozenset(),
     counts: dict[str, int] | None = None, live_confidential: bool = False,
+    own_file: _SettingsFile | None = None,
 ) -> int:
     """Make the STAGED database's local-only settings exactly this computer's (D-SEC-10, D-SEC-16).
 
@@ -1663,8 +1792,11 @@ def _keep_local_settings(
     is this computer's EFFECTIVE value (settings.yml counts, D-SEC-18), and when it is on and the
     backup does not say on, a row holding True is written. Returns the
     number of keys whose value in the backup differed from here (a count, never a value); COUNTS
-    gets "addresses" (keyed backend addresses kept from here)."""
+    gets "addresses" (keyed backend addresses kept from here). OWN_FILE is what was decided about
+    settings.yml: this computer's model steps it found broken, and whether online models go off."""
     live_rows = _setting_rows(live_db) if _has_db_table(live_db, "setting") else {}
+    live_rows, own_refused = _sound_rows(
+        live_rows, broken=own_file.own_broken if own_file else ())
     con = sqlite3.connect(str(staged_db))
     try:
         if not _has_setting_table(con):
@@ -1675,6 +1807,8 @@ def _keep_local_settings(
         }
         theirs_l = _leaf_rows(staged_rows)
         mine_l = _leaf_rows(live_rows)
+        if own_file and own_file.online_off:
+            mine_l.pop(ONLINE_SWITCH, None)
         final: dict[str, tuple[str, str, str]] = {}
         kept = 0
         addresses = 0
@@ -1701,7 +1835,8 @@ def _keep_local_settings(
             final["confidential_mode"] = (
                 "true", datetime.now(UTC).isoformat(), "confidential_mode"
             )
-        rows = _regroup(final)
+        rows = _regroup(final, frozenset(
+            k for k in staged_rows if not (_local_only(k) or k == "confidential_mode")))
         with con:
             for key in staged_rows:
                 if _local_only(key) or key == "confidential_mode":
@@ -1711,9 +1846,102 @@ def _keep_local_settings(
         if counts is not None:
             counts["addresses"] = counts.get("addresses", 0) + addresses
             counts["backends_dropped"] = counts.get("backends_dropped", 0) + dropped
+            # Only what this restore would have kept from here; the rest is replaced anyway.
+            counts["refused"] = counts.get("refused", 0) + sum(
+                1 for key in own_refused if _stays_here(key, opt_in, keyed))
         return kept
     finally:
         con.close()
+
+
+def _sound_rows(
+    rows: dict[str, tuple[str, str]], skip: Callable[[str], bool] = lambda key: False,
+    broken: Iterable[str] = (),
+) -> tuple[dict[str, tuple[str, str]], list[str]]:
+    """ROWS (key -> JSON text, updated_at) without what the app cannot read, judged value by value
+    (`setting_overrides.sound_values`), and the name of each value left out. A row that is not
+    JSON is one, whatever it is for: the app reads the table with every row in it. Rows SKIP names
+    are returned as they are. A model step that lost its server or its model, here or in the
+    settings file (BROKEN), goes whole."""
+    from kestrel.services.setting_overrides import broken_steps, drop_steps, sound_values
+
+    values = {k: v if skip(k) else _decode(v) for k, (v, _u) in rows.items()}
+    unread = [k for k, v in values.items() if v is _ABSENT]
+    kept, refused = sound_values(
+        {k: v for k, v in values.items() if v is not _ABSENT}, skip=skip)
+    kept = drop_steps(
+        kept, broken_steps([*unread, *refused], kept, in_file=False).union(broken))
+    out = {}
+    for key, value in kept.items():
+        raw, updated = rows[key]
+        same = value == values[key] and not isinstance(raw, bytes)
+        out[key] = (raw if same or skip(key) else json.dumps(value), updated)
+    return out, unread + refused
+
+
+def _write_rows(con: sqlite3.Connection, before: dict[str, tuple[str, str]],
+                after: dict[str, tuple[str, str]]) -> None:
+    """Make the setting table AFTER, touching only the rows that differ (each keeps its place)."""
+    for key, row in before.items():
+        if key not in after:
+            con.execute("DELETE FROM setting WHERE key = ?", (key,))
+        elif after[key] is not row and after[key] != row:
+            con.execute("UPDATE setting SET value = ? WHERE key = ?", (after[key][0], key))
+
+
+def _dropped_anyway(key: str) -> bool:
+    """A backup row the restore never takes, whatever it holds: not one that was left out."""
+    return (key in DROPPED_SETTING_KEYS or key.startswith(DROPPED_SETTING_PREFIXES)
+            or key in (NOTICES_CLOSED_KEY, _lan_setting_key()))
+
+
+def _import_settings(
+    db: Path, opt_in: bool, keyed: frozenset[str], broken: Iterable[str] = (),
+) -> int:
+    """Drop from DB, which holds the backup's rows, every value the app cannot read, before this
+    computer's are merged in: so a bad value never decides over a good one. What stays this
+    computer's is not judged; the merge replaces it. BROKEN names the model steps the backup's
+    settings file lost. Returns how many values were left out."""
+    con = sqlite3.connect(str(db), timeout=30)
+    try:
+        with con:
+            unnamed = con.execute("DELETE FROM setting WHERE typeof(key) != 'text'").rowcount
+            before = {
+                k: (v, u) for k, v, u in con.execute("SELECT key, value, updated_at FROM setting")
+            }
+            after, refused = _sound_rows(
+                before, lambda key: _dropped_anyway(key) or _stays_here(key, opt_in, keyed),
+                broken)
+            _write_rows(con, before, after)
+    finally:
+        con.close()
+    return len(refused) + unnamed
+
+
+def _settle_rows(db: Path, tree: dict) -> int:
+    """The last look at DB's setting rows, over the settings file TREE they will be read with: each
+    one the app can read, and none that needs a value neither they nor the file have (D-DATA-37402).
+    Returns how many values were left out."""
+    from kestrel.services.setting_overrides import complete_rows
+
+    con = sqlite3.connect(str(db), timeout=30)
+    try:
+        con.execute("PRAGMA busy_timeout=30000")
+        with con:
+            before = {
+                k: (v, u) for k, v, u in con.execute("SELECT key, value, updated_at FROM setting")
+            }
+            after, refused = _sound_rows(before)
+            values = {k: _decode(v) for k, (v, _u) in after.items()}
+            whole, incomplete = complete_rows(values, tree)
+            after = {
+                k: after[k] if v is values[k] else (json.dumps(v), after[k][1])
+                for k, v in whole.items()
+            }
+            _write_rows(con, before, after)
+    finally:
+        con.close()
+    return len(refused) + incomplete
 
 
 def _drop_bad_backend_rows(con: sqlite3.Connection) -> int:
@@ -1751,6 +1979,15 @@ def _live_settings(live_db: Path):
     failures = (ValidationError, yaml.YAMLError, ValueError, TypeError, KeyError, AttributeError,
                 OSError, RuntimeError, sqlite3.Error)
     try:
+        # The app loads an empty settings file as one that sets nothing; a restore does not
+        # (D-PRIV-39103), so these settings count as ones that cannot be read.
+        own = paths.config_dir() / SETTINGS_FILE
+        if own.is_file() and _read_settings_tree(own) is None:
+            return None
+    except OSError as exc:
+        log.warning("restore_live_settings_unreadable", error=type(exc).__name__)
+        return None
+    try:
         rows = _setting_rows(live_db) if _has_db_table(live_db, "setting") else {}
     except sqlite3.Error as exc:
         log.warning("restore_live_settings_unreadable", error=type(exc).__name__)
@@ -1770,8 +2007,6 @@ def _raw_confidential(live_db: Path, live_yml: Path) -> bool:
     """Whether confidential mode may be on here when the settings cannot be loaded (D-SEC-19):
     True unless the raw settings.yml, the environment and the row all say it is off. A value
     that cannot be read counts as on: a restore may turn it on, never off."""
-    import yaml
-
     env = os.environ.get("KESTREL_CONFIDENTIAL_MODE")
     if env is not None and env.strip().lower() not in ("0", "false", "no", "off", ""):
         return True
@@ -1782,12 +2017,10 @@ def _raw_confidential(live_db: Path, live_yml: Path) -> bool:
                 return True
         base = live_yml if live_yml.is_file() else Path(
             str(paths.packaged_config() / "settings.yml"))
-        tree = yaml.safe_load(base.read_text(encoding="utf-8")) if base.is_file() else {}
-    except (yaml.YAMLError, OSError, UnicodeDecodeError, sqlite3.Error):
+        tree = _read_settings_tree(base) if base.is_file() else {}
+    except (OSError, sqlite3.Error):
         return True
     if tree is None:
-        return False
-    if not isinstance(tree, dict):
         return True
     value = tree.get("confidential_mode", False)
     return value is not False
@@ -1797,16 +2030,13 @@ def _keyed_backends(live_db: Path, live_yml: Path, live=None) -> frozenset[str]:
     """The backends that, on this computer, carry a saved key (an `api_key_env` or a real
     `api_key`): this computer's settings.yml (or the packaged one) with its setting rows on top.
     Read before anything is restored."""
-    import yaml
-
     base = live_yml if live_yml.is_file() else Path(str(paths.packaged_config() / "settings.yml"))
     flat: dict[str, object] = {}
     try:
-        tree = yaml.safe_load(base.read_text(encoding="utf-8")) if base.is_file() else {}
-    except (yaml.YAMLError, OSError, UnicodeDecodeError):
+        tree = _read_settings_tree(base) if base.is_file() else {}
+    except OSError:
         tree = {}
-    if isinstance(tree, dict):
-        flat.update(_flat(tree))
+    flat.update(_flat(tree or {}))
     if _has_db_table(live_db, "setting"):
         for leaf, (raw, _u, _k) in _leaf_rows(_setting_rows(live_db)).items():
             flat[leaf] = _decode(raw)
@@ -1860,14 +2090,23 @@ def _setting_rows(db: Path) -> dict[str, tuple[str, str]]:
 _ABSENT = object()
 
 
+def _one_value(path: str) -> bool:
+    """Whether the mapping at PATH is keyed by free text (a model's name, a header's) and so is
+    one value to a restore (D-DATA-39107): such a name can hold a dot (`maker/model-3.1`), and a
+    dotted path through it could not be put back together."""
+    bf = _backend_field(path)
+    return path == "llm.hosted_model_caps" or (bf is not None and bf[1] == ("extra_headers",))
+
+
 def _flat(value: object, prefix: str = "") -> dict[str, object]:
-    """A settings tree as dotted leaves, depth first in key order. Iterative, so a row nested
-    deeper than the interpreter's recursion limit is flattened like any other (D-INST-12)."""
+    """A settings tree as dotted leaves, depth first in key order; a mapping keyed by free text
+    is one leaf (`_one_value`). Iterative, so a row nested deeper than the interpreter's recursion
+    limit is flattened like any other (D-INST-12)."""
     out: dict[str, object] = {}
     stack: list[tuple[str, object]] = [(prefix, value)]
     while stack:
         path, node = stack.pop()
-        if isinstance(node, dict):
+        if isinstance(node, dict) and not _one_value(path):
             stack.extend(reversed([(f"{path}.{k}" if path else str(k), v)
                                    for k, v in node.items()]))
         else:
@@ -1917,42 +2156,249 @@ def _merge_local(
     return theirs
 
 
-def _restore_settings_yml(
-    staged: Path, live: Path, opt_in: bool = False, keyed: frozenset[str] = frozenset(),
-    counts: dict[str, int] | None = None,
-) -> int:
-    """Install the backup's settings.yml with this computer's local-only keys kept (D-SEC-10).
-    The packaged default stands in for a missing live file. A backup file that is not a mapping
-    never replaces the live one. A backup that differs from here in no local-only key is copied
-    verbatim (comments survive); otherwise the merged mapping is written. Returns the number of
-    local-only keys kept."""
+@dataclass
+class _SettingsFile:
+    """What a restore does with settings.yml, decided before anything is written."""
+
+    tree: dict  # the file the app reads after the restore
+    theirs: dict | None = None  # what the backup's file brings, None when it has none to read
+    text: str | None = None  # what to write; None: the backup's file as it is, or nothing
+    kept: int = 0
+    addresses: int = 0
+    backends_dropped: int = 0
+    refused: int = 0
+    unreadable: bool = False
+    own_replaced: bool = False
+    save_own: bool = False
+    # Model steps whose server or model was refused, in the backup's file and in this computer's.
+    broken: set[str] = field(default_factory=set)
+    own_broken: set[str] = field(default_factory=set)
+    # Steps the backup names the server of and no model for, left as they are here (D-DATA-39106).
+    half_steps: int = 0
+    # Online models go off, and whether they were on (D-DATA-37407).
+    online_off: bool = False
+    online_was_on: bool = False
+
+
+ONLINE_SWITCH = "llm.hosted_mode.enabled"
+
+
+def _llm_section(tree: dict, name: str) -> dict:
+    """The mapping `llm.<name>` of TREE itself, or an empty one."""
+    llm = tree.get("llm")
+    inside = llm.get(name) if isinstance(llm, dict) else None
+    return inside if isinstance(inside, dict) else {}
+
+
+def _limits_online(name: str) -> bool:
+    """Whether the setting NAME, or something in it, can limit what is sent to an online model: the
+    online models section, a server's own privacy options, and which service a server is, which
+    decides whether those options are sent at all (D-PRIV-39102)."""
+    bf = _backend_field(name)
+    return name in ("llm", "llm.backends") or f"{name}.".startswith("llm.hosted_mode.") or (
+        bf is not None and bf[1][:1] in ((), ("hosted",), ("provider",)))
+
+
+def _read_settings_tree(path: Path) -> dict | None:
+    """The settings file at PATH as a mapping of our own, or None when it does not hold one. A file
+    with nothing in it holds none (D-PRIV-39103): cut short by a sync or a full disk, it says
+    nothing about what it held, so it is not read as a file that set nothing. A file that cannot
+    be opened raises: nothing is decided about a file nobody read."""
     import yaml
 
-    base = live if live.is_file() else Path(str(paths.packaged_config() / "settings.yml"))
+    from kestrel.services.setting_overrides import plain_copy
+
     try:
-        theirs = yaml.safe_load(staged.read_text(encoding="utf-8")) or {}
-        mine = (yaml.safe_load(base.read_text(encoding="utf-8")) or {}) if base.is_file() else {}
-    except (yaml.YAMLError, OSError, UnicodeDecodeError):
-        return 1 if live.is_file() else 0
-    if not isinstance(theirs, dict) or not isinstance(mine, dict):
-        return 1 if live.is_file() else 0
-    dropped = _clean_backends(_backends_in("", theirs))
-    if counts is not None:
-        counts["backends_dropped"] = counts.get("backends_dropped", 0) + dropped
-    if opt_in:
-        _add_packaged_backends(theirs, mine)
-    counter = [0, 0]
-    merged = _merge_local("", theirs, mine, counter, opt_in, keyed)
-    if counts is not None:
-        counts["addresses"] = counts.get("addresses", 0) + counter[1]
-    live.parent.mkdir(parents=True, exist_ok=True)
-    if counter[0] == 0 and merged == theirs and not dropped:
-        shutil.copy2(staged, live)
+        tree = yaml.safe_load(path.read_text(encoding="utf-8"))
+        tree = None if tree is None else plain_copy(tree)
+    except (yaml.YAMLError, ValueError, RecursionError, MemoryError):
+        return None
+    return tree if isinstance(tree, dict) else None
+
+
+def _plan_settings_yml(
+    staged: Path, live: Path, opt_in: bool = False, keyed: frozenset[str] = frozenset(),
+    their_rows: dict | None = None, my_rows: dict | None = None, live_loads: bool = True,
+) -> _SettingsFile:
+    """`_judge_settings_yml`, and whatever unexpected goes wrong over the backup's file ends as a
+    file that could not be read: this computer's stays (D-DATA-37406)."""
+    rest = (live, opt_in, keyed, their_rows or {}, my_rows or {}, live_loads)
+    try:
+        return _judge_settings_yml(staged, *rest)
+    except Exception as exc:  # noqa: BLE001 - a backup is outside text
+        if isinstance(exc, OSError) or not staged.is_file():
+            raise
+        log.warning("restore_settings_file_not_judged", error_type=type(exc).__name__)
+        out = _judge_settings_yml(staged.with_name("no-settings-file"), *rest)
+        out.unreadable = True
+        return out
+
+
+def _judge_settings_yml(
+    staged: Path, live: Path, opt_in: bool, keyed: frozenset[str],
+    their_rows: dict[str, tuple[str, str]], my_rows: dict[str, tuple[str, str]], live_loads: bool,
+) -> _SettingsFile:
+    """The backup's settings.yml (STAGED) with this computer's local-only keys kept (D-SEC-10),
+    both read value by value (D-DATA-37401): a value the schema does not accept is left out as if
+    the file did not have it, and the rest of the file stands. The packaged default stands in for a
+    live file that is missing or cannot be read. A backup file that is missing or cannot be read
+    leaves this computer's in place, which then loses only its own bad values. The setting rows of
+    each side say whether a model step the file lost half of is whole after all. When this
+    computer's settings do not load (LIVE_LOADS) and what was lost may have limited what is sent
+    online, online models go off (D-DATA-37407). Reads only."""
+    import yaml
+
+    from kestrel.config import Settings
+    from kestrel.services.setting_overrides import (
+        broken_steps,
+        complete_file,
+        drop_steps,
+        nest_overrides,
+        sound_values,
+        text_keys,
+    )
+
+    def sound(tree: dict, skip: Callable[[str], bool] = lambda key: False):
+        return sound_values(
+            tree, skip=skip, is_setting=lambda key: key in Settings.model_fields)
+
+    def judged(rows: dict, skip: Callable[[str], bool] = lambda key: False):
+        kept, refused = _sound_rows(rows, skip)
+        return {k: _decode(v) for k, (v, _u) in kept.items()}, refused
+
+    def stays(key: str) -> bool:
+        return _stays_here(key, opt_in, keyed)
+
+    out = _SettingsFile({})
+    raw_mine = _read_settings_tree(live) if live.is_file() else None
+    unreadable_here = live.is_file() and raw_mine is None
+    raw_mine, own_unnamed = text_keys(raw_mine)
+    out.own_replaced = unreadable_here or bool(own_unnamed)
+    packaged = _read_settings_tree(Path(str(paths.packaged_config() / SETTINGS_FILE))) or {}
+    mine, own_refused = sound(packaged if raw_mine is None else raw_mine)
+    my_values, my_refused = judged(my_rows)
+    out.own_broken = broken_steps(own_refused, my_values, in_file=True)
+    mine = drop_steps(mine, out.own_broken)
+    if not live_loads and (unreadable_here or any(
+            _limits_online(name) for name in (*own_unnamed, *own_refused, *my_refused))):
+        out.online_off = True
+        for tree in (mine, nest_overrides(my_values)):
+            mode = _llm_section(tree, "hosted_mode")
+            out.online_was_on |= mode.get("enabled") is True
+        _llm_section(mine, "hosted_mode").pop("enabled", None)
+    raw_theirs = _read_settings_tree(staged) if staged.is_file() else None
+    out.unreadable = staged.is_file() and raw_theirs is None
+    if raw_theirs is None:
+        merged, out.refused = mine, len(own_refused) + len(own_unnamed)
+        out.broken = halves = _server_only_steps({}, judged(their_rows, stays)[0])
     else:
-        live.write_text(
-            yaml.safe_dump(merged, sort_keys=False, allow_unicode=True), encoding="utf-8"
-        )
-    return counter[0]
+        named, unnamed = text_keys(raw_theirs)
+        out.backends_dropped = _clean_backends(_backends_in("", named))
+        theirs, refused = sound(named, stays)
+        their_values, _refused = judged(their_rows, stays)
+        out.broken = broken_steps(refused, their_values, in_file=True)
+        halves = _server_only_steps(theirs, their_values) - out.broken
+        out.broken |= halves
+        theirs = drop_steps(theirs, out.broken)
+        out.theirs = theirs
+        if opt_in:
+            _add_packaged_backends(theirs, mine)
+        counter = [0, 0]
+        merged = _merge_local("", theirs, mine, counter, opt_in, keyed)
+        out.kept, out.addresses = counter
+        # Of this computer's own, only what the merge would have kept.
+        flat = _flat(theirs)
+        out.refused = len(refused) + len(unnamed) + len(own_unnamed) + sum(
+            1 for key in own_refused
+            if _stays_here(key, opt_in, keyed) or (_within_local(key) and key not in flat))
+        merged, again = sound(merged if isinstance(merged, dict) else {})
+        out.refused += len(again)
+    # Each counts as one value left out, where the box is ticked: unticked, the step stays anyway.
+    out.half_steps = len(halves) if opt_in else 0
+    out.tree, incomplete = complete_file(merged, out.broken | out.own_broken)
+    out.refused += incomplete
+    as_it_is = raw_mine if raw_theirs is None else raw_theirs
+    untouched = out.tree == as_it_is and not (
+        own_unnamed if raw_theirs is None else out.kept)
+    if not untouched and (raw_theirs is not None or live.is_file()):
+        out.text = yaml.safe_dump(out.tree, sort_keys=False, allow_unicode=True)
+    out.save_own = out.own_replaced or (
+        live.is_file() and bool(own_refused or out.online_was_on))
+    return out
+
+
+def _restore_settings_yml(
+    staged: Path, live: Path, opt_in: bool = False, keyed: frozenset[str] = frozenset(),
+    counts: dict[str, int] | None = None, plan: _SettingsFile | None = None,
+) -> int:
+    """Install settings.yml as `_plan_settings_yml` decided. A backup's file that is taken whole is
+    copied verbatim (comments survive); otherwise the merged mapping is written. The new file is
+    written beside the live one and moved into place, so a failure leaves the live one as it was; a
+    file of this computer's that could not be read, or held a bad value, is kept as
+    settings.yml.bak (`_save_own_file`). Returns the number of local-only keys kept."""
+    plan = plan or _plan_settings_yml(staged, live, opt_in, keyed)
+    if counts is not None:
+        counts["addresses"] = counts.get("addresses", 0) + plan.addresses
+        counts["backends_dropped"] = counts.get("backends_dropped", 0) + plan.backends_dropped
+    if plan.text is None and plan.theirs is None:
+        return plan.kept
+    live.parent.mkdir(parents=True, exist_ok=True)
+    incoming = live.with_name(live.name + ".incoming")
+    try:
+        if plan.text is None:
+            shutil.copy2(staged, incoming)
+        else:
+            incoming.write_text(plan.text, encoding="utf-8")
+        if plan.save_own:
+            _save_own_file(live, incoming)
+        _replace(incoming, live)
+    finally:
+        incoming.unlink(missing_ok=True)
+    return plan.kept
+
+
+def _server_only_steps(tree: dict, rows: dict[str, object]) -> set[str]:
+    """The model steps a backup's settings, its file TREE and its ROWS together, name the server
+    of and no model for. Such a step would run this computer's model through the backup's server,
+    a pair nobody chose, so it is left as it is here like a damaged one (D-DATA-39106)."""
+    from kestrel.services.setting_overrides import (
+        STEP_PAIR,
+        STEP_SECTIONS,
+        is_config_key,
+        nest_overrides,
+    )
+
+    def steps(source: dict, section: str) -> dict:
+        llm = source.get("llm")
+        inside = llm.get(section) if isinstance(llm, dict) else None
+        return inside if isinstance(inside, dict) else {}
+
+    layer = nest_overrides({k: v for k, v in rows.items() if is_config_key(k)})
+    out: set[str] = set()
+    for section in STEP_SECTIONS:
+        sides = [steps(tree, section), steps(layer, section)]
+        for name in {n for side in sides for n in side}:
+            named = {half for side in sides if isinstance(side.get(name), dict)
+                     for half in STEP_PAIR if side[name].get(half) not in (None, "")}
+            if named == {"backend"}:
+                out.add(f"llm.{section}.{name}")
+    return out
+
+
+def _save_own_file(live: Path, new: Path) -> None:
+    """Keep LIVE, about to be replaced by NEW, as settings.yml.bak, the name the person is told. A
+    file an earlier restore saved there is moved to the first free settings.yml.bak.N first, never
+    written over (D-DATA-39105), unless it is this same file again. Nothing is saved when NEW is
+    in place already: a restore that was stopped is finishing (D-DATA-40111)."""
+    if not live.is_file() or live.read_bytes() == new.read_bytes():
+        return
+    bak = live.with_name(live.name + ".bak")
+    if os.path.lexists(bak) and not (bak.is_file() and bak.read_bytes() == live.read_bytes()):
+        number = 1
+        while os.path.lexists(older := bak.with_name(f"{bak.name}.{number}")):
+            number += 1
+        os.replace(bak, older)
+    shutil.copy2(live, bak)
 
 
 def _add_packaged_backends(theirs: dict, mine: dict) -> None:
@@ -2220,11 +2666,11 @@ def restore_backup(path: str | Path, *, restore_local_settings: bool = False) ->
     consent, schema objects, queued work, model files) beyond the data rows a person would expect
     to get back.
 
-    Order: (1) stage + validate the archive in a temp directory -- a bad zip, an unsafe path, an
+    Order: (1) stage + validate the archive in a folder of its own -- a bad zip, an unsafe path, an
     oversized archive or a kestrel.db that is not a usable Kestrel database is refused with a clear
     message before anything real is touched; (2) make a private work copy of the staged database
     (triggers and views dropped, an older schema migrated to head) that is then only read; (3)
-    build a NEW database in the data folder from Kestrel's own migrations and copy the allow-listed
+    build a NEW database in that folder from Kestrel's own migrations and copy the allow-listed
     tables' rows into it, column by column of our schema; (4) apply the local-only rules to that
     new database and drop the queued-work markers; (5) snapshot the CURRENT database aside, then
     write the new one into the live one through SQLite and copy the config and documents. A refusal
@@ -2248,8 +2694,8 @@ def restore_backup(path: str | Path, *, restore_local_settings: bool = False) ->
         log.warning("restore_backup_missing", path=str(src))
         raise InvalidBackupError(BACKUP_NOT_FOUND)
 
-    with tempfile.TemporaryDirectory(prefix="kestrel-restore-") as tmp_str:
-        staging = Path(tmp_str) / "staged"
+    with unfinished.restore_folder() as tmp:
+        staging = tmp / "staged"
         staging.mkdir()
         # raises InvalidBackupError; nothing real touched yet
         config_skipped = _stage_backup(src, staging)
@@ -2274,23 +2720,28 @@ def restore_backup(path: str | Path, *, restore_local_settings: bool = False) ->
             bool(live.confidential_mode) if live is not None else _raw_confidential(db, live_yml)
         )
         counts: dict[str, int] = {}
+        # D-DATA-37402: settings.yml as it will be is decided before the database is written, and
+        # written last: the rows are judged over the file they will be read with. A live path
+        # outside the folder is refused below, so the rows then meet this computer's own file.
+        staged_yml = staging / CONFIG_PREFIX.rstrip("/") / SETTINGS_FILE
+        if paths.confined_file(live_yml, paths.config_dir()) is None:
+            staged_yml = staging / "no-settings-file"
 
         staged_db = staging / DB_NAME
         result.wal_restored = (staging / DB_SIDE_FILES[0]).exists()
         result.shm_restored = (staging / DB_SIDE_FILES[1]).exists()
 
-        # The new database: in the data folder (the swap below reads it from the same disk), from
-        # Kestrel's own migrations, the path a fresh install takes; never the backup's schema.
+        # The new database: from Kestrel's own migrations, the path a fresh install takes; never
+        # the backup's schema. An older Kestrel built it beside the live one.
         for stale in db.parent.glob(f"{db.name}.restore-*"):
             _discard_db(stale)
-        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
-        fresh = db.with_name(f"{db.name}.restore-{stamp}")
+        fresh = tmp / "new.db"
         try:
             from kestrel.db import migrate
 
             migrate.run_migrations(fresh)
             work, result.schema_ignored = _work_copy(
-                staged_db, Path(tmp_str) / "work", _schema_names(fresh)
+                staged_db, tmp / "work", _schema_names(fresh)
             )
             imported = _import_rows(work, fresh)
             result.tables_ignored = imported.tables_ignored
@@ -2318,9 +2769,15 @@ def restore_backup(path: str | Path, *, restore_local_settings: bool = False) ->
             backup_at, backup_version = install_history.backup_details(work)
             install_history.carry_across_restore(fresh, db)
             # D-SEC-10: the model route, keys and server switches stay this computer's.
+            settings_file = _plan_settings_yml(
+                staged_yml, live_yml, opt_in, keyed, _setting_rows(fresh),
+                _setting_rows(db) if _has_db_table(db, "setting") else {}, live is not None)
+            refused = _import_settings(fresh, opt_in, keyed, settings_file.broken)
+            refused += settings_file.half_steps
             result.settings_kept = _keep_local_settings(
-                fresh, db, opt_in, keyed, counts, live_confidential
+                fresh, db, opt_in, keyed, counts, live_confidential, settings_file
             )
+            result.online_turned_off = settings_file.online_off and settings_file.online_was_on
             result.local_settings_restored = opt_in
             _drop_markers(fresh)
             # The notices closed on this computer, never the backup's list (D-PRIV-36801).
@@ -2331,7 +2788,13 @@ def restore_backup(path: str | Path, *, restore_local_settings: bool = False) ->
             removed = install_id.keep_across_restore(fresh, db)
             result.settings_unchecked_dropped += removed.unchecked
             result.install_values_removed += removed.stripped
+            refused += _settle_rows(fresh, settings_file.tree)
+            result.settings_refused = refused + counts.get("refused", 0)
             migrate.stamp_saved_by(fresh)
+            # From the write below on, a stop is finished by the next start (D-DATA-40111).
+            source_note = {"source": source, "other_short": source_short, "backup_at": backup_at,
+                           "backup_version": backup_version}
+            unfinished.mark_restore(fresh, _ready_files(tmp, settings_file, source_note))
             _checkpoint(fresh)
             _fsync(fresh)
             result.pre_restore_backup = _backup_current_db(db)
@@ -2344,61 +2807,255 @@ def restore_backup(path: str | Path, *, restore_local_settings: bool = False) ->
         # the documents must not report "Restore failed" (the caller would skip resetting its
         # caches over a database that WAS replaced): each part is tried on its own, and one that
         # fails is logged and named in the result.
-        try:
-            _restore_config_files(staging, result, opt_in, keyed, counts)
-        except Exception as exc:  # noqa: BLE001 - reported as a part not restored, never raised
-            log.warning("restore_part_failed", part="config", error_type=type(exc).__name__,
-                        error=str(exc))
-            result.parts_failed.append("config files")
-        result.addresses_kept = counts.get("addresses", 0)
-        result.backends_dropped = counts.get("backends_dropped", 0)
-        try:
-            _restore_documents(staging, result)
-        except Exception as exc:  # noqa: BLE001 - reported as a part not restored, never raised
-            log.warning("restore_part_failed", part="documents", error_type=type(exc).__name__,
-                        error=str(exc))
-            result.parts_failed.append("generated documents")
+        _install_files(staging, result, opt_in, keyed, counts, settings_file)
         # The restore's history row, with what was restored (H6 to H9).
-        try:
-            install_history.note_restore(
-                db, source=source, other_short=source_short, backup_at=backup_at,
-                backup_version=backup_version, settings=len(result.config_files),
-                documents=len(result.document_files))
-        except sqlite3.Error as exc:  # the restore itself is done; only its history row is lost
-            log.warning("install_history_not_noted", error_type=type(exc).__name__)
+        _note_restore({**source_note, "settings": len(result.config_files),
+                       "documents": len(result.document_files)})
 
     return result
 
 
+def _note_restore(note: dict) -> None:
+    from kestrel.services import install_history
+
+    try:
+        install_history.note_restore(paths.db_path(), **note)
+    except sqlite3.Error as exc:  # the restore itself is done; only its history row is lost
+        log.warning("install_history_not_noted", error_type=type(exc).__name__)
+
+
+def _install_files(
+    staging: Path, result: RestoreResult, opt_in: bool, keyed: frozenset[str],
+    counts: dict[str, int], settings_file: _SettingsFile,
+) -> None:
+    """The files, once the database is written: each part on its own, one that fails named in
+    RESULT and never raised (D-SEC-23)."""
+    try:
+        _restore_config_files(staging, result, opt_in, keyed, counts, settings_file)
+    except Exception as exc:  # noqa: BLE001 - reported as a part not restored, never raised
+        log.warning("restore_part_failed", part="config", error_type=type(exc).__name__,
+                    error=str(exc))
+        result.parts_failed.append("config files")
+    result.addresses_kept = counts.get("addresses", 0)
+    result.backends_dropped = counts.get("backends_dropped", 0)
+    try:
+        _restore_documents(staging, result)
+    except Exception as exc:  # noqa: BLE001 - reported as a part not restored, never raised
+        log.warning("restore_part_failed", part="documents", error_type=type(exc).__name__,
+                    error=str(exc))
+        result.parts_failed.append("generated documents")
+
+
+def _digest(path: Path) -> str | None:
+    """The SHA-256 of the file at PATH, None when there is none."""
+    return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+
+
+def _live_target(rel: str) -> Path | None:
+    """Where the staged file REL (config/<name> or documents/<folder>/<name>) goes, or None when it
+    is not one Kestrel restores or its place leads out of its folder."""
+    if rel.startswith(DOCS_PREFIX):
+        return _restorable_document(Path(rel.removeprefix(DOCS_PREFIX)))
+    name = rel.removeprefix(CONFIG_PREFIX)
+    if name not in CONFIG_FILES:
+        return None
+    return paths.confined_file(paths.config_dir() / name, paths.config_dir())
+
+
+def _ready_files(folder: Path, settings_file: _SettingsFile, note: dict) -> dict:
+    """Prepare the staged files in FOLDER, safely on the disk, and return the mark that lets
+    `finish_restored_files` do the rest: an allowlist of what this restore itself would install,
+    each with its digest (D-DATA-40115). settings.yml is on it only as `_plan_settings_yml` merged
+    and checked it; a file this restore refuses is not on it, whatever its place becomes later."""
+    staging = folder / "staged"
+    settings_rel = CONFIG_PREFIX + SETTINGS_FILE
+    files: dict[str, str | None] = {}
+    for f in sorted([*(staging / CONFIG_PREFIX.rstrip("/") / name for name in CONFIG_FILES),
+                     *(staging / DOCS_PREFIX.rstrip("/")).rglob("*")]):
+        rel = f.relative_to(staging).as_posix()
+        if _live_target(rel) is None:
+            continue
+        if rel == settings_rel:
+            if settings_file.text is not None:
+                f.parent.mkdir(exist_ok=True)
+                f.write_text(settings_file.text, encoding="utf-8")
+            elif settings_file.theirs is None:  # this computer's stays
+                continue
+        if f.is_file():
+            _fsync(f)
+            files[rel] = _digest(f)
+    of_backup = {**files}
+    if settings_file.theirs is None:
+        of_backup.pop(settings_rel, None)
+    documents = sum(rel.startswith(DOCS_PREFIX) for rel in files)
+    live_yml = _live_target(settings_rel)
+    return {"folder": folder.name, "at": time.time(), "files": files,
+            "settings_was": _digest(live_yml) if live_yml else None,
+            "note": {**note, "settings": len(of_backup) - documents, "documents": documents}}
+
+
+def finish_restored_files(mark: dict) -> tuple[dict | None, bool]:
+    """Install what the MARK of a stopped restore still lists. Returns the mark of what has to wait
+    for the next start (a file another program has open, a full disk: both copies stay), or None,
+    and whether every file is known to be the restored one. A config file that is replaced here is
+    saved beside it first, because the person may have changed it since."""
+    staging = unfinished.folder_named(mark["folder"]) / "staged"
+    note, whole = dict(mark["note"]), mark.get("whole", True)
+    settings_rel = CONFIG_PREFIX + SETTINGS_FILE
+    waiting: dict[str, str] = {}
+    settings_done = True
+    for rel, digest in mark["files"].items():
+        try:
+            done = _finish_file(staging / rel, rel, digest, mark)
+        except OSError as exc:
+            log.warning("restore_file_waits", error_type=type(exc).__name__)
+            waiting[rel] = digest
+            done = False
+        else:
+            if not done:
+                log.warning("restore_file_not_finished", config=rel.startswith(CONFIG_PREFIX))
+                kind = "documents" if rel.startswith(DOCS_PREFIX) else "settings"
+                note[kind] = max(note[kind] - 1, 0)
+                whole = False
+        settings_done &= done or rel != settings_rel
+    if not settings_done:
+        _settle_over_own_file(staging, paths.config_dir() / SETTINGS_FILE)
+    if waiting:
+        return {**mark, "files": waiting, "note": note, "whole": whole}, whole
+    _note_restore(note)
+    return None, whole
+
+
+def _finish_file(f: Path, rel: str, digest: str, mark: dict) -> bool:
+    """Whether the restored file REL is in place, put there now from F when it was not. False when
+    that cannot be known or done: its copy is gone or changed, or settings.yml here changed since
+    the restore merged this computer's choices into it."""
+    target = _live_target(rel)
+    if target is None:
+        return False
+    here = _digest(target)
+    if here == digest:
+        return True
+    if (rel.startswith(DOCS_PREFIX) and here is not None and not _being_copied(f).exists()
+            and target.stat().st_mtime > mark["at"]):
+        return True  # made again since: newer than the restore
+    if _digest(f) != digest:
+        return False
+    is_settings = rel == CONFIG_PREFIX + SETTINGS_FILE
+    if is_settings and here != mark["settings_was"]:
+        return False
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if rel.startswith(CONFIG_PREFIX):
+        _save_own_file(target, f)
+    if is_settings:
+        _replace(f, target)
+    else:
+        _put_in_place(f, target)
+    return True
+
+
+def _settle_over_own_file(staging: Path, live: Path) -> int:
+    """This computer's settings file is still the one the rows are read with: any that needed the
+    backup's go, so the app still loads (D-DATA-37402). Returns how many went."""
+    own = _plan_settings_yml(
+        staging / "no-settings-file", live, my_rows=_setting_rows(paths.db_path()))
+    return _settle_rows(paths.db_path(), own.tree)
+
+
+def _replace(f: Path, target: Path) -> None:
+    """Move F onto TARGET in one step, also when TARGET is marked read-only, which Windows refuses.
+    """
+    try:
+        os.replace(f, target)
+    except PermissionError:
+        if not target.is_file() or target.stat().st_mode & stat.S_IWRITE:
+            raise
+        target.chmod(0o600)
+        os.replace(f, target)
+
+
+def _being_copied(f: Path) -> Path:
+    return f.with_name(f.name + ".copying")
+
+
+def _put_in_place(f: Path, target: Path) -> None:
+    """Move the staged file F onto TARGET in one step, so a stop or a full disk leaves either the
+    old file or the new one, never a part of one. Windows refuses to move onto a file another
+    program has open, where a copy over it can work, as restores always did: then it is copied, and
+    the staged one stays, marked, until that is done."""
+    try:
+        _replace(f, target)
+        return
+    except OSError as exc:
+        in_use = isinstance(exc, PermissionError) and target.is_file()
+        if exc.errno != errno.EXDEV and not in_use:
+            raise
+    if in_use:
+        _copy_over(f, target)
+        return
+    # The folder is a link to another disk: copied there first.
+    incoming = target.with_name(target.name + ".incoming")
+    try:
+        shutil.copy2(f, incoming)
+        _replace(incoming, target)
+    finally:
+        incoming.unlink(missing_ok=True)
+
+
+def _copy_over(f: Path, target: Path) -> None:
+    old, was = target.read_bytes(), target.stat()
+    copying = _being_copied(f)
+    copying.touch()
+    try:
+        shutil.copy2(f, target)
+    except OSError:
+        with suppress(OSError):  # what was there goes back whole; else the mark stays
+            if target.read_bytes() != old:
+                target.write_bytes(old)
+                os.utime(target, ns=(was.st_atime_ns, was.st_mtime_ns))
+            copying.unlink()
+        raise
+    copying.unlink()
+
+
 def _restore_config_files(
     staging: Path, result: RestoreResult, opt_in: bool, keyed: frozenset[str],
-    counts: dict[str, int],
+    counts: dict[str, int], settings_file: _SettingsFile,
 ) -> None:
-    """Install the staged config files under the names Kestrel uses (settings.yml through the
-    local-only merge). Runs after the database write (D-SEC-23)."""
+    """Install the staged config files under the names Kestrel uses (settings.yml as SETTINGS_FILE
+    planned it). Runs after the database write (D-SEC-23)."""
     staged_cfg = staging / CONFIG_PREFIX.rstrip("/")
-    if staged_cfg.exists():
-        cfg_dir = paths.config_dir()
-        cfg_dir.mkdir(parents=True, exist_ok=True)
-        for name in CONFIG_FILES:  # staged under these names only (config_plan)
-            f = staged_cfg / name
-            if not f.is_file():
-                continue
-            target = paths.confined_file(cfg_dir / name, cfg_dir)
-            if target is None:
-                result.entries_refused += 1
-                continue
-            if name == SETTINGS_FILE:
+    cfg_dir = paths.config_dir()
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    for name in CONFIG_FILES:  # staged under these names only (config_plan)
+        f = staged_cfg / name
+        if name != SETTINGS_FILE and not f.is_file():
+            continue
+        target = paths.confined_file(cfg_dir / name, cfg_dir)
+        if target is None:
+            result.entries_refused += f.is_file()
+            continue
+        if name != SETTINGS_FILE:
+            _put_in_place(f, target)
+        elif f.is_file() or settings_file.text is not None:
+            try:
                 result.settings_kept += _restore_settings_yml(
-                    f, target, opt_in, keyed, counts
-                )
-            else:
-                shutil.copy2(f, target)
-            result.config_files.append(name)
+                    f, target, opt_in, keyed, counts, settings_file)
+            except Exception:
+                result.settings_refused += _settle_over_own_file(staging, target)
+                raise
+            result.settings_refused += settings_file.refused
+            result.settings_file_unreadable = settings_file.unreadable
+            result.own_settings_file_replaced = settings_file.own_replaced
+            if settings_file.theirs is None:
+                continue
+        else:
+            continue
+        result.config_files.append(name)
 
 
 def _restore_documents(staging: Path, result: RestoreResult) -> None:
-    """Copy the staged generated documents into the data folder. Runs after the database write
+    """Move the staged generated documents into the data folder. Runs after the database write
     (D-SEC-23)."""
     staged_docs = staging / DOCS_PREFIX.rstrip("/")
     if staged_docs.exists():
@@ -2412,7 +3069,7 @@ def _restore_documents(staging: Path, result: RestoreResult) -> None:
                 result.entries_refused += 1
                 continue
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(f, target)
+            _put_in_place(f, target)
             result.document_files.append(rel.as_posix())
 
 

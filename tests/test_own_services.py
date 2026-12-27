@@ -743,6 +743,90 @@ def test_connect_without_the_address_field_accepts_nothing():
         assert consent.service_held(_db_settings().llm.backends[a]) is not None
 
 
+def test_an_acceptance_refused_for_a_changed_address_is_not_a_key_that_was_not_saved():
+    """ONL-009 tells the person to paste the key again. An acceptance refused because the
+    address is no longer the saved one is not that: its caller says the service changed
+    (hosted_connect.CHANGED_MEANWHILE), so the refusal carries no code of its own
+    (D-ERR-39204)."""
+    prov.write_secret(svc.URL_ENV, OLD_URL)
+    prov.write_secret(svc.KEY_ENV, OLD_KEY)
+    with pytest.raises(ValueError, match="saved address") as caught:
+        consent.accept_service(svc.KEY_ENV, "https://moved.example/v1")
+    assert not isinstance(caught.value, prov.SecretWriteError)
+    assert getattr(caught.value, "code", None) is None
+    assert not svc.services()[0].accepted
+
+
+def test_the_door_refuses_a_read_with_the_saved_key_from_a_service_never_accepted():
+    """The model list is a read with the saved key (provider_read). Its callers ask first; the
+    door asks too, so a caller that forgets sends nothing (D-PRIV-39205)."""
+    from kestrel.llm.client import ExternalBackendError
+
+    prov.write_secret(svc.URL_ENV, OLD_URL)
+    prov.write_secret(svc.KEY_ENV, OLD_KEY)
+    with _client():
+        backend = _db_settings().llm.backends["other"]
+        assert consent.service_held(backend) == consent.SERVICE_NOT_ACCEPTED
+        with respx.mock(assert_all_called=False) as router:
+            router.get(OLD_URL + "/models").respond(200, json=MODELS)
+            with pytest.raises(ExternalBackendError, match="nothing was sent"):
+                asyncio.run(prov.list_models(backend, purpose="provider_read"))
+            assert not router.calls
+
+
+def test_the_door_refuses_a_key_check_at_an_address_the_service_has_left():
+    """The settings were read, then the service's address was changed: a key check built from
+    the old settings (the command line's, setup's) does not carry the saved key to the old
+    address. A check at the saved address still goes, accepted or not (D-PRIV-39205)."""
+    prov.write_secret(svc.URL_ENV, OLD_URL)
+    prov.write_secret(svc.KEY_ENV, OLD_KEY)
+    with _client():
+        backend = _db_settings().llm.backends["other"]
+        with respx.mock(assert_all_called=False) as router:
+            there = router.get(OLD_URL + "/models").respond(200, json=MODELS)
+            assert asyncio.run(prov.verify_key(backend, purpose="key_check")).ok
+            assert there.call_count == 1  # never accepted, and a Test is still allowed
+            prov.write_secret(svc.URL_ENV, "https://moved.example/v1")
+            status = asyncio.run(prov.verify_key(backend, purpose="key_check"))
+            assert not status.ok
+            assert there.call_count == 1
+            assert status.detail == consent.SERVICE_GONE  # the real reason, in words
+
+
+def test_a_key_check_of_a_removed_service_says_so_in_words():
+    """The settings were read, then the service was removed: the check sends nothing and says
+    the service is gone, not the name of an internal entry (D-ERR-39209)."""
+    prov.write_secret(svc.URL_ENV, OLD_URL)
+    prov.write_secret(svc.KEY_ENV, OLD_KEY)
+    with _client():
+        backend = _db_settings().llm.backends["other"]
+        assert svc.remove("other", _db_settings())["ok"]
+        with respx.mock(assert_all_called=False) as router:
+            router.get(OLD_URL + "/models").respond(200, json=MODELS)
+            status = asyncio.run(prov.verify_key(backend, purpose="key_check"))
+            assert not router.calls
+    assert not status.ok and status.detail == consent.SERVICE_GONE
+
+
+def test_the_balance_read_does_not_carry_a_saved_key_to_a_service_never_accepted():
+    """A hand-written backend of the OpenRouter kind that names a service's saved key: the
+    balance read is a read with the saved key, and the door is told whose it is (D-PRIV-39205)."""
+    from kestrel.config import BackendConfig
+    from kestrel.services import hosted_balance
+
+    prov.write_secret(svc.URL_ENV, OLD_URL)
+    prov.write_secret(svc.KEY_ENV, OLD_KEY)
+    with _client():
+        backend = BackendConfig(base_url=OLD_URL, external=True, provider="openrouter",
+                                api_key_env=svc.KEY_ENV)
+        assert consent.service_held(backend) == consent.SERVICE_NOT_ACCEPTED
+        with respx.mock(assert_all_called=False) as router:
+            router.get(OLD_URL + "/key").respond(200, json={"data": {}})
+            reading = asyncio.run(hosted_balance._fetch(backend))
+            assert not router.calls
+    assert not reading.ok
+
+
 @pytest.mark.parametrize("act", ["edit", "remove"])
 def test_a_change_made_while_connect_runs_is_not_reported_as_connected(monkeypatch, act):
     with _client() as c:

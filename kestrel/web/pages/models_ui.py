@@ -298,6 +298,7 @@ async def online_ctx(message: str = "", ok: bool = True, *, open_: bool = False)
 
 def online_view(settings: Settings, message: str = "", ok: bool = True, open_: bool = False):
     from kestrel.services.other_service import services as own_services
+    from kestrel.web.announcements import service_held_notice
 
     externals = prov.external_backends(settings)
     providers = []
@@ -312,6 +313,7 @@ def online_view(settings: Settings, message: str = "", ok: bool = True, open_: b
     connected = [p for p in providers if p["saved"]]
     return {
         "on_providers": providers, "on_connected": connected,
+        "on_waiting": service_held_notice(settings) is not None,  # its work waits for the person
         "on_message": message, "on_ok": ok, "on_open": open_,
         # The person's own services that have an address (issue 321): each gets its own
         # Connect form, which names it and shows the address the tick is for.
@@ -355,6 +357,11 @@ async def online_key(request: Request):
                     result = await key_action(
                         op, shown, value, s, settings, service=str(pid), edit=False,
                     ) if shown else {"ok": False, "text": ADDRESS_CHANGED}
+            elif is_service(pid):
+                # Remove saved key: the key alone, under the lock every writer of a service's
+                # entries takes (D-UI-37605).
+                async with hm.STATE_LOCK:
+                    result = await _keybox_op(op, backend, preset["label"], value)
             else:
                 result = await _keybox_op(op, backend, preset["label"], value)
             log.info("models_online_key", provider=pid, op=op, ok=result["ok"],
@@ -1024,10 +1031,30 @@ async def change_undo(request: Request, tier: str):
 
 # ====================================================================================== speed
 def speed_view(settings: Settings) -> dict[str, Any]:
+    from kestrel.config import runs_on_this_computer
+    from kestrel.services.ollama_env import parallel_need
+
+    need, fits = parallel_need(settings)  # the numbers Settings > This computer reads
+    # A count the person chose for a step that runs elsewhere also applies to a local model picked
+    # by Score again, or for one run, which moves Rating only (D-LLM-38207, D-UI-72). The step's
+    # own place does not show it.
+    counts, llm = settings.concurrency, settings.llm
+    picks = [] if fits is None else [
+        f"{label} is set to {getattr(counts, tier)}. A local model you pick for {when} "
+        f"uses that too, and this computer's models fit {fits} at once."
+        for tier, label, when in (("tier1", "Quick screen", "Score again"),
+                                  ("tier2", "Rating", "one run or for Score again"))
+        if tier in counts._chosen and getattr(counts, tier) > fits
+        and not runs_on_this_computer(llm.backends, llm.tiers[tier])]
     return {
         "sp_t1": settings.concurrency.tier1,
         "sp_t2": settings.concurrency.tier2,
-        "sp_parallel": max(settings.concurrency.model_dump().values()),
+        "sp_parallel": need if fits is None else min(need, fits),
+        "sp_known": fits is not None,
+        # The count is the person's own, which Kestrel does not change: no offer to set it.
+        "sp_over": (f"{need} is more than this computer's models fit at once; the most is {fits}."
+                    if fits is not None and need > fits else ""),
+        "sp_picks": picks,
     }
 
 

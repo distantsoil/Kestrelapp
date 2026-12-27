@@ -67,9 +67,13 @@ def _unscored_waiting():
 
 
 def _live_task():
+    live = (Task.type.in_(_SCORING_TASKS), Task.status.in_(_LIVE))
     oid = func.json_extract(Task.payload, "$.opportunity_id")
-    return exists().where(
-        Task.type.in_(_SCORING_TASKS), Task.status.in_(_LIVE), oid == Opportunity.id
+    # An old row can have an empty column; its payload still names the role. Read once, not per
+    # role: the subquery does not depend on the role.
+    unfilled = select(oid).where(*live, Task.opportunity_id.is_(None), oid.is_not(None))
+    return or_(
+        exists().where(*live, Task.opportunity_id == Opportunity.id), Opportunity.id.in_(unfilled)
     )
 
 

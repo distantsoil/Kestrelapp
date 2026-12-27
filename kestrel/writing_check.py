@@ -255,6 +255,10 @@ PROSE_FIELDS: dict[str, tuple[str, ...]] = {
     "mock_critique/v2": (
         "worked_well", "improvements[]", "revised_opening", "next_question_rationale",
     ),
+    "negotiate/v3": (
+        "situation_read", "scripts[].script", "scripts[].likely_pushback",
+        "scripts[].response_to_pushback", "risks[]",
+    ),
     "negotiate/v2": (
         "situation_read", "scripts[].script", "scripts[].likely_pushback",
         "scripts[].response_to_pushback", "risks[]",

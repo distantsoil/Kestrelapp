@@ -9,7 +9,9 @@ local step so the assembly is fully testable without a browser."""
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,6 +20,9 @@ from kestrel import paths
 from kestrel.db.models import Contact, Evaluation, Opportunity, Org, OrgResearch, PrepPack, Story
 from kestrel.interview.questions import active_set, set_questions
 from kestrel.research.connections import not_imported_connection
+
+if TYPE_CHECKING:
+    from kestrel.docs.stored_pdf import StoredPdf
 
 _PANEL_TYPES = ("hiring_manager", "exec", "board", "peer", "recruiter", "pe_operator")
 
@@ -277,32 +282,26 @@ async def assemble_prep_pack(session: AsyncSession, opportunity_id: int) -> Prep
 
 
 async def render_prep_pack_pdf(
-    session: AsyncSession, prep_pack_id: int, *, model: dict | None = None
-) -> str | None:
-    """Render a stored prep pack to PDF via the Phase 8 pipeline (Playwright/Edge, empty
-    header/footer, scrubbed metadata) and record its path. Local-required (needs Edge).
-    With `model` (the Interview prep page's paged pack) the PDF is those same pages; without it
-    the stored text is rendered."""
+    session: AsyncSession, prep_pack_id: int, *,
+    pages: Callable[[AsyncSession, PrepPack], Awaitable[str | None]] | None = None,
+) -> StoredPdf | None:
+    """The pack's PDF as its pages say it now, via the Phase 8 pipeline (Playwright/Edge, empty
+    header/footer, scrubbed metadata): the stored one when it is of these pages, else a new print
+    (stored_pdf.current_pdf). Local-required (needs Edge). `pages` gives the HTML the Interview
+    prep page shows, read through the session it is given; without it, or when it has none, the
+    stored text is rendered."""
     from kestrel.docs.render import render_pdf
-    from kestrel.interview.render import pack_pages_html, prep_pack_html
+    from kestrel.docs.stored_pdf import Page, current_pdf
+    from kestrel.interview.render import prep_pack_html
 
-    row = await session.get(PrepPack, prep_pack_id)
-    if row is None:
-        return None
-    opportunity = await session.get(Opportunity, row.opportunity_id)
-    org = await session.get(Org, opportunity.org_id) if opportunity and opportunity.org_id else None
+    async def page(s: AsyncSession, row: PrepPack) -> Page:
+        html = await pages(s, row) if pages is not None else None
+        if html is None:
+            opp = await s.get(Opportunity, row.opportunity_id)
+            org = await s.get(Org, opp.org_id) if opp and opp.org_id else None
+            html = prep_pack_html(row, org_name=org.name if org else None,
+                                  role=opp.title if opp else None)
+        return Page(html, "prep_pack.pdf")
 
-    html = (
-        pack_pages_html(model) if model is not None
-        else prep_pack_html(row, org_name=org.name if org else None,
-                            role=opportunity.title if opportunity else None)
-    )
-    rendered = await render_pdf(html)
-
-    out_dir = paths.data_dir() / "prep_packs"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    pdf_path = out_dir / f"{row.id}_prep_pack.pdf"
-    pdf_path.write_bytes(rendered.pdf)
-    row.pdf_path = str(pdf_path)
-    await session.commit()
-    return str(pdf_path)
+    return await current_pdf(session, PrepPack, prep_pack_id, folder=paths.prep_packs_dir(),
+                             page=page, print_pdf=render_pdf)

@@ -537,6 +537,21 @@ async def test_no_real_competing_offer_means_no_draft_not_an_invented_one(drafts
     assert "needs a real second offer on record" in t
 
 
+async def test_an_empty_reply_does_not_blame_a_missing_second_offer(drafts, monkeypatch):
+    ids = await offers_seed.seed_async()
+    pid = ids["Larkspur Logistics"]["pursuit"]
+
+    async def fake(_s, _c, _pid, *, walk_away, **_kw):
+        return _result(scripts=[])
+
+    monkeypatch.setattr("kestrel.web.pages.offers.draft_scripts", fake)
+    with _client() as c:
+        t = c.post(f"/offers/{pid}/scripts", data={
+            "walk_away": "140000", "situation": "counter_below_target"}).text
+    assert "Kestrel could not draft this right now. Try again." in t
+    assert "second offer on record" not in t
+
+
 async def test_a_model_that_is_not_running_is_a_sentence_not_a_500(monkeypatch):
     ids = await offers_seed.seed_async()
     pid = ids["Larkspur Logistics"]["pursuit"]

@@ -71,7 +71,7 @@
       {% else %}<button type="button" class="k-btn" data-testid="td-drawer-shortlist" data-td-drawer-sl="{{ opp.id }}"
               hx-post="/opportunities/{{ opp.id }}/decide/shortlist" hx-swap="none">{{ 'Add to leads' if consulting else 'Shortlist' }}</button>{% endif %}
       {% if consulting %}<a class="k-btn" href="{{ open_href }}" data-testid="td-drawer-research">Research company</a>
-      {% else %}<a class="k-btn" href="/opportunities/{{ opp.id }}/tailor" data-testid="td-drawer-tailor">Tailor resume</a>{% endif %}
+      {% else %}<a class="k-btn" href="{{ tailor_href }}" data-testid="td-drawer-tailor">Tailor resume</a>{% endif %}
     {% endif %}
     <a class="k-btn k-btn--primary" href="{{ open_href }}" data-testid="td-drawer-open">Open full role &rarr;</a>
   </div>

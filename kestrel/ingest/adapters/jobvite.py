@@ -43,6 +43,7 @@ from kestrel.ingest.base import (
     rate_limited,
     server_error,
 )
+from kestrel.ingest.board_read import read_records
 
 log = structlog.get_logger(__name__)
 
@@ -108,11 +109,8 @@ class JobviteAdapter:
             batch.add(slow.notice)
             return batch
         root = _parse(text, label)
-        for job in root.findall("job"):
-            posting = _to_posting(job, eid, config)
-            if posting is not None:
-                batch.append(posting)
-        return batch
+        return read_records(
+            "Jobvite", label, root.findall("job"), lambda job: _to_posting(job, eid, config))
 
     async def _resolve(self, slug: str, client: Any) -> str:
         page = await self._get(client, _BOARD.format(slug=slug), f"the board {slug}")

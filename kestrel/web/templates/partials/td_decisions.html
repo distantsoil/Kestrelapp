@@ -27,7 +27,7 @@
         {% if consulting %}
         <button type="button" class="k-btn k-btn--sm" disabled title="Kestrel does not draft this yet. Nothing is sent or made without you." data-testid="dw-draft">Draft outreach</button>
         {% else %}
-        <a class="k-btn k-btn--sm" href="/opportunities/{{ d.id }}/tailor" data-testid="dw-tailor">Tailor resume</a>
+        <a class="k-btn k-btn--sm" href="{{ d.tailor_href }}" data-testid="dw-tailor">Tailor resume</a>
         {% endif %}
         <button type="button" class="k-btn k-btn--sm" data-testid="dw-applied" data-td-gone
                 hx-post="/today/decisions/{{ d.pursuit_id }}/applied" hx-swap="none">{{ 'I reached out' if consulting else 'I applied' }}</button>

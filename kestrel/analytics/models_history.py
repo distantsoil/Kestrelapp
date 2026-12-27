@@ -22,11 +22,12 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from kestrel.db.base import iso
-from kestrel.db.enums import TRACKS
+from kestrel.db.enums import TRACKS, verdicts_agree
 from kestrel.db.models import Evaluation, FrontierTransmission, Label, Opportunity
 from kestrel.web.redact import confidential, redact_name, redact_text
 
@@ -39,8 +40,9 @@ _UNKNOWN_VERSION = "(unknown version)"
 @dataclass
 class ModelRow:
     """One (tier, model, prompt_version) group of evaluations. `n` is the number of evaluations;
-    `n_labeled` is how many of those have an operator label on the same opportunity and track,
-    which is the denominator for `agreement_rate` and `mean_abs_score_error`."""
+    `n_labeled` is how many of those can be compared with an operator label on the same
+    opportunity and track (both give a verdict), the denominator for `agreement_rate`; `n_scored`
+    is how many have a score on both sides, the denominator for `mean_abs_score_error`."""
 
     tier: int
     model: str
@@ -59,6 +61,7 @@ class ModelRow:
     n_hosted_sends: int = 0
     n_costed_sends: int = 0
     cost_usd: float | None = None  # None: local (no cost to sum) or hosted with no reported cost
+    n_scored: int = 0
 
     @property
     def cost_label(self) -> str:
@@ -129,15 +132,26 @@ def _since_iso(since_days: int | None) -> str | None:
     return iso(datetime.now(UTC) - timedelta(days=since_days))
 
 
-async def _evaluations(
-    session: AsyncSession, *, track: str | None, since_days: int | None
-) -> list[Evaluation]:
-    stmt = select(Evaluation)
+def _shown(*, track: str | None, since_days: int | None) -> list[ColumnElement[bool]]:
+    """The conditions on the evaluations a summary covers."""
+    where: list[ColumnElement[bool]] = []
     if track:
-        stmt = stmt.where(Evaluation.track == track)
+        where.append(Evaluation.track == track)
     cutoff = _since_iso(since_days)
     if cutoff:
-        stmt = stmt.where(Evaluation.created_at >= cutoff)
+        where.append(Evaluation.created_at >= cutoff)
+    return where
+
+
+async def _evaluations(
+    session: AsyncSession, where: list[ColumnElement[bool]]
+) -> list[Evaluation]:
+    """Only the columns the summary reads: the stored replies of a long history are large."""
+    stmt = select(Evaluation).where(*where).options(load_only(
+        Evaluation.opportunity_id, Evaluation.track, Evaluation.tier, Evaluation.model,
+        Evaluation.prompt_version, Evaluation.created_at, Evaluation.verdict, Evaluation.score,
+        Evaluation.latency_ms, Evaluation.prompt_tokens, Evaluation.completion_tokens,
+    ))
     return list((await session.execute(stmt)).scalars().all())
 
 
@@ -169,15 +183,15 @@ async def _latest_group_labels(session: AsyncSession) -> dict[tuple[str, str], L
 
 
 async def _transmissions(
-    session: AsyncSession, evaluation_ids: list[int]
+    session: AsyncSession, evaluation_ids: list[int] | Select[tuple[int]]
 ) -> dict[int, list[FrontierTransmission]]:
-    if not evaluation_ids:
-        return {}
+    """The sends of these evaluations: a short list of ids, or a SELECT of them when there can be
+    more than SQLite takes as values in one statement (32,766; D-DB-39931)."""
     rows = (
         await session.execute(
             select(FrontierTransmission).where(
                 FrontierTransmission.evaluation_id.in_(evaluation_ids)
-            )
+            ).options(load_only(FrontierTransmission.evaluation_id, FrontierTransmission.cost_usd))
         )
     ).scalars()
     out: dict[int, list[FrontierTransmission]] = defaultdict(list)
@@ -189,21 +203,19 @@ async def _transmissions(
 
 def _agreement(
     pairs: list[tuple[Evaluation, Label]],
-) -> tuple[int, float | None, float | None, bool]:
-    """(n_labeled, agreement_rate, mean_abs_score_error, insufficient). Rates are None under five
-    labeled evaluations; the n is still returned so the caller can state it."""
-    n = len(pairs)
-    if n < _MIN_N:
-        return n, None, None, True
-    comparable = [(ev, lbl) for ev, lbl in pairs if ev.verdict and lbl.verdict]
-    agree = sum(1 for ev, lbl in comparable if ev.verdict == lbl.verdict)
-    rate = (agree / len(comparable)) if comparable else None
+) -> tuple[int, float | None, int, float | None]:
+    """(n_labeled, agreement_rate, n_scored, mean_abs_score_error). Each rate is None under five
+    comparisons of its own kind, since a rating may hold only a verdict or only a score; each n
+    is still returned so the caller can state it."""
+    agreed = [verdicts_agree(ev.tier, ev.verdict, lbl.verdict)
+              for ev, lbl in pairs if ev.verdict and lbl.verdict]
     errs = [
         abs(ev.score - lbl.score)
         for ev, lbl in pairs
         if ev.score is not None and lbl.score is not None
     ]
-    return n, rate, _mean(errs), False
+    return (len(agreed), sum(agreed) / len(agreed) if len(agreed) >= _MIN_N else None,
+            len(errs), _mean(errs) if len(errs) >= _MIN_N else None)
 
 
 # ============================================================================= summary
@@ -212,14 +224,15 @@ async def model_summary(
 ) -> list[ModelRow]:
     """Evaluations grouped by (tier, model, prompt_version), sorted by tier then n descending.
     `track=None` means both tracks; `since_days=None` means all time."""
-    evaluations = await _evaluations(session, track=track, since_days=since_days)
+    where = _shown(track=track, since_days=since_days)
+    evaluations = await _evaluations(session, where)
     if not evaluations:
         return []
     labels = await _latest_group_labels(session)
     from kestrel.learning.groups import group_keys
 
     opp_group = await group_keys(session, [ev.opportunity_id for ev in evaluations])
-    sends = await _transmissions(session, [ev.id for ev in evaluations])
+    sends = await _transmissions(session, select(Evaluation.id).where(*where))
 
     groups: dict[tuple[int, str, str], list[Evaluation]] = defaultdict(list)
     for ev in evaluations:
@@ -236,7 +249,7 @@ async def model_summary(
             if gkey is not None and (gkey, ev.track) in labels:
                 newest[(gkey, ev.track)] = ev
         pairs = [(ev, labels[key]) for key, ev in newest.items()]
-        n_labeled, rate, mae, insufficient = _agreement(pairs)
+        n_labeled, rate, n_scored, mae = _agreement(pairs)
         group_sends = [t for ev in evs for t in sends.get(ev.id, ())]
         costed = [t.cost_usd for t in group_sends if t.cost_usd is not None]
         rows.append(
@@ -253,7 +266,8 @@ async def model_summary(
                 n_labeled=n_labeled,
                 agreement_rate=rate,
                 mean_abs_score_error=mae,
-                insufficient=insufficient,
+                insufficient=n_labeled < _MIN_N,
+                n_scored=n_scored,
                 hosted=bool(group_sends),
                 n_hosted_sends=len(group_sends),
                 n_costed_sends=len(costed),
@@ -312,7 +326,7 @@ async def recent_history(
         lbl = labels.get((ev.opportunity_id, ev.track))
         agreed: bool | None = None
         if lbl is not None and ev.verdict and lbl.verdict:
-            agreed = ev.verdict == lbl.verdict
+            agreed = verdicts_agree(ev.tier, ev.verdict, lbl.verdict)
         ev_sends = sends.get(ev.id, [])
         costed = [t.cost_usd for t in ev_sends if t.cost_usd is not None]
         out.append(

@@ -64,13 +64,6 @@ def hidden_opportunity_ids():
     return select(Opportunity.id).where(~opp_visible_clause())
 
 
-async def any_hidden(session: AsyncSession) -> bool:
-    return bool(
-        (await session.execute(select(func.count()).select_from(Org).where(
-            Org.hidden_at.is_not(None)))).scalar_one()
-    )
-
-
 async def hide_org(session: AsyncSession, org_id: int) -> bool:
     """Hide a company. False when it does not exist. Hiding twice keeps the first timestamp."""
     org = await session.get(Org, org_id)

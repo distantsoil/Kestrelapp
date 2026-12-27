@@ -358,8 +358,8 @@ def test_default_home_reached_through_an_alias_is_canonical(monkeypatch, tmp_pat
     alias_base = tmp_path / "alias"
     try:
         _alias_dir(real_base, alias_base)
-    except OSError as exc:  # symlinks can be refused by policy; nothing to test then
-        pytest.skip(f"cannot create a directory alias here: {exc}")
+    except OSError:  # symlinks can be refused by policy; nothing to test then
+        pytest.skip("cannot create a directory alias here")
     monkeypatch.setenv("KESTREL_DATA_HOME", str(alias_base / home.relative_to(real_base)))
     assert shell._mutex_name() == shell.MUTEX_NAME
 
@@ -372,8 +372,8 @@ def test_two_aliases_of_one_custom_folder_share_a_name(monkeypatch, tmp_path):
     alias = tmp_path / "custom-alias"
     try:
         _alias_dir(real, alias)
-    except OSError as exc:
-        pytest.skip(f"cannot create a directory alias here: {exc}")
+    except OSError:
+        pytest.skip("cannot create a directory alias here")
     monkeypatch.setenv("KESTREL_DATA_HOME", str(real))
     name_real = shell._mutex_name()
     monkeypatch.setenv("KESTREL_DATA_HOME", str(alias))
@@ -1123,18 +1123,6 @@ def test_doctor_browser_check_is_wired_into_run_doctor():
 
     src = inspect.getsource(doctor.run_doctor)
     assert "_check_browser(rep)" in src and "_check_edge" not in src
-
-
-@pytest.mark.skipif(
-    os.environ.get("KESTREL_LIVE_BROWSER") != "1",
-    reason="launches a real browser; set KESTREL_LIVE_BROWSER=1",
-)
-async def test_live_ladder_launches_some_browser(render, browser_fallback):
-    from playwright.async_api import async_playwright
-
-    async with async_playwright() as p:
-        browser = await render.launch_browser(p)
-        await browser.close()
 
 
 # ------------------------------------------------------------------------ 5. kestrel serve --open

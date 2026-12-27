@@ -18,6 +18,7 @@ from kestrel.db.engine import get_sessionmaker
 from kestrel.db.models import Evaluation, Opportunity, RequirementCorrection
 from kestrel.learning import corrections as corr
 from kestrel.learning import score_age
+from kestrel.web.queries import _latest_eval_subq
 from tests import role_seed
 
 pytestmark = pytest.mark.usefixtures("_isolate_data_home")
@@ -113,13 +114,25 @@ def _panel_marked(c, oid: int) -> bool:
     return OLDER in c.get(f"/opportunities/{oid}/panel").text
 
 
+async def _older(s, roles: list[int]) -> set[int]:
+    """The rule itself, on each role with its latest evaluation (highest tier, then newest)."""
+    latest = _latest_eval_subq()
+    pairs = (await s.execute(
+        select(Opportunity, Evaluation)
+        .join(latest, latest.c.opportunity_id == Opportunity.id)
+        .join(Evaluation, Evaluation.id == latest.c.eid)
+        .where(Opportunity.id.in_(roles))
+    )).all()
+    return await score_age.older_ids(s, [(o, e) for o, e in pairs])
+
+
 def _everywhere(c, ids) -> dict[str, set[int]]:
     roles = [ids[k] for k in ("strong", "second", "maybe", "lead")]
     return {
         "list": _list_marked(c, ids),
         "role": {o for o in roles if _role_marked(c, o)},
         "panel": {o for o in roles if _panel_marked(c, o)},
-        "data": _db(lambda s: score_age.older_among(s, roles)),
+        "data": _db(lambda s: _older(s, roles)),
     }
 
 

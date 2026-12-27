@@ -81,7 +81,6 @@ _AUTHORED_SITES = (  # (file, the start of the source line)
     ("deps.py", 'if "locked" in str(exc)'),
     ("errors.py", "return str(exc)"),
     ("errors.py", "text = str(exc)"),
-    ("pages/opportunity_actions.py", "error = str(exc)"),
     ("pages/role.py", 'return _answer({"k-toast": _toast(str(exc)'),
     # pursuit_api.BadQuery: two authored sentences naming the bad parameter (D-IMPORT-10)
     ("routes_api.py", 'return JSONResponse({"error": str(exc)}, status_code=400)'),

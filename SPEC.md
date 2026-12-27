@@ -84,7 +84,7 @@ Non-negotiable. Every downstream decision defers to these.
 | Queue | DB-backed `task` table, in-process async worker | Restart-safe, inspectable with SQL |
 | Rule expressions | `simpleeval` | Tier 0 `when:` clauses. Sandboxed, never `eval()`. **No generator expressions; see §6.1** |
 | PDF verification | `pypdf` | Phase gates assert page count, text layer, and empty metadata |
-| Scheduler | `APScheduler` (`AsyncIOScheduler`) | Recurring scans, in-process |
+| Scheduler | A plain `asyncio` loop on the app's own event loop (§6.5) | Recurring scans, in-process, no package needed |
 | Board scraping | `python-jobspy` | **Synchronous / `requests`-based. Always `asyncio.to_thread()`** |
 | API scraping | `httpx` | Six ATS platforms plus signal sources, all public JSON |
 | Browser automation | Playwright, **`channel="msedge"`** | Drives the Edge already on the machine. Avoids bundling a 150MB Chromium |
@@ -372,6 +372,17 @@ failure is requeued with `retry_at` 30 s out after its first failed attempt, 2 m
 second, and 10 min after the third and later ones; a permanent failure is dead-lettered at
 once; a "Try again" from the UI clears `retry_at` and the task is claimable at once.
 
+**An online send that was cut off is not sent again without a new yes** (D-QUEUE-40021 to
+D-QUEUE-40025). The doorway sets `payload.send_started` on the leased task before any request to
+an external backend. When a quit, a crash or an expired lease finds it still set, suggested
+titles, story builds, interview questions, company research, public contacts, follow-up drafts and
+company summaries are closed (`dead`, attempt not given back) and their page asks again. The same
+happens when a request left and got no answer (a read timeout, a dropped connection); an error the
+service answered and a connection that never opened are retried by the queue. Work cut
+off before its first request, and work on this computer, resumes as above. Scoring and the model
+check keep the mark and resume under their run's approval. No text says "Nothing was sent" about a
+task whose mark is set, or that ran before the mark existed.
+
 Task types: `scrape`, `normalize`, `embed`, `t1`, `t2`, `t3`, `doc_select`, `render`,
 `research`, `org_summary`, `contacts`, `liveness`, `calibrate`, `train_reranker`,
 `consolidate_stories`, `prep_pack`, `negotiation`, `follow_up`, `trigger_classify`,
@@ -527,6 +538,14 @@ Workday matters disproportionately: it is the dominant enterprise ATS, and enter
 VP of IT roles live. It paginates via `offset`/`limit` and needs a second call per job for the
 full description (`/wday/cxs/{tenant}/{site}/job/{path}`).
 
+**A board that was not read in full says so (D-SRC-39722).** Every job a company board returned is
+kept or counted. A later list page that fails keeps what was read; one posting that fails or cannot be
+read is left out alone; the 200 job limit of Workday, SmartRecruiters, ADP, Workable, Rippling and
+Paylocity stays. In each case the run is `partial` with a sentence that gives the number left out when
+the board tells it. A board's total never ends the reading while the board still offers more, and a
+page that brings no new job ends it (D-SRC-39725). No failure of the source is counted. Only a first page that fails is a failed
+fetch. A `partial` run never closes, hides or changes a job it did not see.
+
 **Company boards found in the searches (D-SRC-7).** These platforms cannot be searched across
 companies; each company has its own board. A JobSpy search run therefore reads each posting's
 link (`job_url_direct`, then `job_url`), and a link to a company board on one of the five
@@ -650,10 +669,17 @@ JobPosting on the page is mapped, and a posting that is only a stub (no descript
 page on the same site is read from that page; (3) a page with no JobPosting but links to job pages
 (a path segment such as `/job/`, `/jobs/` or `/position/` with something after it, or a job id in
 the query) is followed one level, at most 25 job pages a run, and the run says when links were left
-for later; (4) a page that yields nothing is a `partial` run with "This page lists its jobs with
+for later; a job that cannot be read is counted in the run's message and the rest are kept; (4) a
+page that yields nothing is a `partial` run with "This page lists its jobs with
 JavaScript, which Kestrel cannot read yet.", never a silent zero. A 429 is partial, a 404 or a
 robots.txt refusal is a failed run with a plain sentence. Every role then goes through the D-SRC-13
-area and title drop like any other source. The company page is the most direct copy of a posting
+area and title drop like any other source. A job's id is its `identifier` only when no other job on
+the page has the same one (some sites put the company there); otherwise it is the job's own link, or
+the link with the title and place when jobs share one. A job already stored keeps its row from one
+check to the next (D-SRC-39721) by the decision table in kestrel/ingest/careers_identity.py: an
+identifier only one job has comes first; a link counts only together with the same title, or with
+the same words; two different identifiers are never the same job; evidence that is not clear makes
+a new role instead of overwriting a stored one (D-SRC-39724 and its addendum). The company page is the most direct copy of a posting
 (dedup rank 0). A page that renders its list in the browser with no JobPosting in its HTML is not
 readable; the card says so.
 
@@ -731,6 +757,8 @@ cybersecurity incidents and has been mandatory since 2023, which makes it a reli
 - PE firm portfolio pages: crawl a configured list of PE firms, extract portfolio companies,
   monitor for new additions. A newly acquired portfolio company is a prospect on day one.
 - Company newsroom and blog RSS: funding, leadership change, expansion, compliance milestones.
+  A feed or portfolio page that cannot be read is named and makes the run `partial`; when all fail,
+  the check fails (D-SRC-39723).
 - The ATS boards themselves: a company suddenly posting five IT roles is a signal even if none
   of them is the right role.
 - Layoff trackers as configured RSS where available.
@@ -768,6 +796,11 @@ login. Never use personal data beyond publicly listed business contact informati
 - **Location:** parse to country/state/city; always retain `location_raw`.
 - **Compensation:** prefer structured fields. Otherwise regex the description
   (`$180,000 - $220,000`, `180k-220k`, `$95/hr`, `$1,200/day`). Set `comp_source` honestly.
+  A figure is pay only when a pay word belongs to it, or when it is a plain yearly range; a bonus, a
+  benefit, a budget or revenue never is. Several ranges (one per place or level) are stored from the
+  lowest to the highest, and `comp_max` is empty when a higher figure is not certainly something
+  else (D-SCORE-39664). "From", "starting at" and "+" give `comp_min` only, "up to" gives `comp_max` only, and one
+  plain figure is stored as both. Unclear is no pay (D-SCORE-39661).
   Employment converts hourly to annual at 2080h when `enforce_annual_salary`. Consulting
   normalizes to a **day rate**, converting hourly × 8 and monthly ÷ 21.
 - **Remote type:** keyword classification over title plus the first 500 characters. Default
@@ -804,6 +837,35 @@ Three passes, cheapest first.
    org, title and normalized description (pass 1) plus the title-token Jaccard grouping (pass 2).
    A same role on two boards with different boilerplate is therefore not merged unless the titles
    match closely.
+
+**Place (owner, 2026-12-24, D-SRC-39691).** Postings with the same title and employer whose
+places are both known and different are different jobs: they are never put in one group, by
+either pass. There is no geocoder, so "known and different" is decided from what
+`parse_location` and the bundled US place table give, level by level: two different countries;
+or two different US states; or two different cities, where a US city counts only when the place
+table holds that city in that state, and a city elsewhere is compared by name once the country
+is known. Everything else groups as before: the same place written two ways that the table
+cannot tell apart ("NYC" and "New York, NY"), a remote job, a posting that lists several places,
+and a posting with no place. A posting joins a group only when its place differs from no member
+of it.
+
+**No employer name.** A posting with no employer name is grouped only with a posting of the
+same title and the same text, and never when it has no text. Neither pass groups across tracks.
+
+**Old groups (D-SRC-39698 to D-SRC-39700).** A group made before places were compared is
+repaired whole, in one step, when any of its postings is seen again and the group breaks the
+rules above (two tracks, two known different places, or postings with no employer name and
+different text). All its members are divided as a fresh ingest in id order would group them, so
+the result does not depend on which posting was seen first. The part that holds the oldest
+posting keeps the group id; each part gets its listed copy by the canonical priority below. Only
+the group and which copy is listed change: an application, a rating, a note and a hide stay on
+their own posting. One hide is undone: the one Kestrel itself made on arrival, as a re-post of
+an application that is now in another part. It is told from a person's hide by what a person's
+action cannot leave behind: the posting was hidden no later than its first embed task was made,
+and that task was made within the scan that first stored the posting. A hide that does not
+show this is never undone. Finished tasks are deleted after 30 days (`prune.TASK_KEEP_DAYS`), so
+in practice only postings stored in the last 30 days are un-hidden; an older one stays under
+Hidden, where the person can bring it back.
 
 **Canonical priority:** company ATS (Greenhouse/Lever/Ashby/Workday/SmartRecruiters) > company
 page > Indeed > Google > ZipRecruiter > LinkedIn > Glassdoor. Apply direct where possible, and
@@ -1149,10 +1211,10 @@ trips a staleness rule) rather than raising.
 | `desc_contains_any(opp, terms)` | bool, substring over `description_md` |
 | `value_in(value, list)` | bool, None-safe membership |
 | `source_kind_in(source, list)` | bool |
-| `comp_max_below(opp, n)` | bool, False when `comp_max` is None |
+| `comp_max_below(opp, n)` | bool, False when `comp_max` is None or equals `comp_min`: one figure is not a ceiling (D-SCORE-39662) |
 | `margin_floor(n, pct)` | the floor lowered by `pct` percent (`n * (1 - pct/100)`); returns `n` when `pct` is None or 0 and returns None when `n` is None, so the rule then has nothing to check and the role passes |
 | `comp_near_floor(opp, n, pct)` | bool, True when `comp_max` is below `n` but at or above `margin_floor(n, pct)`; False when `comp_max`, `n` or `pct` is None or `pct` is 0 |
-| `comp_max_at_least(opp, n)` | bool, False when `comp_max` is None |
+| `comp_max_at_least(opp, n)` | bool, reads `comp_max`, or `comp_min` when the top is None; False when both are |
 | `trigger_int_below(opp, key, n)` | bool, False when the key is absent |
 | `org_signal_count(org, days)` | int |
 
@@ -1191,7 +1253,11 @@ place, the days) is computed at render time from the opportunity and the current
 blocker for it, and appends `; tier0_override` to its pass reason.
 
 `seniority_rank`: ic(0), lead(1), manager(2), senior_manager(3), director(4), senior_director(5),
-vp(6), svp(7), c_level(8), derived from title regexes. **An ambiguous title ranks `unknown` and
+vp(6), svp(7, executive vice president included), c_level(8), derived from title regexes. "Sr." is
+"Senior", words may stand between it and the level ("Senior IT Director"), and a title with two
+levels has the higher one. General manager, managing director, executive director and president
+have no fixed level and rank `unknown` (D-RULES-39663) when they are the person's own title, not
+"President's Office". A principal or staff engineer ranks `lead` (D-RULES-39665). **An ambiguous title ranks `unknown` and
 passes.** Bias toward false positives at Tier 0; a wrong rejection here is invisible and
 unrecoverable.
 
@@ -1326,7 +1392,7 @@ Any OpenAI-compatible chat-completions server can be added as `provider: generic
   editing settings.yml (SPEC-INTERFACES §2.1 `/models`).
 
 - The `frontier` **tier** names exactly one external backend and is reachable only through the
-  per-item preview-and-confirm escalation. The worker never passes `allow_external`.
+  per-item preview-and-confirm escalation. The worker never makes an approval.
 - **Hosted mode** (`llm.hosted_mode`, off by default) is the only other way an external backend
   is ever used. Any tier (`tier1`, `tier2`, `docsel`; never `embed`, which runs on Ollama or
   in-process, §8.1.1) may name an external backend, but the client refuses the call
@@ -1425,8 +1491,8 @@ Any OpenAI-compatible chat-completions server can be added as `provider: generic
 
 ### 6.5 Recurring scans
 
-`source.cadence_hours` and `last_run_at` drive an `AsyncIOScheduler` inside the worker. Every
-five minutes it enqueues `scrape` tasks for due, enabled sources.
+`source.cadence_hours` and `last_run_at` drive a loop that runs beside the worker. Once a
+minute it enqueues `scrape` tasks for due, enabled sources.
 
 Guards: never enqueue for a source with a pending or leased scrape; stagger enqueues by 60
 seconds; auto-disable and surface a source after three consecutive failures. A fresh install
@@ -1455,14 +1521,31 @@ scheduler), never from a one-shot CLI run.
   available memory; start low on smaller computers. On a local model, a count the person did not
   set runs at most the hardware profile's `concurrency` in models.yml, and `embed` at most the
   larger of the profile's two (D-VRAM-1); a chosen count and an online tier are unchanged.
+  No such count, and no `OLLAMA_NUM_PARALLEL` Kestrel offers, passes the profile's
+  `concurrency.parallel`, the most requests its models are estimated to fit at, or 1 on a
+  computer recorded with less memory than that needs (D-LLM-38201 to D-LLM-38203). The same holds
+  when a stored online mode falls back to this computer, and for a local model picked for one run
+  or by Score again while the step is online (D-LLM-38207). A model server on another computer,
+  or at a network name (never looked up), keeps the profile's own counts (D-LLM-38208,
+  D-LLM-39401).
   `OLLAMA_NUM_PARALLEL` must be at least the maximum, including `embed`, or requests queue.
   Set it in Ollama's environment and restart Ollama. Kestrel cannot verify another process's
   environment.
 - **Never interleave tiers that use different models.** With 16GB of VRAM, alternating a 14B and
   an 8B forces Ollama to unload and reload weights on every task. The worker **drains all pending
-  tasks for one tier before starting another**, even when the models are identical. Set
+  tasks for one tier before starting another**, even when the models are identical. Within a tier
+  it drains one model at a time; models at an internet address use no memory here, so their
+  tasks drain beside the rest, and a Score again waits only for its own side. A model at any other
+  or unclear address, a person's own service included, takes turns with this computer's
+  (D-LLM-39404). Set
   `OLLAMA_KEEP_ALIVE` generously (2h). A finished run, and a quit, unload Kestrel's own local
   models (never another program's), so the memory is not held for those 2 hours (D-VRAM-3).
+  The load-crash recovery and the tier-switch unload ask only the Ollama on this computer: one
+  elsewhere on the network is never asked to unload, and a step that runs on one never unloads
+  this computer's models; its load crash gets one plain retry (D-VRAM-11). The tier-switch unload
+  follows where each task really runs, a model picked for one run or one Score again included:
+  it goes out before the first task that runs here and frees the models the other tier's tasks
+  really ran here, never the one that task uses (D-LLM-38301).
 - A run reports live per-tier counts, throughput, elapsed, and an ETA extrapolated from the
   trailing 20 completions.
 - Graceful stop: setting a run to `stopping` lets in-flight tasks finish and leaves the rest
@@ -1633,7 +1716,7 @@ llm:
 ```
 
 Every tier accepts `timeout_s` (per-request HTTP timeout; default 180). A timeout is a retryable
-request error, never a quarantine.
+request error, never a quarantine. Section 4.6 names the online work it closes instead.
 
 Any tier except `embed` may name an external backend (`frontier`, `openmodel`, `anthropic`,
 `openai`, or a `generic` one). Such a tier is only used under Hosted mode (§6.4); until the operator turns it on and
@@ -1949,7 +2032,9 @@ is an empirical question and this is how it gets answered.
 - **Local backup:** a `kestrel backup` command and a UI button produce a single timestamped zip
   of the database, config, and generated documents. Restore from the setup window. A restore is
   an import (D-SEC-20): a new database is built from Kestrel's own migrations and only the rows of
-  Kestrel's own tables are copied into it from the backup; the task queue is not restored.
+  Kestrel's own tables are copied into it from the backup; the task queue is not restored. A
+  restore or Clear everything that is stopped part way ends in one whole state at the next start,
+  the earlier data or the new, and Kestrel says which (D-DATA-40111).
 
 ---
 

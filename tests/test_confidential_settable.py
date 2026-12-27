@@ -22,6 +22,7 @@ import json
 from sqlalchemy import select
 
 from kestrel import paths
+from kestrel.config import get_settings
 from kestrel.db.models import (
     DocMaster,
     DocRender,
@@ -405,25 +406,28 @@ def test_a_render_hides_only_the_current_employer_and_the_editor_keeps_real_text
     assert f"Led IT for {_EMPLOYER} across 300 staff." in page
 
 
-def test_tailor_edit_wording_saves_exactly_what_was_typed():
+def test_an_edited_wording_saves_exactly_what_was_typed():
     """No round trip: the stand-in text, a word containing it, and ALL CAPS are all stored as
     typed. Only the preview is redacted."""
     client, ids = _app()
     slot = _slot_id(ids["cur"])
     with client:
         _mark(client, ids["cur"], _EMPLOYER, "Bank")
-        _render_page(client, ids)
-        rid = _db(lambda s: _last_render(s))
         typed = "Sold to a company in fintech; Banking at Bank; LED NORTHWIND FREIGHT IT."
-        r = client.post(f"/renders/{rid}/wording", data={"slot_key": "r1_a", "text": typed})
+        r = client.post(f"/documents/variant/{_db(_wording_of(slot))}", data={"text": typed})
+        page = _render_page(client, ids)
     assert r.status_code == 200
     assert typed in _texts(slot)
-    preview = _preview_doc(r.text).get_text()
+    preview = _preview_doc(page).get_text()
     assert "Banking at Bank" in preview and "LED Bank IT" in preview
 
 
-async def _last_render(s) -> int:
-    return (await s.execute(select(DocRender.id).order_by(DocRender.id.desc()))).scalars().first()
+def _wording_of(slot_id: int):
+    async def fn(s) -> int:
+        return (await s.execute(select(DocVariant.id).where(
+            DocVariant.doc_slot_id == slot_id).order_by(DocVariant.id))).scalars().first()
+
+    return fn
 
 
 def test_resolve_substitutes_only_marked_names_in_titles_bullets_summary_and_context():
@@ -439,7 +443,7 @@ def test_resolve_substitutes_only_marked_names_in_titles_bullets_summary_and_con
     master = NS(doc_kind="resume", track="employment", look={}, header={"name": "Pat Example"},
                 summary_variants=[{"key": "s", "text": "Led ACME and Acme Labs IT."}],
                 skill_groups=[], education=[], certifications=[], licenses=[], projects=None)
-    cat = MasterCatalog(master=master, layouts=[], sections=[
+    cat = MasterCatalog(master=master, settings=get_settings(), layouts=[], sections=[
         SectionView(cur, [SlotView("r1", False, "a", [
             NS(key="a", text="Moved Acme to the cloud; we hit target; acme stays.", tags=[])])]),
         SectionView(lab, [SlotView("r2", False, "a", [

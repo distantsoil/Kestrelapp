@@ -9,7 +9,15 @@ from types import SimpleNamespace as NS
 
 from sqlalchemy import select
 
-from kestrel.db.models import DocRender, SelectionOverride, Setting
+from kestrel.config import get_settings
+from kestrel.db.models import (
+    DocMaster,
+    DocRender,
+    DocSlot,
+    DocVariant,
+    SelectionOverride,
+    Setting,
+)
 from tests.test_stream3_flow import _give_master, _read, _seed_tailor
 from tests.test_stream_c_pages import _client
 from tests.test_web_phase13 import _dispose_engines  # noqa: F401  (autouse fixture)
@@ -29,7 +37,7 @@ def _catalog():
                        "default_visible": True}],
         education=[], certifications=[], licenses=[], projects=None,
     )
-    return MasterCatalog(master=master, sections=[SectionView(sec, [
+    return MasterCatalog(master=master, settings=get_settings(), sections=[SectionView(sec, [
         SlotView("r1", False, "a", [NS(key="a", text="Led the IT function.", tags=[])])])],
         layouts=[])
 
@@ -90,16 +98,25 @@ def test_tailor_rows_show_real_text_and_only_the_preview_is_redacted():
 
 
 def test_model_choice_is_the_models_pick_even_after_an_earlier_swap():
-    render_id, _ = _seed_tailor()
+    render_id, master_id = _seed_tailor()
+
+    async def _own_wordings(s):
+        slot = (await s.execute(select(DocSlot).where(DocSlot.key == "s1"))).scalar_one()
+        s.add(DocVariant(doc_slot_id=slot.id, key="mine1", text="My own words.", derived=False))
+        m = await s.get(DocMaster, master_id)
+        m.summary_variants = [*m.summary_variants, {"key": "mine1", "text": "Mine."}]
+        await s.commit()
+
+    _read(_own_wordings)
     c = _client()
     assert c.post(f"/renders/{render_id}/swap",
                   data={"slot_key": "s1", "variant_key": "b"}).status_code == 200
-    assert c.post(f"/renders/{render_id}/wording",
-                  data={"slot_key": "s1", "text": "My own words."}).status_code == 200
+    assert c.post(f"/renders/{render_id}/swap",
+                  data={"slot_key": "s1", "variant_key": "mine1"}).status_code == 200
     assert c.post(f"/renders/{render_id}/swap",
                   data={"slot_key": "summary", "variant_key": "summary_2"}).status_code == 200
-    assert c.post(f"/renders/{render_id}/wording",
-                  data={"slot_key": "summary", "text": "Mine."}).status_code == 200
+    assert c.post(f"/renders/{render_id}/swap",
+                  data={"slot_key": "summary", "variant_key": "mine1"}).status_code == 200
 
     async def _rows(s):
         rows = (await s.execute(select(SelectionOverride).order_by(SelectionOverride.id)))

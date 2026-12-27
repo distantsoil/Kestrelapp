@@ -13,8 +13,10 @@ from sqlalchemy import JSON, exists, insert, literal, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from kestrel.config import Settings
+from kestrel.db import send_mark
 from kestrel.db.base import utcnow_iso
 from kestrel.db.models import Opportunity, Org, Quarantine, Task
+from kestrel.db.send_mark import unsent_words
 from kestrel.ingest.http import HttpClient
 from kestrel.llm.client import LLMClient
 from kestrel.llm.engine_cycle import engine_unreachable
@@ -129,7 +131,10 @@ async def states(session: AsyncSession, opp_id: int) -> list[dict[str, Any]]:
                 "label": LABELS[task.type],
                 "status": task.status,
                 "live": task.status in LIVE,
-                "progress": (task.payload or {}).get("progress", "Waiting for the worker"),
+                # Online work cut off mid-send is closed, not sent again (D-QUEUE-40022).
+                "resumes": not ((task.payload or {}).get("destination") or {}).get("external"),
+                "progress": unsent_words(
+                    (task.payload or {}).get("progress", "Waiting for the worker"), task),
             }
         )
     return out
@@ -381,6 +386,7 @@ async def drain(
                 run.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await run
+            send_mark.ended(task.id)  # it can write its own last status, with no queue call
             beat.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await beat

@@ -679,11 +679,11 @@ def test_the_run_detail_page_names_itself_and_starts_nothing():
 # ------------------------------------------------------------------ PR 2: say what Kestrel is doing
 _FRAMES_JS = """() => {
   window.__frames = []; window.__go = true;
-  const tick = () => {
+  const tick = (at) => {
     const region = document.querySelector('[data-region="live"]');
     const acts = document.querySelector('.rn-acts');
     const latest = document.querySelector('[data-testid="latest-run"]');
-    window.__frames.push({
+    window.__frames.push({at,
       h: region ? Math.round(region.getBoundingClientRect().height * 10) / 10 : null,
       top: latest ? Math.round(latest.getBoundingClientRect().top * 10) / 10 : null,
       shown: acts ? Array.from(acts.querySelectorAll('button')).filter(b => b.offsetParent !== null
@@ -697,11 +697,12 @@ _FRAMES_JS = """() => {
 
 def _eased(frames, key="top", what="the card"):
     """Whenever a value changes by more than 2 px it travels: several in-between values, and no
-    single frame carries more than 60% of the whole move (a jump would carry all of it)."""
-    vals = [f[key] for f in frames if f[key] is not None]
+    single frame carries more than 60% of the whole move (a jump would carry all of it). Frames
+    drawn over 60 ms apart, by a busy machine, say nothing about the way between (D-TEST-40275)."""
+    vals = [(f[key], f["at"]) for f in frames if f[key] is not None]
     moves, run = [], [vals[0]]
     for v in vals[1:]:
-        if abs(v - run[-1]) > 0.05:
+        if abs(v[0] - run[-1][0]) > 0.05:
             run.append(v)
             continue
         if len(run) > 1:
@@ -710,10 +711,11 @@ def _eased(frames, key="top", what="the card"):
     if len(run) > 1:
         moves.append(run)
     for mv in moves:
-        span = abs(mv[-1] - mv[0])
+        span = abs(mv[-1][0] - mv[0][0])
         if span <= 2:
             continue
-        biggest = max(abs(b - a) for a, b in zip(mv, mv[1:], strict=False))
+        biggest = max((abs(b[0] - a[0]) for a, b in zip(mv, mv[1:], strict=False)
+                       if b[1] - a[1] <= 60), default=0)
         assert len(mv) >= 4 and biggest <= 0.6 * span, (what, mv)
     return moves
 
@@ -1219,3 +1221,52 @@ def test_the_running_title_row_clears_the_band_art_in_every_scene(running, monke
             assert not errors, errors
         finally:
             ctx.close()
+
+
+@pytest.mark.parametrize("engine", ["chromium", "webkit"])
+@pytest.mark.parametrize(("backend", "shown"), [
+    ("frontier", "OpenRouter key"), ("other", "Garden models key")])
+def test_runs_and_today_name_the_online_service_beside_the_menu(
+    monkeypatch, engine, backend, shown
+):
+    """OpenRouter read "Frontier key", our own id for it; a service of the person's own keeps
+    the name the person gave it."""
+    from kestrel.db.models import Setting
+    from kestrel.llm import consent, providers
+    from kestrel.services import hosted_balance
+    from kestrel.services.setting_overrides import load_settings_with_db
+    from kestrel.services.setup_state import run_card_rows
+    from tests.browser import _wrap_browser
+    from tests.test_own_services_321_leftovers import _named
+
+    # The sidebar and the Runs page both ask the provider for the balance; never from a test.
+    monkeypatch.setattr(hosted_balance, "eligible_backend", lambda settings, **kw: None)
+    server, pw = _serve(False)
+    if backend == "other":
+        _named()
+    else:
+        providers.write_secret("OPENROUTER_API_KEY", "sk-or-v1-invented-000111")
+
+    async def online(s):
+        terms = (await load_settings_with_db(s)).llm.hosted_mode.disclosure_terms()
+        rows = {**consent.turn_on_rows(iso(datetime.now(UTC)), terms),
+                **run_card_rows("hosted", hosted_ready=True)}
+        for tier in ("tier1", "tier2"):
+            rows.update(consent.assign_step_rows(tier, backend, "custom-chat", online=True))
+        for key, value in rows.items():
+            await s.merge(Setting(key=key, value=value))
+
+    _db(online)
+    with server as base, pw as p:
+        browser = launch_sync(p) if engine == "chromium" else _wrap_browser(p.webkit.launch())
+        try:
+            ctx, page, errors = _page(base, browser, "light", 1280)
+            for path in ("/runs", "/"):
+                page.goto(f"{base}{path}")
+                line = page.locator('#rail [data-rail="engine"]')
+                line.wait_for()
+                assert line.inner_text().strip() == shown, path
+            assert not errors, errors
+            ctx.close()
+        finally:
+            browser.close()

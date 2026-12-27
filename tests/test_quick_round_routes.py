@@ -331,7 +331,6 @@ def test_the_strip_does_not_show_before_a_run_finished_or_while_one_is_active():
         assert 'data-testid="td-qr"' in c.get("/today/quick").text
 
     async def active(s):
-        from kestrel.analytics.today import latest_run  # noqa: F401  (the run view reads Run rows)
         from kestrel.db.models import Run
 
         s.add(Run(name="desktop", status="running", mode="local"))

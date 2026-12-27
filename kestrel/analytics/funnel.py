@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from kestrel.db.enums import REPLIED_STATUSES
 from kestrel.db.models import Evaluation, Opportunity, Outcome, Pursuit
 
 STEPS = (
@@ -39,7 +40,8 @@ _STAGE_RANK = {
 }
 
 # pursuit.status -> the highest funnel step index it proves the pursuit reached. Terminal negatives
-# (rejected/ghosted/...) only prove "pursued"; the Outcome.furthest_stage refines them when present.
+# (rejected/ghosted/...) only prove "pursued" here; `_furthest_step` counts a rejection or a loss as
+# a reply, and the Outcome.furthest_stage refines them when present.
 _PURSUIT_STEP = {
     "employment": {
         "shortlisted": 4, "preparing": 4, "applied": 5,
@@ -87,8 +89,11 @@ def _furthest_step(status: str | None, furthest_stage: str | None, responded: bo
                    track: str) -> int:
     step = _PURSUIT_STEP.get(track, {}).get(status or "", 4)
     if furthest_stage:
-        step = max(step, _FURTHEST_STEP.get(furthest_stage, 0))
-    if responded:  # a recorded first response proves at least the first_response step
+        # Recorded in the shared words or in the track's own (a lead's "scoping").
+        step = max(step, _FURTHEST_STEP.get(furthest_stage, 0),
+                   _PURSUIT_STEP.get(track, {}).get(furthest_stage, 0))
+    # A recorded first response proves at least the first_response step, and so does a no.
+    if responded or REPLIED_STATUSES & {status, furthest_stage}:
         step = max(step, 6)
     return step
 

@@ -33,9 +33,9 @@ def test_scheme_saves_renders_on_other_pages_and_undo_restores_absent_default(sc
 
 
 @pytest.mark.parametrize("scheme", SCHEMES)
-def test_scheme_legacy_save_and_undo_never_overwrite_a_later_choice(scheme):
+def test_scheme_save_and_undo_never_overwrite_a_later_choice(scheme):
     with _client() as c:
-        assert c.post("/settings/appearance", data={"scheme": scheme}).status_code == 200
+        assert c.post("/settings/prefs/scheme", json={"scheme": scheme}).json()["ok"]
         r = c.post("/settings/prefs/scheme", json={"scheme": "teal"}).json()
         assert c.post("/settings/prefs/scheme", json={"scheme": scheme}).json()["ok"]
         assert not _undo(c, r["undoUrl"])["ok"]

@@ -248,3 +248,24 @@ def test_a_finished_item_shows_a_round_check_named_complete_and_no_pill(live, th
             page.screenshot(path=os.path.join(out, f"notif-complete-{theme}-{width}.png"))
     finally:
         ctx.close()
+
+
+def test_the_panel_needs_no_stylesheet_the_page_has_not_loaded(live):
+    """The bell opened on Help painted square, unstyled marks until surfaces.css arrived with the
+    list. Every sheet asked for after the page has loaded is refused here, so a panel that still
+    needs one is seen without it (D-UI-40278)."""
+    base, browser, ids = live
+    ctx = browser.new_context(viewport={"width": 1280, "height": 900})
+    try:
+        page = ctx.new_page()
+        page.goto(f"{base}/help")
+        wait_for_layout(page)
+        page.route("**/*.css*", lambda route: route.abort())
+        page.locator('[data-testid="bell"]').click()
+        item = f'{PANEL} [data-note-id="{ids["done"]}"]'
+        page.wait_for_selector(item)
+        look = page.locator(item).get_by_role("img", name="Complete", exact=True).evaluate(
+            "e => [Math.round(e.getBoundingClientRect().width), getComputedStyle(e).borderRadius]")
+        assert look == [16, "50%"]
+    finally:
+        ctx.close()

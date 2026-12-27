@@ -440,12 +440,16 @@ _PILL = """<style>body { margin: 0; } dialog { padding: 0; } .body { overflow: a
 <button id="a">Start</button><button id="b">Cancel</button></dialog>%s"""
 _TRAP = """<script>document.addEventListener('keydown', e => {
   if (e.key === 'Tab' && document.activeElement.id === 'a') e.preventDefault(); });</script>"""
+_REDRAW = """<script>document.addEventListener('keydown', () => {
+  const d = document.querySelector('#d');
+  d.innerHTML = d.innerHTML.replace(/ data-crawl-i="\\d+"/g, ''); });</script>"""
 
 
 @pytest.mark.parametrize("css,script,rule", [
     ("height: 80px;", "", None),
     ("height: 12px;", "", "dialog-mouse-unreachable"),
     ("height: 80px;", _TRAP, "dialog-keyboard-unreachable"),
+    ("height: 80px;", _REDRAW, "dialog-redrawn"),
 ])
 def test_the_dialog_rule_sees_a_collapsed_body_and_a_keyboard_trap(browser, css, script, rule):
     page = browser.new_page(viewport={"width": 800, "height": 600})

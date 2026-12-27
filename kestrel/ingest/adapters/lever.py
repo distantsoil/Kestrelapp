@@ -25,7 +25,14 @@ from typing import Any
 import httpx
 
 from kestrel.ingest import failure_code
-from kestrel.ingest.base import AdapterError, RawPosting, SourceConfigError, path_segment
+from kestrel.ingest.base import (
+    AdapterError,
+    RawPosting,
+    ShapeError,
+    SourceConfigError,
+    path_segment,
+)
+from kestrel.ingest.board_read import read_records
 
 _BASE = "https://api.lever.co/v0/postings"
 
@@ -51,8 +58,9 @@ class LeverAdapter:
                     f"Lever slug not found: {company}", code=failure_code.NOT_FOUND
                 ) from exc
             raise AdapterError(f"Lever fetch failed for {company}: {exc}") from exc
-        postings = data if isinstance(data, list) else []
-        return [self._to_posting(p, company) for p in postings if isinstance(p, dict)]
+        if not isinstance(data, list):
+            raise ShapeError(f"Lever reply for {company} had an unexpected shape")
+        return read_records("Lever", company, data, lambda p: self._to_posting(p, company))
 
     def _to_posting(self, p: dict, company: str) -> RawPosting:
         categories = p.get("categories") if isinstance(p.get("categories"), dict) else {}
@@ -85,10 +93,14 @@ class LeverAdapter:
 
 
 def _epoch_ms_to_iso(created_at: Any) -> str | None:
-    """Lever's createdAt is epoch milliseconds; return an ISO 8601 UTC string, or None."""
+    """Lever's createdAt is epoch milliseconds; return an ISO 8601 UTC string, or None
+    (also for a number no calendar holds: the job is worth more than its date)."""
     if not isinstance(created_at, (int, float)):
         return None
-    return datetime.fromtimestamp(created_at / 1000, tz=UTC).isoformat()
+    try:
+        return datetime.fromtimestamp(created_at / 1000, tz=UTC).isoformat()
+    except (ValueError, OverflowError, OSError):
+        return None
 
 
 def _salary(salary_range: Any) -> tuple[float | None, float | None, str | None, str | None]:

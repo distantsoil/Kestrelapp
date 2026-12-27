@@ -2,7 +2,7 @@
    exists and where to get it; there is no self-update. #}
 {% import "ui/macros.html" as ui %}
 {% if outcome == 'available' %}
-<div class="sf-notice" role="status" data-testid="update-result"><link rel="stylesheet" href="{{ static_url('css/pages/surfaces.css') }}"><span class="sf-msg">Kestrel {{ version }} is available. <a class="sf-a" href="{{ download.url }}" target="_blank" rel="noopener noreferrer" data-testid="update-download">{{ download.label }}</a>
+<div class="sf-notice" role="status" data-testid="update-result"><span class="sf-msg">Kestrel {{ version }} is available. <a class="sf-a" href="{{ download.url }}" target="_blank" rel="noopener noreferrer" data-testid="update-download">{{ download.label }}</a>
   <a class="sf-a" href="#" hx-get="/updates/details" hx-target="#update-modal"
           hx-swap="innerHTML">What's new</a></span></div>
 {% elif outcome == 'current' %}

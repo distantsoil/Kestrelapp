@@ -19,14 +19,17 @@ This is the THIRD control on the request path and subsumes neither of the other 
 
 That third point is why the other two must NOT be widened to "any host"/"any origin" when bind_all
 is on, which is what the first cut of this feature did. Doing so left all three controls off at
-once, since a rebound request also arrives on loopback. Both allowlists are pinned to
-local_addresses() instead. See the tests in tests/test_lan_auth.py that pin this.
+once, since a rebound request also arrives on loopback. Both allowlists are pinned to this
+computer's own addresses (OwnAddresses) instead. See the tests in tests/test_lan_auth.py that pin
+this.
 """
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import secrets
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -38,6 +41,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from kestrel.services import viewer
 
 log = structlog.get_logger()
+_monotonic = time.monotonic  # this module's own clock, so a test can move it (D-TEST-2)
 
 COOKIE_NAME = "kestrel_key"
 SETTING_KEY = "server.shared_secret"
@@ -172,7 +176,7 @@ def generate_key() -> str:
     return secrets.token_urlsafe(32)
 
 
-def _host_name(host_header: str) -> str:
+def host_name(host_header: str) -> str:
     """The hostname from a Host header, lowercased, with any port or IPv6 brackets stripped.
 
     `Kestrel.Example.com:8443` yields `kestrel.example.com`. server.public_hostnames are exact
@@ -226,7 +230,7 @@ def peer_is_loopback(client: str | None, headers: Any, public_hostnames: Any = (
     # be wrong: the person at the keyboard types localhost or an address.
     if any(h in headers for h in _FORWARD_HEADERS):
         return False
-    name = _host_name(headers.get("host", ""))
+    name = host_name(headers.get("host", ""))
     return name in _LOCAL_HOSTS and name not in (public_hostnames or ())
 
 
@@ -345,14 +349,15 @@ def install_lan_auth(app: FastAPI) -> None:
     async def _require_key(request: Request, call_next: Callable) -> Response:
         # Tell the services whether a key holder is looking, for the balance and provider data a
         # page view must not show or fetch for one (kestrel.services.viewer, #155).
-        token = viewer.set_remote(not is_loopback(request))
+        local = is_loopback(request)  # asked once: each call reads the settings (D-SEC-39992)
+        token = viewer.set_remote(not local)
         try:
-            return await _serve(request, call_next)
+            return await _serve(request, call_next, local)
         finally:
             viewer.reset(token)
 
-    async def _serve(request: Request, call_next: Callable) -> Response:
-        if is_loopback(request) or request.url.path in _EXEMPT_PATHS:
+    async def _serve(request: Request, call_next: Callable, local: bool) -> Response:
+        if local or request.url.path in _EXEMPT_PATHS:
             return await call_next(request)
         expected = await _load_key_once()
         if not key_is_valid(_presented_key(request), expected):
@@ -477,6 +482,36 @@ def local_addresses() -> list[str]:
     if routed:
         addresses.add(routed)
     return sorted(addresses)
+
+
+class OwnAddresses:
+    """The names and addresses this computer answers to under bind_all, for every Host and Origin
+    check (the web app's and the MCP port's, one instance each). D-SEC-39991.
+
+    Read again when they are OWN_MAX_AGE_S old, or at once when a request names one that is not
+    known, so a phone reaches the computer after sleep or on a new network without a restart.
+    The second kind is held to one reading in OWN_RETRY_S, so made-up names cannot cause a
+    stream of lookups. The lookup runs in a thread: a slow name server must not stall the loop."""
+
+    OWN_MAX_AGE_S = 30.0
+    OWN_RETRY_S = 2.0
+
+    def __init__(self) -> None:
+        self._known = _LOCAL_HOSTS
+        self._read_at = float("-inf")
+        self._lock = asyncio.Lock()
+
+    async def for_request(self, *names: str) -> frozenset[str]:
+        """This computer's own names, read again first if one of `names` (what the request says
+        it is addressed to) needs it. The three loopback names never wait for a lookup."""
+        wanted = {n for n in names if n} - _LOCAL_HOSTS
+        if wanted:
+            async with self._lock:
+                age = _monotonic() - self._read_at
+                if age >= (self.OWN_MAX_AGE_S if wanted <= self._known else self.OWN_RETRY_S):
+                    self._known = frozenset(await asyncio.to_thread(local_addresses))
+                    self._read_at = _monotonic()
+        return self._known
 
 
 _VIRTUAL_CONTAINS = (

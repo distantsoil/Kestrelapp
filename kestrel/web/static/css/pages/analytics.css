@@ -256,7 +256,6 @@
   .an-tip { transition: none; }
 }
 
-.an-fgrp { min-width: 0; }
 .an-tabpanel[hidden] { display: none; }
 
 /* The ask-first dialog for an online Rewrite summary: the same warm box as the retry dialog. */

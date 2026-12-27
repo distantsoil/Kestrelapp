@@ -81,16 +81,34 @@ def posted_pay_without_read(opp: Any) -> bool:
     return has_figure and not floor_comparable(opp)
 
 
-def posted_comp_max(opp: Any) -> Any:
-    """The pay ceiling the posting itself states, or None. A job-board estimate (comp_source
-    "inferred", e.g. Glassdoor) is not posted pay, and pay that is not `floor_comparable` cannot
-    be set against the floor, so neither decides a pay rule: uncertainty escalates, never
-    rejects (hard rule 4)."""
+def _stated(opp: Any, end: str) -> Any:
+    """`comp_min` or `comp_max` as the posting itself states it, or None. A job-board estimate
+    (comp_source "inferred", e.g. Glassdoor) is not posted pay, and pay that is not
+    `floor_comparable` cannot be set against the floor, so neither decides a pay rule: uncertainty
+    escalates, never rejects (hard rule 4)."""
     if getattr(opp, "comp_source", None) == "inferred":
         return None
     if not floor_comparable(opp) and not _AS_IF_COMPARABLE.get():
         return None
-    return getattr(opp, "comp_max", None)
+    return getattr(opp, end, None)
+
+
+def posted_comp_max(opp: Any) -> Any:
+    """The pay ceiling the posting itself states, or None. One figure, stored as both ends, is
+    not a ceiling: "from $85,000" was stored that way, so its top is unknown (D-SCORE-39662)."""
+    top = _stated(opp, "comp_max")
+    if top is not None and top == getattr(opp, "comp_min", None) and not _AS_IF_COMPARABLE.get():
+        return None
+    return top
+
+
+def posted_comp_reach(opp: Any) -> Any:
+    """The highest figure the posting states: its top, or its minimum when it gives no top. Pay is
+    at least that much, so it may meet a target; it is never read as a ceiling."""
+    top = _stated(opp, "comp_max")
+    if top is None and not _AS_IF_COMPARABLE.get():
+        return _stated(opp, "comp_min")
+    return top
 
 
 # Set only inside `as_if_comparable`, which only the one-time pre_score correction enters

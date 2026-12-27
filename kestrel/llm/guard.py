@@ -220,10 +220,6 @@ def _scan_arrays(text: str) -> tuple[dict[tuple[int, str], int], dict[int, str]]
     return counts, paths
 
 
-def _array_string_counts(text: str) -> dict[tuple[int, str], int]:
-    return _scan_arrays(text)[0]
-
-
 @dataclass
 class LoopSite:
     """Where a generation loop happened: the array's dotted field path, the value, the count."""
@@ -416,7 +412,6 @@ async def run_guarded(
     max_tokens: int | None = None,
     schema_name: str = "response",
     on_quarantine: QuarantineHook | None = None,
-    allow_external: bool = False,
     reasoning_hint: str | None = None,
     repair_max_tokens: int | None = None,
     reply_filter: Any = None,
@@ -427,11 +422,10 @@ async def run_guarded(
     typed GuardResult and never raises past this function. `approval` (an EscalationApproval,
     made only by pipeline/tier3.transmit_escalation) is threaded to the client on the first
     attempt and the repair, so a confirmed Tier 3 escalation may reach an external backend (hard
-    rule 1); `allow_external` is its old untyped name, threaded as before until #230 step 9. The
-    keyword `approval` is passed only when given, so a client that never escalates keeps its
-    signature. The other
-    opt-in, Hosted mode, is checked inside the client against settings.llm.hosted_mode, and the
-    handlers redact the confidential employer before calling here (pipeline._shared).
+    rule 1). The keyword `approval` is passed only when given, so a client that never escalates
+    keeps its signature. The other opt-in, Hosted mode, is checked inside the client against
+    settings.llm.hosted_mode, and the handlers redact the confidential employer before calling
+    here (pipeline._shared).
 
     The repair after a degenerate (looping) or reasoning-exhausted attempt always runs with
     reasoning off (D-LLM-5). After a loop it also names the looping field and value, asks for
@@ -450,8 +444,7 @@ async def run_guarded(
     attempt, a retry, the repair) is covered again by the seal, which the door checks against
     what is sent. As its last step before each request, the first included, the door has the plan
     read Confidential mode again, and a changed decision sends nothing (issue #295, D-ARCH-18). Its
-    code book is the reply filter; `reply_filter` is the old name for a caller with no seal,
-    kept until #230 step 9."""
+    code book is the reply filter; `reply_filter` is the old name for a caller with no seal."""
     if seal is not None:
         reply_filter = seal.book
 
@@ -551,7 +544,6 @@ async def run_guarded(
                 temperature=temperature,
                 max_tokens=eff_max_tokens,
                 schema_name=schema_name,
-                allow_external=allow_external,
                 **first_kw,
             )
         except ModelDeclined as exc:
@@ -724,7 +716,6 @@ async def run_guarded(
             temperature=0.0,
             max_tokens=eff_max_tokens,
             schema_name=schema_name,
-            allow_external=allow_external,
             **repair_kw,
         )
     except ModelDeclined as exc:

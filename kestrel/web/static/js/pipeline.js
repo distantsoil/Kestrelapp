@@ -22,9 +22,7 @@
 
   function $(sel, scope) { return (scope || doc).querySelector(sel); }
   function $$(sel, scope) { return Array.prototype.slice.call((scope || doc).querySelectorAll(sel)); }
-  function reduced() {
-    return !!(root.matchMedia && root.matchMedia('(prefers-reduced-motion: reduce)').matches);
-  }
+  function reduced() { return root.KUI.reduced(); }
   function rows() {
     return $$('#pipeline-list .pl-row[data-id]').filter(function (r) { return r.offsetParent !== null; });
   }
@@ -34,9 +32,6 @@
   // Another page, in place when the window can (D-UI-210).
   function go(url) {
     if (root.KUI && root.KUI.go) root.KUI.go(url); else root.location.href = url;
-  }
-  function ajax(method, url, opts) {
-    return root.htmx ? root.htmx.ajax(method, url, opts) : Promise.resolve();
   }
 
   /* --------------------------------------------------------------------- panel position */
@@ -303,10 +298,10 @@
       var url = root.location.origin + '/opportunities?open=' + (state.sel || '');
       var u = new URL(root.location.href);
       u.searchParams.set('open', String(state.sel || ''));
-      var done = function () { toast('Link copied'); };
+      var refused = function () { toast('Could not copy the link.'); };
       if (root.navigator.clipboard && root.navigator.clipboard.writeText) {
-        root.navigator.clipboard.writeText(u.href || url).then(done, done);
-      } else { done(); }
+        root.navigator.clipboard.writeText(u.href || url).then(function () { toast('Link copied'); }, refused);
+      } else { refused(); }
       return;
     }
     var foot = t.closest('#pl-foot');
@@ -418,9 +413,8 @@
     var values = state.whole
       ? { group: state.whole.group, scope: state.whole.scope, expect: String(state.whole.count) }
       : { ids: ids.join(',') };
-    ajax('POST', '/pipeline/bulk/' + action, {
-      source: '#pl-bulk', target: '#pl-bulk', swap: 'none', values: values
-    });
+    root.KUI.send('POST', '/pipeline/bulk/' + action, { target: '#pl-bulk', swap: 'none', values: values,
+      again: function () { state.again = true; refresh(); } });
   }
 
   /* ------------------------------------------------------------------------- keyboard */
@@ -547,11 +541,14 @@
     var d = e.detail;
     if (d) d.kHandled = true;
     if (d && d.xhr && d.xhr.status === 404 && d.target && d.target.id === 'pl-panel') return;
+    // The list asked for after a press with no answer: that was told already (D-UI-39820).
+    if (state.again && d && d.target && d.target.id === 'pipeline-list') { state.again = false; return; }
     toast('Could not do that. Try again.', { tone: 'warn' });
   }
   function onAfterSettle(e) {
     var t = e.target;
     if (t && t.id === 'pipeline-list') {
+      state.again = false;
       if (state.slide) {
         t.setAttribute('data-slide', state.slide);
         var s = state.slide;
@@ -694,7 +691,8 @@
         (dir === 'down' ? 'M6 9l6 6 6-6' : 'M6 15l6-6 6 6') + '"/></svg>';
       cs.offs.push(cx.on(d, 'click', function (ev) {
         ev.stopPropagation();
-        el.scrollBy({ top: (dir === 'down' ? 1 : -1) * el.clientHeight * 0.8, behavior: 'smooth' });
+        el.scrollBy({ top: (dir === 'down' ? 1 : -1) * el.clientHeight * 0.8,
+          behavior: reduced() ? 'auto' : 'smooth' });
       }));
       host.appendChild(d);
       cs[dir] = d;

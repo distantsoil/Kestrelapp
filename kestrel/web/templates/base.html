@@ -34,6 +34,9 @@
   <link rel="stylesheet" href="{{ static_url('css/csp.css') }}">
   {# Filled by the scene renderer through the CSSOM (scene-band.js): the scenes' animation rules. #}
   <link rel="stylesheet" id="k-scene-sheet" href="{{ static_url('css/scenes.css') }}">
+  {# The dialogs, notices and the bell panel that arrive in fragments: loaded here, or they paint
+     unstyled until it does (D-UI-40278). Last, where their own links used to put it. #}
+  <link rel="stylesheet" href="{{ static_url('css/pages/surfaces.css') }}">
   {# htmx without eval or inline styles, for the Content-Security-Policy (D-INST-8, D-SEC-58):
      no hx-on, trigger filters or js: values (k-head.js does their work), no indicator <style>,
      and no style attribute copied while a swap settles. #}

@@ -7,28 +7,43 @@ import traceback
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import lru_cache
 from typing import Any
 from urllib.parse import urlsplit
 
+import httpx
+
 _active: ContextVar[tuple[str, ...]] = ContextVar("private_connection", default=())
 _installed = False
+# Every saved address and key this process has used. A service removed or moved while a request
+# is under way is still in that request's log line, so its old values stay private (D-UI-37606).
+_used: set[str] = set()
 
 
 def _values() -> set[str]:
     from kestrel.config import _dotenv_state
 
     saved: dict[str, str] = _dotenv_state["secrets"]  # type: ignore[assignment]
-    values = set(_active.get())
     # Every own service (issue 321): the first and each named one, address and key alike.
-    values.update(v for k, v in saved.items() if k.startswith("OTHER_SERVICE_")
-                  and k.endswith(("URL_SECRET", "API_KEY")))
+    _used.update(v for k, v in saved.items() if v and k.startswith("OTHER_SERVICE_")
+                 and k.endswith(("URL_SECRET", "API_KEY")))
+    values = _used | set(_active.get())
     for value in tuple(values):
-        if value.startswith(("https://", "http://")):
-            try:
-                values.add(urlsplit(value).hostname or "")
-            except ValueError:
-                pass  # A damaged private entry is still redacted in full.
+        if value.lower().startswith(("https://", "http://")):
+            values.update(_spellings(value))
     return values - {""}
+
+
+@lru_cache(maxsize=64)
+def _spellings(value: str) -> tuple[str, ...]:
+    """The host, and the address and host in the one form requests are sent in: the store may
+    hold an older spelling (a capital, a port, a letter outside ASCII)."""
+    try:
+        sent = httpx.URL(value)
+        return (urlsplit(value).hostname or "", sent.host, sent.raw_host.decode("ascii"),
+                str(sent).rstrip("/"))
+    except (ValueError, httpx.InvalidURL):
+        return ()  # A damaged private entry is still redacted in full.
 
 
 def redact(text: str) -> str:
@@ -38,8 +53,10 @@ def redact(text: str) -> str:
 
 
 def install() -> None:
-    """Redact before any handler (including third-party HTTP and exception logging)."""
+    """Redact before any handler (including third-party HTTP and exception logging). Asked each
+    time settings with a service are built, so what they use is known before it can be removed."""
     global _installed
+    _values()
     if _installed:
         return
     previous = logging.getLogRecordFactory()

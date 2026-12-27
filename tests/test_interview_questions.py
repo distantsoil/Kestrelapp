@@ -644,7 +644,7 @@ def test_remove_from_list_deletes_the_question_set_too(web):
             await s.commit()
 
     asyncio.run(store())
-    r = web.post(f"/opportunities/{opp}/remove")
+    r = web.post(f"/opportunities/{opp}/role/remove", data={"confirmed": "1"})
     assert r.status_code == 200
 
     async def left():

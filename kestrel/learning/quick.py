@@ -27,7 +27,7 @@ from kestrel.db.enums import TRACKS
 from kestrel.db.models import Run, Setting
 from kestrel.learning import uncertain_cache
 from kestrel.learning.active import UncertainItem
-from kestrel.learning.capture import labeled_examples, record_label
+from kestrel.learning.capture import labeled_count, record_label
 from kestrel.pipeline.scoring import verdict_from_score
 
 SOURCE = "quick"
@@ -109,7 +109,7 @@ async def round_items(
 
 async def answer_count(session: AsyncSession, track: str) -> int:
     """The answers that count toward the thresholds: the same figure Detailed and the nav use."""
-    return len(await labeled_examples(session, track))
+    return await labeled_count(session, track)
 
 
 async def examples_count(session: AsyncSession, track: str, settings: Settings) -> int | None:

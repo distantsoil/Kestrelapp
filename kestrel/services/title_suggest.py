@@ -41,6 +41,7 @@ from kestrel.db.models import (
     Task,
     TitleSuggestion,
 )
+from kestrel.db.send_mark import cut_off, may_have_sent
 from kestrel.errors import SWITCHED_OFF_REFUSAL
 from kestrel.llm.consent import ONLINE_OFF
 from kestrel.llm.engine_cycle import engine_unreachable
@@ -245,6 +246,13 @@ def tier_of(prompt: str) -> str:
     return load_prompt(prompt).tier
 
 
+async def _newest_task(session: AsyncSession) -> Task | None:
+    return (await session.execute(
+        select(Task).where(Task.type == TASK_TYPE).order_by(Task.id.desc()).limit(1)
+        .execution_options(populate_existing=True)
+    )).scalar_one_or_none()
+
+
 async def _hold(sm: async_sessionmaker[AsyncSession]) -> None:
     async with sm() as s:
         await _record_run(s, added=0, status="skipped_online")
@@ -269,9 +277,13 @@ async def _record_run(
 ) -> None:
     """Record how a pass ended: `seen` is the proposed titles dropped as already shown or already
     targeted, `expired` the waiting suggestions retired by it (the card says both, #135)."""
+    task = await _newest_task(session) if status == "skipped_online" else None
     value = {
         "at": utcnow_iso(), "applied_count": await _applied_count(session), "added": added,
         "status": status, "seen": seen, "expired": expired,
+        # Whether work this pass belongs to, or left unfinished, may have been sent before it.
+        "maybe_sent": (task is not None and task.status not in ("done", "cancelled")
+                       and may_have_sent(task)),
     }
     row = await session.get(Setting, LAST_RUN_KEY)
     if row is None:
@@ -467,6 +479,9 @@ async def drain_title_suggestions(
 
             log.warning("title_suggestions_failed", task=task.id, error_type=type(exc).__name__,
                         reason=classify_model_failure(exc)[0])
+            if await queue.hold_if_stopped(
+                    task.id, getattr(client, "settings", settings), tier_of(PROMPT), worker_id=wid):
+                break  # the send was stopped, the task did not fail
             await queue.fail(task.id, failure_record(exc), worker_id=wid, retry=True,
                              engine_wait=engine_unreachable(exc))
             await _record_failure(sm)
@@ -483,6 +498,9 @@ async def drain_title_suggestions(
             )
             break
         if outcome.status == "error":
+            if await queue.hold_if_stopped(
+                    task.id, getattr(client, "settings", settings), tier_of(PROMPT), worker_id=wid):
+                break  # the send was stopped, the task did not fail
             await queue.fail(task.id, outcome.error or "error", worker_id=wid, retry=True,
                              engine_wait=outcome.engine_unreachable)
             await _record_failure(sm)
@@ -682,7 +700,13 @@ async def view(session: AsyncSession) -> dict:
     last_value = last.value if last is not None and isinstance(last.value, dict) else None
     note, code = describe_last(last_value), None
     if (last_value or {}).get("status") == "skipped_online" and await _online_paused(session):
-        note, code = f"Nothing was sent. {ONLINE_OFF}", REFUSAL_CODES[HOSTED_OFF]
+        # A record from before `maybe_sent` cannot say, so it makes no claim.
+        if (last_value or {}).get("maybe_sent") is False:
+            note, code = f"Nothing was sent. {ONLINE_OFF}", REFUSAL_CODES[HOSTED_OFF]
+        else:
+            note = ONLINE_OFF
+    if cut_off(await _newest_task(session)):  # a quit or crash cut its send off
+        note, code = describe_last({"status": "error"}), None
     return {
         "suggestions": [
             {"id": r.id, "title": r.title, "why": r.why, "evidence": list(r.evidence or [])}

@@ -56,6 +56,8 @@ from kestrel.db.models import (
     Task,
     VerdictOverride,
 )
+from kestrel.db.send_mark import may_have_sent, unsent_words
+from kestrel.docs.stored_pdf import remove_left
 from kestrel.llm import providers as prov
 from kestrel.match_text import norm as _norm
 from kestrel.research import jobs as research_jobs
@@ -80,7 +82,7 @@ from kestrel.web.queries import (
     scoring_task_exists,
 )
 from kestrel.web.redact import redact_json, redact_text
-from kestrel.web.rescoring import EARLIER, rescoring_states
+from kestrel.web.rescoring import APPROVAL_HINT, EARLIER, rescoring_states
 from kestrel.web.words import words
 
 log = structlog.get_logger()
@@ -417,11 +419,13 @@ async def page_context(request: Request, opp_id: int, tab: str) -> dict[str, Any
     async with sessionmaker()() as s2:
         from kestrel.services.online_consent import APPROVAL_HOLD
 
-        detail["scoring_held"] = (await s2.execute(select(Task.id).where(
+        held_task = (await s2.execute(select(Task).where(
             Task.type.in_(("t1", "t2")), Task.status == "pending",
             Task.last_error == APPROVAL_HOLD,
             func.json_extract(Task.payload, "$.opportunity_id") == opp_id,
-        ).limit(1))).first() is not None
+        ).limit(1))).scalar_one_or_none()
+        detail["scoring_held"] = held_task is not None
+        detail["held_maybe_sent"] = held_task is not None and may_have_sent(held_task)
         # Hidden as applied with nothing queued: Not scored, never Being scored (issue #59).
         # Score again queues a live task, and then it is Being scored after all.
         detail["hidden_why"] = (await hidden_unscored(s2, [opp])).get(opp.id)
@@ -534,6 +538,10 @@ async def page_context(request: Request, opp_id: int, tab: str) -> dict[str, Any
         }
 
         ltask = letter_task.summary(await letter_task.latest_task(s2, opp_id))
+        if ltask["state"] == "held":
+            from kestrel.llm.consent import step_held
+
+            ltask["why"] = step_held(await load_settings_with_db(s2), ("tier3",))
         from kestrel.web.pages.tailored_resume import role_state
 
         tailored = await role_state(s2, opp_id)
@@ -711,7 +719,8 @@ def _doc_rows(
             short, sub = "Drafting", (
                 "Drafting now. You can leave this page; the draft will be here when it is done.")
         elif held:
-            short, sub = "On hold", (
+            why = ltask.get("why")
+            short, sub = "On hold", f"On hold. Nothing was sent. {why}" if why else (
                 "On hold. The model or online service changed since you confirmed, so nothing "
                 "was sent. Open it to confirm again.")
         elif failed:
@@ -1504,17 +1513,16 @@ async def add_story(request: Request, opp_id: int):
             )
             queued = bool(res.queued)
             # A task held for the person's OK is not a score on its way: never promise one.
-            held = (await s.execute(select(Task.id).where(
+            held = (await s.execute(select(Task).where(
                 Task.type.in_(("t1", "t2")), Task.status == "pending",
                 Task.last_error == APPROVAL_HOLD,
                 func.json_extract(Task.payload, "$.opportunity_id") == opp_id,
-            ).limit(1))).first() is not None
+            ).limit(1))).scalar_one_or_none()
+            hint = unsent_words(APPROVAL_HINT, held)
         await s.commit()
     if rescore:
-        from kestrel.web.rescoring import APPROVAL_HINT
-
         msg = (
-            f"Story saved. {APPROVAL_HINT}" if held
+            f"Story saved. {hint}" if held is not None
             else "Story saved. Kestrel will score this role again. Stories are not part of "
             "scoring yet." if queued
             else "Story saved. This role is already waiting to be scored."
@@ -1678,12 +1686,10 @@ async def deeper_send(request: Request, opp_id: int):
                 "rl-refresh": True,
             }
         )
-    from kestrel.errors import refused_send_words
+    from kestrel.errors import unsent_words
 
     # A refused send reads in the person's words, never the plan's internal refusal (#230).
-    refused = refused_send_words(res.error)
-    message = refused if refused is not None else f"Nothing was sent: {res.error}"
-    return _answer({"k-toast": _toast(message, tone="warn")})
+    return _answer({"k-toast": _toast(unsent_words(res), tone="warn")})
 
 
 # ------------------------------------------------------------------------------ Document preview
@@ -2143,7 +2149,7 @@ async def _make_draft(opp_id: int) -> dict[str, Any]:
             if status == letter_store.CURRENT:
                 await letter_store.sync_story_usage(s, opp.id)
             await s.commit()
-            _unlink_stored(stale)  # a replaced proposal's PDF, after the commit
+            await remove_left(s, paths.documents_dir(), stale)  # a replaced proposal's PDFs
             return {"ok": True, "render_id": row.id}
     except Exception as exc:  # noqa: BLE001 (the person is told a fixed sentence; details go to the log)
         log.warning("letter_draft_failed", opportunity_id=opp_id, error_type=type(exc).__name__)
@@ -2317,6 +2323,7 @@ async def _entry(
     again); the reason the last try failed; else (online) the ask-first panel, else (on this
     computer) the drafting card, which starts the draft with no consent step."""
     from kestrel.docs import letter_task
+    from kestrel.llm.consent import step_held
 
     settings = await load_settings_with_db(s)
     ctx: dict[str, Any] = {"opp": opp, "opp_id": opp.id, "noun": _letter_noun(_letter_kind(opp)),
@@ -2337,11 +2344,15 @@ async def _entry(
         ctx["route"] = route
         latest = live or await letter_task.latest_task(s, opp.id)
         state = letter_task.summary(latest)
-        if live is not None and letter_task.is_held(live) and route.get("online"):
-            ctx.update(held=True, replace_id=(live.payload or {}).get("replace_id"))
+        # A hold that has just ended (the service was connected) is released below, not asked.
+        if live is not None and letter_task.is_held(live) and route.get("online") and (
+                await _letter_check(live) is not None):
+            ctx.update(held=True, held_why=step_held(settings, ("tier3",)),
+                       replace_id=(live.payload or {}).get("replace_id"))
             part = "role_letter_ask"
         elif live is not None:
-            if letter_task.is_held(live):  # it runs on this computer now: nothing to confirm
+            # It runs on this computer now, or its service is connected: nothing to ask.
+            if letter_task.is_held(live):
                 await letter_task.release_holds(sessionmaker(), _letter_check)
             ctx["watching"] = True
             part = "role_letter_drafting"
@@ -2469,19 +2480,6 @@ async def _replace_target(s, opp_id: int, form) -> int | None:
     return row.id if row is not None and latest is not None and latest.id == row.id else None
 
 
-def _unlink_stored(raws: list[str] | None) -> None:
-    """Remove deleted letters' PDFs after the commit, each stored path confined to the documents
-    folder first (`paths.stored_pdf`); a path outside it is never touched."""
-    for raw in raws or []:
-        pdf = paths.stored_pdf(raw)
-        if pdf is None:
-            continue
-        try:
-            pdf.unlink(missing_ok=True)
-        except OSError as exc:
-            log.warning("letter_pdf_remove_failed", error_type=type(exc).__name__)
-
-
 async def _redraft_entry(request: Request, s, opp, replace_id: int, events=None):
     """The first-draft path for a redraft: the ask-first panel (online) or the drafting card
     (this computer), both carrying the id of the draft to replace. Nothing is sent from here."""
@@ -2559,11 +2557,11 @@ async def cover_letter_save(request: Request, opp_id: int, render_id: int):
             letter.body_md, letter.word_count = text, word_count(text)
             letter.edited = text != generated
             await letter_store.sync_story_usage(s, opp_id)  # a story cut from it stops counting
-            row.config = {**(row.config or {}), "pdf_digest": None}  # a new dict for the column
             stale_pdf = row.pdf_path  # confined to the documents folder when it is removed
             row.pdf_path = None
             await s.commit()
-            _unlink_stored([stale_pdf] if stale_pdf else [])  # it no longer matches the text
+            # It no longer matches the text.
+            await remove_left(s, paths.documents_dir(), [(render_id, stale_pdf)])
         ctx = await _letter_ctx(s, settings, opp, row, tab=tab, saved=True)
     return _fragment(request, "role_letter_draft", ctx,
                      {"k-toast": _toast(_SAVED), "rl-refresh": True})
@@ -2582,7 +2580,7 @@ async def cover_letter_discard(opp_id: int, render_id: int):
         if gone is None:
             return _answer({"k-toast": _toast("That draft is already gone.", tone="warn"),
                             "rl-refresh": True})
-    _unlink_stored(gone)
+    await remove_left(s, paths.documents_dir(), gone or [])
     return _answer({"k-toast": _toast("Draft discarded."), "rl-letter-close": True,
                     "rl-refresh": True})
 
@@ -2617,7 +2615,7 @@ async def cover_letter_keep_new(request: Request, opp_id: int, render_id: int):
         if gone is None:
             return await _draft_view(request, s, opp,
                                      {"k-toast": _toast(_NOT_A_PROPOSAL, tone="warn")})
-        _unlink_stored(gone)
+        await remove_left(s, paths.documents_dir(), gone or [])
         # No one-click Undo in the toast: Undo deletes this draft, so it asks first in the sheet.
         return await _draft_view(request, s, opp, {"k-toast": _toast(_KEPT_NEW),
                                                    "rl-refresh": True})
@@ -2637,7 +2635,7 @@ async def cover_letter_keep_previous(request: Request, opp_id: int, render_id: i
             return await _draft_view(request, s, opp,
                                      {"k-toast": _toast(_WAIT_FOR_REDRAFT, tone="warn")})
         gone = await letter_store.keep_previous(s, opp_id, render_id)
-        _unlink_stored(gone)
+        await remove_left(s, paths.documents_dir(), gone or [])
         return await _draft_view(request, s, opp, {
             "k-toast": _toast(_KEPT_OLD) if gone is not None
             else _toast(_NOT_A_PROPOSAL, tone="warn"),
@@ -2667,7 +2665,7 @@ async def cover_letter_undo(request: Request, opp_id: int, render_id: int):
             return await _draft_view(request, s, opp,
                                      {"k-toast": _toast(_WAIT_FOR_REDRAFT, tone="warn")})
         gone = await letter_store.undo_keep(s, opp_id, render_id)
-        _unlink_stored(gone)
+        await remove_left(s, paths.documents_dir(), gone or [])
         if gone is None:
             return await _draft_view(request, s, opp, {
                 "k-toast": _toast(_UNDO_STALE, tone="warn"), "rl-refresh": True})
@@ -2682,40 +2680,36 @@ async def _redraft_running(s, opp_id: int) -> bool:
     return await letter_task.live_task(s, opp_id) is not None
 
 
-async def _ensure_pdf(s, settings, opp, row: DocRender):
-    """The PDF of the saved text, made again when the text changed since the last one, from the
-    same HTML the preview shows. Returns (path, page_count). Raises when no browser can make it."""
-    import hashlib
-
+async def _ensure_pdf(s, render_id: int):
+    """The PDF of the saved letter (a stored_pdf.StoredPdf), from the same HTML the preview shows:
+    printed again when the text, the header or confidential mode changed since the last one
+    (D-DOC-39787). Raises when it cannot be made."""
     from kestrel.docs import letter_store
     from kestrel.docs import render as docrender
     from kestrel.docs.letters import letter_html
+    from kestrel.docs.stored_pdf import Page, current_pdf
     from kestrel.web.redact import confidential
 
-    letter = await letter_store.letter_for(s, row.id)
-    assert letter is not None  # _owned_letter checked it  # noqa: S101
-    kind = str(letter.kind or row.template or "cover_letter")
-    conf, mapping = await confidential(s)  # the PDF hides the current employer too
-    body = redact_text(str(letter.body_md or ""), mapping, enabled=conf) or ""
-    digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
-    cfg = dict(row.config or {})
-    path = paths.stored_pdf(row.pdf_path)  # a path outside the documents folder is missing
-    if path is not None and path.is_file() and cfg.get("pdf_digest") == digest:
-        return path, row.page_count
-    found = await _letter_basis(s, settings, opp, (letter.extras or {}).get("basis"))
-    header = found[2].header if found else {}
-    made = await docrender.render_pdf(letter_html(header, body, kind))
-    org = opp.org_name or None
-    row.filename = docrender.filename_for(
-        header, org, "EngagementOutline" if kind == "engagement_outline" else "CoverLetter")
-    docs_dir = paths.documents_dir()
-    docs_dir.mkdir(parents=True, exist_ok=True)
-    path = docs_dir / f"{row.id}_{row.filename}"
-    path.write_bytes(made.pdf)
-    row.pdf_path, row.page_count = str(path), made.page_count
-    row.config = {**cfg, "pdf_digest": digest}
-    await s.commit()
-    return path, made.page_count
+    async def page(fresh, row: DocRender) -> Page | None:
+        letter = await letter_store.letter_for(fresh, row.id)
+        opp = await fresh.get(Opportunity, row.opportunity_id)
+        if letter is None or opp is None:
+            return None
+        settings = await load_settings_with_db(fresh)
+        kind = str(letter.kind or row.template or "cover_letter")
+        conf, mapping = await confidential(fresh)  # the PDF hides the current employer too
+        body = redact_text(str(letter.body_md or ""), mapping, enabled=conf) or ""
+        found = await _letter_basis(fresh, settings, opp, (letter.extras or {}).get("basis"))
+        header = found[2].header if found else {}
+        return Page(letter_html(header, body, kind), docrender.filename_for(
+            header, opp.org_name or None,
+            "EngagementOutline" if kind == "engagement_outline" else "CoverLetter"))
+
+    made = await current_pdf(s, DocRender, render_id, folder=paths.documents_dir(), page=page,
+                             print_pdf=docrender.render_pdf)
+    if made is None:
+        raise LookupError("the letter is gone")
+    return made
 
 
 @router.get("/opportunities/{opp_id}/role/cover-letter/{render_id}/fit",
@@ -2731,10 +2725,9 @@ async def cover_letter_fit(request: Request, opp_id: int, render_id: int):
         row = await _owned_letter(s, opp_id, render_id)
         if opp is None or row is None:
             return HTMLResponse("", status_code=404)
-        settings = await load_settings_with_db(s)
         noun = _letter_noun(_letter_kind(opp))
         try:
-            _path, pages = await _ensure_pdf(s, settings, opp, row)
+            pages = (await _ensure_pdf(s, render_id)).page_count
         except Exception as exc:  # noqa: BLE001 (no browser on this machine: say so, never a 500)
             log.warning("letter_fit_failed", render_id=render_id, error_type=type(exc).__name__)
             return _fragment(request, "role_letter_fit", {
@@ -2759,16 +2752,13 @@ async def cover_letter_download(opp_id: int, render_id: int):
         row = await _owned_letter(s, opp_id, render_id)
         if opp is None or row is None:
             return PlainTextResponse("No such draft.", status_code=404)
-        settings = await load_settings_with_db(s)
         try:
-            path, _pages = await _ensure_pdf(s, settings, opp, row)
+            made = await _ensure_pdf(s, render_id)
         except Exception as exc:  # noqa: BLE001 (no browser on this machine: say so, never a 500)
             log.warning("letter_pdf_failed", render_id=render_id,
                         error_type=type(exc).__name__)
             return PlainTextResponse(
                 f"Could not make the PDF: {fixed_reason(exc)}", status_code=503)
-        name = row.filename or path.name
-    data, why = paths.read_servable_why(path, paths.documents_dir())  # a link is refused
-    if data is None:
-        return PlainTextResponse(pdf_not_served(why), status_code=404)
-    return pdf_download(data, name)
+    if made.data is None:  # a link is refused
+        return PlainTextResponse(pdf_not_served(made.why), status_code=404)
+    return pdf_download(made.data, made.name)

@@ -56,9 +56,9 @@ class _Invented(Exception):
 
 def _owner_of(state, recorded: str):
     from kestrel import paths
+    from kestrel.services import import_draft
     from kestrel.services import reset as reset_mod
     from kestrel.web import auth as auth_mod
-    from kestrel.web import import_draft
 
     return {
         "reset_cache": auth_mod,

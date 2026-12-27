@@ -96,6 +96,7 @@ def _set(data: Any, tokens: list[str | int], value: Any) -> None:
 # strings) is merged only when its length is unchanged.
 LIST_KEYS: dict[str, dict[str, tuple[str, ...]]] = {
     "org_summary/v2": {"sentences": ("source_indexes",)},
+    "negotiate/v3": {"scripts": ("scenario", "justification_basis")},
     "negotiate/v2": {"scripts": ("scenario", "justification_basis")},
     "interview_questions/v2": {
         "questions": ("question", "category", "proof_point_key", "story_id"),

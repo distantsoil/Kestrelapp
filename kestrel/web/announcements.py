@@ -6,6 +6,9 @@ again. This is the only registry: add an entry here, do not add a second banner 
 
 from __future__ import annotations
 
+from kestrel.services import unfinished
+from kestrel.web.flash import FLASH_MESSAGES
+
 # Empty on purpose: the refreshed-look notice (D-UI-82) was removed once the redesign shipped
 # (D-UI-157). Add {"id": ..., "text": ...} here for a future notice; the route and the Today
 # slot already handle it.
@@ -125,6 +128,30 @@ def service_held_notice(settings) -> dict[str, object] | None:
                          else "Connect on Models", "href": "/models"},
             }
     return None
+
+
+# A restore or a clear that was stopped part way (D-DATA-40111): which data this is now, said
+# until it is closed. The word is the row `kestrel.services.unfinished.NOTICE_KEY`; closing the
+# notice removes that row, so the next stop is said again.
+STOPPED_ID = "stopped-work"
+STOPPED_TEXT = {
+    unfinished.RESTORED: ("A restore was interrupted. Kestrel has now finished it, so this is the "
+                          "backup's data."),
+    unfinished.KEPT: ("A restore was interrupted before it changed anything. Your data is as it "
+                      "was."),
+    unfinished.WAITING: ("A restore was interrupted and some files could not be replaced yet. "
+                         "Restart Kestrel to finish it."),
+    unfinished.PARTLY: ("A restore was interrupted and could not be finished. The database is the "
+                        "backup's, but some files may still be the ones from before it. Restore "
+                        "the backup again."),
+    unfinished.RESET_FINISHED: FLASH_MESSAGES["reset_finished"],
+    unfinished.RESET_FILES_IN_USE: FLASH_MESSAGES["reset_files_in_use"],
+}
+
+
+def stopped_notice(said: object) -> dict[str, object] | None:
+    text = STOPPED_TEXT.get(said) if isinstance(said, str) else None
+    return {"id": STOPPED_ID, "text": text} if text else None
 
 
 def known_ids() -> set[str]:

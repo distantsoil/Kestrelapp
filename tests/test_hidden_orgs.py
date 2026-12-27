@@ -160,28 +160,26 @@ async def _today_rows(s):
 
 async def _snapshot(s) -> dict:
     from kestrel.analytics import today as t
-    from kestrel.web.queries import failure_summary, scoring_failed_count
+    from kestrel.web.queries import failure_summary, open_quarantine_count, scoring_failed_count
 
     return {
         "act": await t.act_summary(s),
         "due": (await t.actions_due(s))["n"],
         "ghost": await t.ghosting_count(s, None),
-        "night": await t.overnight(s),
+        "open": await open_quarantine_count(s),
         "fail": (await failure_summary(s)).total,
         "parked": await scoring_failed_count(s),
     }
 
 
-async def test_hidden_companies_leave_the_overnight_and_failure_counts(sm):
+async def test_hidden_companies_leave_the_failure_counts(sm):
     async with sm() as s:
         a, _ = await _today_rows(s)
         before = await _snapshot(s)
         await hidden_orgs.hide_org(s, a)
         await s.commit()
         after = await _snapshot(s)
-    assert before["night"]["tier0"]["blocked"] == 2 and after["night"]["tier0"]["blocked"] == 1
-    assert before["night"]["tier2"]["evaluated"] == 2 and after["night"]["tier2"]["evaluated"] == 1
-    assert after["night"]["quarantine_open"] == before["night"]["quarantine_open"] - 1
+    assert after["open"] == before["open"] - 1
     assert after["fail"] == before["fail"] - 1 and after["parked"] == before["parked"] - 1
 
 

@@ -8,8 +8,8 @@ parsed with `xml.etree.ElementTree` only, handling both RSS 2.0 (`<rss><channel>
 prefix) rather than depending on a specific namespace URI.
 
 LEGAL / POLITE (constraint 7): public feeds only, fetched through the shared HttpClient, which
-sends a descriptive User-Agent and rate-limits per host. Never behind a login. One broken feed is
-logged and skipped; it never sinks the whole source (uncertainty escalates, it never rejects)."""
+sends a descriptive User-Agent and rate-limits per host. Never behind a login. One broken feed never
+sinks the others, and the run is partial and names it; when every feed fails, so does the check."""
 
 from __future__ import annotations
 
@@ -19,7 +19,14 @@ from xml.etree import ElementTree
 
 import structlog
 
-from kestrel.ingest.signal_base import RawSignal, SourceConfigError
+from kestrel.ingest.signal_base import (
+    AdapterError,
+    RawSignal,
+    SourceConfigError,
+    site_problem,
+    was_limited,
+)
+from kestrel.ingest.signal_sources.sam_gov import SignalBatch
 from kestrel.netloc import log_host
 
 _TAG_RE = re.compile(r"<[^>]+>")
@@ -44,7 +51,8 @@ class RssSignalSource:
         self.validate_config(config)
         rate = float(config.get("rate_per_sec", _DEFAULT_RATE))
 
-        signals: list[RawSignal] = []
+        signals = SignalBatch()
+        limited = False
         for url in config["feeds"]:
             try:
                 text = await client.get_text(url, rate_per_sec=rate, public_only=True)
@@ -52,17 +60,33 @@ class RssSignalSource:
                 # hardening (defusedxml is not available). Refuse any feed that declares a DOCTYPE
                 # or ENTITY rather than risk resource exhaustion on a malicious/compromised feed.
                 if _has_doctype_or_entity(text):
-                    raise ValueError(
+                    raise _NotAFeed(
                         "feed declares a DOCTYPE/ENTITY; refused (entity-expansion risk)"
                     )
                 root = ElementTree.fromstring(text)  # noqa: S314  stdlib XML on fetched data; expat caps entity expansion; a hardened parser is under review
+                if _local(root.tag).lower() not in _FEED_ROOTS:
+                    raise _NotAFeed("the reply is not a feed")
                 signals.extend(_parse_feed(root, url))
             except Exception as exc:  # one broken feed never sinks the whole source
                 log.warning(
                     "rss_feed_error", host=log_host(url), error_type=type(exc).__name__
                 )
-                continue
+                limited = limited or was_limited(exc)
+                signals.fetch_errors.append(
+                    f"{log_host(url)} did not send a news feed Kestrel can read"
+                    if isinstance(exc, (_NotAFeed, ElementTree.ParseError))
+                    else site_problem(url, exc)
+                )
+        if len(signals.fetch_errors) == len(config["feeds"]) and not limited:
+            raise AdapterError("no feed could be read: " + "; ".join(signals.fetch_errors))
         return signals
+
+
+_FEED_ROOTS = ("rss", "rdf", "feed")  # RSS 2.0, RSS 1.0 and Atom
+
+
+class _NotAFeed(ValueError):
+    """The address answered, but not with a feed Kestrel reads."""
 
 
 _DOCTYPE_RE = re.compile(r"<!DOCTYPE|<!ENTITY", re.IGNORECASE)

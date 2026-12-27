@@ -156,7 +156,7 @@ def test_a_role_that_left_the_group_is_not_touched_and_a_stale_count_changes_not
         # After the page loaded, the person shortlisted one of the 40 elsewhere: it is Worth a
         # look now, a different group, and no longer the Maybe group's.
         gone = made[0]
-        assert c.post(f"/opportunities/{gone}/shortlist").status_code == 200
+        assert c.post(f"/opportunities/{gone}/role/shortlist").status_code == 200
 
         stale = _bulk(c, "not-for-me", attrs)  # the bar still says 40; the group holds 39
         toast = _events(stale)["k-toast"]
@@ -301,7 +301,7 @@ def test_a_bulk_shortlist_and_a_bulk_mark_reviewed_apply_but_teach_nothing_a_sin
         # One role at a time: shortlisting after the bulk shortlist is a new, taught judgment,
         # even though a bulk row came first on the same role.
         one = shortlist_ids[0]
-        assert c.post(f"/opportunities/{one}/shortlist").status_code == 200
+        assert c.post(f"/opportunities/{one}/role/shortlist").status_code == 200
     assert _db(taught) == sorted(base + [one])
 
 
@@ -314,7 +314,7 @@ def test_the_ledger_the_reranker_and_a_reset_treat_a_bulk_row_as_not_learning():
     with T._client() as c:
         c.post("/pipeline/bulk/mark-reviewed", data={"ids": ",".join(map(str, made[:2]))},
                headers=_HX)
-        c.post(f"/opportunities/{made[2]}/shortlist")
+        c.post(f"/opportunities/{made[2]}/role/shortlist")
 
     async def look(s):
         rows, total = await ledger._rows(s, track="employment", limit=50, offset=0)

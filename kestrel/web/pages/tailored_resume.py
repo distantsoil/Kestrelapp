@@ -22,6 +22,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse
 
 from kestrel.db.models import DocRender, Opportunity
+from kestrel.llm.consent import step_held
 from kestrel.services import resume_suggest as rs
 from kestrel.services.setting_overrides import load_settings_with_db
 from kestrel.web.deps import sessionmaker, templates
@@ -146,6 +147,7 @@ async def _ask(s, settings, opp: Opportunity, ctx: dict[str, Any], *, held: bool
     runs (`build_inputs`), so the person reads what goes out."""
     inputs = await rs.build_inputs(s, settings, opp, master_id=ctx.get("master_id"))
     ctx["held"] = held
+    ctx["held_why"] = step_held(settings, rs.TIERS)  # its service has to be connected first
     if inputs is not None:
         ctx["posting"] = inputs.posting
         ctx["resume_lines"] = inputs.resume_lines

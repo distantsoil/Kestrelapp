@@ -18,9 +18,7 @@
   var cx = null;  // the mounted page's context (KUI.page), set in mount
   function $(sel, scope) { return (scope || doc).querySelector(sel); }
   function $$(sel, scope) { return Array.prototype.slice.call((scope || doc).querySelectorAll(sel)); }
-  function reduced() {
-    return !!(root.matchMedia && root.matchMedia('(prefers-reduced-motion: reduce)').matches);
-  }
+  function reduced() { return root.KUI.reduced(); }
 
   /* ------------------------------------------------------------------ patching in place */
   function patchFeed(oldList, newList) {

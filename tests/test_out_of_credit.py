@@ -18,6 +18,7 @@ from kestrel.llm.client import LLMClient
 from kestrel.llm.credit import OutOfCredit, is_out_of_credit
 from kestrel.llm.guard import run_guarded
 from kestrel.llm.schemas import P1Triage
+from tests.approval_helper import approved_call, approved_guard
 
 _MSGS = [{"role": "system", "content": "sys"}, {"role": "user", "content": "triage this"}]
 _PROVIDER_TEXT = "SECRET-PROVIDER-TEXT-acct_123"
@@ -68,8 +69,8 @@ def _settings(provider: str, monkeypatch):
 
 
 def _guard(client):
-    return asyncio.run(run_guarded(client, tier="frontier", messages=_MSGS, model_cls=P1Triage,
-                                   allow_external=True))
+    return asyncio.run(run_guarded(client, tier="frontier", model_cls=P1Triage,
+                                   **approved_guard(_MSGS)))
 
 
 @pytest.mark.parametrize("provider", list(CASES))
@@ -119,7 +120,7 @@ def test_complete_raises_the_authored_error_and_never_falls_back(monkeypatch):
     respx.post(url).mock(return_value=reply)
     client = LLMClient(_settings("openrouter", monkeypatch))
     with pytest.raises(OutOfCredit) as ei:
-        asyncio.run(client.complete(tier="frontier", messages=_MSGS, allow_external=True))
+        asyncio.run(client.complete(tier="frontier", **approved_call(_MSGS)))
     assert ei.value.provider == "openrouter" and _PROVIDER_TEXT not in str(ei.value)
     # No other online backend was touched: respx would have raised on an unmocked URL.
 
@@ -202,7 +203,7 @@ def test_the_worker_defers_the_task_and_leases_nothing_more_for_that_tier(monkey
     from kestrel.pipeline._shared import HandlerOutcome
     from kestrel.pipeline.worker import TierStats, Worker, held_types
 
-    settings = _settings("openmodel", monkeypatch)
+    settings = _two_group_settings(monkeypatch)  # online models in use (D-UI-37607)
     settings.llm.tiers["tier1"].backend = "frontier"
     calls: list[int] = []
 

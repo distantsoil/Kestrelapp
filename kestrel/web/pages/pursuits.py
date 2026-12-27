@@ -37,6 +37,7 @@ from kestrel.db.models import (
     Setting,
     StatusEvent,
 )
+from kestrel.db.send_mark import cut_off, unsent_words
 from kestrel.services import follow_up as drafts
 from kestrel.services import pursuit_board as board_svc
 from kestrel.services import pursuit_undo as undo
@@ -358,6 +359,7 @@ async def _board(
     page: int = 1, closed_col: str | None = None,
     closed_after: tuple[str, int] | None = None,
     flt: BoardFilter | None = None, sort: tuple[str, int] = ("", 1), on: date | None = None,
+    only: int | None = None,
 ) -> dict:
     """The board's context. Every open card is drawn; the cards folded into Closed are drawn
     FOLD_CAP per column (`closed_col` and `closed_after`, the cursor of the last card shown, ask
@@ -365,7 +367,7 @@ async def _board(
     rows. `counts` and each column's `total` cover every pursuit, or with a filter every pursuit
     it matches (the cut is applied before anything is drawn, so Show more and the pages are of
     the matches). `on` is the render's one reading of today (issue #299); without it the board
-    takes its own."""
+    takes its own. `only` builds one pursuit's card and reads no other pursuit (the panel)."""
     flt = flt or BoardFilter()
     rows = (
         await session.execute(
@@ -373,7 +375,7 @@ async def _board(
             .join(Opportunity, Opportunity.id == Pursuit.opportunity_id)
             .join(Org, Org.id == Opportunity.org_id, isouter=True)
             .options(*(defer(c) for c in _BULKY))
-            .where(Pursuit.track == track)
+            .where(Pursuit.track == track, *([] if only is None else [Pursuit.id == only]))
         )
     ).all()
     on = on or board_svc.today()
@@ -670,7 +672,9 @@ async def _panel_ctx(
     if p is None:
         return None
     on = on or board_svc.today()
-    board = await _board(session, p.track, on=on)
+    # This card alone, never looked up on the board's first page: a closed card behind Show more
+    # is not there (D-UI-39786).
+    board = await _board(session, p.track, on=on, only=pursuit_id)
     card = next((c for c in board["cards"] if c["pursuit"].id == pursuit_id), None)
     if card is None:
         return None
@@ -880,7 +884,9 @@ async def _follow_up_view(
     return templates().TemplateResponse(request, "partials/follow_up.html", {
         "pid": pursuit.id, "route": await drafts.disclosure(session, settings),
         "facts": shown_facts, "facts_stamp": drafts.stamp(facts),
-        "eligible": drafts.eligible(pursuit), "error": error or payload.get("error"),
+        "eligible": drafts.eligible(pursuit),
+        "error": error or (payload.get("error") and unsent_words(payload["error"], task)),
+        "stopped": cut_off(task),
         "task": task, "result": result, "style_flags": style_flags,
         "pending": pending,
     })
@@ -1204,20 +1210,6 @@ async def set_allow_reposts(request: Request, pursuit_id: int):
         await s.commit()
     said = "New listings of this role will show." if allow else "Re-posts of this role stay hidden."
     return HTMLResponse("", status_code=204, headers={"HX-Trigger": _trigger(said)})
-
-
-@router.post("/pursuits/{pursuit_id}/next-action", response_class=HTMLResponse)
-async def set_next_action(request: Request, pursuit_id: int):
-    form = await request.form()
-    async with sessionmaker()() as s:
-        p = await s.get(Pursuit, pursuit_id)
-        if p is None:
-            return HTMLResponse("not found", status_code=404)
-        p.next_action = str(form.get("next_action") or "") or None
-        p.next_action_at = str(form.get("next_action_at") or "") or None
-        p.last_activity_at = utcnow_iso()
-        await s.commit()
-    return HTMLResponse("saved")
 
 
 @router.post("/pursuits/{pursuit_id}/priority", response_class=HTMLResponse)

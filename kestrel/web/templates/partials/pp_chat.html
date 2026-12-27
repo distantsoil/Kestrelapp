@@ -35,10 +35,22 @@
 <div class="pp-chat" id="pp-chat"{% if oob %} hx-swap-oob="true"{% endif %} data-testid="pp-chat">
   {%- if error %}<div class="pp-warn" role="alert" data-testid="pp-error">{{ error }}</div>{% endif %}
   {%- set mid = (review.id if review is defined and review else (active.id if active else 0)) %}
+  {%- set n = namespace(asked=0) %}
   {%- for t in turns %}
-  <div class="pp-bub pp-bub--q"><small>Question {{ loop.index }}</small>{{ t.question }}</div>
+  {%- if t.skipped %}
+  <div class="pp-bub pp-bub--q"><small>Skipped question</small>{{ t.question }}</div>
+  {%- else %}
+  {%- set n.asked = n.asked + 1 %}
+  <div class="pp-bub pp-bub--q"><small>Question {{ n.asked }}</small>{{ t.question }}</div>
+  {%- endif %}
+  {%- if t.answer is not none %}
   <div class="pp-bub pp-bub--a">{{ t.answer }}</div>
   {{ feedback(t, mid, opp, i) }}
+  {%- endif %}
+  {%- if t.draft %}
+  <div class="pp-bub pp-bub--a" data-testid="pp-kept">{{ t.draft }}</div>
+  <p class="pp-sub">{% if t.skipped %}You skipped this question.{% else %}This answer got no feedback.{% endif %}</p>
+  {%- endif %}
   {%- endfor %}
   {%- if review is defined and review %}
   <p class="pp-sub">{{ review.mode.replace('_', ' ')|capitalize }} · {{ review.started_at | iso_to_local }} · {{ review.question_count }} {{ 'answer' if review.question_count == 1 else 'answers' }}. This session is finished.</p>
@@ -53,14 +65,15 @@
     {%- if pending %}
     <div id="pp-ask-block"{% if just_answered %} hidden{% endif %}>
       <div class="pp-bub pp-bub--q" data-testid="pp-pending"><small>Question {{ (active.question_count or 0) + 1 }}{% if q_total and (active.question_count or 0) + 1 <= q_total %} of {{ q_total }}{% endif %}</small><span class="pp-qtext">{{ pending }}</span></div>
-      <form class="pp-ansbox" hx-post="/mock/session/{{ active.id }}/answer" hx-include="#pp-route" hx-swap="none" hx-disabled-elt="find button" data-busy-text="Reviewing your answer {{ 'with the online model' if route.online else 'on your computer' }}." data-testid="pp-answer-form">
-        <textarea name="answer" id="pp-ans" rows="4" required placeholder="Type your answer as you would say it. Aim for two minutes out loud." aria-label="Your answer"></textarea>
+      <form class="pp-ansbox" hx-post="/mock/session/{{ active.id }}/answer" hx-include="#pp-route" hx-swap="none" hx-disabled-elt="[data-testid=pp-skip], [data-testid=pp-send]" data-busy-text="Reviewing your answer {{ 'with the online model' if route.online else 'on your computer' }}." data-testid="pp-answer-form">
+        <input type="hidden" name="turn" value="{{ turn_id }}">
+        <textarea name="answer" id="pp-ans" rows="4" required placeholder="Type your answer as you would say it. Aim for two minutes out loud." aria-label="Your answer">{{ draft }}</textarea>
         <div class="pp-hint" id="pp-hint" hidden data-testid="pp-hint">
           {%- if hint.story %}Your matching story: <b>{{ hint.story.title }}</b>.{% if hint.story.result %} Start with what you did, then the result: {{ hint.story.result }}{% endif %}
           {%- else %}No story is matched to this question yet. Think of a time you handled something similar, and add it as a story from the Prep pack tab.{% endif %}
         </div>
         <div class="pp-ansrow">
-          <span class="pp-sub" id="pp-wc">0 words</span>
+          {% set wc = draft.split()|length %}<span class="pp-sub" id="pp-wc">{{ wc }} {{ 'word' if wc == 1 else 'words' }}</span>
           <div class="pp-ansbtns">
             <button type="button" class="k-btn k-btn--sm" data-pp-hint data-testid="pp-hint-btn">Show a hint</button>
             <button type="button" class="k-btn k-btn--sm" hx-post="/mock/session/{{ active.id }}/skip" hx-swap="none" data-testid="pp-skip">Skip</button>
@@ -69,11 +82,12 @@
         </div>
       </form>
       {%- if not just_answered and turns %}
-      <button type="button" class="k-btn k-btn--sm" hx-post="/mock/session/{{ active.id }}/end" hx-swap="none" data-busy-text="Saving the session." data-testid="pp-end">End session</button>
+      <button type="button" class="k-btn k-btn--sm" hx-post="/mock/session/{{ active.id }}/end" hx-include="#pp-ans" hx-vals='{"turn": "{{ turn_id }}"}' hx-swap="none" data-busy-text="Saving the session." data-testid="pp-end">End session</button>
       {%- endif %}
     </div>
     {%- endif %}
   {%- else %}
+  {%- if draft %}<div class="pp-bub pp-bub--a" data-testid="pp-kept">{{ draft }}</div>{% endif %}
   <section class="k-card pp-start" data-testid="pp-start">
     <h3>{{ 'Practice a discovery call' if con else 'Practice answering' }}</h3>
     <p class="k-muted">Pick a mode above. Questions come one at a time from this role's likely questions, and you answer in your own words. Your answers stay on this computer{% if route.online %} except what is listed when you confirm{% endif %}.</p>

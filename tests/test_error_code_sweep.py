@@ -6,8 +6,8 @@ The scan reads the source of the whole of kestrel/ (never imports it) for the er
 earlier tasks A to G code:
 
 1. `UserFacingError` subclasses (tests/test_user_facing_codes.py holds each class's own check;
-   here the ten that still show no code are pinned as a known list, and a raise of the bare base
-   class, which can never carry a code, is refused).
+   here the known list of classes with no code is pinned, empty since D-ERR-38101, and a raise of
+   the bare base class, which can never carry a code, is refused).
 2. A refusal sent as JSON: `JSONResponse({"error": ...})` or `HTTPException(detail=...)` with no
    code beside the sentence (`coded`, `json_error` or a `code` key).
 3. A startup card: every `StartupError("...")` code is one `STARTUP_ERROR_CODES` maps to a
@@ -18,9 +18,8 @@ earlier tasks A to G code:
 
 A NEW uncoded error turns a scan red: it needs a registered code, or an entry below with its
 reason (a listed entry whose code lands, or whose site is gone, must leave the list, so the list
-only shrinks). The ten uncoded classes and the eight JSON functions (16 calls) get their
-codes in plan slice 20, which needs owner-approved wording (D-ERR-980 pattern);
-nothing here adds a code.
+only shrinks). The listed JSON functions get their codes in plan slice 20, which needs
+owner-approved wording (D-ERR-980 pattern); nothing here adds a code.
 
 Plain status replies (round 1, D-ERR-990): an `HTMLResponse`, `PlainTextResponse`, `Response`
 or `JSONResponse` with a 4xx or 5xx status and no code is either HIDDEN by a documented pattern (a
@@ -63,12 +62,10 @@ GUIDE = ROOT / "docs" / "guide"
 # Names whose call puts a registered code beside the sentence.
 CODED_CALLS = frozenset({"coded", "json_error"})
 
-# The three user-facing error classes that still show no code: slice 20 coded the other seven
-# (item 115); these wait for #230 step 9. Reasons live in tests/test_user_facing_codes.py
-# UNCODED; this pins the set so a new uncoded class cannot hide behind an old entry.
-KNOWN_UNCODED_CLASSES = frozenset({
-    "HostedModeError", "OutOfCredit", "SecretWriteError",
-})
+# The user-facing error classes that show no code: none since D-ERR-38101. Reasons live in
+# tests/test_user_facing_codes.py UNCODED; this pins the set so a new uncoded class cannot hide
+# behind an old entry.
+KNOWN_UNCODED_CLASSES: frozenset[str] = frozenset()
 
 _LEARNING = (
     "the calibrate and label JSON errors were left to batch G by D-ERR-984 and not coded there; "
@@ -98,8 +95,8 @@ _SHOWN_WHY = (
     "a sentence a person can see or a script reads, with no code; coded in slice 20 with "
     "owner-approved wording (W6)"
 )
-HIDDEN_REPLY_COUNT = 86  # replies the rule exempts (D-ERR-17401, 2026-12-17); count a new one here
-SHOWN_REPLY_COUNT = 113  # the sum of KNOWN_UNCODED_SHOWN
+HIDDEN_REPLY_COUNT = 83  # replies the rule exempts (D-ERR-17401, 2026-12-17); count a new one here
+SHOWN_REPLY_COUNT = 109  # the sum of KNOWN_UNCODED_SHOWN
 KNOWN_UNCODED_SHOWN: dict[tuple[str, str], int] = {  # (file, function) -> reply count; # line(s)
     ("kestrel/web/app.py", "_db_busy"): 1,  # 1682
     ("kestrel/web/error_page.py", "handle"): 1,  # 96
@@ -130,7 +127,7 @@ KNOWN_UNCODED_SHOWN: dict[tuple[str, str], int] = {  # (file, function) -> reply
     ("kestrel/web/pages/orgs.py", "state"): 1,  # 250
     ("kestrel/web/pages/orgs.py", "summary_card"): 1,  # 133
     ("kestrel/web/pages/orgs.py", "unhide"): 1,  # 235
-    ("kestrel/web/pages/prep.py", "download"): 1,  # 376
+    ("kestrel/web/pages/prep.py", "download"): 2,  # 389 (D-DOC-39783), 396
     ("kestrel/web/pages/prep.py", "render_pdf"): 1,  # 333
     ("kestrel/web/pages/profile.py", "correction_change"): 4,  # 717, 742, 745, 750
     ("kestrel/web/pages/profile.py", "correction_remove"): 1,  # 782
@@ -146,15 +143,12 @@ KNOWN_UNCODED_SHOWN: dict[tuple[str, str], int] = {  # (file, function) -> reply
     ("kestrel/web/pages/renders.py", "_do_swap"): 4,  # 777, 783, 789, 791
     ("kestrel/web/pages/renders.py", "attach_to_pursuit"): 1,  # 1304
     ("kestrel/web/pages/renders.py", "change_look"): 1,  # 1021
-    ("kestrel/web/pages/renders.py", "download"): 6,  # 1395, 1401, 1419, 1422, 1427, 1430
-    ("kestrel/web/pages/renders.py", "edit_wording"): 2,  # 939, 979
+    ("kestrel/web/pages/renders.py", "download"): 5,  # 1398, 1404, 1418, 1421, 1424
     ("kestrel/web/pages/role.py", "cover_letter_download"): 3,  # 2733, 2740, 2745
     ("kestrel/web/pages/role.py", "render_tab"): 1,  # 799
     ("kestrel/web/pages/role.py", "undo_view"): 1,  # 1370
     ("kestrel/web/pages/runs_page.py", "drawer"): 1,  # 715
-    ("kestrel/web/pages/settings.py", "decide_calibration"): 1,  # 403
     ("kestrel/web/pages/settings.py", "learning_export"): 1,  # 1615
-    ("kestrel/web/pages/settings.py", "save_appearance"): 1,  # 380
     ("kestrel/web/pages/settings.py", "settings_section"): 1,  # 260
     ("kestrel/web/pages/settings_computer.py", "checklist_action"): 1,  # 470
     ("kestrel/web/pages/settings_computer.py", "mode_save"): 1,  # 198
@@ -452,7 +446,7 @@ def test_the_startup_scan_resolves_literals_and_constants_and_flags_the_rest():
 
 
 # ------------------------------------------------------------------- the real tree: the sweep
-def test_every_uncoded_user_facing_class_is_in_the_known_list_of_ten():
+def test_every_uncoded_user_facing_class_is_in_the_known_list():
     # Read the code off each class itself, not off the list, so a new uncoded class is seen.
     uncoded = {
         q for q in user_facing_classes()
@@ -460,9 +454,9 @@ def test_every_uncoded_user_facing_class_is_in_the_known_list_of_ten():
     }
     assert {q.rsplit(":", 1)[1] for q in uncoded} == KNOWN_UNCODED_CLASSES
     assert uncoded == set(UNCODED_CLASSES)
-    assert len(KNOWN_UNCODED_CLASSES) == 3
+    assert len(KNOWN_UNCODED_CLASSES) == 0
     for qualified, reason in UNCODED_CLASSES.items():
-        assert reason.strip(), qualified  # each of the three says why it has no code yet
+        assert reason.strip(), qualified  # a listed one says why it has no code yet
 
 
 def test_no_code_raises_the_bare_base_class():
@@ -487,7 +481,7 @@ def test_no_json_refusal_in_kestrel_leaves_out_its_code_except_the_listed_ones()
 
 
 def test_the_report_names_every_allowlisted_site_and_its_reason():
-    """The sweep's own report: each of the ten classes and each JSON site, one line with the why."""
+    """The sweep's own report: each uncoded class and each JSON site, one line with the why."""
     lines = [f"{q}: {why}" for q, why in sorted(UNCODED_CLASSES.items())]
     lines += [
         f"{rel}::{func} x{count}: {why}"
@@ -690,14 +684,15 @@ def test_the_plain_status_replies_are_hidden_by_the_pattern_or_listed():
 
 
 def test_the_numbers_of_the_sweep_add_up():
-    """216 plain 4xx and 5xx replies in 162 functions (round 1 measurement plus the diagnostics
-    post, less the Role page and Practice, which share one reply since D-ERR-17403): 86 hidden by
-    the pattern, 113 listed as shown (81 functions), and the 17 JSON sentence
-    calls (9 functions)."""
+    """209 plain 4xx and 5xx replies in 157 functions (round 1 measurement plus the diagnostics
+    post and the prep pack that could not be printed again (D-DOC-39783), less the Role page and
+    Practice, which share one reply since D-ERR-17403, and the resume download's second reply for
+    a missing file (D-DOC-39787), less five routes nothing called (D-ARCH-40142)): 83 hidden by the
+    pattern, 109 listed as shown (78 functions), and the 17 JSON sentence calls (9 functions)."""
     json_calls = sum(count for count, _why in KNOWN_UNCODED_JSON.values())
-    assert (HIDDEN_REPLY_COUNT, SHOWN_REPLY_COUNT, json_calls) == (86, 113, 17)
-    assert HIDDEN_REPLY_COUNT + SHOWN_REPLY_COUNT + json_calls == 216
-    assert len(KNOWN_UNCODED_SHOWN) == 81 and len(KNOWN_UNCODED_JSON) == 9
+    assert (HIDDEN_REPLY_COUNT, SHOWN_REPLY_COUNT, json_calls) == (83, 109, 17)
+    assert HIDDEN_REPLY_COUNT + SHOWN_REPLY_COUNT + json_calls == 209
+    assert len(KNOWN_UNCODED_SHOWN) == 78 and len(KNOWN_UNCODED_JSON) == 9
 
 
 # ------------------------------------------------------- the troubleshooting guide, pair by pair

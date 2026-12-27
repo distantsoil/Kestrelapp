@@ -45,6 +45,8 @@ OPTION = "--kestrel-failfast-file"
 # command: a change here is a change to what the gate runs and needs its own decision.
 OLD_SUITE = ["-m", "pytest", "-q", "-rs", "-p", "no:cacheprovider", "-n", "8",
              "--dist", "worksteal", "--max-worker-restart", "0", "--cov=kestrel", "--cov-report="]
+# The report the list of allowed skips is read from (D-GATE-37701): it selects no test.
+REPORT = ["--junitxml", str(ROOT / ".gate" / "s7-suite.xml")]
 # Options that would drop or reorder-and-drop tests. None may appear in a stage command.
 NARROWING = ("--deselect", "-k", "-m", "--ignore", "--ignore-glob", "--lf", "--last-failed",
              "--ff", "--failed-first", "-x", "--exitfirst", "--maxfail", "--sw", "--stepwise",
@@ -57,8 +59,8 @@ def _load_check(monkeypatch, tmp_path):
     check = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(check)
     for name in ("_coverage_step", "_red_first_gate", "_browser_evidence_gate", "_export_lint",
-                 "_stress_gate", "_run"):
-        monkeypatch.setattr(check, name, lambda *args: True)
+                 "_stress_gate", "_run", "_skips_allowed"):
+        monkeypatch.setattr(check, name, lambda *args: True, raising=False)
     monkeypatch.setattr(check, "_static_gates", lambda: True)
     monkeypatch.setattr(check, "_head_sha", lambda: "a" * 40)
     monkeypatch.setattr(check, "FAILFAST_RECORD", tmp_path / "failfast-last.json")
@@ -85,9 +87,16 @@ def _stage_commands(monkeypatch, tmp_path, *, plan, changed, argv=("--workers", 
     return commands
 
 
+def without_report(cmd: list[str]) -> list[str]:
+    """The suite command minus its report, which must be there exactly once."""
+    at = cmd.index("--junitxml")
+    assert cmd[at:at + 2] == REPORT and cmd.count("--junitxml") == 1
+    return [*cmd[:at], *cmd[at + 2:]]
+
+
 def without_failfast_items(cmd: list[str]) -> list[str]:
     """The command minus the three items fail-fast adds (each removed once, where it is)."""
-    out = list(cmd)
+    out = without_report(cmd)
     at = out.index("tests.failfast_plugin")
     assert out[at - 1] == "-p"
     del out[at - 1:at + 1]
@@ -127,7 +136,7 @@ def test_the_suite_stage_is_unchanged_whatever_ran_before_it(monkeypatch, tmp_pa
 def test_keep_going_gives_the_old_suite_command_exactly(monkeypatch, tmp_path):
     commands = _stage_commands(monkeypatch, tmp_path, plan=([], {}, []), changed=([], []),
                                argv=("--workers", "8", "--keep-going"))
-    assert commands == [[sys.executable, *OLD_SUITE]]
+    assert [without_report(cmd) for cmd in commands] == [[sys.executable, *OLD_SUITE]]
 
 
 # ---- the real collection ---------------------------------------------------------------------
@@ -142,7 +151,7 @@ def _collect_args(args: list[str], first: Path) -> list[str]:
     for arg in args:
         if skip:
             skip -= 1
-        elif arg in ("-n", "--dist", "--max-worker-restart"):
+        elif arg in ("-n", "--dist", "--max-worker-restart", "--junitxml"):
             skip = 1
         elif arg == OPTION:
             keep += [arg, str(first)]

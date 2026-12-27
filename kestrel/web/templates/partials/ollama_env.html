@@ -8,7 +8,7 @@
 {% if oe.shown %}
   {{ st.head('Ollama speed settings', 'tune') }}
   <p class="st-dsm oe-lead">Ollama reads two settings from its own environment. Kestrel sends up to
-    {{ oe.need }} requests at once, and moves between models for each step.</p>
+    {{ oe.need }} request{{ 's' if oe.need != 1 }} at once, and moves between models for each step.</p>
   {% if message %}<p class="st-note st-note--{{ 'good' if good else 'bad' }} oe-msg" role="status" data-testid="oe-message">{{ message }}</p>{% endif %}
   <ul class="oe-rows">
     {% for r in oe.rows %}

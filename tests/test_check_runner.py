@@ -39,6 +39,8 @@ def runner(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "_static_gates", lambda: True)  # D-TEST-8: tested on its own
     monkeypatch.setattr(module, "_red_first_gate", lambda: True)
     monkeypatch.setattr(module, "_browser_evidence_gate", lambda *args: True)
+    # No report is written here; tested in tests/test_allowed_skips.py (D-GATE-37701).
+    monkeypatch.setattr(module, "_skips_allowed", lambda *args: True, raising=False)
     monkeypatch.setattr(module, "_export_lint", lambda *args: True)  # D-CI-27: tested below
     monkeypatch.setattr(module, "_stress_gate", lambda *args: True)  # D-CI-26: tested below
     monkeypatch.setattr(module, "_tooling_left_out", lambda *args: [])  # D-GATE-3350, below
@@ -1478,8 +1480,8 @@ def test_debt_mode_ends_with_the_debt_line_and_exit_1(monkeypatch, capsys, tmp_p
     monkeypatch.setattr(check.diff_gate, "diff_base", lambda: ("abc", "note"))
     monkeypatch.setattr(check, "_write_red_first_record", lambda result: None)
     for name in ("_static_gates", "_coverage_step", "_export_lint", "_stress_gate",
-                 "_browser_evidence_gate"):
-        monkeypatch.setattr(check, name, lambda *a: True)
+                 "_browser_evidence_gate", "_skips_allowed"):
+        monkeypatch.setattr(check, name, lambda *a: True, raising=False)
     monkeypatch.setattr(check, "_tooling_left_out", lambda *a: [])
     monkeypatch.setattr(check, "_changed_selection", lambda: ([], []))
     monkeypatch.setattr(check, "FAILFAST_RECORD", tmp_path / "failfast.json")

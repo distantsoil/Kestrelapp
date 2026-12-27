@@ -167,8 +167,8 @@ class _PayBlockerClient:
         self.settings = settings
 
     async def complete(self, *, tier, messages, schema=None, temperature=None, max_tokens=None,
-                       schema_name: str = "response", timeout: float = 180.0,  # noqa: ASYNC109
-                       allow_external: bool = False) -> ChatResult:
+                       schema_name: str = "response",
+                       timeout: float = 180.0) -> ChatResult:  # noqa: ASYNC109
         body = json.loads(_valid_employment_body(4.5, "apply"))
         body["blockers"] = [{"kind": "comp", "detail": "The pay is below the floor."}]
         return ChatResult(content=json.dumps(body), prompt_tokens=1, completion_tokens=1,

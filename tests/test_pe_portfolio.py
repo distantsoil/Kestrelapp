@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import pytest
 
-from kestrel.ingest.signal_base import SourceConfigError
+from kestrel.ingest.signal_base import AdapterError, SourceConfigError
 from kestrel.ingest.signal_sources.pe_portfolio import (
     PePortfolioSignalSource,
     _extract_companies,
@@ -126,12 +126,17 @@ async def test_nav_and_boilerplate_links_are_excluded():
 async def test_one_bad_firm_is_skipped_not_fatal():
     class _FailingHttp:
         async def get_text(self, url, **kw):
+            if "blocked" not in url:
+                return "<html></html>"
             raise PermissionError(f"robots.txt disallows {url}")
 
     src = PePortfolioSignalSource()
-    config = {"firms": [{"name": "Blocked Capital", "url": "https://blocked.test/portfolio"}]}
-    signals = await src.fetch(config, _FailingHttp())
-    assert signals == []
+    blocked = {"name": "Blocked Capital", "url": "https://blocked.test/portfolio"}
+    signals = await src.fetch({"firms": [blocked, *FIRM]}, _FailingHttp())
+    assert signals == []  # the other firm's page was read: it lists nothing
+    assert len(signals.fetch_errors) == 1 and "Blocked Capital" in signals.fetch_errors[0]
+    with pytest.raises(AdapterError, match="Blocked Capital"):  # nothing at all was read
+        await src.fetch({"firms": [blocked]}, _FailingHttp())
 
 
 @pytest.mark.parametrize("selector", ["div:has(a ~ p)", "a::before", ",".join(["a"] * 9000)])

@@ -646,8 +646,8 @@ class Contact(Base):
     confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     relationship: Mapped[str] = mapped_column(String, default="none")
-    # Prior employers (org names), for warm-path tiers 2/4 (SPEC-MODULES 2.3). The LinkedIn CSV
-    # gives only the current company; the operator or P6 can add history here.
+    # Prior employers (org names). Nothing writes or reads it now: the paths that used it went with
+    # research/graph.py (D-ARCH-40081). The column stays so stored data does not change.
     former_orgs: Mapped[list | None] = mapped_column(JSON, default=list, nullable=True)
     last_contacted_at: Mapped[str | None] = mapped_column(String, nullable=True)
     created_at: Mapped[str] = mapped_column(String, default=utcnow_iso)

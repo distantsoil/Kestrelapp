@@ -68,7 +68,6 @@
 .rl-hb .k-ic { width: 17px; height: 17px; }
 .rl-hb--i { background: var(--soft); color: var(--brand); }
 .rl-hb--g { background: var(--good-bg); color: var(--good-ink); }
-.rl-hb--w { background: var(--warn-bg); color: var(--warn-ink); }
 .rl-hb--v { background: var(--tg3); color: var(--tg3i); }
 .rl-dsm { font-size: var(--fs-sm); color: var(--muted); margin-top: 3px; line-height: 1.4; overflow-wrap: anywhere; }
 .rl-dsm--ink { color: var(--ink); font-size: 13.5px; }
@@ -441,10 +440,6 @@
 .rl-pvframe { width: 816px; height: 1056px; border: 0; transform: scale(var(--s, 1)); transform-origin: top left;
   display: block; background: var(--paper); }
 
-/* ------------------------------------------------------------------- slide and reduced motion */
-@keyframes rl-in { from { opacity: 0; transform: translateX(var(--rl-in, 40px)); } }
-.rl-enter { animation: rl-in .3s var(--ease) both; }
-
 /* ---------------------------------------------------------------- the mockup's 1300px rules */
 @container kwin (max-width: 1300px) {
   .rl-grid { grid-template-columns: minmax(0, 1fr); }
@@ -463,7 +458,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .rl-ring, .rl-dim u, .rl-wseg, .rl-unlocked, .rl-enter { animation: none; }
+  .rl-ring, .rl-dim u, .rl-wseg, .rl-unlocked { animation: none; }
   .rl-tabs__ink, .rl-adj, .rl-nfr, .rl-wfocus, .rl-pband { transition: none; }
   .rl-xp, .rl-xp > div, .rl-mrow, .rl-mchip, .rl-pen, .rl-evh > .k-ic, .rl-btag .k-ic, .rl-evr { transition: none; }
   .rl-mrow.is-flash { animation: none; }

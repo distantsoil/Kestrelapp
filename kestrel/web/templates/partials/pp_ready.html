@@ -1,4 +1,5 @@
-{# The readiness strip: the ring counts the questions that have a story. #}
+{# The readiness strip: the ring counts the questions that have a story. Nothing without a pack. #}
+{% if has_pack -%}
 {% import "partials/pp_icons.html" as i %}
 {% set r = 26 %}
 <div class="pp-ready" id="pp-ready"{% if oob %} hx-swap-oob="true"{% endif %} data-testid="pp-ready">
@@ -17,3 +18,4 @@
     <div>{% if when.days is not none %}<b>{{ when.days if when.days > 0 else 0 }} {{ 'day' if when.days == 1 else 'days' }}</b><span>{% if when.days < 0 %}Since the {{ 'call' if con else 'interview' }} date{% else %}Until the {{ 'call' if con else 'interview' }}{% endif %}</span>
       {%- else %}<b>Not set</b><span>No {{ 'call' if con else 'interview' }} date on the application</span>{% endif %}</div></div>
 </div>
+{%- endif %}

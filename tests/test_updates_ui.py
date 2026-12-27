@@ -248,9 +248,9 @@ def test_settings_toggle_persists():
     with _client() as c:
         assert "checked" in _checkbox_line(c.get("/settings").text)
         assert "Last checked: never" in c.get("/settings").text
-        c.post("/settings/updates", data={"updates_enabled": ["off"]})
+        c.post("/settings/computer/option", json={"key": "updates", "on": False})
         assert "checked" not in _checkbox_line(c.get("/settings").text)
-        c.post("/settings/updates", data={"updates_enabled": ["off", "on"]})
+        c.post("/settings/computer/option", json={"key": "updates", "on": True})
         assert "checked" in _checkbox_line(c.get("/settings").text)
 
 

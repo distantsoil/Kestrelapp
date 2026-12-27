@@ -5,7 +5,6 @@
 {% import "ui/macros.html" as ui %}
 {% block title %}Kestrel could not load this page{% endblock %}
 {% block legacy_css %}<link rel="stylesheet" href="{{ static_url('css/shell.css') }}">{% endblock %}
-{% block head_extra %}<link rel="stylesheet" href="{{ static_url('css/pages/surfaces.css') }}">{% endblock %}
 {# The page lifecycle (D-UI-210): js/error.js defines the page's two buttons. A page script file,
    not an inline one, so an in-place page change loads it like every other page's script. #}
 {% block page_name %}error{% endblock %}

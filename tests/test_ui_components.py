@@ -217,14 +217,25 @@ def test_script_parses(rel):
     assert done.returncode == 0, done.stderr
 
 
-def test_centering_math_matches_the_rule():
+@pytest.mark.parametrize(("system", "switch", "expect"), [
+    (False, "0", False), (False, None, False), (True, "0", True), (False, "1", True)])
+def test_reduced_reads_the_system_setting_and_the_apps_own_switch(system, switch, expect):
     out = _node(f"""
       global.window = global;
       const K = require({json.dumps(str(_STATIC / "js" / "kestrel-ui.js"))});
-      console.log(JSON.stringify([K.centerTop(1000, 400), K.centerTop(1000, 990),
-        K.centerTop(800, 800), K.centerTop(900, 301)]));
+      global.matchMedia = () => ({{ matches: {json.dumps(system)} }});
+      global.document = {{ documentElement: {{ getAttribute: () => {json.dumps(switch)} }} }};
+      console.log(JSON.stringify(K.reduced()));
     """)
-    assert json.loads(out) == [300, 12, 12, 300]  # centered; too tall pins to the margin
+    assert json.loads(out) is expect
+
+
+def test_nothing_asks_for_the_centering_watcher_that_was_removed():
+    """A page that asked for it would open its panel unplaced, with no error (D-UI-40123)."""
+    asks = re.compile(r"data-k-center|kCenter|\bcenterTop\b|\bKUI\.center\b|\bwatchCenter\b")
+    shipped = [f for f in _STATIC.parent.rglob("*") if f.suffix in {".js", ".html", ".css", ".py"}]
+    assert len(shipped) > 100
+    assert [f.name for f in shipped if asks.search(f.read_text(encoding="utf-8"))] == []
 
 
 # The page lifecycle (D-UI-210, docs/handoff/D-UI-210-plan.md "The page lifecycle contract"):

@@ -1,24 +1,16 @@
-"""Tests for the six opportunity-detail actions added in kestrel/web/pages/opportunity_actions.py:
-Shortlist, Tailor, Research, Find contacts, Prep pack, Archive. Escalate to Tier 3 and the override
-control are pre-existing and untouched here.
+"""The role's own actions: Shortlist, Research, Find contacts, Archive and Put it back, through the
+Role page's routes (kestrel/web/pages/role.py). They were written for the old decision panel's
+routes, which are gone (D-ARCH-40143); what they check still holds.
 
-Follows the pattern in tests/test_web_api.py: a throwaway engine seeds a per-test sqlite file, the
-cached engine is forgotten so TestClient's app builds its own on its own loop, and post-request DB
-assertions open a brand-new engine (never the cached one) to avoid the cross-loop aiosqlite trap.
-
-kestrel.web.app._PAGE_MODULES does not list "opportunity_actions" (wiring the module list is the
-parent's job, not this module's -- kestrel/web/app.py is out of bounds here), so _client() patches
-the tuple for the duration of each test via monkeypatch rather than editing the file. This still
-exercises the real build_app(): TrustedHostMiddleware, static mount, every other router.
-
-research_org and discover_contacts are network-touching (they may fetch public pages). Every test
-here monkeypatches them at their import site in opportunity_actions, so no test ever calls a live
-endpoint; acquire_excerpts runs for real but is only ever invoked with http=None (the documented
-fully-offline path), so it never touches the network either."""
+A throwaway engine seeds a per-test sqlite file, the cached engine is forgotten so TestClient's app
+builds its own on its own loop, and post-request DB assertions open a brand-new engine (never the
+cached one) to avoid the cross-loop aiosqlite trap. Research is patched, so no test reaches the
+network."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 from fastapi.testclient import TestClient
@@ -28,7 +20,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from kestrel import paths
 from kestrel.db import migrate
 from kestrel.db.engine import forget_engine, make_async_engine, reset_engine
-from kestrel.db.models import Contact, DocMaster, Opportunity, Org, OrgResearch, PrepPack, Pursuit
+from kestrel.db.models import Contact, DocMaster, Opportunity, Org, OrgResearch, Pursuit
 
 pytestmark = pytest.mark.usefixtures("_isolate_data_home")
 
@@ -103,21 +95,6 @@ async def _pursuit_count(opp_id: int) -> int:
     return n
 
 
-async def _prep_pack_count(opp_id: int) -> int:
-    engine = make_async_engine(paths.db_path())
-    sm = async_sessionmaker(engine, expire_on_commit=False)
-    async with sm() as s:
-        n = (
-            await s.execute(
-                select(func.count()).select_from(PrepPack).where(
-                    PrepPack.opportunity_id == opp_id
-                )
-            )
-        ).scalar_one()
-    await engine.dispose()
-    return n
-
-
 async def _archived_at(opp_id: int) -> str | None:
     engine = make_async_engine(paths.db_path())
     sm = async_sessionmaker(engine, expire_on_commit=False)
@@ -127,39 +104,28 @@ async def _archived_at(opp_id: int) -> str | None:
     return opp.archived_at if opp else None
 
 
-async def _add_shortlist(opp_id: int) -> int:
-    engine = make_async_engine(paths.db_path())
-    sm = async_sessionmaker(engine, expire_on_commit=False)
-    async with sm() as s:
-        p = Pursuit(opportunity_id=opp_id, track="employment", status="shortlisted")
-        s.add(p)
-        await s.commit()
-        pid = p.id
-    await engine.dispose()
-    return pid
+def _client() -> TestClient:
+    from kestrel.web.app import build_app
+
+    return TestClient(build_app(worker=False))
 
 
-def _client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
-    from kestrel.web import app as app_module
-
-    if "opportunity_actions" not in app_module._PAGE_MODULES:
-        monkeypatch.setattr(
-            app_module, "_PAGE_MODULES", app_module._PAGE_MODULES + ("opportunity_actions",)
-        )
-    return TestClient(app_module.build_app(worker=False))
+def _said(r) -> str:
+    """The sentence the toast shows for an action."""
+    return json.loads(r.headers["HX-Trigger"])["k-toast"]["message"]
 
 
 # ============================================================================ 1. Shortlist
 def test_shortlist_creates_pursuit_and_is_idempotent(monkeypatch: pytest.MonkeyPatch) -> None:
     ids = asyncio.run(_seed())
-    with _client(monkeypatch) as c:
-        r1 = c.post(f"/opportunities/{ids['opp_id']}/shortlist")
+    with _client() as c:
+        r1 = c.post(f"/opportunities/{ids['opp_id']}/role/shortlist")
         assert r1.status_code == 200
-        assert "Added to your shortlist" in r1.text
+        assert "Shortlisted." in _said(r1)
 
-        r2 = c.post(f"/opportunities/{ids['opp_id']}/shortlist")  # second click: no duplicate
+        r2 = c.post(f"/opportunities/{ids['opp_id']}/role/shortlist")  # second click: no duplicate
         assert r2.status_code == 200
-        assert "Already on your shortlist" in r2.text
+        assert "Already on your shortlist" in _said(r2)
 
     assert asyncio.run(_pursuit_count(ids["opp_id"])) == 1
     row = asyncio.run(_pursuit(ids["opp_id"]))
@@ -168,17 +134,16 @@ def test_shortlist_creates_pursuit_and_is_idempotent(monkeypatch: pytest.MonkeyP
     assert row.status == "shortlisted"
 
 
-def test_actions_panel_offers_an_applied_on_date_defaulting_to_today(
-        monkeypatch: pytest.MonkeyPatch,
+def test_the_role_page_offers_an_applied_on_date_defaulting_to_today(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """#129: the role actions panel offers a date for "I applied" (defaulting to and capped at
     today) instead of always forcing today."""
     from datetime import date
 
     ids = asyncio.run(_seed())
-    asyncio.run(_add_shortlist(ids["opp_id"]))
-    with _client(monkeypatch) as c:
-        html = c.get(f"/opportunities/{ids['opp_id']}/actions").text
+    with _client() as c:
+        html = c.get(f"/opportunities/{ids['opp_id']}/role/side").text
     assert 'name="applied_on"' in html and 'data-testid="applied-on-date"' in html
     today = date.today().isoformat()
     assert f'value="{today}"' in html and f'max="{today}"' in html
@@ -192,8 +157,8 @@ def test_shortlist_uses_the_consulting_track_status_not_employment(
     from kestrel.db.enums import PURSUIT_STATUS
 
     ids = asyncio.run(_seed())
-    with _client(monkeypatch) as c:
-        r = c.post(f"/opportunities/{ids['consulting_opp_id']}/shortlist")
+    with _client() as c:
+        r = c.post(f"/opportunities/{ids['consulting_opp_id']}/role/shortlist")
         assert r.status_code == 200
 
     row = asyncio.run(_pursuit(ids["consulting_opp_id"]))
@@ -203,22 +168,6 @@ def test_shortlist_uses_the_consulting_track_status_not_employment(
 
 
 # ============================================================================ 2. Tailor
-def test_tailor_lists_masters_for_the_opportunitys_track(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    ids = asyncio.run(_seed())
-    with _client(monkeypatch) as c:
-        r = c.get(f"/opportunities/{ids['opp_id']}/tailor")
-        assert r.status_code == 200
-        assert "Standard Resume" in r.text
-        assert (
-            f"/renders/new?master_id={ids['master_id']}&opportunity_id={ids['opp_id']}" in r.text
-        )
-
-        # The consulting opportunity has no matching-track master seeded.
-        r2 = c.get(f"/opportunities/{ids['consulting_opp_id']}/tailor")
-        assert r2.status_code == 200
-        assert "No active document masters" in r2.text
 
 
 # ============================================================================ 3. Research
@@ -235,15 +184,13 @@ def test_research_queues_and_returns_without_fetching(monkeypatch: pytest.Monkey
     monkeypatch.setattr(
         "kestrel.research.jobs.research_org", fake_research_org
     )
-    with _client(monkeypatch) as c:
-        r = c.post(f"/opportunities/{ids['opp_id']}/research")
+    with _client() as c:
+        r = c.post(f"/opportunities/{ids['opp_id']}/role/research", data={"kind": "company"})
         assert r.status_code == 200
-        assert "Queued" in r.text and "Organization tab" in r.text
+        assert "Queued" in _said(r) and "Organization tab" in _said(r)
 
 
-def test_research_backend_failure_cannot_block_the_request(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_research_backend_failure_cannot_block_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
     ids = asyncio.run(_seed())
 
     async def fake_research_org(*args, **kwargs):
@@ -252,12 +199,12 @@ def test_research_backend_failure_cannot_block_the_request(
     monkeypatch.setattr(
         "kestrel.research.jobs.research_org", fake_research_org
     )
-    with _client(monkeypatch) as c:
-        r = c.post(f"/opportunities/{ids['opp_id']}/research")
+    with _client() as c:
+        r = c.post(f"/opportunities/{ids['opp_id']}/role/research", data={"kind": "company"})
         assert r.status_code == 200
-        assert "Queued" in r.text
-        assert "model backend unreachable" not in r.text
-        assert "Research failed" not in r.text
+        assert "Queued" in _said(r)
+        assert "model backend unreachable" not in r.text + _said(r)
+        assert "Research failed" not in _said(r)
 
 
 def test_research_without_a_linked_org_renders_inline_error(
@@ -270,10 +217,10 @@ def test_research_without_a_linked_org_renders_inline_error(
         raise AssertionError("research_org must not be called with no linked org")
 
     monkeypatch.setattr("kestrel.research.jobs.research_org", unreachable)
-    with _client(monkeypatch) as c:
-        r = c.post(f"/opportunities/{ids2['opp_id']}/research")
+    with _client() as c:
+        r = c.post(f"/opportunities/{ids2['opp_id']}/role/research", data={"kind": "company"})
         assert r.status_code == 200
-        assert "No organization is linked" in r.text
+        assert "No company is linked to this role yet." in _said(r)
 
 
 async def _seed_no_org() -> dict[str, int]:
@@ -302,15 +249,13 @@ def test_find_contacts_queues_without_fetching(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(
         "kestrel.research.jobs.discover_contacts", fake_discover_contacts
     )
-    with _client(monkeypatch) as c:
-        r = c.post(f"/opportunities/{ids['opp_id']}/contacts")
+    with _client() as c:
+        r = c.post(f"/opportunities/{ids['opp_id']}/role/research", data={"kind": "contacts"})
         assert r.status_code == 200
-        assert "Queued" in r.text and "Organization tab" in r.text
+        assert "Queued" in _said(r) and "Organization tab" in _said(r)
 
 
-def test_requests_do_not_run_or_log_model_calls(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_requests_do_not_run_or_log_model_calls(monkeypatch: pytest.MonkeyPatch) -> None:
     import structlog
 
     ids = asyncio.run(_seed())
@@ -320,15 +265,13 @@ def test_requests_do_not_run_or_log_model_calls(
 
     monkeypatch.setattr("kestrel.research.jobs.research_org", boom)
     monkeypatch.setattr("kestrel.research.jobs.discover_contacts", boom)
-    with _client(monkeypatch) as c, structlog.testing.capture_logs() as logs:
-        c.post(f"/opportunities/{ids['opp_id']}/research")
-        c.post(f"/opportunities/{ids['opp_id']}/contacts")
+    with _client() as c, structlog.testing.capture_logs() as logs:
+        c.post(f"/opportunities/{ids['opp_id']}/role/research", data={"kind": "company"})
+        c.post(f"/opportunities/{ids['opp_id']}/role/research", data={"kind": "contacts"})
     assert not any(e["event"] in ("research_failed", "find_contacts_failed") for e in logs)
 
 
-def test_contact_backend_failure_cannot_block_the_request(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_contact_backend_failure_cannot_block_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
     ids = asyncio.run(_seed())
 
     async def fake_discover_contacts(*args, **kwargs):
@@ -337,50 +280,31 @@ def test_contact_backend_failure_cannot_block_the_request(
     monkeypatch.setattr(
         "kestrel.research.jobs.discover_contacts", fake_discover_contacts
     )
-    with _client(monkeypatch) as c:
-        r = c.post(f"/opportunities/{ids['opp_id']}/contacts")
+    with _client() as c:
+        r = c.post(f"/opportunities/{ids['opp_id']}/role/research", data={"kind": "contacts"})
         assert r.status_code == 200
-        assert "Queued" in r.text
-        assert "quarantined: schema mismatch" not in r.text
+        assert "Queued" in _said(r)
+        assert "quarantined: schema mismatch" not in r.text + _said(r)
 
 
 # ============================================================================ 5. Prep pack
-def test_prep_pack_builds_and_persists(monkeypatch: pytest.MonkeyPatch) -> None:
-    ids = asyncio.run(_seed())
-    with _client(monkeypatch) as c:
-        r = c.post(f"/opportunities/{ids['opp_id']}/prep")
-        assert r.status_code == 200
-        assert "Your interview prep is ready." in r.text
-        assert 'data-testid="open-interview-prep"' in r.text and "btn primary" in r.text
-
-    assert asyncio.run(_prep_pack_count(ids["opp_id"])) == 1
-
-
-def test_prep_links_survive_other_actions(monkeypatch: pytest.MonkeyPatch) -> None:
-    ids = asyncio.run(_seed())
-    with _client(monkeypatch) as c:
-        assert c.post(f"/opportunities/{ids['opp_id']}/prep").status_code == 200
-        r = c.post(f"/opportunities/{ids['opp_id']}/shortlist")
-        assert r.status_code == 200 and "Added to your shortlist" in r.text
-        assert f'href="/mock/{ids["opp_id"]}"' in r.text
-        assert 'data-testid="open-interview-prep"' in r.text
 
 
 # ============================================================================ 6. Archive
-def test_archive_round_trips(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_archive_round_trips() -> None:
     ids = asyncio.run(_seed())
-    with _client(monkeypatch) as c:
-        r1 = c.post(f"/opportunities/{ids['opp_id']}/archive")
-        assert r1.status_code == 200 and "Hidden" in r1.text
+    with _client() as c:
+        r1 = c.post(f"/opportunities/{ids['opp_id']}/role/archive")
+        assert r1.status_code == 200 and "Archived." in _said(r1)
+        at = asyncio.run(_archived_at(ids["opp_id"]))
+        assert at
 
-        r2 = c.post(f"/opportunities/{ids['opp_id']}/archive")  # idempotent second click
-        assert r2.status_code == 200 and "Already hidden" in r2.text
+        r2 = c.post(f"/opportunities/{ids['opp_id']}/role/archive")  # idempotent second click
+        assert r2.status_code == 200 and asyncio.run(_archived_at(ids["opp_id"])) == at
 
-        r3 = c.post(f"/opportunities/{ids['opp_id']}/unarchive")
-        assert r3.status_code == 200 and "Unhidden" in r3.text
-
-        r4 = c.post(f"/opportunities/{ids['opp_id']}/unarchive")  # idempotent second click
-        assert r4.status_code == 200 and "Not hidden" in r4.text
+        for _ in range(2):  # the second click finds nothing to put back
+            r3 = c.post(f"/opportunities/{ids['opp_id']}/role/put-back")
+            assert r3.status_code == 200 and "Back in Pipeline." in _said(r3)
 
     assert asyncio.run(_archived_at(ids["opp_id"])) is None
 
@@ -389,20 +313,11 @@ def test_archive_round_trips(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_unknown_opportunity_never_500s_on_any_action(monkeypatch: pytest.MonkeyPatch) -> None:
     asyncio.run(_seed())
     bogus = 999999
-    with _client(monkeypatch) as c:
-        calls = [
-            ("post", f"/opportunities/{bogus}/shortlist"),
-            ("get", f"/opportunities/{bogus}/tailor"),
-            ("post", f"/opportunities/{bogus}/research"),
-            ("post", f"/opportunities/{bogus}/contacts"),
-            ("post", f"/opportunities/{bogus}/prep"),
-            ("post", f"/opportunities/{bogus}/archive"),
-            ("post", f"/opportunities/{bogus}/unarchive"),
-        ]
-        for method, path in calls:
-            r = getattr(c, method)(path)
-            assert r.status_code == 200, f"{method} {path} -> {r.status_code}"
-            assert "not found" in r.text.lower(), f"{method} {path} -> {r.text}"
+    with _client() as c:
+        for action in ("shortlist", "research", "archive", "not-for-me", "applied"):
+            r = c.post(f"/opportunities/{bogus}/role/{action}")
+            assert r.status_code == 200, f"{action} -> {r.status_code}"
+            assert "gone" in _said(r), f"{action} -> {r.text}"
 
 
 def test_detail_page_shows_document_masters_on_first_render(monkeypatch):
@@ -412,11 +327,11 @@ def test_detail_page_shows_document_masters_on_first_render(monkeypatch):
     that repairs itself on interaction is the kind a test has to catch, because a human clicks
     before they read."""
     ids = asyncio.run(_seed())  # seeds one active employment DocMaster
-    with _client(monkeypatch) as c:
+    with _client() as c:
         r = c.get(f"/opportunities/{ids['opp_id']}")
     assert r.status_code == 200
     assert "No active document masters" not in r.text
-    with _client(monkeypatch) as c:
+    with _client() as c:
         c.post(f"/opportunities/{ids['opp_id']}/role/shortlist")
         tab = c.get(f"/opportunities/{ids['opp_id']}/tab/documents")
     assert "/renders/new?master_id=" in tab.text
@@ -446,19 +361,13 @@ def test_detail_page_keeps_confidential_redaction_after_the_actions_merge(monkey
 def test_archived_opportunities_leave_the_active_pipeline(monkeypatch):
     """Archive promises "hidden from the active pipeline". Filtering only the list query would
     leave archived items still flowing through Tier 0 into the tiers, burning LLM calls on work the
-    operator explicitly set aside, and still showing on the dashboard's "awaiting you" panel."""
+    operator explicitly set aside. Today's half is in test_today.py (worth_a_look skips them)."""
     import inspect
 
-    from kestrel.analytics.today import review_queue
     from kestrel.pipeline import tier0
 
     assert "archived_at.is_(None)" in inspect.getsource(tier0.run_tier0_batch), (
         "Tier 0 still sweeps archived opportunities"
-    )
-    # The landing page is Today (kestrel.web.pages.dashboard re-exports it); its review queue is
-    # built by kestrel.analytics.today.review_queue.
-    assert "archived_at.is_(None)" in inspect.getsource(review_queue), (
-        "Today's review queue still surfaces hidden opportunities"
     )
 
 
@@ -482,10 +391,10 @@ def test_research_action_leaves_the_shared_service_to_the_worker(
         return OrgResearch(org_id=org.id, summary_md=None, signals=[], insufficient_sources=True)
 
     monkeypatch.setattr("kestrel.research.jobs.research_org", fake_research_org)
-    with _client(monkeypatch) as c:
-        r = c.post(f"/opportunities/{ids['opp_id']}/research")
+    with _client() as c:
+        r = c.post(f"/opportunities/{ids['opp_id']}/role/research", data={"kind": "company"})
         assert r.status_code == 200
-        assert "Queued" in r.text
+        assert "Queued" in _said(r)
     assert seen == []
 
 
@@ -500,11 +409,11 @@ def test_research_that_cannot_be_queued_shows_kestrels_sentence_not_the_errors_t
         raise ValueError("1 validation error for Settings: value 'invented-stored-value'")
 
     monkeypatch.setattr(jobs, "enqueue", _refuses)
-    with _client(monkeypatch) as c:
-        r = c.post(f"/opportunities/{ids['opp_id']}/research")
+    with _client() as c:
+        r = c.post(f"/opportunities/{ids['opp_id']}/role/research", data={"kind": "company"})
     assert r.status_code == 200
-    assert "invented-stored-value" not in r.text and "validation error" not in r.text
-    assert jobs.ENQUEUE_FALLBACK in r.text
+    assert "invented-stored-value" not in r.text + _said(r) and "validation error" not in _said(r)
+    assert jobs.ENQUEUE_FALLBACK in _said(r)
 
 
 def test_research_refused_for_a_missing_company_says_so_in_kestrels_words(
@@ -524,7 +433,7 @@ def test_research_refused_for_a_missing_company_says_so_in_kestrels_words(
         con.commit()
     finally:
         con.close()
-    with _client(monkeypatch) as c:
-        r = c.post(f"/opportunities/{ids['opp_id']}/research")
+    with _client() as c:
+        r = c.post(f"/opportunities/{ids['opp_id']}/role/research", data={"kind": "company"})
     assert r.status_code == 200
-    assert "No company is linked to this role yet." in r.text
+    assert "No company is linked to this role yet." in _said(r)

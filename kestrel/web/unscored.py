@@ -24,6 +24,7 @@ from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kestrel.db.models import Task
+from kestrel.db.send_mark import may_have_sent
 from kestrel.web.fit import SCORING_CHIPS
 
 # The scoring task types whose death leaves a role unscored (embed never scores).
@@ -118,17 +119,15 @@ async def apply_holds(session: AsyncSession, rows: list[Any]) -> None:
     newest = (
         select(func.max(Task.id)).where(Task.type.in_(_SCORING), oid.in_(ids)).group_by(oid)
     )
-    last = {
-        int(o): (status, err, payload or {}, typ)
-        for o, status, err, payload, typ in (
-            await session.execute(
-                select(oid, Task.status, Task.last_error, Task.payload, Task.type).where(
-                    Task.id.in_(newest)
-                )
-            )
-        ).all()
-        if o is not None
-    }
+    tasks = (
+        await session.execute(
+            select(oid, Task.status, Task.last_error, Task.payload, Task.type, Task.attempts,
+                   Task.created_at, Task.updated_at).where(Task.id.in_(newest))
+        )
+    ).all()
+    last = {int(t[0]): (t.status, t.last_error, t.payload or {}, t.type)
+            for t in tasks if t[0] is not None}
+    sent = {int(t[0]) for t in tasks if t[0] is not None and may_have_sent(t)}
     settings, online = _settings_now()
     from kestrel.pipeline.worker import held_types
 
@@ -139,6 +138,7 @@ async def apply_holds(session: AsyncSession, rows: list[Any]) -> None:
     engine = engine_wait()
     for r in waiting:
         status, err, payload, typ = last.get(r.opp.id, (None, None, {}, None))
+        r.maybe_sent = r.opp.id in sent
         if r.scoring == "not_queued" and status == "dead":
             # The worker quarantines an active role's dead scoring task (pipeline.deadletter):
             # it moves to Needs another try. A hidden role is left alone (D-WORKER-8).
@@ -225,9 +225,11 @@ ROW_LINES: dict[str, str] = {
 }
 
 
-def row_line(state: str | None) -> str:
-    """The row's why clause for an unscored role in `state` ("" when none is needed)."""
-    return ROW_LINES.get(state or "", "")
+def row_line(state: str | None, *, maybe_sent: bool = False) -> str:
+    """The row's why clause for an unscored role in `state` ("" when none is needed), without
+    its "Nothing was sent." when the role's text may have gone online before."""
+    line = ROW_LINES.get(state or "", "")
+    return line.replace("Nothing was sent.", "").strip().replace("  ", " ") if maybe_sent else line
 
 
 # The states the role page explains in its own words (the rest already have a sentence there:
@@ -260,7 +262,7 @@ async def role_state(session: AsyncSession, opp_id: int) -> dict[str, Any] | Non
     state = probe.scoring
     if state not in ROLE_PAGE_STATES:
         return {"state": state}
-    chip = scoring_chip(state)
+    chip = scoring_chip(state, maybe_sent=probe.maybe_sent)
     reason = probe.failed_reason if state in _STOPPED else None
     return {
         "state": state,
@@ -387,7 +389,7 @@ async def summary(session: AsyncSession, *, per: int = 5) -> dict[str, Any]:
     reasons = []
     for key in sorted(by, key=lambda k: SUMMARY_ORDER.index(k) if k in SUMMARY_ORDER else 99):
         rows = sorted(by[key], key=lambda r: r.opp.id, reverse=True)
-        chip = scoring_chip(key)
+        chip = scoring_chip(key, maybe_sent=any(r.maybe_sent for r in rows))
         # A group-wide action only: per-role ones (Score again, the paste) live on each role.
         act = None if key in _PER_ROLE else action_for(key, 0)
         if key == "failed":  # Runs' own word for these (never "failed" on Runs)

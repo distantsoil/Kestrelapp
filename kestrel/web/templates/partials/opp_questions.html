@@ -26,6 +26,7 @@
     {% if qview.applied %}<p class="rl-dsm" data-testid="questions-none">No list yet. The scored review's questions apply until you write one.</p>
     {% else %}<p class="rl-dsm">Marking this role Applied writes the list. Until then the scored review's questions apply.</p>{% endif %}
   {% endif %}
+  {% if qview.stopped %}<p class="rl-dsm" role="status" data-testid="questions-stopped">The list stopped partway. Write it again to try once more.</p>{% endif %}
   {% if qnote %}<p class="rl-dsm" role="status" data-testid="questions-note">{{ qnote }}</p>{% endif %}
   {% if qview.applied %}
   <form class="rl-btns" hx-post="/opportunities/{{ opp_id }}/questions/regenerate"

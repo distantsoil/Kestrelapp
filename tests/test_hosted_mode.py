@@ -2,7 +2,7 @@
 only after an explicit, acknowledged opt-in, and the privacy model stays honest.
 
   1. The client gate refuses an external backend without the acknowledgement and allows it with
-     it; Tier 3's allow_external keeps working unchanged.
+     it; Tier 3's confirmed escalation keeps working unchanged.
   2. Tier 1 and Tier 2 redact the current employer before a hosted send (the mocked provider
      receives the placeholder, never the name).
   3. With confidential mode on and no redaction map, the send is REFUSED and the item is
@@ -41,6 +41,7 @@ from kestrel.pipeline import _shared
 from kestrel.pipeline.profile import load_profile
 from kestrel.pipeline.tier1 import handle_t1
 from kestrel.pipeline.tier2 import handle_t2
+from tests.approval_helper import approved_call
 from tests.pipeline_fakes import _p1, _p2
 
 _PAD = " " + "Details follow. " * 20  # a real posting body, over the Tier 2 stub floor
@@ -155,7 +156,7 @@ def test_tier3_escalation_optin_is_unchanged_by_hosted_mode(monkeypatch):
     async def go():
         async with httpx.AsyncClient() as http:
             return await LLMClient(s, http=http).complete(
-                tier="frontier", messages=[{"role": "user", "content": "x"}], allow_external=True
+                tier="frontier", **approved_call([{"role": "user", "content": "x"}])
             )
 
     asyncio.run(go())

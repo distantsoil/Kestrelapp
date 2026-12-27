@@ -22,11 +22,13 @@ from typing import Any
 from kestrel import ui_settings as ui_settings
 from kestrel.date_display import format_display
 from kestrel.negotiation.valuation import (
+    MAX_AMOUNT,
     bonus_amount,
     engagement_value,
     first_year_comp,
     four_year_value,
 )
+from kestrel.negotiation.valuation import usable_number as num
 from kestrel.services.offer_outcome import OPEN_STATUSES, OUTCOMES  # noqa: F401
 from kestrel.services.pursuit_board import parse_day
 
@@ -219,6 +221,7 @@ def bench_lines(
     When `similar_in_dollars` is False the similar-roles pool is not in the offer's dollars, so
     neither its range nor its count is said."""
     from kestrel.web.pipeline_view import _money as in_currency
+    from kestrel.web.pipeline_view import one_end
 
     con = track == "consulting"
     what = "Day rate" if con else "Base"
@@ -239,7 +242,7 @@ def bench_lines(
         if lo is not None and hi is not None:
             posted_exact = f"Posted range {in_currency(lo, cur)} to {in_currency(hi, cur)}"
         elif (one := lo if lo is not None else hi) is not None:
-            posted_exact = f"Posted range {in_currency(one, cur)}"
+            posted_exact = f"Posted range {in_currency(one, cur)}{one_end(lo, hi)}"
         # One short clause on the card ("inside the posted range"); the figures sit behind
         # Show details so the sentence stays on one line.
         posted_text = (
@@ -263,10 +266,6 @@ def bench_lines(
 
 
 # ------------------------------------------------------------------------------------- values
-def num(v: Any) -> float | None:
-    return None if isinstance(v, bool) or not isinstance(v, (int, float)) else float(v)
-
-
 def stack_parts(offer: Any) -> tuple[float | None, list[dict[str, Any]]]:
     """The first-year total and its stacked bar: base, bonus, signing and a fourth of equity."""
     total = first_year_comp(offer)
@@ -522,6 +521,9 @@ def parse_amount(text: str | None) -> Amount | None:
     if len(nums) != 1:
         return None
     digits, suffix = nums[0]
+    # Part of a longer number ("150000usd" gives 15000, "1e5" gives 5) is not what was typed.
+    if re.sub(r"\D", "", digits) != re.sub(r"\D", "", raw):
+        return None
     try:
         value = float(digits.replace(",", ""))
     except ValueError:
@@ -542,7 +544,45 @@ def parse_amount(text: str | None) -> Amount | None:
     if len(units) > 1:
         return None
     unit, mult = next(iter(units)) if units else (None, 1)
-    return Amount(value * mult, unit, next(iter(currencies), None))
+    # To the cent: 2.01 * 1,000 is 2009.9999999999998 in floating point.
+    return Amount(round(value * mult, 2), unit, next(iter(currencies), None))
+
+
+_FIGURE = r"((?:[0-9]{1,3}(?:,[0-9]{2,3})*,[0-9]{3}|[0-9]+)(?:\.[0-9]+)?|\.[0-9]+)"
+_MONEY = r"(?:usd\s|us\$|\$)?\s*" + _FIGURE + r"\s*[km]?\s*(?:usd)?\s*"
+# Everything a number field of the offer sheet may hold, by kind, and what to say otherwise.
+NUMBER_FIELDS: dict[str, tuple[re.Pattern[str], str]] = {
+    "yearly": (
+        re.compile(_MONEY + r"(?:/\s*(?:yr|year|annum)|(?:per|a)\s+year"
+                            r"|per\s+annum|annual(?:ly)?|yearly)?"),
+        "Type one yearly amount in US dollars, like 150,000 or 150k."),
+    "daily": (re.compile(_MONEY + r"(?:/\s*day|(?:per|a)\s+day|daily)?"),
+              "Type one daily amount in US dollars, like 650."),
+    "once": (re.compile(_MONEY), "Type one amount in US dollars, like 10,000 or 10k."),
+    "percent": (re.compile(_FIGURE + r"\s*%?"), "Type a percentage, like 10."),
+    "days": (re.compile(_FIGURE + r"\s*(?:days?)?"), "Type a whole number of days, like 22."),
+    "weeks": (re.compile(_FIGURE + r"\s*(?:weeks?|wks?)?"),
+              "Type a whole number of weeks, like 12."),
+}
+
+
+def read_number(text: str, kind: str) -> float | int | None:
+    """What a filled number field holds, or None when it is not one amount of that kind. Nothing
+    is guessed: a range, a minus sign, another currency or another unit is not read."""
+    raw = text.strip().lower()
+    m = NUMBER_FIELDS[kind][0].fullmatch(raw) if len(raw) <= 60 else None
+    if m is None:
+        return None
+    if kind in ("yearly", "daily", "once"):
+        amount = parse_amount(raw)
+        value = amount.value if amount else None
+    else:
+        value = float(m.group(1).replace(",", ""))
+    if value is None or value > MAX_AMOUNT:
+        return None
+    if kind in ("days", "weeks"):
+        return int(value) if value.is_integer() else None
+    return value
 
 
 def ask_problem(ask: str | None, walk_away: str | None) -> str | None:
@@ -622,7 +662,7 @@ def exact_line(offer: Any, track: str) -> str:
             ("days", getattr(offer, "days_committed", None), False),
             ("weeks", getattr(offer, "duration_weeks", None), False),
         ):
-            if v is not None:
+            if num(v) is not None:
                 bits.append(f"{label} {money(v) if as_money else v}")
     else:
         for label, v, kind in (
@@ -631,6 +671,6 @@ def exact_line(offer: Any, track: str) -> str:
             ("signing", getattr(offer, "signing", None), "$"),
             ("equity estimate", getattr(offer, "equity_value_estimate", None), "$"),
         ):
-            if v is not None:
+            if num(v) is not None:
                 bits.append(f"{label} {money(v) if kind == '$' else f'{v:g}%'}")
     return "As you recorded it: " + ", ".join(bits) + "." if bits else ""

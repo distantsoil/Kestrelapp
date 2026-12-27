@@ -325,8 +325,6 @@ async def render_pdf(request: Request, prep_pack_id: int):
     """Render the stored prep pack to PDF via the Phase 8 Playwright/Edge pipeline, from the same
     pages the preview showed. Local-required: a machine with no Edge installed (or Playwright not
     set up) must show a graceful message here, never a 500 (CLAUDE.md platform traps)."""
-    from kestrel.interview.prep import render_prep_pack_pdf
-
     async with sessionmaker()() as s:
         row = await s.get(PrepPack, prep_pack_id)
         if row is None:
@@ -334,10 +332,8 @@ async def render_pdf(request: Request, prep_pack_id: int):
                 '<div class="pp-pdf-error" role="alert">Interview prep not found.</div>',
                 status_code=404,
             )
-        sh = await pv.shell_ctx(s, row.opportunity_id)
-        model = await pv.pack_model(s, sh)
         try:
-            await render_prep_pack_pdf(s, prep_pack_id, model=model)
+            made, name = await _pack_pdf(s, prep_pack_id)
         except Exception as exc:  # e.g. Playwright/Edge not installed on this machine
             log.warning("prep_pdf_failed", prep_pack_id=prep_pack_id,
                         error_type=type(exc).__name__, error=str(exc))
@@ -346,7 +342,11 @@ async def render_pdf(request: Request, prep_pack_id: int):
                 "The PDF needs Microsoft Edge on this computer, and it could not be started: "
                 f"{_esc(fixed_reason(exc))}</div>"
             )
-    name = _file_name(sh["org_name"], sh["when"]["date"])
+    if made is None or made.data is None:
+        why = made.why if made is not None else paths.LEFT_OUT_MISSING
+        return HTMLResponse(
+            '<div class="pp-pdf-error" role="alert" data-k-refused data-testid="pp-pdf-error">'
+            f"{_esc(pdf_not_served(why))}</div>")
     return HTMLResponse(
         '<div class="pp-pdf-ok" role="status" data-testid="pp-pdf-ok">Saved.</div>',
         headers=events(**{
@@ -362,17 +362,59 @@ def _esc(text: str) -> str:
     return html.escape(text)
 
 
+async def _pack_pdf(s: AsyncSession, prep_pack_id: int):
+    """(the pack's PDF as its page says it now, the file name it is offered under)."""
+    from kestrel.interview.prep import render_prep_pack_pdf
+    from kestrel.interview.render import pack_pages_html
+
+    name = "prep-pack.pdf"
+
+    async def pages(fresh: AsyncSession, row: PrepPack) -> str | None:
+        nonlocal name
+        sh = await pv.shell_ctx(fresh, row.opportunity_id)
+        name = _file_name(sh["org_name"], sh["when"]["date"])
+        model = await pv.pack_model(fresh, sh)
+        return pack_pages_html(model) if model is not None else None
+
+    return await render_prep_pack_pdf(s, prep_pack_id, pages=pages), name
+
+
+def _stored_pack(row: PrepPack | None):
+    """(path, bytes, why not) of a pack's stored PDF, confined to the prep packs folder."""
+    path = paths.stored_prep_pdf(row.pdf_path) if row is not None else None
+    if path is None:
+        return None, None, paths.stored_file_why(row.pdf_path if row is not None else None)
+    return path, *paths.read_servable_why(path, paths.prep_packs_dir())
+
+
 @router.get("/prep/{prep_pack_id}/download")
 async def download(prep_pack_id: int):
+    """The pack as its page says it now: printed again when the page changed since the file was
+    made, and refused, never the older file, when it cannot be (D-DOC-39783)."""
     async with sessionmaker()() as s:
         row = await s.get(PrepPack, prep_pack_id)
-        sh = await pv.shell_ctx(s, row.opportunity_id) if row is not None else None
-    path = paths.stored_prep_pdf(row.pdf_path) if row is not None else None  # confined
-    data, why = (paths.read_servable_why(path, paths.prep_packs_dir()) if path is not None
-                 else (None, paths.stored_file_why(row.pdf_path if row is not None else None)))
-    if path is None or data is None:
+        path, data, why = _stored_pack(row)
+        while row is not None and why == paths.LEFT_OUT_MISSING:
+            seen = row.pdf_path
+            await s.refresh(row)
+            if row.pdf_path == seen:
+                break
+            path, data, why = _stored_pack(row)  # another save had just replaced the file
+        name = path.name if path is not None else ""
+        # A missing or refused file is said below, never made again here.
+        if data is not None:
+            try:
+                made, name = await _pack_pdf(s, prep_pack_id)
+            except Exception as exc:  # noqa: BLE001 (no browser here: say so, never a 500)
+                log.warning("prep_pdf_failed", prep_pack_id=prep_pack_id,
+                            error_type=type(exc).__name__, error=str(exc))
+                return HTMLResponse(
+                    '<div class="warnbox">Could not make the PDF: '
+                    f"{_esc(fixed_reason(exc))}</div>", status_code=503)
+            data = made.data if made is not None else None
+            why = made.why if made is not None else paths.LEFT_OUT_MISSING
+    if data is None:
         said = ("PDF not found." if why == paths.LEFT_OUT_MISSING
                 else pdf_not_served(why))
         return HTMLResponse(f'<div class="warnbox">{_esc(said)}</div>', status_code=404)
-    name = _file_name(sh["org_name"], sh["when"]["date"]) if sh else path.name
     return pdf_download(data, name)

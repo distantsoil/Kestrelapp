@@ -13,12 +13,15 @@ goes to an online model). One place for the facts every surface needs:
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from typing import Any
+from typing import Any, cast
 
+from sqlalchemy import CursorResult, text, update
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kestrel import netloc
 from kestrel.config import Settings
+from kestrel.db import send_mark
 from kestrel.errors import REFUSED_HELD, REFUSED_OFF
 from kestrel.llm import consent
 
@@ -50,6 +53,8 @@ LOCAL_TASK_TYPES = frozenset({
 SCORING_TIERS = ("tier1", "tier2")
 RUN_TIERS = ("tier1", "tier2", "trigger")
 APPROVAL_HOLD = "held: online destination changed or was not confirmed"
+# The mark of a send on its task's row; the doorway sets it (kestrel/db/send_mark.py).
+SENDING_KEY = send_mark.KEY
 CHANGED = (
     "Nothing was sent. The model or online service changed since the dialog opened. Press the "
     "button again to see what would be sent."
@@ -184,7 +189,7 @@ async def online_route(
     }
 
 
-STEP_LABELS = {"tier1": "Quick screen", "tier2": "Full review"}
+STEP_LABELS = {"tier1": "Quick screen", "tier2": "Full review", "trigger": "Signals check"}
 
 
 def step_disclosures(settings: Settings, tiers: Iterable[str]) -> list[dict[str, str]]:
@@ -274,3 +279,40 @@ async def online_run_refusal(
     if await employer_state(session, settings) == "held":
         return RUN_HELD, 409
     return None
+
+
+async def close_stopped_send(s: AsyncSession, task: Any, sentence: str) -> bool:
+    """The one owner of a send that was cut off (D-UI-39208). A task left waiting with its send
+    mark set was stopped by a quit or crash after its first request may have gone. It is closed
+    here with its stopped-partway sentence, as the worker's next pass would close it, so no page
+    calls it held or says nothing was sent, and a new confirmation makes a new task and never
+    inherits the mark. True when it is closed, or is to be shown as closed.
+
+    A page read never waits on this write or fails for it (D-UI-39210): with the database
+    busy nothing is saved, the row is still reported as not live (each kind's `summary` reads
+    the mark as stopped partway), and the next read or the worker's pass closes it."""
+    from kestrel.db.base import utcnow_iso
+    from kestrel.db.locks import is_lock_error
+    from kestrel.db.models import Task
+
+    if task is None or task.status != "pending" or not (task.payload or {}).get(SENDING_KEY):
+        return False
+    # Its own session: a failed write must not roll back, or expire, what the page has read.
+    async with AsyncSession(s.bind, expire_on_commit=False) as w:
+        try:
+            await w.execute(text("PRAGMA busy_timeout=250"))
+            res = await w.execute(
+                update(Task).where(Task.id == task.id, Task.status == "pending")
+                .values(status="dead", last_error=sentence, retry_at=None,
+                        updated_at=utcnow_iso())
+            )
+            await w.commit()
+        except OperationalError as exc:
+            await w.rollback()
+            if not is_lock_error(exc):
+                raise
+            return True
+        finally:
+            await w.execute(text("PRAGMA busy_timeout=5000"))  # what every connection is given
+    await s.refresh(task)
+    return cast(CursorResult, res).rowcount == 1  # 0: a worker leased it first, so it is still live

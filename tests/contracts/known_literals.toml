@@ -479,7 +479,6 @@
   "ghost_score",
   "goldset",
   "hosted",
-  "http://127.0.0.1:{}/health",
   "id",
   "import",
   "import failed: {}",

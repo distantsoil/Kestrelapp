@@ -760,22 +760,30 @@ def test_the_settings_page_shows_the_control_and_the_state(_isolate_data_home):
 
 
 def test_bind_host_and_both_allowlists_agree_after_the_write(_isolate_data_home, monkeypatch):
-    from starlette.middleware.trustedhost import TrustedHostMiddleware
-
     from kestrel.web import app as app_module
     from kestrel.web import serve
 
-    monkeypatch.setattr(app_module, "local_addresses", lambda: ["127.0.0.1", "192.168.1.20"])
+    monkeypatch.setattr(auth, "local_addresses", lambda: ["127.0.0.1", "192.168.1.20"])
     _seed_settings()
 
     def hosts() -> list[str]:
-        app = app_module.build_app(worker=False)
-        mw = next(m for m in app.user_middleware if m.cls is TrustedHostMiddleware)
-        options = getattr(mw, "kwargs", None) or mw.options
-        return list(options["allowed_hosts"])
+        """The addresses the running app answers at, asked with real requests."""
+        c = TestClient(app_module.build_app(worker=False), base_url="http://127.0.0.1")
+        return [h for h in ("127.0.0.1", "192.168.1.20", "192.168.1.21")
+                if c.get("/health", headers={"Host": h}).status_code == 200]
+
+    def own_origin(origin: str) -> bool:
+        """Whether a change sent from a page at `origin`, to that same address, is let in."""
+        auth.set_cached_key("invented-lan-key")
+        c = TestClient(app_module.build_app(worker=False), base_url=origin,
+                       client=("192.168.1.31", 5000), raise_server_exceptions=False)
+        status = c.post("/api/focus", headers={
+            "Origin": origin, "X-Kestrel-Key": "invented-lan-key"}).status_code
+        auth.reset_cache()
+        return status not in (400, 401, 403)
 
     assert serve.bind_host() == "127.0.0.1" and "192.168.1.20" not in hosts()
-    assert app_module._is_own_origin("http://192.168.1.20:8765", bind_all=False) is False
+    assert app_module._is_own_origin("http://192.168.1.20:8765") is False
     with _client() as c:
         _on(c)
     # After the write every reader of bind_all, with no code path left on the old value:
@@ -784,9 +792,10 @@ def test_bind_host_and_both_allowlists_agree_after_the_write(_isolate_data_home,
     assert get_settings().server.bind_all is True
     assert serve.bind_host() == "0.0.0.0"
     assert "192.168.1.20" in hosts()
+    assert own_origin("http://192.168.1.20:8765") is True
+    assert own_origin("http://evil.example") is False
     assert app_module._is_own_origin(
-        "http://192.168.1.20:8765", bind_all=get_settings().server.bind_all) is True
-    assert app_module._is_own_origin("http://evil.example", bind_all=True) is False
+        "http://evil.example", own_hosts=frozenset({"127.0.0.1", "192.168.1.20"})) is False
     with _client() as c:
         _post(c)  # off again
     assert serve.bind_host() == "127.0.0.1" and "192.168.1.20" not in hosts()

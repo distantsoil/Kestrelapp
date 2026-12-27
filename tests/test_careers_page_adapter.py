@@ -184,7 +184,7 @@ async def test_a_links_only_list_page_follows_job_pages_one_level_and_skips_the_
     assert other.call_count == 1 and gone.call_count == 1
     # the linked page that did not load is said, so the run is partial (D-ERR-24 round 8)
     assert got.partial_error == ("careers.northwind.example did not return the details of 1 of "
-                                 "its roles. They were left out this run. Kestrel will try again "
+                                 "its roles. It was left out this run. Kestrel will try again "
                                  "next run.")
     assert [n.kind for n in got.notices] == ["body_unread"]
     p = got[0]

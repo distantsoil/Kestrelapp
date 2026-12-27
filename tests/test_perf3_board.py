@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from kestrel import paths
 from kestrel.db import migrate
 from kestrel.db.engine import make_async_engine, reset_engine
+from kestrel.db.enums import PURSUIT_STATUS
 from kestrel.db.models import Opportunity, Pursuit
 from kestrel.services import pursuit_board as pb
 from kestrel.services.tracks import forget_cache
@@ -347,3 +348,63 @@ def test_show_more_closed_neither_skips_nor_repeats_when_a_card_moves_in_between
     still_behind = {p for p in behind if int(p) != moved_behind and int(p) > 3}
     assert set(rest) >= still_behind - {str(moved_shown)}
     assert str(moved_behind) not in rest
+
+
+# ------------------------------------------------- a card behind Show more opens like any other
+def _behind(c) -> list[str]:
+    shown = set(_cards(c.get("/pursuits").text))
+    return sorted((str(p) for p in _titles() if str(p) not in shown), key=int)
+
+
+def test_every_closed_card_opens_however_old_it_is():
+    c = _fresh()
+    _seed_many(open_n=2, closed_n=130)
+    with c:
+        behind = _behind(c)
+        assert len(behind) == 30
+        for pid in (*behind, "1"):  # and an open card, as before
+            r = c.get(f"/pursuits/{pid}/panel")
+            assert r.status_code == 200 and f'data-panel-id="{pid}"' in r.text
+        assert c.get("/pursuits/99999/panel").status_code == 404
+
+
+async def _age(s, pid: int) -> None:
+    p = await s.get(Pursuit, pid)
+    p.last_activity_at, p.status = "2020-01-01T10:00:00+00:00", "withdrawn"
+    await s.commit()
+
+
+@pytest.mark.parametrize("view", ["kanban", "table"])
+def test_an_action_in_an_old_closed_cards_panel_redraws_that_panel(view):
+    c = _fresh()
+    _seed_many(open_n=2, closed_n=130)
+    with c:
+        pid = _behind(c)[-1]
+        form = {"panel": pid, "view": view}
+        for path, data in (("priority", {}), ("done", {}),
+                           ("outcome", {"final_status": "rejected"}),
+                           ("status", {"to_status": "withdrawn"})):
+            # An action moves a card to the top of its group: put it back at the bottom.
+            _run(lambda s: _age(s, int(pid)))
+            assert pid in _behind(c)
+            r = c.post(f"/pursuits/{pid}/{path}", data={**form, **data},
+                       headers={"HX-Request": "true"})
+            assert r.status_code == 200 and f'data-panel-id="{pid}"' in r.text, path
+
+
+@pytest.mark.parametrize(("track", "status"), [
+    (track, st) for track, statuses in PURSUIT_STATUS.items() for st in statuses])
+def test_a_card_opens_in_every_stage(track, status):
+    c = _fresh()
+
+    async def add(s):
+        opp = Opportunity(track=track, opp_type="job_posting", title="Invented role",
+                          org_name="Acme", stage="t2_done")
+        s.add(opp)
+        await s.flush()
+        s.add(Pursuit(opportunity_id=opp.id, track=track, status=status))
+        await s.commit()
+
+    _run(add)
+    with c:
+        assert 'data-panel-id="1"' in c.get("/pursuits/1/panel").text

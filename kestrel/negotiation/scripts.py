@@ -9,23 +9,27 @@ Three hard rules are enforced in CODE, not merely stated in the prompt:
     the operator sees which scripts stand on real evidence and which are the model reaching.
   - The competing-offer scenario is only ever scripted when a REAL competing offer exists. Absent
     one, the scenario is not even sent, so there is nothing to bluff with (never imply an offer that
-    does not exist)."""
+    does not exist). The reply may name only the scenarios asked for (D-LLM-39753). With none
+    recorded, text that claims another offer in a known wording is left out; no word list is
+    complete, so the page also says that none is recorded (D-LLM-39754)."""
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
-from typing import Any
+from dataclasses import dataclass, field, replace
+from typing import Any, Literal
 
+from pydantic import create_model
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from kestrel.db.models import Pursuit, Quarantine
-from kestrel.llm.guard import QuarantineHook
+from kestrel.db.models import Pursuit
+from kestrel.docs.assess import assess_schema
 from kestrel.llm.plain_repair import enforce
 from kestrel.llm.prompts import load_prompt
-from kestrel.negotiation.benchmark import benchmark_offer
-from kestrel.negotiation.valuation import bonus_amount, first_year_comp
-from kestrel.pipeline._shared import run_prompt_hosted
+from kestrel.llm.schemas import P11Negotiate, P11Script
+from kestrel.negotiation.benchmark import benchmark_offer, latest_offer
+from kestrel.negotiation.valuation import bonus_amount, first_year_comp, usable_number
+from kestrel.pipeline._shared import make_quarantine_hook, run_prompt_hosted
 from kestrel.pipeline.profile import load_profile
 
 _SCENARIOS = {
@@ -53,6 +57,45 @@ _STOP = frozenset(
 _MARKET_KW = frozenset(
     "market comp corpus median benchmark data observed range percentile salary compensation".split()
 )
+
+
+# shortcut: only these wordings of "I have another offer" are caught; add one when a real reply
+# shows it. The page's fixed line covers the rest.
+_ORG = (r"(?:another|other|different|second|competing|rival)\s+"
+        r"(?:compan|firm|employer|client|organi[sz]ation|startup|business)\w*")
+_CLAIM = "(?:" + "|".join((
+    # "another offer", "a competing written offer", "a second $280k offer"
+    r"\b(?:another|other|competing|second|rival|outside)\s+"
+    r"(?:(?!(?:the|this|your|that|of|than|to|in|at|on)\b)[\w$,.-]+\s+){0,2}offers?\b",
+    r"\bcompeting\s+(?:bid|proposal|package)s?\b",
+    # "an offer from another company", "a written offer elsewhere"
+    r"\boffer(?:s|ed)?\b[^.!?\n]{0,40}\b(?:(?:from|by|with)\s+another\b"
+    r"|(?:from|by|with|at)\s+(?:an?\s+)?(?:" + _ORG + r"|competitors?\b)|elsewhere\b)",
+    # "another company has offered me"
+    r"\b" + _ORG + r"\b[^.!?\n]{0,40}\b(?:offer(?:ed|ing)\b|offers?\s+me\b|an\s+offer\b"
+    r"|made\s+me\b)",
+)) + ")"
+_CLAIM_RE = re.compile(_CLAIM)
+# "I do not have another offer", "there is no offer from another company"
+_DENIAL_RE = re.compile(
+    r"(?:\b(?:no|not|never|without|lacks?|lacking)|n't)"
+    r"(?:\s+(?:have|has|had|having|hold|holding|got|received|currently|yet|been|an?|any)){0,4}"
+    r"\s+" + _CLAIM)
+
+
+def _claims_other_offer(text: str) -> bool:
+    """The text says there is another offer. Plain denials are taken out first."""
+    low = (text or "").lower().replace("\u2019", "'")
+    return _CLAIM_RE.search(_DENIAL_RE.sub(" ", low)) is not None
+
+
+def _model_for(scenarios: list[str]) -> type[P11Negotiate]:
+    """The P11 model with `scenario` restricted to the situations asked for in this call."""
+    key: Any = Literal[tuple(scenarios)]  # type: ignore[valid-type]
+    script = create_model("P11ScriptForCall", __base__=P11Script, scenario=(key, ...))
+    return create_model(
+        "P11NegotiateForCall", __base__=P11Negotiate, scripts=(list[script], ...)
+    )
 
 
 def _tokens(text: str) -> set[str]:
@@ -96,6 +139,8 @@ class ScriptResult:
     risks: list[str] = field(default_factory=list)
     unsupported_scenarios: list[str] = field(default_factory=list)
     style_flags: list[dict] = field(default_factory=list)  # plain-writing marks (issue #93)
+    competing: bool = False  # another open offer is recorded; without one the page says so
+    left_out: bool = False  # a script was left out because it claimed an offer nobody recorded
 
 
 def _offer_summary(offer: Any, track: str) -> str:
@@ -103,16 +148,15 @@ def _offer_summary(offer: Any, track: str) -> str:
         return "no offer recorded yet"
     if track == "consulting":
         return (
-            f"day rate {getattr(offer, 'day_rate', None)}, "
+            f"day rate {usable_number(getattr(offer, 'day_rate', None))}, "
             f"{getattr(offer, 'days_committed', None)} days over "
             f"{getattr(offer, 'duration_weeks', None)} weeks, "
             f"payment {getattr(offer, 'payment_terms', None)}, "
             f"exclusivity {getattr(offer, 'exclusivity', None)}"
         )
     fy = first_year_comp(offer)
-    return (
-        f"base ${getattr(offer, 'base', None):,.0f}" if getattr(offer, "base", None) else "base n/a"
-    ) + (
+    base = usable_number(getattr(offer, "base", None))
+    return (f"base ${base:,.0f}" if base else "base n/a") + (
         f", bonus ${bonus_amount(offer):,.0f}"
         f", equity {getattr(offer, 'equity_description', None) or 'n/a'}"
         f", level {getattr(offer, 'level_title', None) or 'n/a'}"
@@ -144,7 +188,7 @@ def _render_user(
         )
         or "none"
     )
-    scenario_block = "\n".join(f"- {_SCENARIOS[s]}" for s in scenarios)
+    scenario_block = "\n".join(f"- {s}: {_SCENARIOS[s]}" for s in scenarios)
     text = template.replace("{offer summary: base, bonus, equity, level, location}", offer_summary)
     text = text.replace("{walk_away}", walk_away)
     text = text.replace('{for each: "- {claim} ({evidence})"}', proof_block)
@@ -157,19 +201,6 @@ def _render_user(
         scenario_block,
     )
     return text
-
-
-def _quarantine_hook(session: AsyncSession) -> QuarantineHook:
-    async def hook(messages: list[dict], raw_response: str, error: str, model: str) -> None:
-        prompt_text = "\n\n".join(f"[{m.get('role')}]\n{m.get('content')}" for m in messages)
-        session.add(
-            Quarantine(
-                opportunity_id=None, tier=11, model=model, prompt=prompt_text[:20000],
-                raw_response=(raw_response or "")[:20000], error=(error or "")[:4000], attempts=2,
-            )
-        )
-
-    return hook
 
 
 async def draft_scripts(
@@ -198,7 +229,7 @@ async def draft_scripts(
             return None
         track = pursuit.track or "employment"
         benchmark = await benchmark_offer(session, pursuit_id)
-        offer = await _load_offer(session, pursuit_id, track)
+        offer = await latest_offer(session, pursuit_id, track)
     if proof_points is None:
         profile = load_profile(track)
         proof_points = list(getattr(profile, "proof_points", None) or []) if profile else []
@@ -215,7 +246,12 @@ async def draft_scripts(
     if not competing:
         scenarios = [s for s in scenarios if s != "competing_offer"]
 
-    spec = load_prompt("negotiate/v2")
+    if not scenarios:  # nothing real to script: no call is made
+        return ScriptResult(situation_read="", walk_away=walk_away, competing=bool(competing))
+
+    model_cls = _model_for(scenarios)
+    schema = assess_schema(model_cls)
+    spec = replace(load_prompt("negotiate/v3"), model_cls=model_cls)
     user = _render_user(
         spec.user,
         offer_summary=_offer_summary(offer, track)
@@ -228,12 +264,13 @@ async def draft_scripts(
         scenarios=scenarios,
     )
     messages = [{"role": "system", "content": spec.system}, {"role": "user", "content": user}]
-    hook = _quarantine_hook(session)
+    hook = make_quarantine_hook(session, tier=11, opportunity_id=None, keep_kind=False)
 
     async def run(msgs: list[dict], reask: bool = False) -> Any:
         return await run_prompt_hosted(
             session, client, spec, msgs, quarantine_tier=11,
-            on_quarantine=hook, reask=reask,  # a failed or refused re-ask leaves no row
+            # A failed or refused re-ask leaves no row.
+            on_quarantine=hook, schema=schema, reask=reask,
         )
 
     result = await run(messages)
@@ -245,10 +282,17 @@ async def draft_scripts(
     v = plain.value
     scripts: list[dict] = []
     unsupported: list[str] = []
+    left_out = False
+
+    def made_up(*texts: str) -> bool:
+        return not competing and any(_claims_other_offer(t) for t in texts)
+
     for sc in v.scripts:
-        # Defense in depth: even if the model volunteers a competing-offer script we never asked
-        # for, drop it entirely when no real competing offer exists rather than shipping a bluff.
-        if sc.scenario == "competing_offer" and not competing:
+        # The key cannot be competing_offer here unless one is recorded. A model can still write the
+        # bluff under a key that was asked for: leave that script out rather than show it.
+        # likely_pushback is the other side speaking ("Do you have another offer?").
+        if made_up(sc.script, sc.response_to_pushback, sc.justification_basis):
+            left_out = True
             continue
         supported = _is_supported(
             sc.justification_basis, proof_points, comp_sufficient, bool(competing)
@@ -258,27 +302,13 @@ async def draft_scripts(
             unsupported.append(sc.scenario)
 
     return ScriptResult(
-        situation_read=v.situation_read,
+        situation_read="" if made_up(v.situation_read) else v.situation_read,
         walk_away=walk_away,  # echoed back exactly as supplied; never adjusted
         scripts=scripts,
-        leverage_inventory=list(v.leverage_inventory),
+        leverage_inventory=[x for x in v.leverage_inventory if not made_up(x)],
         risks=list(v.risks),
         unsupported_scenarios=unsupported,
         style_flags=plain.flags,
+        competing=bool(competing),
+        left_out=left_out,
     )
-
-
-async def _load_offer(session: AsyncSession, pursuit_id: int, track: str):
-    from sqlalchemy import select
-
-    from kestrel.db.models import EngagementOffer, Offer
-
-    model = EngagementOffer if track == "consulting" else Offer
-    return (
-        await session.execute(
-            select(model)
-            .where(model.pursuit_id == pursuit_id)
-            .order_by(model.received_at.desc(), model.id.desc())
-            .limit(1)
-        )
-    ).scalar_one_or_none()

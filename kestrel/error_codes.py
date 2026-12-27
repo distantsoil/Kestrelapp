@@ -116,6 +116,14 @@ _ALL: tuple[ErrorCode, ...] = (
         "You chose Cancel while Kestrel was starting, so it stopped on purpose.",
         "Choose Try again to start Kestrel, or Quit to close it.",
     ),
+    _code(
+        "STA-009",
+        "A Kestrel command is running",
+        "A Kestrel command in a terminal window is working with Kestrel's data, so the app did "
+        "not start beside it.",
+        "Wait for the command to finish, or press Ctrl+C in its terminal window, then choose "
+        "Try again.",
+    ),
     # ---- DAT, Your data, backup and restore.
     _code(
         "DAT-001",

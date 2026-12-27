@@ -1,5 +1,5 @@
 """Data behind the Today page (SPEC-INTERFACES 2.1, docs/UI_PROPOSAL.html Screen 1): what needs the
-operator today, in three columns (review, act, overnight) plus what the system wants from them.
+operator today: what to act on, what is worth a look, and what the system wants from them.
 
 Every function reads existing rows only; nothing here calls a model or the network. Each result
 carries the count it rests on (`n`), and any derived statistic below five observations is marked
@@ -27,22 +27,15 @@ from kestrel.db.models import (
     ScrapeRun,
     Source,
 )
-from kestrel.services.hidden_orgs import any_hidden, not_hidden_org_clause, opp_visible_clause
+from kestrel.services.hidden_orgs import opp_visible_clause
 from kestrel.web.queries import (
-    _latest_eval_subq,
     failure_summary,
-    open_quarantine_count,
     open_quarantine_errors,
 )
 from kestrel.web.redact import confidential, redact_name, redact_text
 from kestrel.web.words import words
 
 log = structlog.get_logger()
-
-
-def _utc_today() -> date:
-    """UTC today. NOT used for "today" in this module -- see `_local_date_of` for why."""
-    return datetime.now(UTC).date()
 
 
 def _local_date_of(stored: str | None) -> date | None:
@@ -70,43 +63,12 @@ def _local_date_of(stored: str | None) -> date | None:
     except ValueError:
         return None
 
-# Verdicts that put an item on the shortlist: employment "apply", consulting "pursue".
-SHORTLIST_VERDICTS: tuple[str, ...] = ("apply", "pursue")
 TRACKS: tuple[str, ...] = ("employment", "consulting")
 # Terminal pursuit statuses across both tracks (mirrors services/sweep.py). A closed pursuit never
 # has a next action due and is never counted as ghosting.
 _TERMINAL: tuple[str, ...] = (
     "accepted", "rejected", "withdrawn", "ghosted", "won", "lost", "no_response",
 )
-# Hard rule 6: a rate or derived statistic from fewer than this many observations is insufficient.
-MIN_N = 5
-# The sample a score-vs-outcome verdict is measured against on the Overnight meter.
-_HONEST_SAMPLE_TARGET = 30
-_WINDOW_HOURS = 24
-
-
-def _window_start(run: Run | None) -> str:
-    """The ISO instant "overnight" starts at: 24 hours ago, or the latest run's start when that
-    is earlier (a long run is counted whole). Never later than 24 hours ago: the desktop loop
-    opens a run per working cycle (D-UI-34), and a window that began at the last few-minute cycle
-    showed almost nothing."""
-    base = datetime.now(UTC) - timedelta(hours=_WINDOW_HOURS)
-    if run is not None and run.started_at:
-        try:
-            started = datetime.fromisoformat(run.started_at)
-        except ValueError:
-            return iso(base)
-        if started.tzinfo is None:
-            started = started.replace(tzinfo=UTC)
-        if started < base:
-            return run.started_at
-    return iso(base)
-
-
-async def latest_run(session: AsyncSession) -> Run | None:
-    return (
-        await session.execute(select(Run).order_by(Run.id.desc()).limit(1))
-    ).scalar_one_or_none()
 
 
 def _track_scope(track: str | None) -> str | None:
@@ -125,69 +87,6 @@ def summary_line(blocks: dict | None) -> str | None:
     if isinstance(a, dict) and a.get("stated"):
         return str(a["stated"])
     return None
-
-
-def disagrees(ev: Evaluation) -> bool:
-    """True when the model's verdict and the weighted verdict differ, or the divergence flag is on.
-    Either way the operator's call decides what the learning loop records."""
-    if ev.needs_review:
-        return True
-    return bool(ev.verdict_model) and ev.verdict_model != ev.verdict
-
-
-# ------------------------------------------------------------------------------------ review
-async def review_queue(
-    session: AsyncSession, track: str | None = None, limit: int = 5
-) -> dict[str, Any]:
-    """Shortlisted since the last run (or the last 24 h), highest score first, with the verdict,
-    the (redacted) org, the model's one-line summary, and a flag when the model verdict and the
-    weighted verdict disagree. `n` is the full count; `items` is the top `limit`."""
-    track = _track_scope(track)
-    since = _window_start(await latest_run(session))
-    latest = _latest_eval_subq()
-    stmt = (
-        select(Opportunity, Evaluation, Org.name)
-        .join(latest, latest.c.opportunity_id == Opportunity.id)
-        .join(Evaluation, Evaluation.id == latest.c.eid)
-        .join(Org, Org.id == Opportunity.org_id, isouter=True)
-        .outerjoin(Pursuit, Pursuit.opportunity_id == Opportunity.id)
-        .where(
-            Pursuit.id.is_(None),
-            Opportunity.archived_at.is_(None),
-            not_hidden_org_clause(),  # a hidden company stays out of Today (D-UI-123)
-            Evaluation.tier == 2,
-            Evaluation.created_at >= since,
-            Evaluation.verdict.in_(SHORTLIST_VERDICTS) | Evaluation.needs_review.is_(True),
-        )
-        .order_by(Evaluation.score.desc().nulls_last(), Evaluation.id.desc())
-    )
-    if track:
-        stmt = stmt.where(Opportunity.track == track)
-    rows = (await session.execute(stmt)).all()
-    conf, mapping = await confidential(session)
-    items: list[dict[str, Any]] = []
-    n_review = 0
-    for opp, ev, org_name in rows:
-        flag = disagrees(ev)
-        n_review += int(flag)
-        if len(items) >= limit:
-            continue
-        where = opp.city or opp.location_raw or ("remote" if opp.is_remote else None)
-        items.append(
-            {
-                "id": opp.id,
-                "title": redact_text(opp.title or "Untitled", mapping, enabled=conf),
-                "org": redact_name(org_name or opp.org_name, mapping, enabled=conf),
-                "track": opp.track,
-                "where": redact_text(where, mapping, enabled=conf),
-                "verdict": ev.verdict,
-                "verdict_model": ev.verdict_model,
-                "score": ev.score,
-                "summary": redact_text(summary_line(ev.blocks), mapping, enabled=conf),
-                "needs_review": flag,
-            }
-        )
-    return {"items": items, "n": len(rows), "needs_review": n_review, "since": since}
 
 
 # --------------------------------------------------------------------------------------- act
@@ -558,15 +457,6 @@ def progress_view(progress: dict[str, Any] | None, *, now: datetime | None = Non
     return view
 
 
-# --------------------------------------------------------------------------------- overnight
-def _blocker_rule(stage_reason: str | None) -> str | None:
-    """Tier 0 writes `blocker:<rule>: <reason>`; the rule name is the readable bucket."""
-    if not stage_reason or not stage_reason.startswith("blocker:"):
-        return None
-    rest = stage_reason[len("blocker:") :]
-    return rest.split(":", 1)[0].strip() or None
-
-
 async def _count(session: AsyncSession, stmt) -> int:
     return int((await session.execute(stmt)).scalar_one() or 0)
 
@@ -601,146 +491,6 @@ async def ghosting_count(
     if track:
         g_stmt = g_stmt.where(Pursuit.track == track)
     return await _count(session, g_stmt)
-
-
-async def overnight(
-    session: AsyncSession,
-    track: str | None = None,
-    *,
-    ghosting_days: int = 21,
-    today: date | None = None,
-) -> dict[str, Any]:
-    """What the system did since the most recent run started (or in the last 24 h when no run is
-    recorded): sources scanned and new postings, Tier 0 in/kept/blocked with the top two blocker
-    rules, Tier 1 in/kept/rejected, Tier 2 evaluated/shortlisted, open quarantine, pursuits past
-    the ghosting threshold with no reply, and the run mode. Raw counts, so no n beyond themselves;
-    the tier-0 figures come from the run row when it has them and from opportunity rows otherwise.
-    """
-    track = _track_scope(track)
-    today = today or date.today()
-    run = await latest_run(session)
-    since = _window_start(run)
-
-    # Scrapes since the window opened: sources touched and new postings.
-    scr = select(ScrapeRun).where(ScrapeRun.started_at >= since)
-    if track:
-        scr = scr.join(Source, Source.id == ScrapeRun.source_id).where(Source.track == track)
-    scrape_rows = (await session.execute(scr)).scalars().all()
-    sources_scanned = len({r.source_id for r in scrape_rows})
-    new_postings = sum(int((r.counts or {}).get("new", 0) or 0) for r in scrape_rows)
-
-    # Tier 0. The run row carries the sweep's own counts (both tracks); a per-track view, or a
-    # window with no run, is derived from the opportunities first seen in the window.
-    # Only when the run spans the whole window; a short cycle's counts would undercount it.
-    spans = run is not None and run.started_at == since
-    # The run row's own counts include every company, so with a hidden company they are not used.
-    t0_counts = (run.counts or {}).get("tier0") if spans and not await any_hidden(session) else None
-    if track is None and isinstance(t0_counts, dict) and "seen" in t0_counts:
-        t0 = {
-            "in": int(t0_counts.get("seen", 0) or 0),
-            "kept": int(t0_counts.get("pass", 0) or 0),
-            "blocked": int(t0_counts.get("reject", 0) or 0),
-        }
-    else:
-        seen_stmt = select(Opportunity.stage, func.count()).where(
-            Opportunity.first_seen_at >= since, Opportunity.stage != "new",
-            opp_visible_clause(),
-        )
-        if track:
-            seen_stmt = seen_stmt.where(Opportunity.track == track)
-        by_stage = dict((await session.execute(seen_stmt.group_by(Opportunity.stage))).all())
-        blocked = int(by_stage.get("t0_reject", 0))
-        kept = sum(int(v) for k, v in by_stage.items() if k != "t0_reject")
-        t0 = {"in": kept + blocked, "kept": kept, "blocked": blocked}
-    reason_stmt = select(Opportunity.stage_reason).where(
-        Opportunity.stage == "t0_reject", Opportunity.first_seen_at >= since,
-        opp_visible_clause(),
-    )
-    if track:
-        reason_stmt = reason_stmt.where(Opportunity.track == track)
-    rules = Counter(
-        rule
-        for (reason,) in (await session.execute(reason_stmt)).all()
-        if (rule := _blocker_rule(reason))
-    )
-    t0["reasons"] = [{"rule": r, "n": c} for r, c in rules.most_common(2)]
-
-    # Tiers 1 and 2 from the evaluations written in the window.
-    ev_stmt = (
-        select(Evaluation.tier, Evaluation.verdict, func.count())
-        .join(Opportunity, Opportunity.id == Evaluation.opportunity_id)
-        .where(Evaluation.created_at >= since, Evaluation.tier.in_((1, 2)), opp_visible_clause())
-    )
-    if track:
-        ev_stmt = ev_stmt.where(Evaluation.track == track)
-    ev_rows = (await session.execute(ev_stmt.group_by(Evaluation.tier, Evaluation.verdict))).all()
-    t1 = {"in": 0, "kept": 0, "rejected": 0}
-    t2 = {"evaluated": 0, "shortlisted": 0}
-    for tier, verdict, count in ev_rows:
-        count = int(count)
-        if tier == 1:
-            t1["in"] += count
-            if verdict == "keep":
-                t1["kept"] += count
-            elif verdict == "kill":
-                t1["rejected"] += count
-        else:
-            t2["evaluated"] += count
-            if verdict in SHORTLIST_VERDICTS:
-                t2["shortlisted"] += count
-
-    # Quarantine rows stay as history; open means a failure a later score has not superseded
-    # and the operator still has to act on (web.queries.quarantine_needs_you_clause, D-UI-70).
-    quarantine_open = await open_quarantine_count(session, track)
-
-    ghosting = await ghosting_count(session, track, days=ghosting_days, today=today)
-
-    return {
-        "run": (
-            {
-                "id": run.id,
-                "status": run.status,
-                "started_at": run.started_at,
-                "finished_at": run.finished_at,
-                "mode": run.mode,
-            }
-            if run is not None
-            else None
-        ),
-        "since": since,
-        "window_hours": _WINDOW_HOURS,
-        "sources_scanned": sources_scanned,
-        "new_postings": new_postings,
-        "tier0": t0,
-        "tier1": t1,
-        "tier2": t2,
-        "quarantine_open": quarantine_open,
-        "ghosting": {"n": ghosting, "days": ghosting_days},
-        "mode": run.mode if run is not None else None,
-    }
-
-
-# ------------------------------------------------------------------------------------- honest
-async def honest_line(session: AsyncSession, track: str | None = None) -> dict[str, Any]:
-    """The honest analytics line, exactly as the dashboard carried it: whether the score is
-    discriminating, with the outcome count it rests on. Never raises; the landing page must not
-    go down with analytics. `meter` is progress toward a sample that can carry a verdict."""
-    try:
-        from kestrel.analytics.metrics import collect_metrics
-
-        m = await collect_metrics(session, track or "employment")
-        svo = m["score_vs_outcome"]
-        n = int(svo["n_outcomes"])
-        return {
-            "n": n,
-            "discriminating": svo["discriminating"],
-            "headline": svo["headline"],
-            "insufficient": n < MIN_N,
-            "meter": min(100, round(100 * n / _HONEST_SAMPLE_TARGET)),
-            "target": _HONEST_SAMPLE_TARGET,
-        }
-    except Exception as exc:  # analytics must never take down the landing page
-        return {"error": str(exc), "n": 0, "discriminating": None, "meter": 0}
 
 
 # --------------------------------------------------------------------------------------- asks

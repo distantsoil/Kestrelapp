@@ -40,6 +40,7 @@ def gate(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "_static_gates", lambda: True)
     monkeypatch.setattr(module, "_red_first_gate", lambda: True)
     monkeypatch.setattr(module, "_browser_evidence_gate", lambda *args: True)
+    monkeypatch.setattr(module, "_skips_allowed", lambda *args: True, raising=False)
     monkeypatch.setattr(module, "_export_lint", lambda *args: True)
     monkeypatch.setattr(module, "_stress_gate", lambda *args: True)
     monkeypatch.setattr(module, "_changed_selection", lambda: ([], []))
@@ -436,6 +437,7 @@ def test_keep_going_runs_the_old_order_with_the_old_commands(gate, monkeypatch, 
     (suite_cmd, _), (browser_cmd, _) = runs.calls
     assert suite_cmd[2:] == ["pytest", "-q", "-rs", "-p", "no:cacheprovider", "-n", "8",
                              "--dist", "worksteal", "--max-worker-restart", "0",
+                             "--junitxml", str(gate.SKIP_REPORTS / "s7-suite.xml"),
                              "--cov=kestrel", "--cov-report="]
     assert browser_cmd[2:] == ["pytest", "-q", "-rs", "-p", "no:cacheprovider", "-n",
                                str(gate.browser_worker_count("auto")), "--dist", "worksteal",

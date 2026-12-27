@@ -79,9 +79,9 @@ def _ended_unfinished(task, path: str, first: Exception) -> None:
 def _owner_of(state, path: str, recorded: str):
     """The module object a put-back step is looked up on when it runs."""
     from kestrel import paths
+    from kestrel.services import import_draft
     from kestrel.services import reset as reset_mod
     from kestrel.web import auth as auth_mod
-    from kestrel.web import import_draft
 
     return {
         "reset_cache": auth_mod,

@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from html import unescape
 from pathlib import Path
 
 import httpx
@@ -467,6 +468,10 @@ def test_candidate_slugs_drop_suffixes_and_keep_case_where_it_matters():
     assert candidate_slugs("LLC") == {}
 
 
+def _picked(html: str) -> str:
+    return unescape(re.search(r'name="pick" value="([^"]+)"', html).group(1))
+
+
 def test_company_board_lookup_finds_a_lever_board_and_adds_it():
     lever = json.loads((FIXTURES / "lever.json").read_text(encoding="utf-8"))
     with respx.mock(assert_all_called=False) as mock:
@@ -474,28 +479,17 @@ def test_company_board_lookup_finds_a_lever_board_and_adds_it():
             return_value=httpx.Response(200, json=lever))
         mock.route().mock(return_value=httpx.Response(404, json={}))
         with _client() as c:
-            r = c.post("/sources/company-board", data={"company": "Acme, LLC"})
+            r = c.post("/sources/check/company", data={"q": "Acme, LLC"})
+            assert _run(_rows()) == {}  # the person confirms the company (review finding 12)
+            c.post("/sources/add/name", data={"pick": _picked(r.text)})
     assert r.status_code == 200
-    assert "Found a Lever board called acme with 2 open jobs" in r.text
-    assert "switched off" in r.text  # the operator confirms the company (review finding 12)
+    assert "Lever job board · 2 open roles" in r.text
     assert hit.called
     ua = hit.calls.last.request.headers["user-agent"]
     assert ua.startswith("Kestrel/")  # the descriptive agent (hard rule 7)
-    row = _run(_rows())["Acme jobs (Lever)"]
+    (row,) = _run(_rows()).values()
     assert row.kind == "lever" and row.config == {"company": "acme"}
-    assert row.origin == "custom" and row.track == "employment" and not row.enabled
-
-
-def test_company_board_lookup_failure_says_so_and_adds_nothing():
-    with respx.mock(assert_all_called=False) as mock:
-        route = mock.route().mock(return_value=httpx.Response(404, json={}))
-        with _client() as c:
-            r = c.post("/sources/company-board", data={"company": "Nobody Corp"})
-    assert r.status_code == 200
-    assert "No public Greenhouse, Lever, Ashby or SmartRecruiters board was found" in r.text
-    assert 'data-testid="add-source"' in r.text  # Add a source is right there
-    assert 0 < route.call_count <= 12  # bounded
-    assert _run(_rows()) == {}
+    assert row.origin == "custom" and row.track == "employment" and row.enabled
 
 
 def test_a_greenhouse_board_with_no_jobs_is_not_a_match():
@@ -505,15 +499,17 @@ def test_a_greenhouse_board_with_no_jobs_is_not_a_match():
         mock.get(url).mock(return_value=httpx.Response(200, json={"jobs": []}))
         mock.route().mock(return_value=httpx.Response(404))
         with _client() as c:
-            r = c.post("/sources/company-board", data={"company": "Acme"})
-    assert "No public" in r.text
+            r = c.post("/sources/check/company", data={"q": "Acme"})
+    assert "No board found for Acme" in r.text
     with respx.mock(assert_all_called=False) as mock:
         mock.get(url).mock(return_value=httpx.Response(200, json=gh))
         mock.route().mock(return_value=httpx.Response(404))
         with _client() as c:
-            r = c.post("/sources/company-board", data={"company": "Acme"})
-    assert "Found a Greenhouse board called acme" in r.text
-    assert _run(_rows())["Acme jobs (Greenhouse)"].config == {"token": "acme"}
+            r = c.post("/sources/check/company", data={"q": "Acme"})
+            c.post("/sources/add/name", data={"pick": _picked(r.text)})
+    assert "Greenhouse job board" in r.text
+    (row,) = _run(_rows()).values()
+    assert row.config == {"token": "acme"}
 
 
 # ------------------------------------------------------------------------------------ SAM.gov

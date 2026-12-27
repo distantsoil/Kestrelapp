@@ -39,6 +39,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from kestrel.config import Settings
+from kestrel.db import send_mark
 from kestrel.db.base import utcnow_iso
 from kestrel.db.models import Org, OrgSummary, Setting, Task
 from kestrel.llm.engine_cycle import engine_unreachable
@@ -543,16 +544,37 @@ async def request_org_summary(
     return True
 
 
-async def hold_for_confirmation(session: AsyncSession, org_id: int) -> None:
-    """Remember that a manual Refresh was held because Tier 2 went online after the click. The
-    caller commits."""
+async def hold_for_confirmation(
+    session: AsyncSession, org_id: int, *, confirmed: bool = False
+) -> None:
+    """Remember that a manual Refresh was held because Tier 2 went online after the click.
+    `confirmed`: it had been confirmed for another model or address, so a request may already
+    have gone there (a send cut off by a quit) and the card must not say nothing was sent
+    (D-UI-39208). The caller commits."""
     key = _HOLD_KEY.format(org_id=org_id)
+    value = {"at": utcnow_iso(), "confirmed": confirmed}
     row = await session.get(Setting, key)
     if row is None:
-        session.add(Setting(key=key, value={"at": utcnow_iso()}))
+        session.add(Setting(key=key, value=value))
     else:
-        row.value = {"at": utcnow_iso()}
+        row.value = value
         row.updated_at = utcnow_iso()
+
+
+async def held_after_a_confirmation(session: AsyncSession, org_id: int) -> bool:
+    """Also True for a hold recorded before `confirmed` was: Kestrel cannot know then."""
+    row = await session.get(Setting, _HOLD_KEY.format(org_id=org_id))
+    return bool(row is not None and isinstance(row.value, dict)
+                and row.value.get("confirmed", True))
+
+
+async def send_cut_off(session: AsyncSession, org_id: int) -> bool:
+    """The company's newest summary task was closed because its send was cut off."""
+    return send_mark.cut_off((await session.execute(
+        select(Task).where(
+            Task.type == TASK_TYPE, func.json_extract(Task.payload, "$.org_id") == org_id,
+        ).order_by(Task.id.desc()).limit(1)
+    )).scalar_one_or_none())
 
 
 async def clear_hold(session: AsyncSession, org_id: int) -> None:
@@ -562,8 +584,17 @@ async def clear_hold(session: AsyncSession, org_id: int) -> None:
 
 
 async def is_held(session: AsyncSession, org_id: int) -> bool:
-    """A Refresh is waiting for the operator to confirm the online send."""
-    return await session.get(Setting, _HOLD_KEY.format(org_id=org_id)) is not None
+    """A Refresh is waiting: for the operator to confirm the online send, or, confirmed, in the
+    queue until online models are in use again (D-UI-37609)."""
+    from kestrel.queue.queue import DEFER_REASON_KEY, REASON_APPROVAL, is_deferred
+
+    if await session.get(Setting, _HOLD_KEY.format(org_id=org_id)) is not None:
+        return True
+    return (await session.execute(select(Task.id).where(
+        Task.type == TASK_TYPE, Task.status == "pending", is_deferred(),
+        func.json_extract(Task.payload, "$.org_id") == org_id,
+        func.json_extract(Task.payload, f"$.{DEFER_REASON_KEY}") == REASON_APPROVAL,
+    ).limit(1))).first() is not None
 
 
 async def refresh_summary(session: AsyncSession, org_id: int) -> bool:
@@ -691,7 +722,7 @@ async def drain_org_summaries(
     unexpected failure goes back to the queue while attempts remain; a quarantined reply completes
     the task (the raw reply is kept; retrying would loop). Never raises into the worker cycle."""
     from kestrel.interview.story_task import LEASE_S, _renew
-    from kestrel.queue.queue import REASON_CREDIT, TaskQueue
+    from kestrel.queue.queue import REASON_APPROVAL, REASON_CREDIT, REASON_SERVICE, TaskQueue
 
     get = acquire or acquire_public_excerpts
     from kestrel.pipeline.worker import engine_lost_for, local_engine_ready
@@ -716,35 +747,55 @@ async def drain_org_summaries(
             async with sm() as s:
                 org = await s.get(Org, org_id)
                 from kestrel.llm.consent import (
+                    configured_model,
                     destination_id,
                     held_for_approval,
                     online_send_held,
+                    step_held,
                     tier_goes_online,
                 )
                 from kestrel.services.setting_overrides import load_settings_with_db
 
                 live_settings = await load_settings_with_db(s)
                 live_dest = destination_id(live_settings, "tier2")
-                client_dest = destination_id(getattr(client, "settings", settings), "tier2")
-                online_now = await _runs_online(s) and not (
+                client_settings = getattr(client, "settings", settings)
+                client_dest = destination_id(client_settings, "tier2")
+                held = None if payload.get("automatic") else step_held(live_settings, ("tier2",))
+                online = await _runs_online(s)
+                confirmed = bool(
                     payload.get(CONFIRMED_ONLINE_KEY)
                     and payload.get(CONFIRMED_MODEL_KEY) == await _configured_model(s)
                     and payload.get(CONFIRMED_DEST_KEY) == await _configured_dest(s)
-                    and payload.get(CONFIRMED_DEST_KEY) == client_dest
-                    and not held_for_approval(live_settings, ("tier2",), payload)
+                )
+                if online and confirmed and await queue.hold_if_stopped(
+                        task.id, live_settings, "tier2", worker_id=wid):
+                    break  # confirmed for this service: it waits until it can be sent there
+                online_now = online and not (
+                    confirmed and not held_for_approval(live_settings, ("tier2",), payload)
                 )
                 if online_now and payload.get("automatic"):
                     # Tier 2 became an online model after this was queued: only the operator's
                     # Refresh may send anything there, so the automatic task is dropped.
                     outcome = Outcome("skipped", error="tier 2 is online now")
+                elif held is not None:
+                    # The step's own service is held (issue 321): the Refresh waits for Connect
+                    # with its try and its confirmation kept, like every other queued kind.
+                    outcome = Outcome("held", error=held)
                 elif online_now:
                     # A manual Refresh queued on a local model: nothing is sent. The page asks
                     # the operator to Refresh again, which shows what would be sent.
-                    await hold_for_confirmation(s, org_id)
+                    await hold_for_confirmation(
+                        s, org_id, confirmed=bool(payload.get(CONFIRMED_ONLINE_KEY)))
                     await s.commit()
                     outcome = Outcome(
                         "skipped", error="waiting for the online send to be confirmed"
                     )
+                elif online and client_dest != live_dest:
+                    # Confirmed for the service set now, and this worker's cycle began under
+                    # other settings: the next cycle, built from the stored ones, runs it.
+                    await queue.defer(task.id, "held: the model settings changed; it runs next",
+                                      worker_id=wid, reason=REASON_APPROVAL)
+                    break
                 elif org is None:
                     outcome = Outcome("skipped", error="the company no longer exists")
                 else:
@@ -754,12 +805,25 @@ async def drain_org_summaries(
                         latest_dest = destination_id(latest, "tier2")
                     online_send = (tier_goes_online(live_settings, "tier2")
                                    or tier_goes_online(latest, "tier2"))
-                    if online_send and (
-                        latest_dest != live_dest
+                    held = step_held(live_settings, ("tier2",)) or step_held(latest, ("tier2",))
+                    if online_send and held is not None:
+                        outcome = Outcome("held", error=held)
+                    elif online and await queue.hold_if_stopped(
+                            task.id, live_settings, "tier2", worker_id=wid):
+                        break  # online went off while the pages were read: it waits, unsent
+                    elif online_send and (
+                        # Online came back while the pages were read: the confirmation still
+                        # names exactly this model at this address, so it is not asked again.
+                        (latest_dest != live_dest and not (
+                            payload.get(CONFIRMED_ONLINE_KEY)
+                            and payload.get(CONFIRMED_MODEL_KEY)
+                            == configured_model(latest, "tier2")
+                            and payload.get(CONFIRMED_DEST_KEY) == latest_dest))
                         or online_send_held(latest) is not None
                         or held_for_approval(latest, ("tier2",), payload)
                     ):
-                        await hold_for_confirmation(s, org_id)
+                        await hold_for_confirmation(
+                            s, org_id, confirmed=bool(payload.get(CONFIRMED_ONLINE_KEY)))
                         await s.commit()
                         outcome = Outcome("skipped", error="online consent changed")
                     else:
@@ -773,6 +837,9 @@ async def drain_org_summaries(
 
             log.warning("org_summary_failed", task=task.id, error_type=type(exc).__name__,
                         reason=classify_model_failure(exc)[0])
+            if await queue.hold_if_stopped(
+                    task.id, getattr(client, "settings", settings), "tier2", worker_id=wid):
+                break  # the send was stopped, the task did not fail
             if await queue.fail(task.id, failure_record(exc), worker_id=wid, retry=True,
                                 engine_wait=engine_unreachable(exc)) == "dead":
                 await _note_dead(sm, int((task.payload or {}).get("org_id") or 0))
@@ -781,12 +848,19 @@ async def drain_org_summaries(
             beat.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await beat
+        if outcome.status == "held":
+            await queue.defer(
+                task.id, f"held: {outcome.error}", worker_id=wid, reason=REASON_SERVICE)
+            break
         if outcome.status == "error" and outcome.out_of_credit:
             await queue.defer(
                 task.id, outcome.error or "", worker_id=wid, reason=REASON_CREDIT
             )
             break
         if outcome.status == "error":
+            if await queue.hold_if_stopped(
+                    task.id, client_settings, "tier2", worker_id=wid):
+                break  # the send was stopped, the task did not fail
             status = await queue.fail(task.id, outcome.error or "error", worker_id=wid, retry=True,
                                       engine_wait=outcome.engine_unreachable)
             if status == "dead":

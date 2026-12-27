@@ -17,11 +17,7 @@
 
   /* The app's own Reduce motion switch (Settings, data-reduce-motion="1" on <html>) as well as
      the OS setting (D-UI-321). */
-  function reduced() {
-    var h = doc.documentElement;
-    if (h && h.getAttribute('data-reduce-motion') === '1') return true;
-    return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-  }
+  function reduced() { return window.KUI.reduced(); }
   function $(sel, root) { return (root || doc).querySelector(sel); }
   function page() { return $('#qr'); }
   function track() { var p = page(); return p ? p.getAttribute('data-track') : ''; }

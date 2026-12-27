@@ -41,6 +41,8 @@ class OutOfCredit(UserFacingError, RuntimeError):
     """The provider said the key has no credit left. The message is authored (names the provider
     and its billing page); it never contains the provider's own text."""
 
+    code = "ONL-002"
+
     def __init__(self, provider: str, *, sent: bool = True) -> None:
         super().__init__(credit_message(provider))
         self.provider = provider

@@ -13,7 +13,6 @@ more than one offer is open. Three tabs: Compare, Negotiate and History.
   POST /offers/{track}/{id}/outcome    I accepted, I declined, It expired (each with Undo)
   POST /offers/{track}/{id}/reopen     Reopen, and the Undo of the three above
   POST /offers/weights                 how much each comparison row counts
-  POST /offers/{id}/qual               the older all-at-once ratings form (kept for callers)
   POST /offers/{pursuit_id}/scripts    the draft reply
 
 Three hard rules are enforced here, not merely in the modules underneath:
@@ -28,8 +27,9 @@ Three hard rules are enforced here, not merely in the modules underneath:
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import replace
-from datetime import timedelta
+from datetime import date, timedelta
 from html import escape
 from typing import Any
 
@@ -54,7 +54,11 @@ from kestrel.db.models import (
 from kestrel.intelligence.comp import MIN_OBSERVATIONS, comp_range
 from kestrel.llm import client as llm_client
 from kestrel.llm.consent import tier_is_hosted
-from kestrel.negotiation.benchmark import benchmark_offer
+from kestrel.negotiation.benchmark import (
+    benchmark_offer,
+    current_offers,
+    received_day,
+)
 from kestrel.negotiation.compare import QUAL_AXES
 from kestrel.negotiation.scripts import ScriptResult, _pp, draft_scripts
 from kestrel.pipeline.profile import load_profile
@@ -104,19 +108,28 @@ _TERM_FIELDS = (
     "payment_terms", "exclusivity", "equity_description", "level_title", "reports_to",
     "location_policy", "expenses", "renewal_terms", "ip_terms",
 )
-# The sheet's fields per track: (form name, kind) where kind is f(loat), i(nt) or s(tring).
+# The sheet's fields per track: (form name, kind) where kind is text or one of ov.NUMBER_FIELDS.
 _FIELDS = {
     "employment": (
-        ("base", "f"), ("bonus_target_pct", "f"), ("equity_description", "s"),
-        ("equity_value_estimate", "f"), ("signing", "f"), ("benefits_notes", "s"),
-        ("pto_days", "i"), ("start_date", "s"), ("deadline", "s"), ("level_title", "s"),
-        ("reports_to", "s"), ("location_policy", "s"), ("notes_md", "s"),
+        ("base", "yearly"), ("bonus_target_pct", "percent"), ("equity_description", "text"),
+        ("equity_value_estimate", "once"), ("signing", "once"), ("benefits_notes", "text"),
+        ("pto_days", "days"), ("start_date", "text"), ("deadline", "text"),
+        ("level_title", "text"), ("reports_to", "text"), ("location_policy", "text"),
+        ("notes_md", "text"),
     ),
     "consulting": (
-        ("day_rate", "f"), ("days_committed", "i"), ("duration_weeks", "i"),
-        ("payment_terms", "s"), ("expenses", "s"), ("renewal_terms", "s"), ("exclusivity", "s"),
-        ("ip_terms", "s"), ("notice_period", "s"), ("deadline", "s"), ("notes_md", "s"),
+        ("day_rate", "daily"), ("days_committed", "days"), ("duration_weeks", "weeks"),
+        ("payment_terms", "text"), ("expenses", "text"), ("renewal_terms", "text"),
+        ("exclusivity", "text"), ("ip_terms", "text"), ("notice_period", "text"),
+        ("deadline", "text"), ("notes_md", "text"),
     ),
+}
+# The number fields as the sheet (partials/offer_sheet.html) labels them.
+_NUMBER_LABELS = {
+    "base": "Base salary", "bonus_target_pct": "Bonus target %", "signing": "Signing bonus",
+    "equity_value_estimate": "Equity value", "pto_days": "Time off (days)",
+    "day_rate": "Day rate", "days_committed": "Days committed",
+    "duration_weeks": "Length in weeks",
 }
 
 
@@ -141,26 +154,13 @@ async def _names(session: AsyncSession, pursuit: Pursuit) -> tuple[Opportunity |
 
 async def _offer_rows(session: AsyncSession, track: str) -> list[dict]:
     """The latest offer per pursuit on this track, kept when it is open, or closed within the last
-    two weeks (a closed card stays, dimmed, so Reopen and Undo have somewhere to live). Mirrors the
-    "latest offer per pursuit" rule benchmark_offer itself uses (kestrel/negotiation/benchmark.py
-    `_latest_offer`) so the list and the benchmark never disagree about which offer is current."""
-    model = _model_for_track(track)
-    rows = (
-        (
-            await session.execute(
-                select(model).order_by(model.pursuit_id, model.received_at.desc(), model.id.desc())
-            )
-        )
-        .scalars()
-        .all()
-    )
+    two weeks (a closed card stays, dimmed, so Reopen and Undo have somewhere to live). Which offer
+    is the latest is benchmark's own rule, so the list and the benchmark never disagree."""
+    model: Any = _model_for_track(track)
+    rows = (await session.execute(select(model))).scalars()
     out: list[dict] = []
-    seen: set[int] = set()
     cutoff = today() - timedelta(days=ov.RECENT_CLOSED_DAYS)
-    for o in rows:
-        if o.pursuit_id in seen:
-            continue
-        seen.add(o.pursuit_id)
+    for o in current_offers(rows):
         pursuit = await session.get(Pursuit, o.pursuit_id)
         if pursuit is None or (pursuit.track or "employment") != track:
             continue
@@ -182,14 +182,15 @@ async def _past_offers(session: AsyncSession, track: str) -> list[dict]:
         (
             await session.execute(
                 select(model).where(model.status.in_(_CLOSED_STATUSES))
-                .order_by(model.received_at.desc(), model.id.desc())
             )
         )
         .scalars()
         .all()
     )
     out = []
-    for o in rows:
+    for o in sorted(
+        rows, key=lambda o: (received_day(o.received_at) or date.min, o.id), reverse=True
+    ):
         pursuit = await session.get(Pursuit, o.pursuit_id)
         if pursuit is None or (pursuit.track or "employment") != track:
             continue
@@ -408,7 +409,7 @@ async def _history_rows(session: AsyncSession, track: str, fmt: str) -> list[dic
             "value": ov.day_rate(value) if con else ov.money_k(value),
             "outcome": ov.OUTCOME_WORDS.get(o.status, o.status),
             "good": o.status == "accepted",
-            "when": ov.day_text(o.received_at, fmt),
+            "when": ov.day_text(str(received_day(o.received_at) or o.received_at), fmt),
         })
     return out
 
@@ -484,7 +485,7 @@ async def _market_groups(session: AsyncSession, track: str) -> list[dict]:
 
 
 PREP_SITUATION = "first_number_deflection"  # the one draft that needs no offer (D-UI-236)
-NEGOTIATE_TIER = "tier3"  # prompt negotiate/v1 runs on this tier (llm/prompts/negotiate.v1.md)
+NEGOTIATE_TIER = "tier3"  # prompt negotiate/v3 runs on this tier (llm/prompts/negotiate.v3.md)
 _DRAFT_SENDS = (
     "the offer terms, your walk-away and ask, your proof points, the pay data Kestrel holds "
     "for similar roles and your other open offers"
@@ -668,9 +669,14 @@ async def _sheet(
         d = parse_day(raw)
         return d.isoformat() if d else ""
 
+    def shown(value: float | None) -> float | str:
+        """A stored number for its box. Infinity, which an older version could store, is blank."""
+        return value if value is not None and math.isfinite(value) else ""
+
     ctx = {
         "track": track, "con": track == "consulting", "row": row, "pursuits": pickable,
-        "pursuit_id": pursuit_id, "label": label, "day": day,
+        "pursuit_id": pursuit_id, "label": label, "day": day, "shown": shown,
+        "received": received_day(row.received_at) if row and track == "employment" else None,
         "statuses": _OPEN_STATUSES if row is None or row.status in _OPEN_STATUSES
         else (*_OPEN_STATUSES, row.status),
     }
@@ -699,8 +705,8 @@ async def edit_sheet(request: Request, track: str, offer_id: int):
 
 # ------------------------------------------------------------------------------ the values
 def _opt_float(form: Any, name: str) -> float | None:
-    """A blank or absent numeric field is None (not recorded), never 0. A 0 base or a 0 bonus
-    target is a real figure the operator typed and must survive as 0."""
+    """A number a control of this page sends (an id, a star, a slider), else None. What a person
+    types into the sheet goes through `_values`, which refuses what it cannot read."""
     raw = form.get(name)
     if raw is None:
         return None
@@ -708,9 +714,10 @@ def _opt_float(form: Any, name: str) -> float | None:
     if not text:
         return None
     try:
-        return float(text)
+        value = float(text)
     except ValueError:
         return None
+    return value if math.isfinite(value) else None
 
 
 def _opt_int(form: Any, name: str) -> int | None:
@@ -726,15 +733,23 @@ def _opt_str(form: Any, name: str) -> str | None:
     return text or None
 
 
-def _values(form: Any, track: str, *, only_present: bool) -> dict[str, Any]:
-    """The offer's own fields from a form. On edit only the fields the form carries change, so a
-    field the sheet does not show (notes, benefits) is never wiped."""
-    read = {"f": _opt_float, "i": _opt_int, "s": _opt_str}
-    return {
-        name: read[kind](form, name)
-        for name, kind in _FIELDS[track]
-        if not only_present or name in form
-    }
+def _values(form: Any, track: str, *, only_present: bool) -> dict[str, Any] | str:
+    """The offer's own fields from a form, or a sentence naming the first number field that cannot
+    be read (D-UI-39756). On edit only the fields the form carries change, so a field the sheet
+    does not show (notes, benefits) is never wiped. A blank number is None (not recorded), never
+    0: a 0 base or a 0 bonus target is a real figure and survives as 0."""
+    out: dict[str, Any] = {}
+    for name, kind in _FIELDS[track]:
+        if only_present and name not in form:
+            continue
+        text = _opt_str(form, name)
+        out[name] = text
+        if kind != "text" and text is not None:
+            out[name] = ov.read_number(text, kind)
+            if out[name] is None:
+                return (f"Nothing was saved. Kestrel could not read {_NUMBER_LABELS[name]}. "
+                        f"{ov.NUMBER_FIELDS[kind][1]}")
+    return out
 
 
 def _parse_qual(form: Any) -> dict[str, float] | None:
@@ -777,7 +792,7 @@ async def record_offer(request: Request):
             return _form_error("That application no longer exists.")
         # D-RR1-2: the PURSUIT's track is authoritative, never the form's. A form's track select
         # could default to employment regardless of the pursuit, so a consulting pursuit's offer
-        # was filed in the employment table -- which `benchmark_offer` and `_latest_offer`, both of
+        # was filed in the employment table -- which `benchmark_offer` and `latest_offer`, both of
         # which pick the table from `pursuit.track`, never read. The offer was invisible.
         track = pursuit.track or "employment"
         if track not in ("employment", "consulting"):
@@ -785,11 +800,14 @@ async def record_offer(request: Request):
         status = str(form.get("status") or "verbal")
         if status not in _OFFER_STATUSES:
             return _form_error("Unknown offer status.")
+        values = _values(form, track, only_present=False)
+        if isinstance(values, str):
+            return _form_error(values)
         received = _opt_str(form, "received_at") or utcnow_iso()
         model = _model_for_track(track)
         row = model(
             pursuit_id=pursuit_id, status=status, qual_json=_parse_qual(form), received_at=received,
-            **_values(form, track, only_present=False),
+            **values,
         )
         s.add(row)
         # A recorded offer means the pursuit is being negotiated: move it there so the pursuit
@@ -822,11 +840,14 @@ async def edit_offer(request: Request, track: str, offer_id: int):
     status = str(form.get("status") or "")
     if status and status not in _OFFER_STATUSES:
         return _form_error("Unknown offer status.")
+    values = _values(form, track, only_present=True)
+    if isinstance(values, str):
+        return _form_error(values)
     async with sessionmaker()() as s:
         row = await s.get(model, offer_id)
         if row is None:
             return _form_error("That offer no longer exists.")
-        for name, value in _values(form, track, only_present=True).items():
+        for name, value in values.items():
             setattr(row, name, value)
         if status:
             row.status = status
@@ -861,52 +882,6 @@ async def rate(request: Request, track: str, offer_id: int):
         await s.commit()
     ctx = await _offers_ctx(request)
     return templates().TemplateResponse(request, "partials/offer_matrix.html", ctx)
-
-
-@router.post("/offers/{offer_id}/qual", response_class=HTMLResponse)
-async def save_qual(request: Request, offer_id: int):
-    """Save the operator's 0-5 ratings, all at once. These are judgments the tool must not make
-    for them (compare.OfferComp.qual).
-
-    The posted `track` selects the table, and the lookup resolves inside that ONE table.
-    `Offer.id` and `EngagementOffer.id` are independent sequences, so both tables hand out id 1 to
-    their first row: resolving a bare id against `Offer` first meant rating a consulting offer
-    silently overwrote an unrelated employment offer's ratings (review). With no `track`
-    posted, an id that exists in BOTH tables is refused rather than guessed.
-    """
-    form = await request.form()
-    qual = _parse_qual(form)
-    track = str(form.get("track") or "").strip()
-    async with sessionmaker()() as s:
-        models: list = []
-        model = _model_for_track(track)
-        if model is not None:
-            models = [model]
-        elif not track:
-            models = [Offer, EngagementOffer]
-        else:
-            return HTMLResponse(
-                f'<div class="warnbox" role="status">Unknown track: {escape(track)}</div>'
-            )
-        row = None
-        for candidate in models:
-            found = await s.get(candidate, offer_id)
-            if found is not None:
-                if row is None:
-                    row = found
-                else:
-                    # Ambiguous without a track: refuse rather than write to a coin toss.
-                    return HTMLResponse(
-                        '<div class="warnbox" role="status">That id matches both an employment '
-                        "and a consulting offer. Re-save from the offer's own card.</div>"
-                    )
-        if row is None:
-            return HTMLResponse(
-                '<div class="warnbox" role="status">That offer no longer exists.</div>'
-            )
-        row.qual_json = qual
-        await s.commit()
-    return await _list_response(request, "Ratings saved.")
 
 
 @router.post("/offers/weights", response_class=HTMLResponse)
@@ -1010,6 +985,9 @@ def _script_flags(flags: list[dict], picked: dict) -> list[dict]:
     return keep
 
 
+_LEFT_OUT = "Kestrel left out a draft that mentioned another offer, because you have none recorded."
+
+
 def _draft_panel(request: Request, **ctx: Any) -> Any:
     return templates().TemplateResponse(request, "partials/offer_scripts.html", ctx)
 
@@ -1096,6 +1074,8 @@ async def _write_draft(request: Request, pursuit_id: int | None):
                     # Confidential mode: model prose names the current employer like anything
                     # else on this page does, so it is redacted the same way.
                     result = _redact_scripts(result, emp_map, enabled=conf_on)
+                    if pursuit_id is None:  # an offer recorded since this page was opened
+                        result.competing = any(r["open"] for r in await _offer_rows(s, track))
                 points: list[tuple[str, str]] = []
                 profile = load_profile(track) if (pursuit or pursuit_id is None) else None
                 for p in getattr(profile, "proof_points", None) or []:
@@ -1116,19 +1096,22 @@ async def _write_draft(request: Request, pursuit_id: int | None):
                 ),
                 result=None,
             )
-        # The draft is the script for the situation asked for; a model that answered with another
-        # one still shows what it wrote, under its own name.
+        # The draft is the script for the situation asked for; with none asked for, the first one.
         picked = next((x for x in result.scripts if x.get("scenario") == chosen), None) \
             or (result.scripts[0] if result.scripts else None)
         if picked is None:
             return _draft_panel(
                 request,
-                error="Kestrel will not draft that one: it needs a real second offer on record.",
+                error="Kestrel will not draft that one: it needs a real second offer on record."
+                if chosen == "competing_offer"
+                else f"{_LEFT_OUT} Try again." if result.left_out
+                else "Kestrel could not draft this right now. Try again.",
                 result=None,
             )
         paras = [ov.highlight(t, points) for t in ov.paragraphs(picked.get("script"))]
         return _draft_panel(
             request, error=None, result=result, script=picked, paras=paras,
+            left_out=_LEFT_OUT if result.left_out else None,
             script_flags=_script_flags(result.style_flags, picked),
             situation_name=names.get(picked.get("scenario"), "")
             or str(picked.get("scenario", "")).replace("_", " ").capitalize(),

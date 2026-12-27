@@ -360,7 +360,7 @@ async def scan_choose(request: Request):
 
     from kestrel.analytics.progress import tier2_label
     from kestrel.llm.consent import approval_for
-    from kestrel.services.online_consent import merge_approvals
+    from kestrel.services.online_consent import RUN_TIERS, merge_approvals
     from kestrel.services.setting_overrides import load_settings_with_db
     from kestrel.services.tracks import load_enabled
     from kestrel.web.pages import rescore as rs
@@ -381,11 +381,12 @@ async def scan_choose(request: Request):
             )
         ).scalars().all()
     local, local_note = await asyncio.to_thread(rs._local_models, settings)
-    label, _name, _raw, hosted, reasons, hosted_note = await rs._hosted_models(settings)
+    label, backend, _raw, hosted, reasons, hosted_note = await rs._hosted_models(settings)
     bases = await rs._bases()
     page = request.query_params.get("page") == "1" and not request.headers.get("HX-Request")
     ctx = {
         **rs.usual_model_ctx(settings, bases),
+        **rs.ask_ctx(settings, RUN_TIERS, local=local, backend=backend, hosted=hosted),
         "searches": [{"id": x.id, "name": x.name} for x in searches],
         "consent": consent,
         "local_labels": {m: rs.friendly_name(m, bases) for m in local},
@@ -425,10 +426,10 @@ async def scan_start(request: Request):
     from fastapi.responses import RedirectResponse
 
     from kestrel.ingest.scheduler import enqueue_all_scrapes
-    from kestrel.llm.consent import settings_with_override
     from kestrel.queue.queue import TaskQueue
-    from kestrel.services.online_consent import approval_problem
+    from kestrel.services.online_consent import CHANGED, RUN_TIERS, approval_problem
     from kestrel.services.setting_overrides import load_settings_with_db
+    from kestrel.web.pages.rescore import not_shown, run_settings
     from kestrel.web.pages.sources import _run_choice
 
     form = await request.form()
@@ -448,12 +449,9 @@ async def scan_start(request: Request):
         override, label, refused = await _run_choice(s, None, form)
         if refused is None:
             settings = await load_settings_with_db(s)
-            effective = settings
-            if override is not None:
-                effective = settings_with_override(settings, "tier2", override)
             problem = await approval_problem(
-                s, effective, ("tier1", "tier2", "trigger"), form
-            )
+                s, run_settings(settings, override), RUN_TIERS, form
+            ) or (CHANGED if not_shown(settings, RUN_TIERS, override, form) else None)
             if problem:
                 refused = (_refusal_code(problem), problem)
     if refused is not None:
@@ -717,10 +715,12 @@ async def _scan_row(s: AsyncSession) -> dict[str, Any]:
 
 def _provider_name(key: str) -> str:
     """The provider's own name for the readout ("OpenRouter key"), from the backend key."""
+    from kestrel.llm import providers as prov
     from kestrel.services.other_service import label as own_label
 
-    names = {"openrouter": "OpenRouter", "openmodel": "OpenModel", "anthropic": "Anthropic",
-             "openai": "OpenAI"}
+    # The shipped services' own labels, without the part in brackets: the sidebar is narrow.
+    names = {k: p["label"].split(" (")[0]
+             for pid, p in prov.PRESETS.items() for k in (pid, p["backend"])}
     # A service of the person's own by their name for it, never its id (issue 321).
     return own_label(key) or names.get(
         str(key).lower(), str(key).replace("_", " ").title() or "Online")
@@ -825,8 +825,12 @@ def _hosted_row(settings: Settings) -> dict[str, Any]:
         if bool(b.api_key) or prov.secret_present(b.api_key_env)
     ]
     if present:
-        return {"state": "good", "label": f"Online key present · {_provider_name(present[0])}",
-                "key_present": True, "provider": _provider_name(present[0])}
+        from kestrel.services.other_service import used_backend
+
+        used = used_backend(settings)  # the one in use, not merely the first with a key
+        provider = _provider_name(used if used in present else present[0])
+        return {"state": "good", "label": f"Online key present · {provider}",
+                "key_present": True, "provider": provider}
     return {"state": "warn", "label": "Online deeper-read key: not set", "key_present": False}
 
 

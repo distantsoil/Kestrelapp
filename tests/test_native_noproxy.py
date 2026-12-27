@@ -144,20 +144,16 @@ def test_tuning_a_model_never_goes_through_a_proxy(wire):
 
 
 def test_a_tier_switch_unload_never_goes_through_a_proxy(wire):
+    from kestrel.llm.client import note_used
     from kestrel.pipeline.worker import Worker
 
     w = Worker.__new__(Worker)
-    w._settings = load_settings()
-    pending = {"t1": 3, "t2": 2}
-
-    async def count(task_type):
-        return pending[task_type]
-
-    w._pending_count = count
+    w._settings, w._local_models = load_settings(), {}
+    note_used(w._settings.llm.tiers["tier1"].model, LOOPBACK)  # it ran on the Ollama here
 
     async def go():
-        await w._unload_previous_tier("t1")
-        await w._unload_previous_tier("t2")
+        await w._unload_previous_tier("t1", w._settings)
+        await w._unload_previous_tier("t2", w._settings)
 
     asyncio.run(go())
     _direct(wire, 1)

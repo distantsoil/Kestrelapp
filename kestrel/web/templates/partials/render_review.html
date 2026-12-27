@@ -10,7 +10,6 @@
       <a class="k-link" href="/documents">Profile › Documents</a>.</p>
   </div>
 {% else %}
-  {% if wording_notice %}<p class="saved" role="status" data-testid="wording-notice">{{ wording_notice }}</p>{% endif %}
   {{ M.warn(ctx) }}
   {{ M.head(ctx) }}
   {{ M.proof(ctx) }}

@@ -110,9 +110,9 @@ def bind_free_port(*, ladder: bool = True, host: str | None = None) -> tuple[soc
         sock.close()
 
 
-def write_runtime(port: int, pid: int) -> None:
+def write_runtime(port: int, pid: int, **extra: str) -> None:
     paths.ensure_dirs()
-    paths.runtime_json().write_text(json.dumps({"port": port, "pid": pid}), encoding="utf-8")
+    paths.replace_text(paths.runtime_json(), json.dumps({"port": port, "pid": pid, **extra}))
 
 
 GRACEFUL_REQUEST_S = 1  # open web requests get this long at quit, then they are cancelled (D-UI-90)
@@ -215,12 +215,12 @@ def serve(
     """Blocking headless serve for `kestrel serve`. Writes runtime.json, serves until interrupted,
     and removes runtime.json on exit. `announce` (the CLI passes typer.echo) always receives the
     bound URL; `open_browser` None means should_open_browser()."""
-    from kestrel.db import migrate
+    from kestrel.services import unfinished
 
     _configure_serve_logging(log_level)
-    migrate.run_migrations()
+    unfinished.open_database()
     sock, port = bind_free_port()
-    write_runtime(port, os.getpid())
+    write_runtime(port, os.getpid(), command="serve")  # no window here: the app opens this address
     server = _make_server(build_app(worker=worker), log_level=log_level)
     url = f"http://127.0.0.1:{port}/"
     log.info("kestrel serve", port=port, pid=os.getpid(), worker=worker)
@@ -237,8 +237,7 @@ def serve(
         if announce is not None:
             announce("Kestrel stopped.")
     finally:
-        with contextlib.suppress(OSError):
-            paths.runtime_json().unlink()
+        paths.remove_own_runtime_json()
 
 
 def wait_for_health(port: int, timeout: float = 30.0) -> bool:
