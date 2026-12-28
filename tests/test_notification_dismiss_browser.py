@@ -255,7 +255,8 @@ def test_the_panel_needs_no_stylesheet_the_page_has_not_loaded(live):
     list. Every sheet asked for after the page has loaded is refused here, so a panel that still
     needs one is seen without it (D-UI-40278)."""
     base, browser, ids = live
-    ctx = browser.new_context(viewport={"width": 1280, "height": 900})
+    ctx = browser.new_context(viewport={"width": 1280, "height": 900},
+                              service_workers="block")  # else a sheet can skip the route below
     try:
         page = ctx.new_page()
         page.goto(f"{base}/help")

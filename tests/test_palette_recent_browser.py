@@ -178,7 +178,10 @@ def test_recent_shows_nothing_when_the_server_cannot_answer(live, monkeypatch):
         monkeypatch.setattr("kestrel.web.pages.chrome._recent_ids", broken, raising=False)
         for _again in range(2):
             answers: list[int] = []
-            page.once("response", lambda r, got=answers: got.append(r.status))
+            # The page's own refreshes answer 200 at any moment: only the list's answer counts.
+            page.on("response", lambda r, got=answers: got.append(r.status)
+                    if "/palette/search?roles=" in r.url else None)
+            page.evaluate("() => fetch('/status/rail').then(r => r.text())")
             _open(page)
             for _ in range(400):
                 if answers:
