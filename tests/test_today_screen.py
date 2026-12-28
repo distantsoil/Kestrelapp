@@ -522,6 +522,7 @@ def _expected_badge(status: str, problems: int, failed: int, cut: int, first_run
     return "alert"  # failed, stopping, interrupted, cancelled
 
 
+@pytest.mark.timeout(240)  # near 60 s on a busy Windows computer (D-TEST-40499)
 def test_the_run_badge_shows_a_check_only_for_a_finished_run(monkeypatch):
     """Every run status, with and without a problem, a failed role, a cut-off search, the
     first-run (tour) view and a next scheduled run: the check shows only when the pill is

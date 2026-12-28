@@ -1996,8 +1996,9 @@ def test_the_ci_test_job_has_a_time_limit_well_under_the_default():
     job measured about 92 minutes and Ubuntu about 49, so the limits were 120 and 90; D-CI-1005
     (2026-12-02) raised Windows to 150 as a stopgap, still far under 6 hours."""
     limit = _workflow("ci.yml")["jobs"]["test"].get("timeout-minutes")
-    # D-CI-1005 (2026-12-02): Windows is 150 for a stopgap until 2026-12-16; Ubuntu stays 90.
-    assert limit == "${{ matrix.os == 'windows-latest' && 150 || 90 }}"
+    # D-CI-1005 (2026-12-02): Windows is 150 for a stopgap until 2026-12-16.
+    # D-CI-40500 (2026-12-27): Ubuntu is 120; a slow runner was stopped at 90 with nothing failed.
+    assert limit == "${{ matrix.os == 'windows-latest' && 150 || 120 }}"
 
 
 def test_the_ci_pytest_step_writes_timing_without_changing_its_result():

@@ -483,6 +483,7 @@ def test_release_fetches_the_model_before_every_build():
         assert fetch < build, job
 
 
+@pytest.mark.timeout(240)  # near 60 s on a busy Windows computer (D-TEST-40499)
 def test_notices_carry_the_model_notice_and_onnxruntime_third_party_notices(tmp_path):
     from kestrel.services import notices
 

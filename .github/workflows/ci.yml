@@ -39,12 +39,14 @@ jobs:
     # Re-measured 2026-12-02 from GitHub run data, Windows job minutes: wave 5 PR 113, wave 5
     # main 102, wave 6 PR 86, wave 6 main 99, wave 7 at least 120 (cancelled at the old limit with
     # pytest at 100 percent, run 46903341652). Ubuntu 43 to 55, so its 90 stays.
+    # Ubuntu is 120 since 2026-12-27 (D-CI-40500): 26,000 tests took 77 minutes on one runner, and a
+    # slower one was stopped at 90 with 90 percent done and nothing failed.
     # STOPGAP (D-CI-1005): Windows is 150 until the review on 2026-12-16, then it comes back
     # down. Standing budget: the Windows pytest stage under 75 minutes at the 95th percentile.
     # The pytest step below prints the slowest tests and a per-file table to the job summary.
     # A job cancelled at its limit leaves no timing report; the 150 minute limit exists so runs
     # finish and report; a streaming timing log is a follow-up.
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 150 || 90 }}
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 150 || 120 }}
     strategy:
       fail-fast: false
       matrix:
