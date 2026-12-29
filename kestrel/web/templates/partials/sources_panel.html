@@ -6,7 +6,6 @@
 <div id="sources-panel" class="src-panel" data-testid="sources-panel">
   {% if run_message %}{% set rv = (views | selectattr('id', 'equalto', run_message.id) | list | first) %}
   <div class="src-note" role="status" data-testid="run-result">{% if rv %}<b>{{ rv.name }}:</b> {% endif %}{{ run_message.text }}</div>{% endif %}
-  {% if lookup %}<div class="src-note {{ '' if lookup.ok else 'is-warn' }}" role="status" data-testid="lookup-result">{{ lookup.text }}</div>{% endif %}
   {% if add_message %}<div class="src-note {{ 'is-warn' if add_error else '' }}" role="status" data-testid="add-result">{{ add_message }}</div>{% endif %}
   {% if create_error %}<div class="src-note is-warn" role="status" data-testid="create-error">{{ create_error }}</div>{% endif %}
 

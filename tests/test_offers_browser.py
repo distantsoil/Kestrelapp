@@ -19,6 +19,7 @@ from tests import offers_seed
 from tests.browser import (
     LINES_JS,
     TIMER_PROBE_JS,
+    _wrap_browser,
     assert_page_remounts_clean,
     launch_sync,
     wait_for_layout,
@@ -100,6 +101,14 @@ def live(monkeypatch):
         browser = launch_sync(p)
         yield base, browser, ids
         browser.close()
+
+
+@pytest.fixture(params=["chromium", "webkit"])
+def live_both(monkeypatch, request):
+    """The same in each engine. WebKit not installed fails the test."""
+    if request.param == "webkit":
+        monkeypatch.setitem(globals(), "launch_sync", lambda p: _wrap_browser(p.webkit.launch()))
+    yield from live.__wrapped__(monkeypatch)
 
 
 @pytest.fixture
@@ -417,6 +426,101 @@ def test_record_sheet_adds_a_third_offer(live_with_pursuit):
             "document.querySelectorAll('[data-testid=\"of-card\"]').length === 3")
         assert page.query_selector("#of-sheet.is-open") is None
         assert page.inner_text('[data-testid="of-count"]') == "3 open"
+        assert errors == []
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize(("theme", "width"), [("light", 1280), ("dark", 1280), ("light", 390)])
+def test_an_amount_kestrel_cannot_read_keeps_the_sheet_open(live_both, theme, width):
+    ctx, page, errors = _page(live_both, theme, width, wait='[data-testid="of-card"]')
+    engine = page.context.browser.browser_type.name
+    try:
+        page.get_by_role("button", name="More for Larkspur Logistics").click()
+        page.get_by_role("menuitem", name="Edit details").click()
+        page.wait_for_selector("#of-sheet.is-open")
+        page.fill('input[name="reports_to"]', "Head of Planning")
+        page.fill('input[name="base"]', "150 to 160k")
+        page.click('[data-testid="of-save"]')
+        said = page.locator("#of-form-error [data-k-refused]")
+        said.wait_for()
+        assert "Kestrel could not read Base salary." in said.inner_text()
+        assert page.is_visible("#of-sheet.is-open")
+        assert page.input_value('input[name="base"]') == "150 to 160k"
+        assert page.input_value('input[name="reports_to"]') == "Head of Planning"
+        wait_for_layout(page)
+        boxes = page.evaluate(
+            _BOXES, "#of-form-error [data-k-refused], .of-sheet .k-modal__foot .k-btn")
+        assert len(boxes) == 3
+        for i, a in enumerate(boxes):
+            assert a["l"] >= 0 and a["r"] <= width, a
+            assert not any(_overlaps(a, b) for b in boxes[i + 1:]), boxes
+        if engine != "webkit":  # its screenshot adds a style the page's policy refuses (shot_dir)
+            _shot(page, f"sheet-refused-{theme}-{width}")
+        page.fill('input[name="base"]', "155k")
+        page.click('[data-testid="of-save"]')
+        page.wait_for_function("!document.querySelector('#of-sheet.is-open')")
+        page.wait_for_function("document.querySelector('#of-body').innerText.includes('$155k')"
+                               " && document.querySelector('#of-body').innerText"
+                               ".includes('Head of Planning')")
+        assert errors == []
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize(("theme", "width"), [("light", 1280), ("dark", 1280), ("light", 390)])
+def test_the_no_other_offer_line_is_shown_and_never_copied(live_both, theme, width):
+    ctx, page, errors = _page(live_both, theme, width, "/offers?tab=negotiate",
+                              '[data-testid="of-negotiate"]')
+    line = "You have no other open offer recorded, so do not say you do."
+    try:
+        page.evaluate("Object.defineProperty(navigator, 'clipboard', {value: {writeText: t => "
+                      "{ window.__copied = t; return Promise.resolve(); }}})")
+        page.fill('[data-testid="of-walk"]', "140000")
+        page.dispatch_event('[data-testid="of-walk"]', "change")
+        page.click('[data-testid="of-write"]', click_count=2)  # a double press writes one draft
+        page.wait_for_selector('[data-testid="of-dbody"]')
+        assert page.locator('[data-testid="of-no-other"]').inner_text() == line
+        wait_for_layout(page)
+        if page.context.browser.browser_type.name != "webkit":  # see shot_dir
+            _shot(page, f"draft-no-other-{theme}-{width}")
+        # Editing puts a box around the text below: the line's words stay clear of its edge.
+        assert page.evaluate("""() => { const r = document.createRange();
+          r.selectNodeContents(document.querySelector('[data-testid="of-no-other"]'));
+          return document.querySelector('[data-testid="of-dbody"]').getBoundingClientRect().top
+            - r.getBoundingClientRect().bottom; }""") >= 8
+        draft = page.evaluate("document.querySelector('#of-dbody').innerText")
+        page.click('[data-testid="of-copy"]')
+        assert "Thank you for the offer." in draft and page.evaluate("window.__copied") == draft
+        page.click('[data-testid="of-edit"]')
+        page.fill('[data-testid="of-dbody"]', "My own words.")
+        page.click('[data-testid="of-copy"]')
+        assert page.evaluate("window.__copied") == "My own words."
+        wait_for_layout(page)
+        boxes = page.evaluate(
+            _BOXES, '.of-dh, [data-testid="of-no-other"], [data-testid="of-dbody"]')
+        assert len(boxes) == 3
+        for i, a in enumerate(boxes):
+            assert a["l"] >= 0 and a["r"] <= width, a
+            assert not any(_overlaps(a, b) for b in boxes[i + 1:]), boxes
+        assert errors == []
+    finally:
+        ctx.close()
+
+
+def test_a_double_press_on_save_records_one_offer(live_with_pursuit):
+    ctx, page, errors = _page(live_with_pursuit, "light", 1280, wait='[data-testid="of-card"]')
+    posts: list[str] = []
+    page.on("request", lambda r: posts.append(r.url) if r.method == "POST"
+            and r.url.endswith("/offers") else None)
+    try:
+        page.click('[data-testid="of-record"]')
+        page.wait_for_selector("#of-sheet.is-open")
+        page.fill('input[name="base"]', "150k")
+        page.click('[data-testid="of-save"]', click_count=2)
+        page.wait_for_function(
+            "document.querySelectorAll('[data-testid=\"of-card\"]').length === 3")
+        assert len(posts) == 1
         assert errors == []
     finally:
         ctx.close()

@@ -177,13 +177,15 @@ def test_a_poisoned_resume_pdf_path_is_neither_served_nor_deleted(ids, fake_pdf,
     assert outside.exists(), "deleting a document never removes a file outside the data folder"
 
 
-def test_a_legitimate_resume_pdf_still_downloads_and_deletes(ids):
+def test_a_legitimate_resume_pdf_still_downloads_and_deletes(ids, fake_pdf):
     from pathlib import Path
 
-    stored = _db(lambda s: _first(s, ids["render"]))
     with _client() as c:
         got = c.get(f"/renders/{ids['render']}/download")
         assert got.status_code == 200 and got.content.startswith(b"%PDF")
+        # The seeded file has no record, so it was printed again: the stored path is that file's.
+        stored = _db(lambda s: _first(s, ids["render"]))
+        assert Path(stored).is_file()
         c.post(f"/documents/{ids['master']}/delete", data={})
     assert not Path(stored).exists()
 

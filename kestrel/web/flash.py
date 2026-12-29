@@ -55,6 +55,8 @@ FLASH: dict[str, str | Notice] = {
         "Kestrel was reset, but some files were in use and stayed. Close them and they can be "
         "deleted by hand."
     ),
+    # A clear that was stopped, finished by this start (kestrel.services.unfinished).
+    "reset_finished": "Clearing your data was interrupted. Kestrel has now finished it.",
     "mode_local": "Kestrel runs on local models. Steps 2 to 5 apply.",
     "mode_both": (
         "Local models for daily runs, an online set ready to switch to. Steps 2 to 7 apply."

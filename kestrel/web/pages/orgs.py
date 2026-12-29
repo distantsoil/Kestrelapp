@@ -26,10 +26,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kestrel.db.models import Org, OrgResearch
-from kestrel.llm.consent import destination_id, online_send_held, send_refusal
+from kestrel.llm.consent import destination_id, online_send_held, send_refusal, step_held
 from kestrel.research import org_summary as osum
 from kestrel.services import hidden_orgs
 from kestrel.services.online_consent import HOSTED_OFF
+from kestrel.services.other_service import backend_label
 from kestrel.services.setting_overrides import load_settings_with_db
 from kestrel.web import company_view as cv
 from kestrel.web.deps import sessionmaker, templates
@@ -69,6 +70,13 @@ async def _summary_ctx(
     settings = await load_settings_with_db(session)
     online = await osum.runs_online(session)
     live = await osum.is_queued(session, org.id)
+    why = step_held(settings, ("tier2",)) if live else None
+    if why is None and live and online:
+        why = online_send_held(settings)
+    if why is not None:  # queued, and it runs once the service is connected or online is on
+        # Never "Nothing was sent": the first request may have gone out before the stop.
+        waits = send_refusal(why, HOSTED_OFF).removeprefix("Nothing was sent. ")
+        notice, live = f"On hold. {waits}", False
     mapping, redact = await _redaction(session, settings)
     about_name = redact_name(org.name, mapping, enabled=True) if mapping else org.name
     view = cv.summary_view(
@@ -79,9 +87,11 @@ async def _summary_ctx(
     )
     if notice is None and online and not live and await osum.is_held(session, org.id):
         notice = (
-            "Nothing was sent. This summary now runs on an online model. "
-            "Refresh again to confirm the online send."
-        )
+            "This summary now runs on an online model. Refresh again to confirm the online send.")
+        if not await osum.held_after_a_confirmation(session, org.id):
+            notice = f"Nothing was sent. {notice}"
+    if notice is None and not live and await osum.send_cut_off(session, org.id):
+        notice = "The summary stopped partway. Refresh to try once more."
     return {"org": org, "sm": view, "notice": notice, "dialog": dialog, "about_name": about_name}
 
 
@@ -92,6 +102,7 @@ async def _ask_dialog(session: AsyncSession, org: Org, settings: Any) -> dict[st
     terms = settings.llm.hosted_mode.disclosure_terms()["sends"]
     return {
         "model": _online_model(settings, True),
+        "service": backend_label(settings.llm.tiers["tier2"].backend, address=True),
         "dest": destination_id(settings, "tier2"),
         "pages": int((record or {}).get("source_count") or 0),
         "tier2_line": terms.get("tier2", ""),

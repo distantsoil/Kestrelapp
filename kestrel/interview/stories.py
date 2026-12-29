@@ -21,7 +21,7 @@ import hashlib
 import re
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -44,7 +44,6 @@ from kestrel.db.models import (
 )
 from kestrel.interview.story_grounding import check_story
 from kestrel.llm.embeddings import cosine
-from kestrel.llm.guard import QuarantineHook
 from kestrel.llm.plain_repair import enforce
 from kestrel.llm.prompts import load_prompt
 from kestrel.pipeline.profile import load_profile
@@ -595,26 +594,6 @@ def _operator_spans(sketches: list[Sketch]) -> list[str]:
     return spans
 
 
-def _quarantine_hook(session: AsyncSession) -> QuarantineHook:
-    async def hook(messages: list[dict], raw_response: str, error: str, model: str) -> None:
-        prompt_text = "\n\n".join(f"[{m.get('role')}]\n{m.get('content')}" for m in messages)
-        from kestrel.db.models import Quarantine
-
-        session.add(
-            Quarantine(
-                opportunity_id=None,
-                tier=8,
-                model=model,
-                prompt=prompt_text[:20000],
-                raw_response=(raw_response or "")[:20000],
-                error=(error or "")[:4000],
-                attempts=2,
-            )
-        )
-
-    return hook
-
-
 UNUSABLE: Any = object()  # _merge_cluster: the model answered, but not with a story
 
 
@@ -630,9 +609,9 @@ async def _merge_cluster(
     messages = [{"role": "system", "content": spec.system}, {"role": "user", "content": user}]
     # Through the Hosted mode plan (D-PRIV-1): on an online tier the confidential employer is
     # redacted before the send, or the send is refused when nothing is marked.
-    from kestrel.pipeline._shared import run_prompt_hosted
+    from kestrel.pipeline._shared import make_quarantine_hook, run_prompt_hosted
 
-    hook = _quarantine_hook(session)
+    hook = make_quarantine_hook(session, tier=8, opportunity_id=None, keep_kind=False)
 
     async def run(msgs: list[dict], reask: bool = False) -> Any:
         return await run_prompt_hosted(
@@ -715,6 +694,7 @@ async def consolidate_stories(
     session: AsyncSession, client: Any, settings: Settings, *,
     pass_seconds: float | None = None, skip_ids: frozenset[int] | set[int] = frozenset(),
     halted: Callable[[], bool] | None = None,
+    stopped: Callable[[], Awaitable[object]] | None = None,
 ) -> ConsolidationResult:
     """Embed new sketches, cluster them, and for each cluster either attach it to an existing
     canonical story (NEVER overwriting, especially not an operator-edited one) or merge it into a
@@ -726,8 +706,9 @@ async def consolidate_stories(
     that long has passed since the first model call the pass stops between clusters (after at
     least one) with `more=True`, so the worker can run other work before the next pass carries
     on. `skip_ids` are sketches whose merge already failed earlier in this same build; they are
-    not sent again until the next build. The watermark moves only on the last pass, never past
-    a sketch that is not done."""
+    not sent again until the next build. A group whose call failed while `stopped` answers true
+    (its send was refused, it did not fail) ends the pass with `more=True` and is no failed
+    group. The watermark moves only on the last pass, never past a sketch that is not done."""
     watermark = await _get_watermark(session)
     consumed = await _get_consumed(session)
     sketches = await collect_sketches(session, since=watermark, consumed=consumed)
@@ -765,7 +746,7 @@ async def consolidate_stories(
     if work:
         try:
             await _write_clusters(session, client, settings, work, result, done_ids, pass_seconds,
-                                  halted=halted)
+                                  halted=halted, stopped=stopped)
         except (Exception, asyncio.CancelledError) as exc:
             # A cancel (Quit cutting a pass off, D-STORY-4) carries the ids the same way.
             # The pass died mid-way (a model call or a commit raised). It has already recorded the
@@ -793,6 +774,7 @@ async def _write_clusters(
     session: AsyncSession, client: Any, settings: Settings, sketches: list[Sketch],
     result: ConsolidationResult, done_ids: set[int], deadline: float | None,
     *, halted: Callable[[], bool] | None = None,
+    stopped: Callable[[], Awaitable[object]] | None = None,
 ) -> None:
     """Cluster `sketches` and write each cluster in its own commit (D-STORY-2). No write is
     pending while a model call runs (D-DB-1): a cluster's rows are added after its call returns
@@ -874,6 +856,12 @@ async def _write_clusters(
             done_ids.update(s.id for s in members)
             await _mark_consumed(session, members)
             await _count_unnotified(session, 1)
+        elif stopped is not None and await stopped():
+            # The send was stopped and the group did not fail (D-UI-37610): it, and every group
+            # after it, stays for the pass that follows the hold.
+            await session.commit()
+            result.more = True
+            return
         else:
             # A failed merge (quarantine/bad response) leaves its sketches OUT of done_ids, so
             # they are neither consumed nor stepped over by the watermark; the next build redoes

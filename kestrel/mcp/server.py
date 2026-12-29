@@ -483,14 +483,31 @@ def _own_origins(addresses: list[str]) -> list[str]:
 def sse_app(*, bind_all: bool = False):
     """The MCP SSE ASGI app, wrapped so a non-loopback peer must present the LAN shared key.
 
-    Under bind_all the Host and Origin allowlists are PINNED to local_addresses(), never "*". The
+    Under bind_all the Host and Origin allowlists are PINNED to this computer's own addresses as
+    they are now (OwnAddresses, the web app's rule, D-SEC-39991), never "*". The
     first cut widened both to "*", which re-opened DNS rebinding at exactly the moment the port
     was most exposed: a rebound request arrives on loopback, where the key is exempt, so with any
     Host accepted every control was off at once. Same reasoning and same allowlist as app.py."""
     from fastmcp.server.http import HostOriginGuardMiddleware
+    from starlette.datastructures import Headers
     from starlette.middleware import Middleware
 
-    from kestrel.web.auth import local_addresses
+    from kestrel.web.auth import OwnAddresses, host_name
+
+    own_addresses = OwnAddresses()
+
+    class OwnAddressGuard(HostOriginGuardMiddleware):
+        async def __call__(self, scope, receive, send) -> None:
+            if scope["type"] == "http":
+                headers = Headers(scope=scope)
+                own = sorted(await own_addresses.for_request(
+                    host_name(headers.get("host", "")),
+                    host_name(headers.get("origin", "").partition("://")[2]),
+                ))
+                # The parent reads both before its first await, so requests cannot mix them up.
+                self.allowed_hosts = tuple(own)
+                self.allowed_origins = tuple(_own_origins(own))
+            await super().__call__(scope, receive, send)
 
     mcp = build_mcp()
     # The guard is installed EXPLICITLY through `middleware`, which is the only one of http_app's
@@ -500,12 +517,10 @@ def sse_app(*, bind_all: bool = False):
     # This is the same class fastmcp installs itself for the streamable-HTTP transport. Strict
     # mode always accepts the loopback names and adds the explicit lists, exactly the web app's
     # allowlist; a non-matching Host is a 421 and a foreign Origin a 403.
-    own = local_addresses() if bind_all else None
-    guard = Middleware(
-        HostOriginGuardMiddleware,
-        allowed_hosts=own,
-        allowed_origins=_own_origins(own) if own else None,
-        mode="strict",
+    guard = (
+        Middleware(OwnAddressGuard, allowed_hosts=[], allowed_origins=[], mode="strict")
+        if bind_all
+        else Middleware(HostOriginGuardMiddleware, mode="strict")
     )
     inner = mcp.http_app(transport="sse", middleware=[guard])
     # Installed unconditionally, like the web app's: on a loopback-only bind every peer is

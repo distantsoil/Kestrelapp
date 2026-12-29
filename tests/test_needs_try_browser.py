@@ -440,7 +440,10 @@ def test_the_page_mounts_unmounts_and_mounts_again_with_one_set_of_listeners(liv
         first = assert_page_remounts_clean(page, "needs-try", "retry.js", settle_ms=500)
         assert first["timers"] == 0
         asked.clear()
+        # The count is 7 before the refresh too: mark a row and wait for the refresh to replace it.
+        page.evaluate("document.querySelector('[data-testid=rt-row]').dataset.old = '1'")
         page.evaluate("document.dispatchEvent(new CustomEvent('rt-reload'))")
+        page.wait_for_function("!document.querySelector('[data-testid=rt-row][data-old]')")
         page.wait_for_function("document.querySelectorAll('[data-testid=rt-row]').length === 7")
         page.wait_for_timeout(400)
         assert len(asked) == 1, asked

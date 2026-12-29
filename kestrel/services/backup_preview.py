@@ -9,7 +9,6 @@ host only, never a path or token; a login inside an address is dropped)."""
 
 from __future__ import annotations
 
-import json
 import sqlite3
 import tempfile
 from dataclasses import dataclass, field
@@ -100,51 +99,71 @@ def _deep_merge(base: dict, over: dict) -> dict:
     return out
 
 
-def _backup_tree(staging: Path) -> dict[str, Any]:
-    """The settings the backup would set: its settings.yml with its setting rows on top."""
-    import yaml
+def _as_restored(brought: dict, after: dict, path: tuple[str, ...] = ()) -> dict[str, Any]:
+    """What BROUGHT (the backup's own part) names, with the value it has AFTER the restore. A model
+    server or a model step is shown whole, as it will be: its fields can come from both sides."""
+    out: dict[str, Any] = {}
+    for key, value in brought.items():
+        if key not in after:
+            continue  # left out
+        there = after[key]
+        whole = len(path) == 2 and path[0] == "llm" and path[1] in (
+            "backends", "tiers", "hosted_tiers")
+        if isinstance(value, dict) and isinstance(there, dict) and not whole:
+            there = _as_restored(value, there, (*path, str(key)))
+        out[key] = there
+    return out
 
-    tree: dict[str, Any] = {}
-    yml = staging / "config" / "settings.yml"
-    if yml.is_file():
-        try:
-            loaded = yaml.safe_load(yml.read_text(encoding="utf-8")) or {}
-        except (yaml.YAMLError, OSError, UnicodeDecodeError):
-            loaded = {}
-        if isinstance(loaded, dict):
-            tree = loaded
-            bk._clean_backends(bk._backends_in("", tree))  # never applied (D-SEC-19)
-    flat: dict[str, Any] = {}
+
+def _backup_tree(staging: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The settings a ticked restore would set, and every model server there is after it. The
+    restore's own functions merge the backup with this computer's settings in a scratch file, and
+    the list reads that result, so it shows what the restore makes (D-DATA-37404). This computer's
+    data is only read."""
+    from kestrel import paths
+    from kestrel.services.setting_overrides import nest_overrides, with_shipped_backends
+
+    db, live_yml = paths.db_path(), paths.config_dir() / "settings.yml"
+    keyed = bk._keyed_backends(db, live_yml, bk._live_settings(db))
     con = sqlite3.connect(f"file:{(staging / bk.DB_NAME).as_posix()}?mode=ro", uri=True)
     try:
         has = con.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='setting'"
         ).fetchone()
-        rows = con.execute("SELECT key, value, updated_at FROM setting").fetchall() if has else []
+        rows = con.execute(
+            "SELECT key, value, updated_at FROM setting WHERE typeof(key) = 'text'"
+        ).fetchall() if has else []
     finally:
         con.close()
-    # Flattened to leaf keys first, exactly as the restore does (D-SEC-16): a whole-section row
-    # (`llm`, `notify`) is listed leaf by leaf instead of slipping past a key-name check.
-    clean: dict[str, tuple[str, str]] = {}
-    for k, v, u in rows:
-        bf = bk._backend_field(k)
-        if bf is not None and not bk._BACKEND_NAME.match(bf[0]):
-            continue
-        value = bk._decode(v)
-        if bk._clean_backends(bk._backends_in(k, value)):
-            v = json.dumps(value)
-        clean[k] = (v, u)
-    leaves = bk._leaf_rows(clean)
-    for key, (raw, _updated, _origin) in leaves.items():
-        if not bk._local_only(key) or bk._always_kept(key):
-            continue
-        try:
-            flat[key] = json.loads(raw)
-        except (TypeError, ValueError, RecursionError):  # never a crash (D-INST-12)
-            continue
-    from kestrel.services.setting_overrides import nest_overrides
-
-    return _deep_merge(tree, nest_overrides(flat))
+    # A table of our own, as the restore's: nothing the backup's database defines is written to.
+    scratch = staging / "preview.db"
+    con = sqlite3.connect(scratch)
+    try:
+        with con:
+            con.execute(
+                "CREATE TABLE setting (key VARCHAR PRIMARY KEY, value JSON, updated_at VARCHAR)")
+            con.executemany("INSERT OR REPLACE INTO setting VALUES (?, ?, ?)", rows)
+    finally:
+        con.close()
+    mine = bk._setting_rows(db) if bk._has_db_table(db, "setting") else {}
+    planned = bk._plan_settings_yml(
+        staging / "config" / "settings.yml", live_yml, True, keyed, bk._setting_rows(scratch), mine)
+    bk._import_settings(scratch, True, keyed, planned.broken)
+    theirs = {
+        key: bk._decode(raw)
+        for key, (raw, _updated, _origin) in bk._leaf_rows(bk._setting_rows(scratch)).items()
+        if bk._local_only(key) and not bk._always_kept(key, keyed)
+    }
+    bk._keep_local_settings(scratch, db, True, keyed, own_file=planned)
+    bk._settle_rows(scratch, planned.tree)
+    after = {key: bk._decode(raw) for key, (raw, _updated) in bk._setting_rows(scratch).items()}
+    # Merged over nothing: what the merge would keep from here is not the backup's to set.
+    brought = _dict(bk._merge_local("", planned.theirs or {}, {}, [0, 0], True, keyed))
+    # A step the backup's file broke is listed too, as it stays or becomes here.
+    brought = _deep_merge(nest_overrides({step: {} for step in planned.broken}), brought)
+    result = _deep_merge(with_shipped_backends(planned.tree), nest_overrides(after))
+    return (_as_restored(_deep_merge(brought, nest_overrides(theirs)), result),
+            _dict(_get(result, "llm.backends")))
 
 
 def _get(tree: dict, dotted: str) -> Any:
@@ -170,19 +189,23 @@ def _is_name(url: str) -> bool:
     return not netloc.is_ip_literal(url)
 
 
-def build_preview(tree: dict[str, Any]) -> SettingsPreview:
+def build_preview(
+    tree: dict[str, Any], servers: dict[str, Any] | None = None
+) -> SettingsPreview:
+    """The list for TREE. SERVERS holds the model servers a step can name that TREE does not."""
     out = SettingsPreview()
     llm = _dict(tree.get("llm"))
     backends = _dict(llm.get("backends"))
     where_by_backend: dict[str, str] = {}
-    for name, b in backends.items():
+    for name, b in {**(servers or {}), **backends}.items():
         if not isinstance(b, dict):
             continue
+        listed = out.servers if name in backends else []
         url = one_address(str(b.get("base_url") or ""))  # as settings will read it
         if b.get("engine") == "inprocess" or not url:
             where_by_backend[str(name)] = "this computer"
             if b.get("engine") == "inprocess":
-                out.servers.append(Item(str(name), "the built-in model, on this computer"))
+                listed.append(Item(str(name), "the built-in model, on this computer"))
             continue
         loc = netloc.classify_url(url)
         if b.get("external"):
@@ -193,7 +216,7 @@ def build_preview(tree: dict[str, Any]) -> SettingsPreview:
             f"{_host_only(url)}, on the internet")
         if loc == netloc.INTERNET and not b.get("external") and _is_name(url):
             note += " (a host name counts as the internet)"
-        out.servers.append(Item(str(name), note, warn=loc == netloc.INTERNET))
+        listed.append(Item(str(name), note, warn=loc == netloc.INTERNET))
     for section, kind in (("tiers", ""), ("hosted_tiers", "online mode: ")):
         tiers = _dict(llm.get(section))
         for key, label in _TIERS:
@@ -243,4 +266,4 @@ def preview_backup(path: str | Path) -> SettingsPreview:
     with tempfile.TemporaryDirectory(prefix="kestrel-preview-") as tmp:
         staging = Path(tmp)
         bk._stage_backup(src, staging, settings_only=True)
-        return build_preview(_backup_tree(staging))
+        return build_preview(*_backup_tree(staging))

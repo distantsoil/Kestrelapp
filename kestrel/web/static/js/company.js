@@ -10,9 +10,7 @@
 
   var cx = null;  // the mounted page's context (KUI.page); null once the page is left
 
-  function reduced() {
-    return !!(root.matchMedia && root.matchMedia('(prefers-reduced-motion: reduce)').matches);
-  }
+  function reduced() { return root.KUI.reduced(); }
 
   function say(text) {
     if (root.KUI && root.KUI.toast) root.KUI.toast(text);
@@ -64,7 +62,7 @@
   function onUndone() {
     var page = doc.getElementById('co-page');
     if (!page || !root.htmx) return;
-    root.htmx.ajax('GET', '/orgs/' + page.getAttribute('data-org') + '/state',
+    root.KUI.send('GET', '/orgs/' + page.getAttribute('data-org') + '/state',
                    { target: '#co-actions', swap: 'outerHTML' });
   }
 

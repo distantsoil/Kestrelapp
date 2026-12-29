@@ -18,6 +18,49 @@ import httpx
 
 from kestrel.errors import RobotsDisallowed
 
+# Kestrel never contacts LinkedIn (D-SRC-5, addendum 2026-12-24): its terms forbid automated
+# access. This client is the one door every page fetch goes through (a pasted link, a stored
+# link's still-open check, an employer page, a feed), so the refusal lives here: before the
+# request, robots.txt included, and on every redirect hop.
+LINKEDIN_SENTENCE = "Kestrel does not open LinkedIn links."
+
+
+class LinkedInNotOpened(httpx.HTTPError):
+    """A request to LinkedIn that was not made. An HTTPError, so every caller that survives a
+    failed fetch survives this one: nothing is read, and nothing is concluded from it."""
+
+    def __init__(self) -> None:
+        super().__init__(LINKEDIN_SENTENCE)
+
+
+_LINKEDIN = ("linkedin.com", "linkedin.cn", "lnkd.in")
+
+
+def sent_host(url: object) -> str:
+    """The host a request for URL is sent to, as the sender reads it: httpx also takes U+3002,
+    U+FF0E and U+FF61 as a full stop, which a reading of the typed text misses. "" for an
+    address httpx refuses, which is never sent."""
+    try:
+        return httpx.URL(str(url or "")).raw_host.decode("ascii").lower().rstrip(".")
+    except (httpx.InvalidURL, ValueError, TypeError):
+        return ""
+
+
+def is_linkedin(url: object) -> bool:
+    """LinkedIn is never read (D-SRC-5): a LinkedIn posting is pasted by hand in Kestrel."""
+    host = sent_host(url)
+    return any(host == d or host.endswith("." + d) for d in _LINKEDIN)
+
+
+def refuse_linkedin(url: object) -> None:
+    if is_linkedin(url):
+        raise LinkedInNotOpened()
+
+
+async def _refuse_linkedin_hook(request: httpx.Request) -> None:
+    refuse_linkedin(request.url)  # each request actually sent: a followed redirect included
+
+
 MAX_PUBLIC_BYTES = 2_000_000  # a page or feed the operator pointed at; a posting is far smaller
 PUBLIC_TIMEOUT_S = 15.0
 MAX_PUBLIC_HOPS = 5
@@ -263,7 +306,8 @@ class HttpClient:
         self._limiter = _HostLimiter()
         self._robots: dict[str, urllib.robotparser.RobotFileParser | None] = {}
         self._client = httpx.AsyncClient(
-            timeout=timeout, headers={"User-Agent": user_agent}, follow_redirects=True
+            timeout=timeout, headers={"User-Agent": user_agent}, follow_redirects=True,
+            event_hooks={"request": [_refuse_linkedin_hook]},
         )
 
     async def aclose(self) -> None:
@@ -321,6 +365,7 @@ class HttpClient:
         the host must resolve only to public addresses (SSRF guard), checked again on every
         redirect hop, which is followed by hand; the body is capped at 2 MB and the request at
         15 seconds. A refusal raises UnsafeURLError."""
+        refuse_linkedin(url)
         if public_only:
             await assert_public_url(url)
         if check_robots and not await self._robots_ok(url, public_only=public_only):
@@ -364,6 +409,7 @@ class HttpClient:
         most MAX_PUBLIC_BYTES, and (when `follow`) vet and follow each redirect by hand."""
         current = url
         for _ in range(MAX_PUBLIC_HOPS + 1):
+            refuse_linkedin(current)
             addrs = await assert_public_url(current)
             if self._pacer is not None:  # every request actually sent, a redirect hop included
                 await self._pacer.wait()
@@ -374,6 +420,7 @@ class HttpClient:
                 else httpx.AsyncClient(
                     transport=pinned, headers={"User-Agent": self.user_agent},
                     timeout=PUBLIC_TIMEOUT_S, follow_redirects=False,
+                    event_hooks={"request": [_refuse_linkedin_hook]},
                 )
             )
             try:

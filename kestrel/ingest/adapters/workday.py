@@ -19,26 +19,25 @@ Workday is the odd one out among the ATS adapters:
     are required config, never derived.
 
 Failure model (hard rule: uncertainty escalates, it never aborts the batch): a LIST failure raises
-AdapterError (the run becomes `partial`); a single DETAIL failure skips that one job and the rest
-of the board still returns.
+AdapterError (the run becomes `partial`) only on its first page; a later page, a single DETAIL
+failure, an odd record or `max_results` costs those jobs alone, and the run says so (BoardRead).
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import AsyncGenerator
 from typing import Any
 
 import httpx
 
 from kestrel.ingest.base import (
     AdapterError,
-    NoticeKind,
-    PostingBatch,
     RawPosting,
+    ShapeError,
     SourceConfigError,
-    Unread,
-    failure_kind,
 )
+from kestrel.ingest.board_read import BoardRead, Page
 
 _PAGE_LIMIT = 20  # Workday hard-caps the list `limit` at 20.
 _DEFAULT_MAX_RESULTS = 200
@@ -90,27 +89,22 @@ class WorkdayAdapter:
         base = f"https://{tenant}.{dc}.myworkdayjobs.com"
         cxs = f"{base}/wday/cxs/{tenant}/{site}"
 
-        listings = await self._fetch_list(client, f"{cxs}/jobs", max_results)
+        read = BoardRead("Workday", tenant, max_results)
+        await read.pages(
+            self._pages(client, f"{cxs}/jobs"),
+            lambda item: isinstance(item, dict),
+            lambda item: item.get("externalPath"),
+        )
+        return await read.details(
+            lambda item: self._detail(client, cxs, item),
+            lambda item, detail: self._to_posting(
+                item, detail, base=base, site=site, company=company or tenant),
+        )
 
-        postings = PostingBatch()
-        unread = Unread()  # roles whose detail could not be read, by the kind each failed with
-        for item in listings:
-            posting = await self._fetch_one(
-                client, base=base, cxs=cxs, site=site, item=item, company=company or tenant
-            )
-            if isinstance(posting, NoticeKind):
-                unread.add(posting)  # only a failed detail returns a kind; the run says so
-            else:
-                postings.append(posting)
-        for notice in unread.notices("Workday", tenant):
-            postings.add(notice)
-        return postings
-
-    async def _fetch_list(self, client: Any, list_url: str, max_results: int) -> list[dict]:
-        """Paginate the POST list endpoint, stopping at `total`, an empty page, or max_results."""
-        collected: list[dict] = []
+    async def _pages(self, client: Any, list_url: str) -> AsyncGenerator[Page, None]:
+        """The POST list endpoint, page by page; a short page means the board is exhausted."""
         offset = 0
-        while len(collected) < max_results:
+        while True:
             body = {"limit": _PAGE_LIMIT, "offset": offset, "searchText": "", "appliedFacets": {}}
             try:
                 data = await client.post_json(
@@ -118,45 +112,32 @@ class WorkdayAdapter:
                 )
             except httpx.HTTPError as exc:
                 raise AdapterError(f"workday list fetch failed at offset {offset}: {exc}") from exc
-            page = data.get("jobPostings", []) if isinstance(data, dict) else []
-            page = [p for p in page if isinstance(p, dict)]
-            if not page:
-                break
-            collected.extend(page)
+            except ValueError as exc:
+                raise AdapterError("workday list was not valid JSON") from exc
+            page = data.get("jobPostings") if isinstance(data, dict) else None
+            if not isinstance(page, list):
+                raise ShapeError("workday list had an unexpected shape")
+            yield page, data.get("total"), len(page) >= _PAGE_LIMIT
             offset += len(page)
-            total = data.get("total") if isinstance(data, dict) else None
-            if isinstance(total, int) and offset >= total:
-                break
-            if len(page) < _PAGE_LIMIT:  # a short page means the board is exhausted.
-                break
-        return collected[:max_results]
 
-    async def _fetch_one(
-        self,
-        client: Any,
-        *,
-        base: str,
-        cxs: str,
-        site: str,
-        item: dict,
-        company: str,
-    ) -> RawPosting | NoticeKind:
+    async def _detail(self, client: Any, cxs: str, item: dict) -> dict:
         external_path = _str(item.get("externalPath")) or ""
         # The real list externalPath already begins with "/job/..."; only prepend "/job" when it
         # does not, so the detail path is never "/job/job/..." (a 404 that would skip every job).
         detail_path = external_path if external_path.startswith("/job") else f"/job{external_path}"
-        detail_url = f"{cxs}{detail_path}"
-        try:
-            detail = await client.get_json(detail_url, rate_per_sec=_RATE_PER_SEC, headers=_HEADERS)
-        except httpx.HTTPError as exc:
-            return failure_kind(exc)  # skip just this job and say why; the rest still returns
+        detail = await client.get_json(
+            f"{cxs}{detail_path}", rate_per_sec=_RATE_PER_SEC, headers=_HEADERS)
+        return detail if isinstance(detail, dict) else {}
 
-        info = detail.get("jobPostingInfo") if isinstance(detail, dict) else None
+    def _to_posting(
+        self, item: dict, detail: dict, *, base: str, site: str, company: str
+    ) -> RawPosting:
+        info = detail.get("jobPostingInfo")
         if not isinstance(info, dict):
             info = {}
 
         org = info.get("hiringOrganization")
-        if not isinstance(org, dict) and isinstance(detail, dict):
+        if not isinstance(org, dict):
             org = detail.get("hiringOrganization")
         org_name = _str(org.get("name")) if isinstance(org, dict) else None
 
@@ -167,7 +148,8 @@ class WorkdayAdapter:
 
         return RawPosting(
             external_id=_str(info.get("jobRequisitionId")) or bullet_id,
-            url=f"{base}/{site}{external_path}",  # human-facing URL, not the cxs API URL.
+            # human-facing URL, not the cxs API URL.
+            url=f"{base}/{site}{_str(item.get('externalPath')) or ''}",
             title=_str(item.get("title")),
             org_name=org_name or company,
             location_raw=_str(item.get("locationsText")),

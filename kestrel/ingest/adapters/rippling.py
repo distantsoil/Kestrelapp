@@ -11,7 +11,7 @@ GOTCHAS this adapter handles:
     merged by `uuid` (first-seen order) and the location labels are joined with "; ".
   - The LIST has no description and no date. The detail's `description.role` (HTML) is the body;
     `description.company` is the employer boilerplate and is left out. `createdOn` is the posted
-    date. A failing detail skips only that posting; a 429 anywhere makes the whole run partial.
+    date. A failing detail skips only that posting, and the run says so (BoardRead).
   - `payRangeDetails` was empty in every sampled posting, so no compensation is read: comp_* stay
     None (unknown, never zero).
   - Remote is only inferred from a location label that starts with "Remote"; otherwise it stays
@@ -28,13 +28,12 @@ import httpx
 
 from kestrel.ingest.base import (
     AdapterError,
-    PostingBatch,
     RawPosting,
     ShapeError,
     SourceConfigError,
-    details_not_read,
     rate_limited_problem,
 )
+from kestrel.ingest.board_read import BoardRead
 
 _BASE = "https://api.rippling.com/platform/api/ats/v1/board"
 _DEFAULT_MAX_RESULTS = 200
@@ -62,22 +61,14 @@ class RipplingAdapter:
         self.validate_config(config)
         slug = config["slug"]
         max_results = config.get("max_results") or _DEFAULT_MAX_RESULTS
-        rows = await self._fetch_list(slug, client)
+        read = await self._read_list(slug, max_results, client)
+        return await read.details(
+            lambda merged: self._detail(slug, str(merged["row"]["uuid"]), client),
+            lambda merged, detail: self._to_posting(merged, detail, config),
+        )
 
-        postings = PostingBatch()
-        skipped = 0  # roles whose detail could not be read
-        for uuid, row in list(rows.items())[:max_results]:
-            detail = await self._fetch_detail(slug, uuid, client)
-            if detail is None:
-                skipped += 1  # a single failing DETAIL skips only this posting, and is said
-                continue
-            postings.append(self._to_posting(row, detail, config))
-        if skipped:
-            postings.add(details_not_read("Rippling", skipped, slug))
-        return postings
-
-    async def _fetch_list(self, slug: str, client: Any) -> dict[str, dict]:
-        """List rows merged by uuid: {uuid: {"row": first row, "locations": [labels]}}."""
+    async def _read_list(self, slug: str, max_results: int, client: Any) -> BoardRead:
+        """List rows merged by uuid: {"row": first row, "locations": [labels]} each."""
         try:
             data = await client.get_json(f"{_BASE}/{slug}/jobs", rate_per_sec=_RATE)
         except httpx.HTTPError as exc:
@@ -86,26 +77,19 @@ class RipplingAdapter:
             raise AdapterError(f"Rippling list for {slug} was not valid JSON") from exc
         if not isinstance(data, list):
             raise ShapeError(f"Rippling list for {slug} had an unexpected shape")
+        read = BoardRead("Rippling", slug, max_results)
+        read.take(data, lambda row: isinstance(row, dict) and bool(_str(row.get("uuid"))))
         merged: dict[str, dict] = {}
-        for row in data:
-            if not isinstance(row, dict) or not _str(row.get("uuid")):
-                continue
+        for row in read.rows:
             entry = merged.setdefault(str(row["uuid"]), {"row": row, "locations": []})
             label = _label(row.get("workLocation"))
             if label and label not in entry["locations"]:
                 entry["locations"].append(label)
-        return merged
+        read.rows = list(merged.values())
+        return read
 
-    async def _fetch_detail(self, slug: str, uuid: str, client: Any) -> dict | None:
-        """The parsed detail, or None on a non-429 failure so the caller skips the posting."""
-        try:
-            detail = await client.get_json(f"{_BASE}/{slug}/jobs/{uuid}", rate_per_sec=_RATE)
-        except httpx.HTTPError as exc:
-            if _is_429(exc):
-                raise _failure("detail", slug, exc) from exc
-            return None
-        except ValueError:
-            return None
+    async def _detail(self, slug: str, uuid: str, client: Any) -> dict:
+        detail = await client.get_json(f"{_BASE}/{slug}/jobs/{uuid}", rate_per_sec=_RATE)
         return detail if isinstance(detail, dict) else {}
 
     def _to_posting(self, merged: dict, detail: dict, config: dict) -> RawPosting:
@@ -137,12 +121,8 @@ class RipplingAdapter:
         )
 
 
-def _is_429(exc: httpx.HTTPError) -> bool:
-    return isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429
-
-
 def _failure(part: str, slug: str, exc: httpx.HTTPError) -> AdapterError:
-    if _is_429(exc):
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429:
         return AdapterError(rate_limited_problem("Rippling", 429, where=slug))
     return AdapterError(f"Rippling {part} fetch failed for {slug}: {exc}")
 

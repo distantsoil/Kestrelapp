@@ -192,10 +192,13 @@ async def test_adp_429_is_a_partial_run_not_a_crash():
 
 @respx.mock
 async def test_adp_429_on_a_detail_is_also_partial():
-    respx.get(_LIST_URL).mock(side_effect=_page_server(_LIST["jobRequisitions"]))
+    _mock_fixture()
     respx.get(f"{_LIST_URL}/{_ITEM1}").mock(return_value=Response(429))
-    with pytest.raises(AdapterError, match="rate limit"):
-        await _fetch()
+    postings = await _fetch()  # the roles that answered are kept (D-SRC-39722)
+    assert len(postings) == 2
+    assert [n.kind for n in postings.notices] == ["rate_limited"]
+    assert "rate limiting requests" in postings.partial_error
+    assert "1 of its roles was left out" in postings.partial_error
 
 
 @respx.mock

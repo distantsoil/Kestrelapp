@@ -73,7 +73,9 @@ done
 LAYOUT="$ROOT/build/dmg-layout"
 MACOS="$ROOT/packaging/macos"
 DMGBUILD_SET="${DMGBUILD:-}"
-DMGBUILD="${DMGBUILD:-$PYTHON -m dmgbuild}"
+# DMGBUILD is a command line, split on spaces; the default keeps a Python path with a space whole.
+DMGBUILD_CMD=("$PYTHON" -m dmgbuild)
+if [ -n "$DMGBUILD_SET" ]; then read -r -a DMGBUILD_CMD <<< "$DMGBUILD_SET"; fi
 VOLNAME="Kestrel $VERSION"
 # Signing adds a signature to every Mach-O file; the read-write image gets room for that.
 SIZE=""
@@ -113,7 +115,7 @@ if [ -z "$DMGBUILD_SET" ] && ! "$PYTHON" -c "import dmgbuild" > /dev/null 2>&1; 
     echo "        -r packaging/macos/dmg-requirements.txt"
 else
     echo "==> writing $OUT with the Kestrel window (dmgbuild)"
-    if $DMGBUILD -s "$MACOS/dmg_settings.py" -D app="$APP" -D background="$BACKGROUND" \
+    if "${DMGBUILD_CMD[@]}" -s "$MACOS/dmg_settings.py" -D app="$APP" -D background="$BACKGROUND" \
         -D volume_icon="$ROOT/packaging/kestrel.icns" -D format="$FORMAT" -D size="$SIZE" \
         "$VOLNAME" "$OUT"; then
         if layout_is_private; then

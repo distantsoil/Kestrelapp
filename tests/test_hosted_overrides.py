@@ -534,23 +534,6 @@ def test_settings_models_tab_lazy_loads_the_panel_not_a_static_table(monkeypatch
     assert "<table" not in body.split('id="st-sec-computer"')[1].split("</section>")[0]
 
 
-def test_settings_models_panel_shows_effective_tiers_profile_and_the_override_loader(
-    monkeypatch,
-):
-    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    client = _fresh_app()
-    panel = client.get("/settings/models").text
-    assert 'data-testid="settings-models"' in panel
-    for tier in ("tier1", "tier2"):
-        assert f'data-testid="effective-{tier}"' in panel
-    # The hardware profile select posts to the existing handler; no new write route.
-    assert 'hx-post="/setup/profile"' in panel and 'name="profile"' in panel
-    # The override panel is the Models page partial, loaded lazily from its existing route.
-    assert 'hx-get="/models/hosted/overrides"' in panel
-    # One #hosted-overrides at most on the Settings document (the loader, not a copy).
-    assert client.get("/settings").text.count('id="hosted-overrides"') == 0
-
-
 def test_override_partial_says_connect_one_when_no_backend_and_pickers_when_connected(
     monkeypatch,
 ):
@@ -566,12 +549,10 @@ def test_override_partial_says_connect_one_when_no_backend_and_pickers_when_conn
     assert 'data-testid="label-tier2">Default<' in connected
 
 
-def test_saving_from_the_settings_tab_hits_the_same_handler_as_the_models_page():
+def test_saving_an_override_from_the_panel_stores_it():
     client = _fresh_app()
     with respx.mock as router:
         _connect(client, router)
-    panel = client.get("/settings/models").text
-    assert "/models/hosted/overrides" in panel  # the loader the tab embeds
     with respx.mock as router:
         _mock(router)
         opened = client.get("/models/hosted/overrides?open=1").text
@@ -583,16 +564,15 @@ def test_saving_from_the_settings_tab_hits_the_same_handler_as_the_models_page()
         ).text
     assert 'data-testid="label-tier2">(Override)<' in saved
     assert _db_settings().llm.hosted_tiers["tier2"].model == _NEMOTRON
-    assert _NEMOTRON in client.get("/settings/models").text  # the tab shows the new assignment
 
 
 def test_settings_models_profile_change_uses_the_setup_handler():
+    from kestrel.llm import profiles
+
     client = _fresh_app()
-    panel = client.get("/settings/models").text
-    names = [n for n in panel.split('name="profile"')[1].split("</select>")[0].split('value="')[1:]]
+    names = profiles.load_catalog().names()
     assert names
-    pick = names[0].split('"')[0]
-    r = client.post("/setup/profile", data={"profile": pick}, headers={"HX-Request": "true"})
+    r = client.post("/setup/profile", data={"profile": names[0]}, headers={"HX-Request": "true"})
     assert r.status_code == 200 and "recorded" in r.text
 
 

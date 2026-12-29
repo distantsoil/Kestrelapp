@@ -35,4 +35,4 @@ def test_the_gate_still_fails_the_job_and_keeps_the_per_test_timeout():
     assert "continue-on-error" not in job and "continue-on-error" not in step
     assert "if" not in step
     assert "no:timeout" not in step["run"] and "--timeout" not in step["run"]
-    assert job["timeout-minutes"] == "${{ matrix.os == 'windows-latest' && 150 || 90 }}"
+    assert job["timeout-minutes"] == "${{ matrix.os == 'windows-latest' && 150 || 120 }}"

@@ -30,7 +30,7 @@ from kestrel.db.models import (
 )
 from kestrel.interview import prep_state
 from kestrel.interview.coverage import TARGET_MAX, TARGET_MIN, theme_coverage
-from kestrel.interview.mock import MODES
+from kestrel.interview.mock import MODES, turn_id, waiting_turn
 from kestrel.interview.notes import all_notes, get_notes
 from kestrel.interview.prep import live_view
 from kestrel.interview.story_grounding import suggested_themes
@@ -342,21 +342,27 @@ def _mean(scores: dict | None) -> float | None:
 def pending_question(ms: MockSession | None) -> str | None:
     """The question awaiting an answer (a transcript carries at most one), so a killed session
     resumes on exactly this turn (hard rule 5)."""
-    if ms is None:
-        return None
-    for turn in ms.transcript or []:
-        if turn.get("answer") is None:
-            return turn.get("question")
-    return None
+    return (waiting_turn(ms) or {}).get("question")
+
+
+def box_of(ms: MockSession | None) -> dict:
+    """What the answer form holds: which question it is for, and the answer typed for it that has
+    no feedback yet (D-UI-39961). As written, never redacted: it goes back into its own box."""
+    waiting = waiting_turn(ms)
+    return {"turn_id": turn_id(waiting) if waiting else "",
+            "draft": (waiting or {}).get("draft") or ""}
 
 
 def turns_of(ms: MockSession | None, emp, conf: bool) -> list[dict]:
-    """The answered turns of a session, redacted, each with its place in the transcript (`_i`)."""
+    """The session so far, redacted: every answer, and every text that got no feedback. Each turn
+    has its place in the transcript (`_i`)."""
     if ms is None:
         return []
+    waiting = waiting_turn(ms)
     return [
         {**redact_json(t, emp, enabled=conf), "_i": i}
-        for i, t in enumerate(ms.transcript or []) if t.get("answer") is not None
+        for i, t in enumerate(ms.transcript or [])
+        if t is not waiting and (t.get("answer") is not None or t.get("draft"))
     ]
 
 
@@ -384,8 +390,9 @@ async def practice_ctx(session: AsyncSession, sh: dict) -> dict:
     return {
         "route": await route_info(session, await load_settings_with_db(session)),
         "hint": await practice_hint(session, opp.id, pending_question(active)),
-        "modes": modes_for(sh["track"]), "active": active, "history": done,
-        "pending": pending,
+        "modes": modes_for(sh["track"]), "active": active, "pending": pending, **box_of(active),
+        # a session that holds only text without feedback can be opened, and is not counted
+        "history": [h for h in rows if h.ended_at and (h.question_count or h.transcript)],
         "turns": turns_of(active, emp, conf), "chart": chart, "live_mean": _mean(
             active.mean_scores) if active is not None else None,
         "chart_max": 5, "sessions": len(done),

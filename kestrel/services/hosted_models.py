@@ -29,6 +29,7 @@ from typing import Any
 
 import httpx
 import structlog
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kestrel.config import BackendConfig, HostedModelCaps, Settings
@@ -384,6 +385,8 @@ async def _save_overrides(
     picks: dict[str, str],
     models: list[prov.ModelInfo],
 ) -> SaveResult:
+    from kestrel.services.other_service import label as own_label
+
     by_id = {m.id: m for m in models}
     defaults, overrides = await read_state(session)
     current = {st.tier: st for st in prov.assignment_status(settings)}
@@ -397,7 +400,7 @@ async def _save_overrides(
         if info is None:
             result.refused.append(
                 f"{_label(tier)}: {model_id!r} is not in the model list from "
-                f"{service_name(backend.base_url)}"
+                f"{own_label(backend_name) or service_name(backend.base_url)}"
             )
             continue
         why = block_reason(info, tier, backend)
@@ -521,17 +524,53 @@ async def apply_connect(
     return out
 
 
+async def lists_for(
+    settings: Settings, changes: dict[str, tuple[str, str] | None],
+) -> dict[str, list[prov.ModelInfo]]:
+    """The model lists these picks need and this process does not hold (the cache expires and is
+    empty after a restart), fetched now with the key (metadata only, nothing about the operator).
+    A list that could not be fetched is left out. It can take half a minute: hold neither
+    STATE_LOCK nor the database (D-DB-39845)."""
+    lists: dict[str, list[prov.ModelInfo]] = {}
+    for name in {pick[0] for pick in changes.values() if pick is not None}:
+        backend = settings.llm.backends.get(name)
+        if backend is None or not backend.external or cached(name, backend) is not None:
+            continue
+        try:
+            lists[name] = await fetch_models(name, backend)
+        except ModelListError as exc:
+            log.info("hosted_caps_unknown", backend=name, error=str(exc)[:200])
+    return lists
+
+
+async def learn_caps(
+    session: AsyncSession, settings: Settings, changes: dict[str, tuple[str, str] | None],
+) -> None:
+    """After a save is committed: look up how its models take JSON when the save itself could not
+    say, and record that. The map is per model, so a newer choice saved meanwhile is untouched.
+    The choice is stored already, so nothing here may fail the page: it stays "unknown"."""
+    lists = await lists_for(settings, changes)
+    if not lists:
+        return
+    try:
+        async with STATE_LOCK:
+            await _put(session, CAPS_KEY, await caps_for_picks(session, settings, changes, lists))
+            await session.commit()
+    except SQLAlchemyError as exc:
+        await session.rollback()
+        log.warning("hosted_caps_not_stored", error=type(exc).__name__)
+
+
 async def caps_for_picks(
     session: AsyncSession,
     settings: Settings,
     changes: dict[str, tuple[str, str] | None],
+    lists: dict[str, list[prov.ModelInfo]] | None = None,
 ) -> dict[str, Any]:
-    """The stored capability map with every newly assigned model recorded. The in-process list
-    cache expires and is empty after a restart, so a model missing from it is looked up in the
-    provider's list fetched now with the key (metadata only, nothing about the operator). When
-    that fails, or the provider does not list the model, it is recorded as json_mode "unknown",
-    which the request builder sends as JSON mode with require_parameters off, never as a strict
-    schema that may route nowhere (D-UI-48)."""
+    """The stored capability map with every newly assigned model recorded, from `lists`
+    (`lists_for`) or the list in memory. It never waits for a service. A model in neither is
+    recorded as json_mode "unknown", which the request builder sends as JSON mode with
+    require_parameters off, never as a strict schema that may route nowhere (D-UI-48)."""
     caps = await _get(session, CAPS_KEY)
     for pick in changes.values():
         if pick is None:
@@ -540,14 +579,7 @@ async def caps_for_picks(
         backend = settings.llm.backends.get(name)
         if backend is None or not backend.external:
             continue
-        info: prov.ModelInfo | None = None
-        listed = cached(name, backend)
-        if listed is None:
-            try:
-                listed = await fetch_models(name, backend)
-            except ModelListError as exc:
-                log.info("hosted_caps_unknown", backend=name, error=str(exc)[:200])
-                listed = []
+        listed = (lists or {}).get(name) or cached(name, backend) or []
         info = next((m for m in listed if m.id == model_id), None)
         if info is not None:
             caps[model_id] = prov.model_caps(info).model_dump()
@@ -564,7 +596,7 @@ async def note_manual_assignments(
     """Settings > Hosted > Advanced wrote these assignments ((backend, model), or None for "stay
     local"). Keep the override state truthful: a pick that differs from the recorded default is
     an override (so Connect keeps it too), one that matches it or stays local is not. The caller
-    holds STATE_LOCK across this and its commit."""
+    holds STATE_LOCK across this and its commit, and calls `learn_caps` after them."""
     defaults, overrides = await read_state(session)
     current = {st.tier: st for st in prov.assignment_status(settings_before)}
     await _put(session, CAPS_KEY, await caps_for_picks(session, settings_before, changes))

@@ -96,7 +96,8 @@
     var f = form();
     var pursuit = f ? f.getAttribute('data-pursuit') : '';
     var url = '/offers?tab=' + encodeURIComponent(tab) + (pursuit && tab === 'negotiate' ? '&pursuit=' + pursuit : '');
-    root.htmx.ajax('GET', url, { target: '#of-body', swap: 'innerHTML' });
+    root.KUI.send('GET', url, { target: '#of-body', swap: 'innerHTML',
+      shows: function () { var p = $('#of-pane'); return p && p.getAttribute('data-tab'); } });
   }
 
   /* ---------------------------------------------------- amounts: shown with separators, sent plain */

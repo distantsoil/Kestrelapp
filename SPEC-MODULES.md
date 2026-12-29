@@ -179,6 +179,17 @@ json (per-slot model reason), `template`, `pdf_path`, `filename`, `page_count`,
 - **ATS safety rules the template must obey:** single column body, no text inside images, no
   tables used for layout, real Unicode bullets, selectable text, standard section headings
   (`Experience`, `Education`, `Skills`).
+- **A PDF that leaves says what the page says now (D-DOC-39781 to D-DOC-39784, D-DOC-39787, D-DOC-39788).** One
+  function, `kestrel/docs/stored_pdf.py::current_pdf`, makes and keeps every stored PDF (a resume, a
+  capability statement, a letter, a prep pack). The file's name carries a digest of the page it was
+  printed from, and that name is the only record of it. A download hands over the stored file when
+  its name matches the page as it would print now, else a new print. A print is written under a
+  temporary name in the same folder, read back, and moved into place; a finished file is never
+  written over. The page is read again under the database's write lock just before the row is
+  saved: when it changed, the print is made again, three times at most, and then refused. When no
+  PDF can be made the person is told; the older file is never handed over. Each keeps
+  its newest file only: the older ones go once the new one is on record, and all of them when it is
+  deleted. A file that is open in another program goes at the next save or start.
 - **Privacy:** no generator string in the HTML, no organization name in PDF metadata (see
   `SPEC.md` §9). `redact_orgs: true` swaps the marked current employer's `org_label` for its
   `org_label_redacted` everywhere it appears in the document; other employers print as written
@@ -276,7 +287,7 @@ PDF, its file name and page count are attached to, and the id the role page's li
 `word_count`, `edited`, `extras` json (the document pick it was drafted from; an outline's
 assumptions, exclusions and commercial shape), `created_at`, `updated_at`. A letter saved by an
 earlier version as a render record (its text in `doc_render.config`) is moved into this table by
-migration 0028 and opens as before; the render keeps its PDF and `pdf_digest`. A role with several
+migration 0028 and opens as before; the render keeps its PDF. A role with several
 such letters gets the one its application points at (else the newest) as `current`; the rest become
 `older`, which nothing shows or undoes (0.7.5 showed only the newest). The move is safe to run again
 and a value it cannot read is stored empty, never stopping the rest (D-LETTER-5).
@@ -727,7 +738,8 @@ Grounded in the operator's own accumulated data, not model priors:
 
 - The comp corpus (§6.1) for the normalized title, geography bucket, and organization size band.
 - The stated band from the original posting, and whether the offer landed inside it.
-- Any competing offers currently open.
+- Any competing offers currently open: the offer recorded last for another application on the same track,
+  verbal or written, whose application is not closed and whose deadline has not passed.
 - Historical: what the operator has been offered before, and what they accepted.
 
 Output is a range with an explicit sample size. **When the sample is under five, say so and
@@ -752,7 +764,8 @@ Generated for the standard situations, in the operator's voice, always as a draf
 
 Each script includes the ask, the justification drawn from real proof points, and a stated
 walk-away position the operator sets. **The model does not decide the walk-away number; the
-operator does, and the model works within it.**
+operator does, and the model works within it.** With no other open offer recorded, a fixed line that
+says so stands above every draft; Copy draft leaves it out (D-LLM-39754).
 
 ### 4.4 Offer comparison
 
@@ -1086,7 +1099,13 @@ A `liveness` task re-fetches the URL of every shortlisted and applied opportunit
 An *expired read* is any of:
 
 - HTTP 404 or 410 (`http_404`, `http_410`)
-- Page text matching "no longer accepting", "position filled", "this job is closed" (`page_text`)
+- Page text matching "no longer accepting", "position filled", "this job is closed" (`page_text`).
+  Only text with no sign of hiding on it or around it counts (such as `hidden`, `aria-hidden`, a
+  dialog, or a class named for hiding; ordinary classes and attributes are no sign), or the page's
+  own JobPosting data, when every posting in it says so in its words. A past `validThrough` date
+  alone does not count. The words in a script, style, comment, template or attribute are ignored;
+  anywhere else, or when the page still plainly offers to apply, the read is *unclear*, neither
+  expired nor live (D-INTEL-39873, D-INTEL-39874)
 - ATS API no longer returning the id (`ats_missing`; reserved, not implemented)
 
 **A posting closes only on the second consecutive expired read** (D-INTEL-1). The first expired
@@ -1094,8 +1113,15 @@ read sets `liveness_strikes` to 1, leaves `liveness` unchanged and stamps `liven
 the row is read again after `liveness.recheck_hours` (default 24) instead of the cadence. The
 second consecutive expired read sets `closed`, stores the `closed_reason`, and raises the
 notification, which states the reason in plain words. A live read resets `liveness_strikes` to 0
-and clears `closed_reason`. A transient failure (5xx, 429, 403, a network error) changes neither
-the state nor the strike count. Otherwise → `live`, timestamp updated.
+and clears `closed_reason`. A transient failure (5xx, 429, 403, a robots.txt refusal, a network
+error) changes neither the state, the strike count nor `liveness_checked_at`. Otherwise → `live`,
+timestamp updated.
+
+**A failed or unclear check waits like a finished one** (D-INTEL-39871) and changes nothing else: the site is asked again after the
+cadence (or `recheck_hours` with one strike), so a site that refuses is not asked every hour and
+does not keep other roles from being checked. A role that could not be reached waits only when
+another site answered after it in the same pass; otherwise this computer may have lost its network,
+and the role stays due and goes behind the others.
 
 A shortlisted opportunity going closed raises a notification. Prevents preparing for something
 that no longer exists, and the close date is useful data for the ghost model.

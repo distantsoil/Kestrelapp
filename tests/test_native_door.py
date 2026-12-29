@@ -570,6 +570,7 @@ def _tree_scan() -> tuple[list[str], list[str]]:
     return scan(_trees(ROOT))
 
 
+@pytest.mark.timeout(240)  # near 60 s on GitHub's Windows computer (D-TEST-40495)
 def test_every_request_built_from_the_native_address_goes_through_the_local_door():
     """A request whose URL is built from the native address is made through the doorway with
     purpose "local", the one place that refuses an internet address and any proxy. A request

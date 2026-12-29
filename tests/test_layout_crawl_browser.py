@@ -10,7 +10,8 @@ The seeds wipe the database, so the pages are grouped by the seed that gives the
 group seeds, starts a server, and visits its pages.
 
 The dialog crawl (issue 309, D-TEST-30901) opens dialogs and checks, in Chromium and WebKit, at
-heights 600, 700 and 900 and at 200% zoom, that every control is reachable by mouse and keyboard."""
+heights 600, 700 and 900 and at 200% zoom, that every control is reachable by mouse and keyboard.
+tests/_dialog_cases.py lists the dialogs, the ones fetched on demand included (D-TEST-37902)."""
 
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ import sys
 
 import pytest
 
+from tests._dialog_cases import CASES, open_case, prepare
 from tests.browser import (
     _wrap_browser,
     default_timeout_ms,
@@ -731,6 +733,7 @@ _CONTROLS_JS = """sel => {
 _SEEN_JS = """([sel, i, scroll]) => {
   const d = document.querySelector(sel);
   let c = d.querySelector('[data-crawl-i="' + i + '"]');
+  if (!c) return true;  // the dialog redrew itself: _dialog_reach says so
   // A tick box or radio is its whole label row (and a visually hidden one is nothing else).
   if (c.labels && c.labels[0] && ['radio', 'checkbox'].includes(c.type)) c = c.labels[0];
   const up = [];
@@ -766,6 +769,12 @@ _SEEN_JS = """([sel, i, scroll]) => {
 }"""
 
 
+def next_frame(page) -> None:
+    """What a person sees after a key press: WebKit scrolls to a field given focus() on the frame
+    after the call, so a check in between reads a position that is never shown (D-TEST-37906)."""
+    page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+
+
 def _dialog_reach(page, sel: str, tab: str = "Tab") -> list[str]:
     """Findings for one open dialog at the current size: a control the mouse cannot get to, one
     Tab never reaches, or one that stays out of sight when Tab does reach it."""
@@ -778,12 +787,15 @@ def _dialog_reach(page, sel: str, tab: str = "Tab") -> list[str]:
     hidden: set[int] = set()
     for _ in range(2 * len(controls) + 3):
         page.keyboard.press(tab)
+        next_frame(page)
         i = page.evaluate("() => document.activeElement.getAttribute('data-crawl-i')")
         if i is None:
             continue
         reached.add(int(i))
         if not page.evaluate(_SEEN_JS, [sel, int(i), False]):
             hidden.add(int(i))
+    if not page.locator(f"{sel} [data-crawl-i]").count():
+        return ["rule=dialog-redrawn: it redrew itself while open, so keyboard focus was lost"]
     groups = {c["group"] for c in controls if c["group"] and c["i"] in reached}
     for c in controls:
         if c["i"] not in reached and c["group"] not in groups:
@@ -871,26 +883,25 @@ def test_dialog_crawl(group, engine, monkeypatch):
 
 
 @pytest.mark.parametrize("engine", ENGINES)
-@pytest.mark.parametrize("which", ["run-now", "score-again", "update", "whats-new",
-                                   "first-run-break"])
+@pytest.mark.parametrize("which", list(CASES))
 def test_fetched_dialog_crawl(which, engine, monkeypatch, example_operator_profile):
-    """The five sf-dialogs, opened the way tests/test_dialog_scroll_cue_browser.py opens them."""
+    """Every dialog in tests/_dialog_cases.py, the ones fetched on demand included, opened and
+    filled the way the app does it (issue 309, D-TEST-37902)."""
     from playwright.sync_api import sync_playwright
 
+    from kestrel.web import desktop_bridge
     from kestrel.web.serve import running_server
-    from tests.test_dialog_scroll_cue_browser import _open, _seed
 
-    async def no_hosted(_settings):
-        return ("", None, [], [], {}, None)
-
-    monkeypatch.setattr("kestrel.web.pages.rescore._local_models",
-                        lambda settings: (["kestrel-tier3:latest"], None))
-    monkeypatch.setattr("kestrel.web.pages.rescore._hosted_models", no_hosted)
-    oid = _seed(which)
-    with running_server(worker=False) as base, sync_playwright() as p:
-        browser = _engine(p, engine)
-        page = browser.new_page(viewport={"width": 1440, "height": 900})
-        sel = _open(page, base, which, oid)
-        failures = _crawl_dialog(page, sel, engine, f"dialog={which} engine={engine}")
-        browser.close()
+    ids, sent = prepare(CASES[which], monkeypatch)
+    desktop_bridge.set_quit_handler(lambda: None)  # renders the Quit confirmation
+    try:
+        with running_server(worker=False) as base, sync_playwright() as p:
+            browser = _engine(p, engine)
+            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            sel = open_case(page, base, CASES[which], ids)
+            failures = _crawl_dialog(page, sel, engine, f"dialog={which} engine={engine}")
+            browser.close()
+    finally:
+        desktop_bridge.set_quit_handler(None)
+    assert sent == []
     assert not failures, f"{len(failures)} dialog failure(s):\n" + "\n".join(failures)

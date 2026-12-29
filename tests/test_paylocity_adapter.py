@@ -205,10 +205,13 @@ async def test_paylocity_429_is_a_partial_run_not_a_crash():
 
 @respx.mock
 async def test_paylocity_429_on_a_detail_is_also_partial():
-    respx.get(_LIST_URL).mock(return_value=Response(200, text=_LIST))
+    _mock_fixture()
     respx.get(f"{_DETAILS}/9100001").mock(return_value=Response(429))
-    with pytest.raises(AdapterError, match="rate limit"):
-        await _fetch()
+    postings = await _fetch()  # the roles that answered are kept (D-SRC-39722)
+    assert len(postings) == 1
+    assert [n.kind for n in postings.notices] == ["rate_limited"]
+    assert "rate limiting requests" in postings.partial_error
+    assert "1 of its roles was left out" in postings.partial_error
 
 
 def test_paylocity_validate_config_errors():

@@ -86,6 +86,7 @@ PERSON_SETTING_PREFIXES = (
 # Settings key prefixes that are not a person's mark on a role, each with the reason.
 OTHER_SETTING_PREFIXES = (
     "run_model.pending.",  # keyed by role, but written by a run for the roles it stores
+    "liveness_wait.",  # keyed by role, but written by the check of whether it is still open
     "tier0_recheck.",  # keyed by track
     "extension.",  # keyed by feature
     "retry_group_dismissed.",  # keyed by a group of failures, not a role

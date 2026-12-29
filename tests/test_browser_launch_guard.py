@@ -6,6 +6,7 @@ what is asserted. No case starts anything: the programs named do not exist."""
 
 from __future__ import annotations
 
+import asyncio
 import os
 import subprocess
 import sys
@@ -156,3 +157,57 @@ def test_which_programs_count_as_a_browser(args, kwargs, name):
 
 def test_this_file_is_guarded_itself(_no_real_browser_outside_browser_tests):
     assert _no_real_browser_outside_browser_tests == []
+
+
+# --- a browser that does not finish starting (D-TEST-40277) -----------------------------------
+def _launch(monkeypatch, *answers, **asked):
+    """What the wrapped launch returns, and the timeout each real launch was given."""
+    from playwright._impl._browser_type import BrowserType
+
+    given = []
+
+    async def real(self, **kwargs):
+        given.append(kwargs.get("timeout"))
+        answer = answers[len(given) - 1]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(BrowserType, "launch", real)
+    guard.retry_a_stuck_launch()
+    stub = type("Stub", (), {"name": "chromium"})()
+    try:
+        return asyncio.run(BrowserType.launch(stub, **asked)), given
+    except BaseException as exc:  # noqa: BLE001 (pytest.fail is not an Exception)
+        return exc, given
+
+
+def _stuck():
+    from playwright._impl._errors import TimeoutError as StuckLaunch
+    return StuckLaunch("Timeout exceeded")
+
+
+def test_a_stuck_browser_start_is_tried_once_more(monkeypatch):
+    got, given = _launch(monkeypatch, _stuck(), "browser")
+    assert got == "browser"
+    assert given == [guard.STUCK_LAUNCH_MS] * 2
+
+
+def test_a_browser_that_sticks_twice_fails_the_test_and_never_skips_it(monkeypatch):
+    got, given = _launch(monkeypatch, _stuck(), _stuck(), "never reached")
+    assert isinstance(got, pytest.fail.Exception)
+    assert not isinstance(got, Exception)  # launch_sync turns an Exception into a skip
+    assert len(given) == 2
+
+
+def test_another_launch_error_and_a_launch_with_its_own_limit_are_left_alone(monkeypatch):
+    missing = RuntimeError("no such executable")
+    assert _launch(monkeypatch, missing, "browser") == (missing, [guard.STUCK_LAUNCH_MS])
+    own = _stuck()
+    assert _launch(monkeypatch, own, "browser", timeout=500) == (own, [500])
+
+
+def test_two_stuck_starts_end_before_the_browser_tests_own_limit():
+    from tests.conftest import BROWSER_TEST_TIMEOUT_SECONDS
+
+    assert 2 * guard.STUCK_LAUNCH_MS < BROWSER_TEST_TIMEOUT_SECONDS * 1000

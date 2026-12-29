@@ -606,6 +606,8 @@ def _check_ollama_env(rep: DoctorReport, s: Settings) -> None:
     for row in a.rows:
         if row.verdict == "ok":
             rep.add(row.name, PASS, row.value or "")
+        elif row.target is None:  # the person's own counts pass what fits: nothing to set
+            rep.add(row.name, INFO, f"{row.name}={row.value}", row.sentence)
         else:
             # The code, the detail and the sentence are one decision: this WARN branch is the
             # one place a row gets CHK-013 (an Ollama setting could be better).

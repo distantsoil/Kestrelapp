@@ -72,9 +72,6 @@
 
 /* ------------------------------------------------------------------ the help column */
 .hp-acts { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 8px; }
-.hp-done { display: block; font-size: var(--fs-sm); font-weight: 700; color: var(--good-ink);
-  min-height: 0; }
-.hp-done:empty { display: none; }
 .hp-sc { display: flex; justify-content: space-between; gap: 10px; align-items: center;
   padding: 6px 0; border-top: 1px solid var(--line); font-size: 13.5px; }
 .hp-sc:first-of-type { border-top: 0; }

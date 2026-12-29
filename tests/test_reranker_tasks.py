@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 from sqlalchemy import select
 
 from kestrel.config import get_settings
-from kestrel.db.models import Label, Opportunity, Task
+from kestrel.db.models import Evaluation, Label, Opportunity, Task, VerdictOverride
 from kestrel.learning import reranker
 
 
@@ -134,3 +134,74 @@ async def test_historical_promotion_does_not_claim_model_is_currently_active(sm)
         status = await training.state(s, "employment")
     assert "now in use" not in status["message"]
     assert "passed" in status["message"]
+
+
+async def test_an_idle_cycle_reads_no_rating_and_a_new_one_still_trains_at_once(sm, monkeypatch):
+    """The worker asks every 5 seconds whether to train (D-LEARN-39933). With nothing new it must
+    not read every rating again; the cycle after the 50th new one must train."""
+    from sqlalchemy import event
+
+    from kestrel.learning import training
+
+    settings = get_settings().model_copy(deep=True)
+    settings.learning.min_labels_for_reranker = 2
+    monkeypatch.setattr(training, "load_settings_with_db", AsyncMock(return_value=settings))
+    monkeypatch.setattr(reranker, "train_reranker", AsyncMock(
+        return_value=reranker.TrainResult("employment", 2, False, reason="not better")))
+    await _ratings(sm, 5)
+    async with sm() as s:
+        s.add(VerdictOverride(opportunity_id=1, operator_score=2.0))
+        await s.commit()
+    assert await training.run_cycle(sm) == 1
+    await _ratings(sm, 49, offset=5)
+    read = []
+
+    def seen(target, _context):
+        read.append(type(target).__name__)
+
+    for model in (Label, VerdictOverride, Evaluation):
+        event.listen(model, "load", seen)
+    try:
+        assert await training.run_cycle(sm) == 0
+    finally:
+        for model in (Label, VerdictOverride, Evaluation):
+            event.remove(model, "load", seen)
+    assert read == []
+    await _ratings(sm, 1, offset=54)
+    assert await training.run_cycle(sm) == 1
+
+
+async def test_the_ratings_training_waits_for_are_the_ones_it_would_learn_from(sm, monkeypatch):
+    """The count that starts training equals `labeled_examples`, on both tracks: one per duplicate
+    group, a rating without a score and a bulk decision left out."""
+    from kestrel.learning import training
+    from kestrel.learning.capture import bulk_marks, labeled_examples
+
+    settings = get_settings().model_copy(deep=True)
+    settings.learning.min_labels_for_reranker = 100
+    monkeypatch.setattr(training, "load_settings_with_db", AsyncMock(return_value=settings))
+    groups = [None, None, "", "g", "g", "g", None, None, None, None, "h", "h"]
+    async with sm() as s:
+        for i, group in enumerate(groups, 1):
+            s.add(Opportunity(id=i, track="consulting" if i in (9, 10) else "employment",
+                              opp_type="job_posting", title=f"Role {i}", dedup_group_id=group))
+        await s.flush()
+        for oid, score in ((1, 3.0), (1, 4.0), (2, None), (3, 2.0), (4, 5.0), (5, 1.0), (9, 3.0)):
+            s.add(Label(opportunity_id=oid, score=score, source="manual",
+                        track="consulting" if oid == 9 else "employment"))
+        s.add(Label(opportunity_id=10, track="employment", score=3.0))  # rated under another track
+        s.add(VerdictOverride(opportunity_id=1, operator_score=2.0))
+        s.add(VerdictOverride(opportunity_id=6, operator_score=2.0))
+        s.add(VerdictOverride(opportunity_id=7, operator_verdict="pass"))
+        s.add(VerdictOverride(opportunity_id=8, operator_score=2.0,
+                              dimension_corrections=bulk_marks()))
+        s.add(VerdictOverride(opportunity_id=10, operator_score=2.0))
+        s.add(VerdictOverride(opportunity_id=11, operator_score=2.0))
+        await s.commit()
+    counts = {}
+    async with sm() as s:
+        for track in ("employment", "consulting"):
+            counts[track] = len(await labeled_examples(s, track))
+            said = await training.request_training(s, track, automatic=True)
+            assert f"({counts[track]} ratings so far)" in said
+    assert counts == {"employment": 5, "consulting": 2}

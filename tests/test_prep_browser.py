@@ -8,15 +8,22 @@ directory to also save a screenshot of every state."""
 
 from __future__ import annotations
 
+import asyncio
 import os
+import sqlite3
+import sys
+import threading
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 
+from kestrel import paths
 from tests import prep_seed
 from tests.browser import (
     LINES_JS,
     TIMER_PROBE_JS,
+    _wrap_browser,
     assert_page_remounts_clean,
     default_timeout_ms,
     launch_sync,
@@ -40,7 +47,8 @@ _SHOTS = os.environ.get("KESTREL_PREP_SHOTS")
 
 
 def _shot(page, name: str) -> None:
-    if _SHOTS:
+    # Not on WebKit: its screenshot injects a style element the page policy refuses (D-TEST-31104).
+    if _SHOTS and page.context.browser.browser_type.name != "webkit":
         Path(_SHOTS).mkdir(parents=True, exist_ok=True)
         page.screenshot(path=str(Path(_SHOTS) / f"{name}.png"), full_page=True)
 
@@ -61,6 +69,15 @@ def live():
         browser = launch_sync(p)
         yield base, browser, ids
         browser.close()
+
+
+@pytest.fixture(params=["chromium", "webkit"])
+def both_live(request, monkeypatch):
+    """`live` on each engine. `live` itself takes no arguments: other files call it directly."""
+    if request.param == "webkit":
+        monkeypatch.setattr(sys.modules[__name__], "launch_sync",
+                            lambda p: _wrap_browser(p.webkit.launch()))
+    yield from live.__wrapped__()
 
 
 def _check(page, label: str) -> None:
@@ -176,7 +193,7 @@ def test_the_sheet_the_swap_menu_and_the_preview_open_centered(live):
     _shot(page, "sheet")
     page.fill('textarea[name="situation"]', "A short situation.")
     page.click('[data-testid="pp-sheet-save"]')
-    page.wait_for_selector("#pp-story-sheet", state="hidden", timeout=5000)
+    page.wait_for_selector("#pp-story-sheet", state="hidden")
     assert "4/5" in page.inner_text("#pp-ready")
     page.click('[data-testid="pp-pdf"]')
     page.wait_for_selector("#pp-preview.is-open")
@@ -218,6 +235,200 @@ def test_the_practice_tab_keeps_its_place_when_a_mode_is_picked(live):
     page.click('[data-testid="pp-mode-technical_leadership"]')
     assert page.input_value("#pp-mode") == "technical_leadership"
     page.close()
+
+
+def test_a_failed_practice_answer_is_still_in_the_box(both_live, monkeypatch):
+    """D-UI-39961: the reason is shown, the text stays, and a reload keeps it."""
+    async def boom(*_a, **_k):
+        raise RuntimeError("connection refused")
+
+    monkeypatch.setattr("kestrel.web.pages.mock.submit_answer", boom)
+    base, browser, ids = both_live
+    opp = ids["Larkspur Logistics"]["opp"]
+    typed = "I moved the late orders first.\nThen the rule held for a year."
+    for theme, width in (("light", 1280), ("dark", 1280), ("light", 390), ("dark", 390)):
+        page = browser.new_page(viewport={"width": width, "height": 900})
+        page.add_init_script(f"try{{localStorage.setItem('kestrel-theme','{theme}')}}catch(e){{}}")
+        page.goto(f"{base}/prep/{opp}?tab=practice")
+        page.wait_for_selector("#pp-layout")
+        if page.query_selector('[data-testid="pp-begin"]'):
+            page.click('[data-testid="pp-begin"]')
+        page.wait_for_selector("#pp-ans")
+        page.fill("#pp-ans", typed)
+        page.click('[data-testid="pp-send"]')
+        page.wait_for_selector('[data-testid="pp-error"]')
+        assert page.input_value("#pp-ans") == typed
+        assert page.inner_text("#pp-wc") == "13 words"
+        wait_for_layout(page)
+        _check(page, f"failed answer {theme} {width}")
+        _shot(page, f"failed-answer-{browser.browser_type.name}-{theme}-{width}")
+        page.reload()
+        page.wait_for_selector("#pp-ans")
+        assert page.input_value("#pp-ans") == typed
+        page.close()
+
+
+def test_ending_the_session_keeps_the_answer_that_got_no_feedback(both_live, monkeypatch):
+    """D-UI-39961: what is in the box when the session ends is in its review."""
+    from tests.test_prep_screen import _fake_submit
+
+    async def boom(*_a, **_k):
+        raise RuntimeError("connection refused")
+
+    monkeypatch.setattr("kestrel.web.pages.mock.submit_answer", _fake_submit)
+    base, browser, ids = both_live
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    page.goto(f"{base}/prep/{ids['Larkspur Logistics']['opp']}?tab=practice")
+    page.click('[data-testid="pp-begin"]')
+    page.wait_for_selector("#pp-ans")
+    page.fill("#pp-ans", "The first answer.")
+    page.click('[data-testid="pp-send"]')
+    page.click('[data-testid="pp-next"]')
+    assert page.input_value("#pp-ans") == ""
+    monkeypatch.setattr("kestrel.web.pages.mock.submit_answer", boom)
+    page.fill("#pp-ans", "I cut the queue in half.")
+    page.click('[data-testid="pp-send"]')
+    page.wait_for_selector('[data-testid="pp-error"]')
+    page.fill("#pp-ans", "I cut the queue by a third.")
+    page.click('[data-testid="pp-end"]')
+    page.click('[data-testid="pp-review"]')
+    page.wait_for_selector('[data-testid="pp-kept"]')
+    assert page.inner_text('[data-testid="pp-kept"]') == "I cut the queue by a third."
+    for theme, width in (("light", 1280), ("dark", 1280), ("light", 390), ("dark", 390)):
+        page.set_viewport_size({"width": width, "height": 900})
+        page.evaluate("t => document.documentElement.setAttribute('data-theme', t)", theme)
+        wait_for_layout(page)
+        _check(page, f"kept answer {theme} {width}")
+        _shot(page, f"kept-answer-{theme}-{width}")
+    page.close()
+
+
+def test_a_skipped_question_keeps_the_text_typed_for_it(both_live, monkeypatch):
+    """D-UI-39964: the box is empty for the new question, and the text is under the skipped one,
+    in the session and in its review."""
+    from tests.test_prep_screen import _fake_submit
+
+    monkeypatch.setattr("kestrel.web.pages.mock.submit_answer", _fake_submit)
+    base, browser, ids = both_live
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    page.goto(f"{base}/prep/{ids['Larkspur Logistics']['opp']}?tab=practice")
+    page.click('[data-testid="pp-begin"]')
+    page.wait_for_selector("#pp-ans")
+    skipped = page.inner_text(".pp-qtext")
+    page.fill("#pp-ans", "I cut the queue in half.")
+    page.click('[data-testid="pp-skip"]')
+    page.wait_for_function("q => document.querySelector('.pp-qtext').innerText !== q", arg=skipped)
+    assert page.input_value("#pp-ans") == ""
+    assert page.inner_text('[data-testid="pp-kept"]') == "I cut the queue in half."
+    page.fill("#pp-ans", "The next answer.")
+    page.click('[data-testid="pp-send"]')
+    page.wait_for_selector('[data-testid="pp-feedback"]')
+    page.click('[data-testid="pp-end"]')
+    page.click('[data-testid="pp-review"]')
+    page.wait_for_selector('[data-testid="pp-kept"]')
+    bubbles = page.locator("#pp-chat .pp-bub").all_inner_texts()
+    assert skipped in bubbles[0] and bubbles[1] == "I cut the queue in half."
+    assert bubbles[3] == "The next answer."
+    assert page.locator("text=You skipped this question.").count() == 1
+    for theme, width in (("light", 1280), ("dark", 1280), ("light", 390), ("dark", 390)):
+        page.set_viewport_size({"width": width, "height": 900})
+        page.evaluate("t => document.documentElement.setAttribute('data-theme', t)", theme)
+        wait_for_layout(page)
+        _check(page, f"skipped answer {theme} {width}")
+        _shot(page, f"skipped-answer-{theme}-{width}")
+    page.close()
+
+
+def test_text_changed_while_the_answer_is_judged_is_in_the_review(both_live, monkeypatch):
+    """D-UI-39964: End session while the model works, with other text in the box by then."""
+    from tests.test_interview_mock import _CapturingClient
+
+    go = threading.Event()
+    go.set()
+
+    class Slow(_CapturingClient):
+        def __init__(self, *_a, **_k):
+            super().__init__()
+
+        async def complete(self, **kw):
+            await asyncio.to_thread(go.wait, 30)
+            return await super().complete(**kw)
+
+    def answers() -> int:
+        with closing(sqlite3.connect(paths.db_path(), timeout=5)) as con:
+            return con.execute("select question_count from mock_session").fetchone()[0]
+
+    monkeypatch.setattr("kestrel.llm.client.LLMClient", Slow)
+    base, browser, ids = both_live
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    try:
+        page.goto(f"{base}/prep/{ids['Larkspur Logistics']['opp']}?tab=practice")
+        page.click('[data-testid="pp-begin"]')
+        page.fill("#pp-ans", "The first answer.")
+        page.click('[data-testid="pp-send"]')
+        page.wait_for_selector('[data-testid="pp-feedback"]')
+        page.reload()  # the box and End session together
+        go.clear()
+        page.fill("#pp-ans", "I cut the queue in half.")
+        page.click('[data-testid="pp-send"]')
+        page.wait_for_selector('[data-testid="pp-send"][disabled]')
+        page.fill("#pp-ans", "I cut the queue in half, and it stayed there for a year.")
+        page.click('[data-testid="pp-end"]')
+        page.wait_for_selector('[data-testid="pp-start"]')
+        go.set()
+        for _ in range(100):
+            if answers() == 2:
+                break
+            page.wait_for_timeout(100)
+        assert answers() == 2
+        page.click('[data-testid="pp-review"]')
+        page.wait_for_selector('[data-testid="pp-kept"]')
+        bubbles = page.locator("#pp-chat .pp-bub--a").all_inner_texts()
+        assert bubbles == ["The first answer.", "I cut the queue in half.",
+                           "I cut the queue in half, and it stayed there for a year."]
+        assert page.locator("text=This answer got no feedback.").count() == 1
+        for theme, width in (("light", 1280), ("dark", 1280), ("light", 390), ("dark", 390)):
+            page.set_viewport_size({"width": width, "height": 900})
+            page.evaluate("t => document.documentElement.setAttribute('data-theme', t)", theme)
+            wait_for_layout(page)
+            _check(page, f"changed answer {theme} {width}")
+            _shot(page, f"changed-answer-{theme}-{width}")
+    finally:
+        go.set()
+        page.close()
+
+
+def test_skip_waits_while_the_answer_is_judged(both_live, monkeypatch):
+    """D-UI-39964: Skip and a second press are off until the feedback is there; End is not."""
+    from tests.test_prep_screen import _fake_submit
+
+    go = threading.Event()
+
+    async def slow(*a, **k):
+        await asyncio.to_thread(go.wait, 30)
+        return await _fake_submit(*a, **k)
+
+    monkeypatch.setattr("kestrel.web.pages.mock.submit_answer", slow)
+    base, browser, ids = both_live
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    try:
+        page.goto(f"{base}/prep/{ids['Larkspur Logistics']['opp']}?tab=practice")
+        page.click('[data-testid="pp-begin"]')
+        page.wait_for_selector("#pp-ans")
+        assert page.is_enabled('[data-testid="pp-skip"]')
+        page.fill("#pp-ans", "I cut the queue in half.")
+        page.click('[data-testid="pp-send"]')
+        page.wait_for_selector('[data-testid="pp-send"][disabled]')
+        assert page.is_disabled('[data-testid="pp-skip"]')
+        assert page.input_value("#pp-ans") == "I cut the queue in half."
+        go.set()
+        page.wait_for_selector('[data-testid="pp-feedback"]')
+        page.click('[data-testid="pp-next"]')
+        assert page.is_enabled('[data-testid="pp-skip"]')
+        assert page.input_value("#pp-ans") == ""
+    finally:
+        go.set()
+        page.close()
 
 
 def test_a_sheet_opened_during_the_page_arrival_opens_in_the_window(live):
@@ -272,7 +483,7 @@ def test_the_page_mounts_unmounts_and_mounts_again_with_one_set_of_everything(li
         # The swap handler's last rescale (one-shot, 420 ms after the sheet settled) can still be
         # due when a fast close settles first; wait for the page's own timers to run out, bounded,
         # so a timer that never ends (an interval, a re-arming chain) still fails here.
-        page.wait_for_function("KUI.page._stats().timers === 0", timeout=3000)
+        page.wait_for_function("KUI.page._stats().timers === 0")
         assert page.evaluate("KUI.page._stats().timers") == 0
         page.evaluate("KUI.page.unmount()")
         page.click("[data-pp-open]")

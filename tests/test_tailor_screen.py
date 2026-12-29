@@ -74,16 +74,25 @@ async def _set_config(render_id: int, **changes) -> None:
         await s.commit()
 
 
+def _bytes(path: Path) -> bytes:
+    return path.read_bytes()
+
+
 async def _write_pdf(render_id: int, tmp_path: Path) -> Path:
-    # A saved PDF lives in the documents folder; a stored path anywhere else is never served.
+    """A saved PDF as the app leaves it: in the documents folder (a stored path anywhere else is
+    never served), its name carrying the digest of the page it was printed from."""
     from kestrel import paths
+    from kestrel.config import get_settings
+    from kestrel.docs.catalog import load_catalog
+    from kestrel.docs.service import digest_of, printed_page
 
     folder = paths.documents_dir() / f"t{render_id}"
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / "saved.pdf"
-    path.write_bytes(b"%PDF-1.4 saved")
     async with _sm()() as s:
         r = await s.get(DocRender, render_id)
+        page = printed_page(get_settings(), await load_catalog(s, r.doc_master_id), r.config)
+        path = folder / f"{render_id}_{digest_of(page[1])}_saved.pdf"
+        path.write_bytes(b"%PDF-1.4 saved")
         r.pdf_path = str(path)
         await s.commit()
     return path
@@ -402,30 +411,25 @@ async def test_download_and_use_ask_first_while_a_line_needs_a_pick(tmp_path):
 
 async def test_download_makes_the_pdf_again_from_the_current_picks_when_they_changed(
         tmp_path, monkeypatch):
+    from kestrel.docs.render import RenderedPdf
+
     ids = await tailor_seed.seed_async()
     rid = ids["render"]
     old = await _write_pdf(rid, tmp_path)
-    calls: list[int] = []
+    calls: list[str] = []
 
-    async def fake_refresh(session, settings, render):
-        calls.append(render.id)
-        fresh = old.parent / "fresh.pdf"
-        fresh.write_bytes(b"%PDF-1.4 fresh")
-        render.pdf_path = str(fresh)
-        cfg = dict(render.config or {})
-        cfg.pop("stale", None)
-        render.config = cfg
-        await session.commit()
-        return render
+    async def fake_pdf(html: str):
+        calls.append(html)
+        return RenderedPdf(pdf=b"%PDF-1.4 fresh", page_count=1)
 
-    monkeypatch.setattr("kestrel.docs.service.refresh_pdf", fake_refresh)
+    monkeypatch.setattr("kestrel.docs.service.render_pdf", fake_pdf)
     with _client() as c:
         same = c.get(f"/renders/{rid}/download")
         assert same.content == old.read_bytes() and calls == []  # nothing changed: the saved file
         c.post(f"/renders/{rid}/swap", data={"slot_key": "m_throughput", "variant_key": "t2"})
         again = c.get(f"/renders/{rid}/download")
-        assert again.content == b"%PDF-1.4 fresh" and calls == [rid]
-        assert c.get(f"/renders/{rid}/download").content == b"%PDF-1.4 fresh" and calls == [rid]
+        assert again.content == b"%PDF-1.4 fresh" and len(calls) == 1
+        assert c.get(f"/renders/{rid}/download").content == b"%PDF-1.4 fresh" and len(calls) == 1
 
 
 async def test_download_says_why_when_the_pdf_cannot_be_made(tmp_path, monkeypatch):
@@ -457,8 +461,9 @@ async def test_refresh_pdf_writes_the_file_counts_the_pages_and_clears_stale(mon
     async with _sm()() as s:
         render = await s.get(DocRender, ids["render"])
         out = await service.refresh_pdf(s, get_settings(), render)
-    assert out.page_count == 2 and Path(out.pdf_path).read_bytes() == b"%PDF-1.4 new"
-    assert "stale" not in out.config
+    assert out.page_count == 2 and _bytes(out.path) == b"%PDF-1.4 new" == out.data
+    assert render.pdf_path == str(out.path) and render.page_count == 2
+    assert "stale" not in render.config
     assert "margin: 0.35in" in seen["html"]  # the look reached the file
     assert "Led process improvement across two distribution centers" in seen["html"]
 

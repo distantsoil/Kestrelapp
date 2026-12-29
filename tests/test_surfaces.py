@@ -361,6 +361,15 @@ def test_surfaces_css_is_token_only_and_prefixed():
             ("sf-", "k-", "ke-", "score-", "badge", "model-picker", "is-")), selector
 
 
+def test_the_page_loads_the_surfaces_sheet_and_no_fragment_brings_its_own():
+    """A fragment that brings its own sheet paints unstyled until it arrives (D-UI-40278)."""
+    link = "static_url('css/pages/surfaces.css')"
+    assert (TEMPLATES / "base.html").read_text(encoding="utf-8").count(link) == 1
+    late = [f.name for f in TEMPLATES.rglob("*.html")
+            if f.name != "base.html" and link in f.read_text(encoding="utf-8")]
+    assert late == []
+
+
 def test_new_templates_have_no_em_dash():
     for f in [TEMPLATES / "error.html", *(TEMPLATES / "partials").glob("update_*.html"),
               TEMPLATES / "partials" / "notifications_list.html",

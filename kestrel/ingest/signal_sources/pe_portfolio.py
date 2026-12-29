@@ -8,7 +8,8 @@ re-observing the same company re-sees rather than re-promotes it).
 
 LEGAL / POLITE (constraint 7): these are public marketing pages, not an API, so every fetch passes
 `check_robots=True` and the shared HttpClient's robots.txt check MUST be honored (a disallow raises
-PermissionError, which this adapter treats as "skip this firm", never as "ignore robots.txt").
+PermissionError, which this adapter treats as "skip this firm", never as "ignore robots.txt"). A
+skipped firm makes the run partial and is named; when every firm fails, so does the check.
 Requests are rate-limited per firm host via the shared HttpClient. No login is ever attempted and
 no page beyond the configured portfolio URL is fetched."""
 
@@ -21,7 +22,14 @@ import soupsieve
 import structlog
 from bs4 import BeautifulSoup
 
-from kestrel.ingest.signal_base import RawSignal, SourceConfigError
+from kestrel.ingest.signal_base import (
+    AdapterError,
+    RawSignal,
+    SourceConfigError,
+    site_problem,
+    was_limited,
+)
+from kestrel.ingest.signal_sources.sam_gov import SignalBatch
 from kestrel.netloc import log_host
 
 _DEFAULT_RATE = 1.0
@@ -114,7 +122,8 @@ class PePortfolioSignalSource:
         rate = float(config.get("rate_per_sec", _DEFAULT_RATE))
         css_selector = config.get("css_selector")
 
-        signals: list[RawSignal] = []
+        signals = SignalBatch()
+        limited = False
         for firm in config["firms"]:
             firm_name = firm["name"]
             firm_url = firm["url"]
@@ -128,9 +137,14 @@ class PePortfolioSignalSource:
                     "pe_portfolio.fetch_failed", firm=firm_name, host=log_host(firm_url),
                     error_type=type(exc).__name__,
                 )
+                limited = limited or was_limited(exc)
+                signals.fetch_errors.append(f"{firm_name}: {site_problem(firm_url, exc)}")
                 continue
             for company, link in _extract_companies(html, firm_url, css_selector):
                 signals.append(_to_signal(firm_name, firm_url, company, link))
+        if len(signals.fetch_errors) == len(config["firms"]) and not limited:
+            raise AdapterError(
+                "no portfolio page could be read: " + "; ".join(signals.fetch_errors))
         return signals
 
 

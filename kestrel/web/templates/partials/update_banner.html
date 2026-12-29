@@ -6,7 +6,6 @@
    lands in #update-modal. Styles: static/css/pages/surfaces.css (.sf-bn). #}
 {% from "ui/macros.html" import icon %}
 {% if version %}
-<link rel="stylesheet" href="{{ static_url('css/pages/surfaces.css') }}">
 <div class="sf-bn" role="status" data-testid="update-banner">
   <span class="sf-ic" aria-hidden="true">{{ icon('dl') }}</span>
   <span class="sf-msg"><b>Kestrel {{ version }} is available.</b>{% if current %} You are on {{ current }}.{% endif %}

@@ -348,6 +348,8 @@ button.pp-th:hover { border-color: var(--brand); transform: translateY(-1px); }
   resize: none; font: inherit; font-size: 15px; line-height: 1.55; color: var(--ink);
   padding: 4px 0; field-sizing: content; min-height: 2.4em; }
 .pp-wpt::placeholder { color: var(--muted); opacity: .6; }
+/* A field or chip reached with Tab scrolls clear of the sheet's edge, never half hidden. */
+.pp-sheet__body { scroll-padding-block: 24px; }
 .pp-sheet__del { margin-right: auto; }
 /* The sheet's theme picker (D-STORY-220): the eight themes as chips; a theme the draft only
    suggests has a dashed edge and says so until the person keeps it. */

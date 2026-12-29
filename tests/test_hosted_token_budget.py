@@ -17,6 +17,7 @@ from kestrel.config import HOSTED_MAX_TOKENS, TierConfig, apply_mode, get_settin
 from kestrel.llm.client import LLMClient, chat_stop_problem
 from kestrel.llm.guard import run_guarded
 from kestrel.llm.schemas import P1Triage
+from tests.approval_helper import approved_call
 
 OR_URL = "https://openrouter.ai/api/v1/chat/completions"
 MSG = [{"role": "user", "content": "x"}]
@@ -84,8 +85,8 @@ def test_the_hosted_budget_is_a_floor_under_the_prompts_local_sized_cap(monkeypa
     # Tier 3 escalation (the frontier tier) keeps the prompt's own cap.
     respx.reset()
     route = respx.post(OR_URL).mock(return_value=Response(200, json=ok))
-    asyncio.run(LLMClient(_hosted()).complete(tier="frontier", messages=MSG, max_tokens=2000,
-                                              allow_external=True))
+    asyncio.run(LLMClient(_hosted()).complete(tier="frontier", max_tokens=2000,
+                                              **approved_call(MSG)))
     assert json.loads(route.calls[0].request.content)["max_tokens"] == 2000
 
 

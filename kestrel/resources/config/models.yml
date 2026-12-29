@@ -60,6 +60,12 @@ kv_bytes_per_token:
   qwen3:14b: 163840 # 40 layers x 8 KV heads x 128
   qwen3:30b-a3b-instruct-2507-q4_K_M: 98304 # 48 layers x 4 KV heads x 128
 
+# `concurrency`: how many requests Kestrel sends each step at once; `parallel`, the most this
+# profile's models are estimated to fit at, which no count nobody chose and no OLLAMA_NUM_PARALLEL
+# Kestrel offers may pass; and `parallel_needs_gb`, what the largest model needs then. A computer
+# recorded with less memory than that (an 11 GB card on gpu_12gb) gets 1 (D-LLM-38201,
+# D-LLM-38202). ESTIMATES by doctor's formula, weights + KV cache x parallel + 1 GB, against the
+# card's memory, or 3/4 of it on a Mac: scripts/vram_live_check.py on a real card is the check.
 profiles:
   cpu_8gb:
     description: "CPU only, or a GPU with 8 GB of VRAM or less"
@@ -72,7 +78,7 @@ profiles:
       docsel: qwen3:8b
       embed: nomic-embed-text
     num_ctx: { tier1: 4096, tier2: 16384, tier3: 20480, docsel: 8192 }
-    concurrency: { tier1: 1, tier2: 1 }
+    concurrency: { tier1: 1, tier2: 1, parallel: 1, parallel_needs_gb: 9.0 }
   gpu_12gb:
     description: "NVIDIA GPU with 12 GB of VRAM"
     memory_gb: 12
@@ -84,7 +90,7 @@ profiles:
       docsel: qwen3:8b
       embed: nomic-embed-text
     num_ctx: { tier1: 4096, tier2: 16384, tier3: 20480, docsel: 8192 }
-    concurrency: { tier1: 2, tier2: 1 }
+    concurrency: { tier1: 2, tier2: 1, parallel: 2, parallel_needs_gb: 11.8 }
   gpu_16gb:
     description: "NVIDIA GPU with 16 GB of VRAM (the reference RTX 4080 Super)"
     memory_gb: 16
@@ -96,7 +102,7 @@ profiles:
       docsel: qwen3:14b
       embed: nomic-embed-text
     num_ctx: { tier1: 4096, tier2: 16384, tier3: 20480, docsel: 8192 }
-    concurrency: { tier1: 4, tier2: 2 }
+    concurrency: { tier1: 4, tier2: 2, parallel: 1, parallel_needs_gb: 13.4 }
   gpu_24gb:
     description: "NVIDIA GPU with 24 GB of VRAM"
     memory_gb: 24
@@ -108,7 +114,7 @@ profiles:
       docsel: qwen3:30b-a3b-instruct-2507-q4_K_M
       embed: nomic-embed-text
     num_ctx: { tier1: 4096, tier2: 16384, tier3: 20480, docsel: 8192 }
-    concurrency: { tier1: 4, tier2: 2 }
+    concurrency: { tier1: 4, tier2: 2, parallel: 2, parallel_needs_gb: 23.8 }
   mac_16gb:
     description: "Apple silicon Mac with 16 GB of unified memory"
     memory_gb: 16
@@ -120,7 +126,7 @@ profiles:
       docsel: qwen3:8b
       embed: nomic-embed-text
     num_ctx: { tier1: 4096, tier2: 16384, tier3: 20480, docsel: 8192 }
-    concurrency: { tier1: 2, tier2: 1 }
+    concurrency: { tier1: 2, tier2: 1, parallel: 2, parallel_needs_gb: 11.8 }
   mac_32gb:
     description: "Apple silicon Mac with 32 GB of unified memory"
     memory_gb: 32
@@ -132,7 +138,7 @@ profiles:
       docsel: qwen3:14b
       embed: nomic-embed-text
     num_ctx: { tier1: 4096, tier2: 16384, tier3: 20480, docsel: 8192 }
-    concurrency: { tier1: 3, tier2: 2 }
+    concurrency: { tier1: 3, tier2: 2, parallel: 3, parallel_needs_gb: 19.7 }
   mac_64gb:
     description: "Apple silicon Mac with 64 GB of unified memory or more"
     memory_gb: 64
@@ -144,7 +150,7 @@ profiles:
       docsel: qwen3:30b-a3b-instruct-2507-q4_K_M
       embed: nomic-embed-text
     num_ctx: { tier1: 4096, tier2: 16384, tier3: 20480, docsel: 8192 }
-    concurrency: { tier1: 4, tier2: 2 }
+    concurrency: { tier1: 4, tier2: 2, parallel: 4, parallel_needs_gb: 27.5 }
   # No local model at all: every tier runs on a hosted provider (OpenRouter, OpenModel, Anthropic
   # or OpenAI) under
   # the operator's own key, after the Hosted mode disclosure is accepted. `kestrel setup --hosted`

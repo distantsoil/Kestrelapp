@@ -279,3 +279,15 @@ def test_the_tailor_panel_edits_and_uses_a_line(live, scheme, width, height, tmp
         assert not errors, errors
     finally:
         ctx.close()
+
+
+async def test_the_apps_own_order_of_browsers_starts_one(browser_fallback):
+    """The PDF code tries Edge, Chrome, then the bundled Chromium; one of them starts here."""
+    from playwright.async_api import async_playwright
+
+    from kestrel.docs import render
+
+    async with async_playwright() as p:
+        browser = await render.launch_browser(p)
+        assert browser.is_connected()
+        await browser.close()

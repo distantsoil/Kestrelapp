@@ -89,6 +89,8 @@ RECORD_FILES = ("the private decision log", "working.log", "CHANGELOG.md")
 # collection error is an error: none of those is evidence the rule works (#290, D-GATE-29003).
 ASSERTION_REASONS = ("call:AssertionError",)
 PRESENCE_ONLY = "presence-only"
+# What to do when the budget ended (D-GATE-37703); a red commit's proof is not kept (D-GATE-29009).
+RUN_AGAIN = "run again; proven commits are kept, except red ones, which a later commit proves"
 
 # Paths whose change needs a decision ID (D-TEST-8). A trailing slash means "anything under it".
 PROTECTED_PATHS = (
@@ -1452,7 +1454,10 @@ def _pytest(
         live = any(PurePosixPath(f.split("::")[0]).name.endswith("_browser.py") for f in files)
         # Exactly the digested environment, with this run's folders filled in (D-GATE-997).
         env = _materialize(red_first_child_env(browser_path, live=live), worktree, work)
-        cmd = [sys.executable, *RED_FIRST_PYTEST_ARGS, *(ids or files)]
+        # In a file, one per line: Windows refuses a command line past 32,767 characters.
+        wanted = work / "wanted.txt"
+        wanted.write_text("\n".join(ids or files), encoding="utf-8")
+        cmd = [sys.executable, *RED_FIRST_PYTEST_ARGS, f"@{wanted}"]
         proc = subprocess.run(
             cmd,
             cwd=worktree,
@@ -1737,10 +1742,15 @@ def red_commit_proof(
         finally:
             _git("worktree", "remove", "--force", str(worktree), cwd=repo)
 
-    here = run(sha, "red")
+    # Only its own tests can prove it, so only they run (D-GATE-37703). A name pytest cannot
+    # collect runs nothing at all: then the whole files run, as before.
+    own = own_tests(sha, test_files, repo)
+    here = run(sha, "red", sorted(own)) if own else None
+    if here is None or not here.tests:
+        here = run(sha, "red")
     if here is None:
         return None, ""
-    here = only_own(here, own_tests(sha, test_files, repo), test_files)
+    here = only_own(here, own, test_files)
     red = here.ids("failed", "error")
     if not red:
         return None, ""
@@ -1785,7 +1795,7 @@ def red_commit_proof(
             low, high = (middle, high) if state(middle) == "red" else (low, middle)
     except TimeoutError:
         return None, ("its tests are red on the commit itself, and the stage's budget ended before "
-                      "the commit that makes them pass was found")
+                      "the commit that makes them pass was found: " + RUN_AGAIN)
     if high > last or state(high) != "green":
         return None, ("its tests are red on the commit itself, and no later commit makes all of "
                       "them pass unchanged (" + ", ".join(n.split("::")[-1] for n in red[:3]) + ")")
@@ -2806,7 +2816,7 @@ def red_first_run(
                               **classed(not_run=True)})
             return
         if time.monotonic() - started > budget:
-            unchecked.append({**entry, "why": f"over the {budget:.0f}s budget",
+            unchecked.append({**entry, "why": f"over the {budget:.0f}s budget: {RUN_AGAIN}",
                               **classed(not_run=True)})
             return
         began = time.monotonic()

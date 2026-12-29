@@ -21,7 +21,12 @@ import yaml
 from simpleeval import EvalWithCompoundTypes
 
 from kestrel.pinned_day import _PINNED_TODAY, pinned_day, pinned_today  # noqa: F401  (re-exported)
-from kestrel.rules.margin import comp_max_near_floor, margin_floor, posted_comp_max
+from kestrel.rules.margin import (
+    comp_max_near_floor,
+    margin_floor,
+    posted_comp_max,
+    posted_comp_reach,
+)
 
 AGE_NONE_SENTINEL = 999999  # SPEC.md 6.1 helper table: age_days(None)
 
@@ -37,18 +42,33 @@ def _today() -> date:
 
 # seniority ladder (SPEC.md 6.1). Unknown -> -1; the seniority_floor rule guards on `>= 0` so an
 # ambiguous title passes (hard rule 4), honoring the helper's "-1 passes every floor check".
+# The first pattern that matches wins, highest first, so a title with two levels has the higher one.
+_SR = r"(?:senior\s+|sn?r\.\s*|sn?r\s+)"
+# Up to three words between "Senior" and its level ("Senior IT Director"), never one that makes
+# "Senior" belong to another job ("Senior Assistant to the Director").
+_BETWEEN = (r"(?:(?!(?:assistant|asst|associate|deputy|to|of|for|the|in|at)\b)"
+            r"(?:&|\w[\w&/+.'-]*)\s+){0,3}")
+_VP = r"(?:vp|vice[\s-]+president)"
+_SR_LAST = r"[,\s(-]+(?:senior|sn?r)\b[.)\s]*$"  # "Finance Manager, Senior"
 _SENIORITY = [
-    (
-        8,
-        r"\b(c[a-z]o|chief\s+\w+\s+officer)\b",
-    ),  # CEO/CFO/CIO/CTO/COO/CMO/CRO/... + "chief X officer"
-    (7, r"\b(svp|senior\s+vice\s+president)\b"),
-    (6, r"\b(vp|vice\s+president)\b"),
-    (5, r"\b(senior|sr\.?)\s+director\b"),
+    # CEO/CFO/CIO/CTO/COO/CMO/CRO/... + "chief X officer"
+    (8, r"\b(c[a-z]o|chief\s+(?:[\w&]+\s+){1,4}officer)\b"),
+    (7, r"\b(svp|evp|(?:" + _SR + r"|executive\s+)" + _BETWEEN + _VP + r")\b"),
+    (6, r"\b" + _VP + r"\b"),
+    # Levels that differ from one employer to the next: unknown, which passes (hard rule 4), when
+    # the title is the person's own: not "to the General Manager" or "President's Office".
+    (-1, r"^(?!.*\b(?:assistant|asst)\b)(?:(?!\b(?:to|office\s+of)\b).)*?"
+         r"(?:\b(?:general\s+manager|(?:managing|executive)\s+director)"
+         r"|(?:^|[/&,]\s*|\band\s+)president)\b"
+         r"(?!['’]|\s+(?:office|support|liaison|training|track|club)\b)"),
+    (5, r"\b(?:" + _SR + _BETWEEN + r"director\b|director" + _SR_LAST + r")"),
     (4, r"\b(director|head\s+of)\b"),
-    (3, r"\bsenior\s+manager\b"),
+    (3, r"\b(?:" + _SR + _BETWEEN + r"manager\b|manager" + _SR_LAST + r")"),
     (2, r"\bmanager\b"),
-    (1, r"\blead\b"),
+    # A principal or staff engineer is at least a lead (D-RULES-39665).
+    (1, r"\blead\b|\b(?:principal|staff)\s+(?:[\w&/+.-]+\s+){0,3}engineer\b"
+        r"|\bprincipal\s+(?:[\w&/+.-]+\s+){0,3}"
+        r"(?:analyst|administrator|specialist|coordinator|technician)\b"),
     (0, r"\b(engineer|analyst|administrator|specialist|coordinator|technician|help\s*desk)\b"),
 ]
 
@@ -100,7 +120,7 @@ def seniority_match(title: Any) -> tuple[int, str | None]:
     for rank, pattern in _SENIORITY:
         m = re.search(pattern, low)
         if m:
-            return rank, title[m.start():m.end()]
+            return (rank, title[m.start():m.end()]) if rank >= 0 else (-1, None)
     return -1, None
 
 
@@ -187,7 +207,7 @@ def comp_max_below(opp: Any, n: Any) -> bool:
 
 
 def comp_max_at_least(opp: Any, n: Any) -> bool:
-    cap = posted_comp_max(opp)
+    cap = posted_comp_reach(opp)
     if cap is None or n is None:
         return False
     return cap >= n

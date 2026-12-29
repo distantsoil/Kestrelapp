@@ -15,6 +15,7 @@ import pytest
 
 from tests.browser import launch_sync
 from tests.browser_plugin import browser_artifacts  # noqa: F401
+from tests.test_help_about_browser import lasted, watch_lasts
 
 pytestmark = [
     pytest.mark.skipif(
@@ -76,11 +77,17 @@ def test_play_asks_the_app_for_the_sound_and_volume_on_the_page(live):
     try:
         page.select_option('[data-testid="st-sound-name"]', "bell")
         page.fill("#st-vol", "40")
+        # Disabled for 1.1 s only: watch from before the press.
+        page.evaluate("""() => { const b = document.querySelector('#st-play'); window.__off = [];
+          new MutationObserver(() => window.__off.push(b.disabled))
+            .observe(b, {attributes: true, attributeFilter: ['disabled']}); }""")
+        watch_lasts(page, "document.querySelector('#st-play').disabled")
         page.click("#st-play")
-        page.wait_for_function("document.querySelector('#st-play').disabled === true")
+        page.wait_for_function("window.__off.includes(true)")
+        page.wait_for_function("document.querySelector('#st-play').disabled === false")
+        lasted(page)  # long enough that a second press cannot follow at once
         assert asked == [{"name": "bell", "volume": 0.4}]
         assert page.evaluate("window.__webAudio") == 0  # the window makes no sound itself
-        page.wait_for_function("document.querySelector('#st-play').disabled === false")
         assert not errors, errors
     finally:
         ctx.close()

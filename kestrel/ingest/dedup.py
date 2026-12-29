@@ -83,11 +83,6 @@ def title_tokens(title: str | None) -> set[str]:
     return {t for t in _TOKEN_RE.split((title or "").lower()) if t and t not in _STOP}
 
 
-def significant_title_tokens(title: str | None, n: int = 4) -> tuple[str, ...]:
-    toks = [t for t in _TOKEN_RE.split((title or "").lower()) if t and t not in _STOP]
-    return tuple(sorted(toks)[:n])
-
-
 def jaccard(a: set[str], b: set[str]) -> float:
     if not a and not b:
         return 1.0

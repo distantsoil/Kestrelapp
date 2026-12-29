@@ -208,6 +208,7 @@
   border-bottom: 1px solid var(--line); flex-wrap: wrap; }
 .of-dh b { font-size: var(--fs-lg); }
 .of-dh .k-btn { flex: none; }
+.of-no-other { margin: 0; padding: 14px 22px 8px; font-size: 13.5px; font-weight: 700; }
 .of-db { padding: 18px 22px; font-size: 14.5px; line-height: 1.65; min-height: 220px;
   outline: 0; }
 .of-db p { margin: 0 0 10px; }
@@ -290,7 +291,10 @@
 .of-f2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .of-f3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .of-fld .k-input { font-weight: 600; }
-.of-sheet .k-modal__foot { align-items: center; }
+.of-sheet .k-modal__foot { align-items: center; flex-wrap: wrap; }
+/* A refusal names the field and says what to type: it wraps beside the buttons, or above them. */
+#of-form-error:not(:empty) { flex: 100 1 260px; min-width: 0; }
+#of-form-error .k-pill { white-space: normal; border-radius: var(--r-sm); padding: 5px 10px; }
 
 /* The mockup's steps measure the whole window (kwin), as its .win does. */
 @container kwin (max-width: 1300px) {

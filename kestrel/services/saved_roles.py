@@ -10,7 +10,6 @@ layer). Nothing is deleted when a role is hidden or scored."""
 
 from __future__ import annotations
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kestrel.db.base import utcnow_iso
@@ -40,10 +39,3 @@ async def unsave(session: AsyncSession, opportunity_id: int) -> bool:
         return False
     await session.delete(row)
     return True
-
-
-async def saved_ids(session: AsyncSession) -> set[int]:
-    keys = (
-        await session.execute(select(Setting.key).where(Setting.key.like(f"{PREFIX}%")))
-    ).scalars().all()
-    return {int(k[len(PREFIX):]) for k in keys if k[len(PREFIX):].isdigit()}

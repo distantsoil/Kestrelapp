@@ -30,6 +30,7 @@ from kestrel.db.models import (
     Setting,
 )
 from kestrel.llm import consent
+from kestrel.web import settings_view as sv
 from kestrel.web.app import build_app
 
 pytestmark = pytest.mark.usefixtures("_isolate_data_home")
@@ -149,6 +150,86 @@ def test_notification_groups_write_only_their_kinds_and_undo():
         assert _undo(c, r["undoUrl"])["ok"] and _row("notify.events.next_action_due") is None
         bogus = c.post("/settings/prefs/notify", json={"group": "bogus", "on": True}).json()
         assert not bogus["ok"]
+
+
+@pytest.mark.parametrize("group", sorted(sv.NOTIFY_KINDS))
+def test_every_kind_of_alert_saves_both_ways_and_says_so(group):
+    with _client() as c:
+        for on in (False, True):
+            said = c.post("/settings/prefs/notify", json={"group": group, "on": on})
+            assert said.status_code == 200 and said.json()["ok"] and said.json()["message"]
+        script = c.get("/static/js/settings.js").text
+    assert f"{group}: '{group}'" in script  # drawn from the saved values, like every other control
+
+
+# ----------------------------------------------------- a save names what it replaces (D-UI-39621)
+NOT_SAVED = {"ok": False, "message": "Could not save that. Try again."}
+_SAVES = [
+    # the route, a first choice, a later one made from it, and one made from the default
+    ("/settings/ui", {"key": "ui.text_size", "value": "large", "was": ["default"]},
+     {"key": "ui.text_size", "value": "small", "was": ["large"]}, "ui.text_size"),
+    ("/settings/ui", {"key": "ui.touches_off", "value": ["spring"], "was": [[]]},
+     {"key": "ui.touches_off", "value": ["spring", "autumn"], "was": [["spring"]]},
+     "ui.touches_off"),
+    ("/settings/ui", {"key": "notify.sound_volume", "value": 0.15, "was": [0.6]},
+     {"key": "notify.sound_volume", "value": 0.3, "was": [0.15]}, "notify.sound_volume"),
+    ("/settings/ui", {"key": "notify.quiet_hours",
+                      "value": {"enabled": True, "start": "21:00", "end": "07:00"},
+                      "was": [{"enabled": False, "start": "21:00", "end": "07:00"}]},
+     {"key": "notify.quiet_hours", "value": {"enabled": True, "start": "22:00", "end": "07:00"},
+      "was": [{"end": "07:00", "start": "21:00", "enabled": True}]}, "notify.quiet_hours"),
+    ("/settings/prefs/scheme", {"scheme": "teal", "was": ["indigo"]},
+     {"scheme": "plum", "was": ["teal"]}, "ui.scheme"),
+    ("/settings/prefs/notify", {"group": "desktop", "on": False, "was": [True]},
+     {"group": "desktop", "on": True, "was": [False]}, "notify.toast"),
+    ("/settings/prefs/notify", {"group": "runs", "on": False, "was": [True]},
+     {"group": "runs", "on": True, "was": [False]}, "notify.events.run_finished"),
+    ("/settings/prefs/tracks", {"employment": True, "consulting": True, "was": [["employment"]]},
+     {"employment": False, "consulting": True, "was": [["employment", "consulting"]]},
+     "tracks.enabled"),
+]
+
+
+@pytest.mark.parametrize("url, first, then, row", _SAVES, ids=[c[3] for c in _SAVES])
+def test_a_save_made_from_an_older_value_is_refused_and_writes_nothing(url, first, then, row):
+    with _client() as c:
+        assert c.post(url, json=first).json()["ok"]
+        held = _row(row)
+        for was in ([], None, "x", [None, 7, {}], first["was"]):
+            assert c.post(url, json={**then, "was": was}).json() == NOT_SAVED, was
+            assert _row(row) == held
+        # Any of the values named will do, and so will asking for what is already there.
+        assert c.post(url, json={**first, "was": first["was"]}).json()["ok"]
+        assert c.post(url, json={**then, "was": first["was"] + then["was"]}).json()["ok"]
+        assert _row(row) != held
+
+
+def test_two_saves_made_from_the_same_value_at_once_do_not_both_take(monkeypatch):
+    """The check and the write are one change: neither save reads between the other's two."""
+    from kestrel.web.pages import settings_prefs as prefs
+
+    real, together = prefs.load_settings_with_db, []
+
+    async def slow(session):
+        out = await real(session)
+        together.append(out.ui.text_size)
+        await asyncio.sleep(0)
+        return out
+
+    monkeypatch.setattr(prefs, "load_settings_with_db", slow)
+    with _client() as c:
+        start = threading.Barrier(2, timeout=10)
+
+        def save(value):
+            start.wait()
+            return c.post("/settings/ui", json={"key": "ui.text_size", "value": value,
+                                                "was": ["default"]}).json()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            answers = list(pool.map(save, ("large", "small")))
+        assert sorted(a["ok"] for a in answers) == [False, True]
+        assert _row("ui.text_size") == next(a["value"] for a in answers if a["ok"])
+        assert sorted(together) == sorted(["default", _row("ui.text_size")])
 
 
 # --------------------------------------------------------------------------------- roles

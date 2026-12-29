@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import asyncio
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 import typer
 
@@ -64,6 +66,11 @@ def _main(ctx: typer.Context) -> None:
     make any folder look like Kestrel's (review finding 8)."""
     if ctx.invoked_subcommand == "reset":
         return
+    from kestrel.services import unfinished
+
+    # Before any command reads, writes or saves anything: a key stored first was deleted by the
+    # clear still owed, and a backup held the data of two computers (D-DATA-40240).
+    unfinished.end_stopped()
     try:
         paths.seed_config()
     except Exception:  # never let bootstrap seeding block a command from running
@@ -82,9 +89,9 @@ def _echo_code(exc: BaseException, *, err: bool = False) -> None:
 
 def _app_is_running() -> bool:
     """True when the desktop app holds its single-instance lock (the same Local\\ mutex or
-    flock the shell takes), or answers on the port its runtime.json names. The lock is the
-    authority: a busy app can be slow to answer /health (review finding 8)."""
-    import json
+    flock the shell takes). The lock is the authority: a busy app can be slow to answer /health
+    (review finding 8). An older copy that took no lock is believed when the process that wrote
+    this folder's runtime.json is alive and Kestrel answers on its port (D-QUEUE-39907)."""
     import sys
 
     from kestrel.desktop import shell
@@ -95,15 +102,43 @@ def _app_is_running() -> bool:
             else shell._acquire_lock_file()
     except OSError:
         free = True
-    if not free:
-        return True
-    try:
-        info = json.loads(paths.runtime_json().read_text(encoding="utf-8"))
-        import httpx
+    if not free and shell._lock_unsupported:
+        typer.echo(NO_FILE_LOCKS.format(folder=paths.data_home()))
+        raise typer.Exit(code=2)
+    info = shell._runtime_info()
+    return not free or (
+        shell._wrote_marker(info.get("pid")) and shell._server_answers(info.get("port"))
+    )
 
-        return httpx.get(f"http://127.0.0.1:{info['port']}/health", timeout=2.0).status_code < 500
-    except Exception:  # no file, no port, nothing answering: not running
-        return False
+
+# OWNER-ONLY DRAFT WORDING: the refusal where nobody can tell whether the app is open.
+NO_FILE_LOCKS = ("Kestrel cannot tell whether it is already open, because the disk that holds "
+                 "{folder} does not support file locks. Nothing was started or changed. Keep "
+                 "Kestrel's data folder on a disk inside this computer.")
+
+# OWNER-ONLY DRAFT WORDING: `reset`'s sentence with the command's own name (D-QUEUE-39901).
+KESTREL_IS_RUNNING = ("Kestrel is running. Quit it from the tray first, then run {command} "
+                      "again.")
+
+
+@contextmanager
+def _only_kestrel(command: str) -> Iterator[None]:
+    """Run a command that works the queue only when nothing else does, holding the app's
+    single-instance lock (taken by `_app_is_running`) until it ends, so the app cannot start
+    beside it either (D-QUEUE-39901). A second worker hands back the first one's leases when it
+    stops, and an item already sent is then sent again. runtime.json names the command while it
+    runs, so the app opened beside it can say so (D-UI-39906)."""
+    from kestrel.desktop import shell
+
+    if _app_is_running():
+        typer.echo(KESTREL_IS_RUNNING.format(command=command))
+        raise typer.Exit(code=2)
+    shell._write_marker(command=command)
+    try:
+        yield
+    finally:
+        paths.remove_own_runtime_json()
+        shell.release_single_instance()
 
 
 def _looks_like_kestrel_home(home) -> bool:
@@ -219,8 +254,9 @@ def models_build() -> None:
 def db_upgrade() -> None:
     """Run all pending migrations against the app database (creates the schema on first run)."""
     from kestrel.db import migrate
+    from kestrel.services import unfinished
 
-    migrate.run_migrations()
+    unfinished.open_database()
     typer.echo(f"Database at head: revision {migrate.current_revision()}")
 
 
@@ -258,7 +294,6 @@ async def _scan(
     from sqlalchemy import select
 
     from kestrel.config import HostedModeError
-    from kestrel.db import migrate
     from kestrel.db.engine import get_sessionmaker, reset_engine
     from kestrel.db.models import Source
     from kestrel.ingest.http import HttpClient
@@ -267,8 +302,9 @@ async def _scan(
     from kestrel.ingest.signal_sources import SIGNAL_SOURCE_KINDS
     from kestrel.ingest.sources import sync_sources
     from kestrel.llm.client import LLMClient
+    from kestrel.services import unfinished
 
-    migrate.run_migrations()
+    unfinished.open_database()
     try:
         settings = await _db_settings(mode)
     except HostedModeError as exc:
@@ -334,7 +370,8 @@ def run(
     import asyncio
 
     mode = _mode_flag(hosted, local)
-    asyncio.run(_run(tier, track, limit, mode))
+    with _only_kestrel("run"):
+        asyncio.run(_run(tier, track, limit, mode))
 
 
 async def _run(
@@ -346,14 +383,14 @@ async def _run(
     import httpx
 
     from kestrel.config import HostedModeError
-    from kestrel.db import migrate
     from kestrel.db.engine import get_sessionmaker, reset_engine
     from kestrel.llm.client import LLMClient
     from kestrel.pipeline.tier1 import handle_t1
     from kestrel.pipeline.tier2 import handle_t2
     from kestrel.pipeline.worker import Worker
+    from kestrel.services import unfinished
 
-    migrate.run_migrations()
+    unfinished.open_database()
     try:
         settings = await _db_settings(mode)
     except HostedModeError as exc:
@@ -406,15 +443,15 @@ def evaluate(opportunity_id: int) -> None:
 async def _evaluate(opportunity_id: int) -> None:
     import httpx
 
-    from kestrel.db import migrate
     from kestrel.db.engine import get_sessionmaker, reset_engine
     from kestrel.db.models import Opportunity
     from kestrel.llm.client import LLMClient
     from kestrel.pipeline.profile import load_profile
     from kestrel.pipeline.tier1 import handle_t1
     from kestrel.pipeline.tier2 import handle_t2
+    from kestrel.services import unfinished
 
-    migrate.run_migrations()
+    unfinished.open_database()
     settings = await _db_settings()
     sm = get_sessionmaker()
     profiles = {t: load_profile(t) for t in ("employment", "consulting")}
@@ -468,12 +505,12 @@ def escalate(
 async def _escalate(opportunity_id: int, *, confirm: bool, show_payload: bool) -> None:
     import httpx
 
-    from kestrel.db import migrate
     from kestrel.db.engine import get_sessionmaker, reset_engine
     from kestrel.llm.client import LLMClient
     from kestrel.pipeline.tier3 import build_escalation_preview, transmit_escalation
+    from kestrel.services import unfinished
 
-    migrate.run_migrations()
+    unfinished.open_database()
     settings = await _db_settings()
     sm = get_sessionmaker()
 
@@ -655,14 +692,14 @@ def render(
 async def _render(master_id: int, opportunity: int | None, redact: bool) -> None:
     import httpx
 
-    from kestrel.db import migrate
     from kestrel.db.engine import get_sessionmaker, reset_engine
     from kestrel.docs.catalog import default_config, load_catalog
     from kestrel.docs.select import select_config
     from kestrel.docs.service import render_document
     from kestrel.llm.client import LLMClient
+    from kestrel.services import unfinished
 
-    migrate.run_migrations()
+    unfinished.open_database()
     settings = await _db_settings()
     sm = get_sessionmaker()
     async with sm() as s:
@@ -714,11 +751,11 @@ def doc_seed() -> None:
 
 
 async def _doc_seed() -> None:
-    from kestrel.db import migrate
     from kestrel.db.engine import get_sessionmaker, reset_engine
     from kestrel.docs.seed import seed_all
+    from kestrel.services import unfinished
 
-    migrate.run_migrations()
+    unfinished.open_database()
     sm = get_sessionmaker()
     async with sm() as s:
         ids = await seed_all(s)
@@ -744,13 +781,13 @@ async def _doc_import(file: str, accept: bool, track: str, doc_kind: str) -> Non
 
     import httpx
 
-    from kestrel.db import migrate
     from kestrel.db.engine import get_sessionmaker, reset_engine
     from kestrel.docs.imports import accept_import, propose_import
     from kestrel.llm.client import LLMClient
+    from kestrel.services import unfinished
 
     markdown = Path(file).read_text(encoding="utf-8")
-    migrate.run_migrations()
+    unfinished.open_database()
     settings = await _db_settings()  # setting-table rows (a hosted-only install) over YAML
     sm = get_sessionmaker()
     async with httpx.AsyncClient() as http, sm() as plan_session:
@@ -800,12 +837,12 @@ def research(
 async def _research(name: str, org_id: int | None) -> int:
     from sqlalchemy import func, select
 
-    from kestrel.db import migrate
     from kestrel.db.engine import get_sessionmaker, reset_engine
     from kestrel.db.models import Org
+    from kestrel.services import unfinished
     from kestrel.services.org_research import run_org_research
 
-    migrate.run_migrations()
+    unfinished.open_database()
     from kestrel.ingest.orgs import normalized_name
 
     needle = normalized_name(name) or name.strip().lower()
@@ -884,11 +921,11 @@ def calibrate(
 
 
 async def _calibrate(track: str | None) -> None:
-    from kestrel.db import migrate
     from kestrel.db.engine import get_sessionmaker, reset_engine
     from kestrel.learning.calibration import propose_calibration
+    from kestrel.services import unfinished
 
-    migrate.run_migrations()
+    unfinished.open_database()
     settings = await _db_settings()
     sm = get_sessionmaker()
     tracks = [track] if track else ["employment", "consulting"]
@@ -916,11 +953,11 @@ def train(track: str = typer.Option(None, help="employment | consulting (default
 
 async def _train(track: str | None) -> None:
     from kestrel.config import get_settings
-    from kestrel.db import migrate
     from kestrel.db.engine import get_sessionmaker, reset_engine
     from kestrel.learning.reranker import train_reranker
+    from kestrel.services import unfinished
 
-    migrate.run_migrations()
+    unfinished.open_database()
     settings = get_settings()
     sm = get_sessionmaker()
     tracks = [track] if track else ["employment", "consulting"]
@@ -1056,9 +1093,9 @@ async def _bench(
         render_table,
         run_bench,
     )
-    from kestrel.db import migrate
     from kestrel.db.engine import reset_engine
     from kestrel.llm.client import LLMClient
+    from kestrel.services import unfinished
 
     model_list = [m.strip() for m in models_csv.split(",") if m.strip()]
     version_list = (
@@ -1067,7 +1104,7 @@ async def _bench(
         else []
     )
 
-    migrate.run_migrations()
+    unfinished.open_database()
     settings = await _db_settings()
     # Nothing goes online without the same consent the app asks for (D-SCORE-30).
     from kestrel.bench.harness import build_variants, online_bench_refusal
@@ -1156,16 +1193,16 @@ def goldset_regen(
 
 
 async def _goldset_regen(track: str) -> None:
-    from kestrel.db import migrate
     from kestrel.db.engine import get_sessionmaker, reset_engine
     from kestrel.db.enums import TRACKS
     from kestrel.evals.goldset import regenerate_goldset
+    from kestrel.services import unfinished
 
     if track not in TRACKS:
         typer.echo(f"unknown track: {track!r} (expected one of {TRACKS})")
         raise typer.Exit(code=1)
 
-    migrate.run_migrations()
+    unfinished.open_database()
     sm = get_sessionmaker()
     async with sm() as s:
         path = await regenerate_goldset(s, track)
@@ -1192,12 +1229,12 @@ async def _export(fmt: str, track: str | None, out: str | None) -> None:
 
     from sqlalchemy import select
 
-    from kestrel.db import migrate
     from kestrel.db.engine import get_sessionmaker, reset_engine
     from kestrel.db.models import Evaluation, Opportunity
+    from kestrel.services import unfinished
     from kestrel.web.redact import confidential, redact_name, redact_text
 
-    migrate.run_migrations()
+    unfinished.open_database()
     sm = get_sessionmaker()
     async with sm() as s:
         # An export is a file on disk: exactly the generated output confidential mode covers.
@@ -1291,7 +1328,7 @@ def restore(path: str) -> None:
     Safety: the zip is validated (and fully staged) before anything on disk is touched; the
     current database is snapshotted to a timestamped kestrel.db.pre-restore-<UTC> file first, so a
     bad restore is always recoverable."""
-    from kestrel.db import migrate
+    from kestrel.services import unfinished
     from kestrel.services.backup import InvalidBackupError, restore_backup
 
     if _app_is_running():
@@ -1308,7 +1345,7 @@ def restore(path: str) -> None:
 
     for line in result.summary_lines():
         typer.echo(line)
-    migrate.run_migrations()  # a backup from an older Kestrel is brought up to this version
+    unfinished.open_database()  # a backup from an older Kestrel is brought up to this version
     if result.parts_failed:  # D-SEC-23: the database was restored; the summary names what was not
         typer.echo("Restore partly complete.")
         raise typer.Exit(code=1)
@@ -1330,7 +1367,8 @@ def serve(
     from a source checkout: `uv run kestrel serve`."""
     from kestrel.web.serve import serve as _serve
 
-    _serve(worker=not no_worker, open_browser=open_browser, announce=typer.echo)
+    with _only_kestrel("serve"):
+        _serve(worker=not no_worker, open_browser=open_browser, announce=typer.echo)
 
 
 @app.command()
@@ -1339,7 +1377,8 @@ def worker() -> None:
     gracefully."""
     import asyncio
 
-    asyncio.run(_worker())
+    with _only_kestrel("worker"):
+        asyncio.run(_worker())
 
 
 async def _worker() -> None:
@@ -1348,14 +1387,14 @@ async def _worker() -> None:
 
     import httpx
 
-    from kestrel.db import migrate
     from kestrel.db.engine import get_sessionmaker, reset_engine
     from kestrel.llm.client import LLMClient
     from kestrel.pipeline.tier1 import handle_t1
     from kestrel.pipeline.tier2 import handle_t2
     from kestrel.pipeline.worker import TierStats, Worker
+    from kestrel.services import unfinished
 
-    migrate.run_migrations()
+    unfinished.open_database()
     settings = await _db_settings()
     sm = get_sessionmaker()
     loop = asyncio.get_running_loop()
@@ -1402,11 +1441,11 @@ async def _mcp(port: int | None) -> None:
     import asyncio
 
     from kestrel.config import get_settings
-    from kestrel.db import migrate
     from kestrel.db.engine import reset_engine
     from kestrel.mcp.server import serve_mcp
+    from kestrel.services import unfinished
 
-    migrate.run_migrations()
+    unfinished.open_database()
     settings = get_settings()
     stop = asyncio.Event()
     the_port = port or settings.mcp.port

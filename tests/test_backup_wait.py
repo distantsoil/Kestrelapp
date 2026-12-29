@@ -242,6 +242,29 @@ def test_a_backup_into_a_folder_that_refuses_new_files_fails_at_the_first_try(
     assert _noted(db) == []
 
 
+def test_a_name_another_backup_is_letting_go_of_is_taken_not_refused(tmp_path, monkeypatch):
+    """Windows answers "permission denied" for a file another backup of the same second is renaming
+    or removing at that moment (D-DATA-37405). Simulated here: the real answer needs that race."""
+    _seed()
+    out = tmp_path / "out"
+    real_open = os.open
+    asked: list[str] = []
+
+    def letting_go(path, flags, *args, **kwargs):
+        if str(path).endswith(".partial"):
+            asked.append(Path(path).name)
+            if len(asked) == 1:
+                Path(path).with_name(asked[0].removesuffix(".partial")).write_bytes(b"the other")
+                raise PermissionError(errno.EACCES, "Permission denied", str(path))
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", letting_go)
+    archive = create_backup(out)
+
+    assert archive.stem.endswith("-2") and zipfile.is_zipfile(archive)
+    assert (out / asked[0].removesuffix(".partial")).read_bytes() == b"the other"
+
+
 def test_a_reset_whose_backup_folder_refuses_new_files_stops_with_nothing_deleted(monkeypatch):
     from kestrel.services import reset
 

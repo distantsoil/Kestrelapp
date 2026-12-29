@@ -491,7 +491,10 @@ def test_the_page_mounts_unmounts_and_mounts_again_with_one_set_of_everything(li
 # frame with a new step or a leaving copy, not from the press: the swap is an htmx round trip,
 # and under load its latency alone used the margin of a window counted from the press
 # (D-TEST-798). The 10 s cap only ends a sampler whose swap never came; the test waits for
-# the sampler's own end (window.__done), never a fixed sleep. Each frame holds the most visible
+# the sampler's own end (window.__done), never a fixed sleep. How long the two panes are on screen
+# together is read from timestamps (window.__t: the copy added and removed, each pane's
+# animationstart), never from a frame count, which a slow machine lowers. The moment the copy is
+# added is sampled too, before any frame can pass. Each frame holds the most visible
 # step pane's opacity, how many panes are in the frame, the arriving pane's own opacity, and how
 # many animations run inside the leaving copy (its own slide only).
 _PANE_FRAMES = """() => { window.__f = []; window.__done = false;
@@ -501,18 +504,42 @@ _PANE_FRAMES = """() => { window.__f = []; window.__done = false;
     for (let e = p; e && e !== document.body; e = e.parentElement)
       o *= +getComputedStyle(e).opacity;
     return o; };
-  const tick = () => {
+  const t = window.__t = {added: null, removed: null, fresh: null, copy: null, opacity: null,
+                          freshPlayed: null, freshRan: null, copyPlayed: 0};
+  let first = null;  // the first frame after the swap
+  const sample = () => {
     const panes = [...document.querySelectorAll('#ob-step .ob-pane')];
     const fresh = document.querySelector('#ob-step .ob-pane:not(.ob-leaving)');
     const copy = document.querySelector('#ob-step .ob-leaving');
     window.__f.push([panes.length ? Math.max(...panes.map(seen)) : 0, panes.length,
                      fresh ? seen(fresh) : 0,
                      copy ? copy.getAnimations({subtree: true}).length : 0]);
+    return [fresh ? seen(fresh) : null, copy]; };
+  const isCopy = n => n.classList && n.classList.contains('ob-leaving');
+  const watch = new MutationObserver(records => { for (const r of records) {
+    if (t.added === null && [...r.addedNodes].some(isCopy)) {
+      t.added = performance.now(); t.opacity = sample()[0];
+      requestAnimationFrame(at => { first = at; }); }
+    if (t.removed === null && [...r.removedNodes].some(isCopy)) t.removed = performance.now(); } });
+  watch.observe(document.body, {childList: true, subtree: true});
+  const started = e => { const p = e.target;
+    if (t.added === null || !p.classList.contains('ob-pane')) return;
+    const which = isCopy(p) ? 'copy' : 'fresh';
+    if (t[which] === null) t[which] = e.timeStamp; };
+  document.addEventListener('animationstart', started, true);
+  const ended = e => { const p = e.target;
+    if (t.added === null || !p.classList.contains('ob-pane')) return;
+    if (isCopy(p)) t.copyPlayed = e.elapsedTime;
+    else if (t.freshPlayed === null) {
+      t.freshRan = first === null ? 0 : e.timeStamp - first; t.freshPlayed = e.elapsedTime; } };
+  document.addEventListener('animationend', ended, true);
+  const tick = () => {
+    const copy = sample()[1];
     const now = performance.now();
     if (t0 === null && (copy || document.querySelector('#ob-step').getAttribute('data-step')
                                   !== step0)) t0 = now;
     if (t0 === null ? now - start < 10000 : now - t0 < 1200) requestAnimationFrame(tick);
-    else window.__done = true; };
+    else { window.__done = true; watch.disconnect(); } };
   requestAnimationFrame(tick); }"""
 
 
@@ -535,19 +562,28 @@ def test_a_step_change_never_leaves_the_wizard_blank(live):
             page.wait_for_selector(f'#ob-step[data-step="{step}"]')
             page.wait_for_function("window.__done === true")
             frames = page.evaluate("window.__f")
-            assert len(frames) >= 30, frames  # 1.2 s at 30 Hz or better
+            page.wait_for_function("window.__t.freshPlayed !== null")
+            t = page.evaluate("window.__t")
+            assert None not in t.values(), (button, t)  # both panes animated, the copy left
+            assert t["freshPlayed"] >= 0.1, (button, t)  # it really played, start to end
+            assert t["freshRan"] >= 100, (button, t)  # over frames, not finished at once
+            # The copy ends its slide too; only the product's 600 ms backstop may drop it first,
+            # and then it has lain there longer than the whole slide.
+            assert t["copyPlayed"] >= 0.1 or t["removed"] - t["added"] >= 590, (button, t)
             dimmest = min(f[0] for f in frames)
             assert dimmest >= 0.5, (button, [round(f[0], 2) for f in frames[:40]])
-            together = sum(1 for f in frames if f[1] == 2)
-            assert together >= 10, (button, [f[1] for f in frames[:40]])
-            assert min(f[2] for f in frames if f[1] == 2) < 0.6, (button, frames[:20])
+            # Together: the copy lies there for its whole 0.36 s slide, both panes starting at once.
+            assert t["removed"] - t["added"] >= 300, (button, t)
+            assert abs(t["fresh"] - t["copy"]) < 150, (button, t)
+            assert t["fresh"] < t["removed"] and t["copy"] < t["removed"], (button, t)
+            assert t["opacity"] < 0.6, (button, t, frames[:20])  # the new pane really fades in
             assert max(f[3] for f in frames) <= 1, (button, [f[3] for f in frames[:40]])
             # The end state is read after the product's own drop (animationend, or the 600 ms
             # cx.after in onboarding.js), not from the sampler's last frame: a frame's timing is
             # not the product's state, and under load the last sampled frame held two panes
             # (D-TEST-798). A copy that never leaves fails here as a timeout; one that leaves
             # but leaves two panes fails the count.
-            page.wait_for_selector("#ob-step .ob-leaving", state="detached", timeout=5000)
+            page.wait_for_selector("#ob-step .ob-leaving", state="detached")
             panes = page.evaluate("document.querySelectorAll('#ob-step .ob-pane').length")
             assert panes == 1, (button, panes, frames[-6:])
             assert page.evaluate("document.querySelectorAll('[id=\"ob-step\"]').length") == 1

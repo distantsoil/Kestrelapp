@@ -20,7 +20,7 @@ GOTCHAS this adapter handles:
     employer hides the place, so location_raw stays None. `IsRemote` is an explicit boolean.
   - The employer name is `ModuleTitle`; the posting link carries only `JobId`.
   - A failing detail skips only that posting; a detail page with no ld+json keeps the posting
-    without a body; a 429 anywhere makes the whole run partial.
+    without a body; the run says what was left out (BoardRead).
   - recruiting.paylocity.com/robots.txt is a 404 (no rules); requests stay at 1/second.
 """
 
@@ -34,13 +34,12 @@ import httpx
 
 from kestrel.ingest.base import (
     AdapterError,
-    PostingBatch,
     RawPosting,
     ShapeError,
     SourceConfigError,
-    details_not_read,
     rate_limited_problem,
 )
+from kestrel.ingest.board_read import BoardRead
 
 _LIST_URL = "https://recruiting.paylocity.com/recruiting/jobs/All"
 _DETAIL_URL = "https://recruiting.paylocity.com/Recruiting/Jobs/Details"
@@ -74,18 +73,12 @@ class PaylocityAdapter:
         board_id = config["board_id"]
         max_results = config.get("max_results") or _DEFAULT_MAX_RESULTS
         data = await self._fetch_board(board_id, client)
-        rows = [r for r in data["Jobs"] if _is_public_row(r)]
-        postings = PostingBatch()
-        skipped = 0  # roles whose detail could not be read
-        for row in rows[:max_results]:
-            detail = await self._fetch_detail(board_id, str(row["JobId"]), client)
-            if detail is None:
-                skipped += 1  # a single failing DETAIL skips only this posting, and is said
-                continue
-            postings.append(self._to_posting(row, detail, data, config))
-        if skipped:
-            postings.add(details_not_read("Paylocity", skipped, board_id))
-        return postings
+        read = BoardRead("Paylocity", board_id, max_results)
+        read.take(data["Jobs"], _keep)
+        return await read.details(
+            lambda row: self._detail(str(row["JobId"]), client),
+            lambda row, detail: self._to_posting(row, detail, data, config),
+        )
 
     async def _fetch_board(self, board_id: str, client: Any) -> dict:
         try:
@@ -105,15 +98,9 @@ class PaylocityAdapter:
             raise ShapeError(f"Paylocity page data for {board_id} had an unexpected shape")
         return data
 
-    async def _fetch_detail(self, board_id: str, job_id: str, client: Any) -> dict | None:
-        """The posting's ld+json JobPosting ({} when the page has none), or None on a non-429
-        failure so the caller skips the posting."""
-        try:
-            html = await client.get_text(f"{_DETAIL_URL}/{job_id}", rate_per_sec=_RATE)
-        except httpx.HTTPError as exc:
-            if _is_429(exc):
-                raise _failure("detail", board_id, exc) from exc
-            return None
+    async def _detail(self, job_id: str, client: Any) -> dict:
+        """The posting's ld+json JobPosting ({} when the page has none)."""
+        html = await client.get_text(f"{_DETAIL_URL}/{job_id}", rate_per_sec=_RATE)
         for block in _LD_JSON.findall(html):
             try:
                 ld = json.loads(block)
@@ -141,21 +128,15 @@ class PaylocityAdapter:
         )
 
 
-def _is_public_row(row: Any) -> bool:
-    """A listed posting with an id; an internal-only one is not public."""
-    return (
-        isinstance(row, dict)
-        and row.get("JobId") not in (None, "")
-        and row.get("IsInternal") is not True
-    )
-
-
-def _is_429(exc: httpx.HTTPError) -> bool:
-    return isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429
+def _keep(row: Any) -> bool | None:
+    """A listed posting with an id; None for an internal-only one, which is not public."""
+    if not isinstance(row, dict):
+        return False
+    return None if row.get("IsInternal") is True else row.get("JobId") not in (None, "")
 
 
 def _failure(part: str, board_id: str, exc: httpx.HTTPError) -> AdapterError:
-    if _is_429(exc):
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429:
         return AdapterError(rate_limited_problem("Paylocity", 429, where=board_id))
     return AdapterError(f"Paylocity {part} fetch failed for {board_id}: {exc}")
 

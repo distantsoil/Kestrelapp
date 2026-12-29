@@ -83,7 +83,6 @@
 .rn-online { display: flex; align-items: center; gap: 8px; font-size: 13.5px; padding: 8px 12px; border-radius: var(--r-md);
   background: var(--tint-info); border: 1px solid var(--tint-info-line); }
 .rn-online .k-ic { color: var(--brand); }
-.rn-online__credit { margin-left: auto; }
 .rn-feedrow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 16px; align-items: end; }
 .rn-feed { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px;
   max-height: 190px; overflow: hidden; }

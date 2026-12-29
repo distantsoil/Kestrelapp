@@ -7,7 +7,8 @@ operator's words and are never rewritten."""
 
 from __future__ import annotations
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kestrel.db.base import utcnow_iso
@@ -28,17 +29,20 @@ async def get_notes(session: AsyncSession, opportunity_id: int) -> str:
 
 async def save_notes(session: AsyncSession, opportunity_id: int, text: str) -> str:
     """Save the text exactly as typed (trailing whitespace trimmed, length capped). Empty text
-    removes the row. Commits. Returns what was stored."""
+    removes the row. Commits. Returns what was stored.
+
+    One statement, with no read before it: two saves at the same moment used to both find no row
+    (the second failed), or one updated a row the other had just removed (D-UI-39963)."""
     text = (text or "").strip()[:NOTES_MAX]
-    row = await session.get(Setting, notes_key(opportunity_id))
+    key = notes_key(opportunity_id)
     if not text:
-        if row is not None:
-            await session.delete(row)
-    elif row is None:
-        session.add(Setting(key=notes_key(opportunity_id), value=text))
+        await session.execute(delete(Setting).where(Setting.key == key))
     else:
-        row.value = text
-        row.updated_at = utcnow_iso()
+        new = {"value": text, "updated_at": utcnow_iso()}
+        await session.execute(
+            sqlite_insert(Setting).values(key=key, **new)
+            .on_conflict_do_update(index_elements=[Setting.key], set_=new)
+        )
     await session.commit()
     return text
 

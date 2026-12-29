@@ -96,7 +96,7 @@
      off Needs another try sit in Won't be scored unless you act. Chip words: fit.SCORING_CHIPS. #}
   {% set failed = fit.group == 'failed' %}
   {% set final = fit.group == 'unscored' %}
-  {% set chip = scoring_chip(scoring, rescoring.ahead if rescoring else None) %}
+  {% set chip = scoring_chip(scoring, rescoring.ahead if rescoring else None, maybe_sent=maybe_sent) %}
   {{ head('Scoring failed' if failed else (unscored_label if final else 'Being scored'), title, org_name ~ (' · ' ~ place if place else '')) }}
   <div class="pl-db">
     {% if override_note %}<div class="pl-dsm" data-testid="panel-override-note">{{ override_note }}</div>{% endif %}

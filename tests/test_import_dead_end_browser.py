@@ -107,7 +107,7 @@ def _say(pg) -> str:
 def _submit(pg):
     n = len(pg.sent)
     pg.click("#import-form button[type=submit]")
-    for _ in range(40):
+    for _ in range(default_timeout_ms() // 50):
         if len(pg.sent) > n:
             return
         pg.wait_for_timeout(50)

@@ -94,6 +94,11 @@ silently fails on Windows. The second instance instead reads `runtime.json` and 
 `POST /api/focus`, which the running instance handles by calling `window.show()` and
 `window.restore()` on the GUI thread.
 
+**A command can hold the lock.** `kestrel serve`, `run` and `worker` take the same lock and put
+their name in `runtime.json` (`"command"`). The app opened beside `serve` opens its address in the
+browser. Beside `run` or `worker`, or a `serve` that does not answer yet, it shows the startup card
+(STA-009) at once, naming the command and what ends it, with Try again (D-UI-39906).
+
 **Free port, not a fixed one.** A hardcoded port collides eventually, and the operator already
 runs a dozen local services. **Verified in Phase -1:** bind a socket to `("127.0.0.1", 0)`
 in-process, read the OS-assigned port off it, then hand it to `uvicorn.Server.run(sockets=[sock])`.
@@ -334,7 +339,9 @@ Kestrel never phones home for this.
   and shows the first announcement not yet dismissed.
 - "Got it" posts `POST /announcements/{id}/dismiss`, which stores the id in the
   `ui.announcements_dismissed` setting row on this install (not the browser), then empties the
-  slot. A later announcement has a new id and shows again. An unknown id is ignored with a 200; a
+  slot. The sentence after a restore or a clear that was stopped (D-DATA-40111) comes first in this
+  slot; closing it removes its row, so the next stop is said again. A later announcement has a
+  new id and shows again. An unknown id is ignored with a 200; a
   failed write is logged and answered with a plain line, never a 500.
 - UI only: it never appears in a PDF, export or generated document.
 - It reuses the update banner's pattern (an htmx slot and the `warnbox` token styling). There is
@@ -654,7 +661,9 @@ to bottom:
   Review opens the role in a slide-over panel on the right (§2.4) with "Open full role".
 - **Decisions waiting**: roles the operator has not decided (shortlist, applied or set aside)
   plus shortlisted roles not yet applied to. In Consulting: undecided work plus leads not yet
-  contacted (Draft outreach, I reached out). Rows slide out when actioned. **One definition of
+  contacted (Draft outreach, I reached out). Tailor resume, here and in the role summary, opens the
+  Tailor page as the role page's own button does, or the role page while there is no resume
+  (D-UI-39785). Rows slide out when actioned. **One definition of
   "needs a decision" (D-UI-249, issue #113):** a role in Worth a look or Maybe that is either
   undecided (no shortlist entry, not saved, no label of the operator's, first seen before today
   because today's roles wait in Top matches) or shortlisted and not yet applied to. The count
@@ -1209,7 +1218,8 @@ widths the rail moves below the board and the board scrolls sideways inside its 
 *The panel.* Clicking a card opens the same slide-over panel as Pipeline (§2.4) at every width: it
 slides over the board, never pushes it, closes on an outside click, and holds the stage, the next
 step, the record buttons with their inline forms, documents, notes, a history timeline, Remove
-(with Undo) and Open full role.
+(with Undo) and Open full role. Every saved application opens, however old, and an action in its
+panel keeps it open (D-UI-39786).
 
 *Limits for a long list (#30).* An "Updated" control hides cards whose last activity (falling back
 to the applied date) is older than 7, 14, 30 or 90 days; All time is the default and a card with
@@ -1306,7 +1316,11 @@ dialog. Tabs: **Prep pack**, **Practice**, **Story bank**.
   operator confirms, and they can switch back. Questions appear one at a time; the answer is typed
   (voice is not part of the spec); feedback shows rubric bars (structure, specific numbers,
   answered the question, length) and flags any claim that is not in the operator's own proof
-  points, with "Add it as a story" and "Got it". The practice history chart says "Not enough
+  points, with "Add it as a story" and "Got it". A typed answer is stored before the model is asked
+  and stays in the box, with the reason, until its feedback arrives (D-UI-39961); a session ended
+  before that keeps the text in its review. Text belongs to the question it was typed for: Skip
+  keeps it with the skipped question, unscored and uncounted, and empties the box (D-UI-39964).
+  Skip waits while an answer is being judged. The practice history chart says "Not enough
   sessions yet to show a trend" under five sessions.
 - *Story bank*: eight theme tiles (strong, one story, no story yet), a merge proposal card
   (Review and merge opens the story in the sheet; Keep separate offers Undo for ten minutes,
@@ -1356,7 +1370,8 @@ out the trade-offs, never advises, never sends; stated once), and Record an offe
   floor and target, sample sizes in words, Too few under five) and a "Before an offer arrives"
   preparation list. The Record an offer sheet groups fields (offer, pay, dates and terms;
   Consulting: engagement, money, terms) and says "Leave unknown amounts blank. Zero means zero."
-  once. Currency follows Region.
+  once. A number it cannot read is refused: the sheet stays open with everything typed and names
+  the field. Currency follows Region.
 
 **`/sources`** (D-UI-102)
 CRUD, health, last run, counts, errors, run-now, cadence. JobSpy parameter-conflict validation
@@ -1576,10 +1591,12 @@ Which model does each step, where it runs, and whether it is working. Layout:
   save together or neither changes. Explain the memory tradeoff, the next-pass effective
   time, tier-by-tier draining even with a shared model, and setting `OLLAMA_NUM_PARALLEL`
   to at least the largest configured concurrency (including embedding) in Ollama's own
-  environment, then restarting Ollama. Show `OLLAMA_KEEP_ALIVE=2h` guidance here too.
+  environment, then restarting Ollama; on a computer with a recorded limit, name the value
+  Settings offers instead, flag a chosen count above it (D-LLM-38206), and say when a count chosen for a step that runs elsewhere also applies to a local model picked by Score again or, for Rating, for one run (D-LLM-39402). Show `OLLAMA_KEEP_ALIVE=2h` guidance here too.
   Settings > This computer also offers to set both for the person (#181, D-SETUP-650 to D-SETUP-656):
   when `OLLAMA_NUM_PARALLEL` is below that concurrency or `OLLAMA_KEEP_ALIVE` is unset, unreadable
-  or under an hour, a button opens a confirm that names each variable, its value, where it is set
+  or under an hour, or `OLLAMA_NUM_PARALLEL` is above what this computer's models fit at once
+  (D-LLM-38203; the value offered is never above that), a button opens a confirm that names each variable, its value, where it is set
   (Windows: the user environment variables; macOS: `launchctl setenv`, with a note that it lasts
   until the Mac restarts; Linux: a drop-in for a user `ollama.service`, else a marked block in
   `~/.profile`; a system `ollama.service` gets the administrator commands only) and how to undo
@@ -1795,7 +1812,10 @@ now under Your data.
 The bind address and both browser guards (the Host allowlist and the Origin check) read `bind_all`
 from the settings file plus environment, never from the database, so the switch writes the user's
 own `settings.yml` (an atomic temp-file write with fsync that edits only that one key and keeps every
-comment) and says **it takes effect after Kestrel restarts**. Rules: it enables only after a shared
+comment) and says **it takes effect after Kestrel restarts**. The addresses those guards allow are
+this computer's own as they are now, on the web app and the MCP port alike: read again, off the
+event loop, when they are 30 seconds old, or when a request names one that is not known (at most
+once in 2 seconds), so a phone still gets in after sleep or on a new network (D-SEC-39991). Rules: it enables only after a shared
 secret exists and the user ticks the acknowledgement of the warning; only a request from this machine
 (loopback) may change it, even one carrying the shared key; turning it off writes the file too and
 needs no tick. The control shows the file's value, what the running process started with, and, when
@@ -1822,10 +1842,16 @@ is built from Kestrel's own migrations and the rows of Kestrel's own tables are 
 the backup's views, triggers, unknown tables and queued work (the task queue, one-run model and
 rebuild markers, Undo tokens) never come back; the result says how many items were left out. The
 worker and the online lane are stopped first and started again after. Config files are restored
-only under the names Kestrel uses (settings.yml in any spelling through the local-only merge). It
+only under the names Kestrel uses (settings.yml in any spelling through the local-only merge). A
+restore that is stopped (a crash, a kill) is finished by the next start when its database was
+written, and removed when it was not; a file that cannot be replaced waits for the start after, and
+a config file it replaces is saved beside it (D-DATA-40111). Only a file the restore itself prepared
+is ever put in place later, and one that cannot be finished ends and says so (D-DATA-40115). It
 writes only generated PDFs into the documents and prep packs folders, never the models, and a
-model backend whose address is on the internet always shows the ask-first dialog (an address on
-this computer or the local network does not, D-LLM-15). On the confirmation the person may tick
+model backend whose address is on the internet shows the ask-first dialog (an address on
+this computer or the local network does not, D-LLM-15), except that regular work can go online
+again without asking when the box below is ticked and online models are already approved on this
+computer (D-DATA-39109). On the confirmation the person may tick
 **Also restore this backup's AI and connection settings** (unticked by default, D-SEC-11): the
 dialog first lists the values the backup would set (each model server's address and whether it is
 this computer, the local network or the internet, which model each step uses, notice, search and
@@ -2266,11 +2292,10 @@ stored codes (`shown_failure`, `shown_code`) and this section, seeded with the s
 shows no code, never a wrong one.
 
 Authored error classes (#174 slice 20, D-ERR-992): every `UserFacingError` subclass sets its own
-`code`, except the three whose raise sites #230 step 9 retargets (the online-mode refusal, the
-out-of-credit hold and the key-write refusal), which stay listed with their reasons in
-`tests/test_user_facing_codes.py` and take ONL-007, ONL-002 and ONL-009 when that step merges. The
-sentence stays Kestrel's own fixed words; a class that names an action or a file in its message is
-a bug (the busy setup step says "Another setup step is still running" and logs the name).
+`code`; the online-mode refusal is ONL-007, the out-of-credit hold ONL-002 and the key-write
+refusal ONL-009 (D-ERR-38101). `tests/test_user_facing_codes.py` holds it. The sentence stays
+Kestrel's own fixed words; a class that names an action or a file in its message is a bug (the
+busy setup step says "Another setup step is still running" and logs the name).
 
 ---
 

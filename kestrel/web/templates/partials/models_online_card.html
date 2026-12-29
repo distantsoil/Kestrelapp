@@ -3,7 +3,7 @@
    there on a full page load. Also sent out of band after a key is saved. #}
 <section class="k-card mo-card {{ 'mo-edge-info' if on_connected else '' }}" id="mo-online-card"{% if oob %} hx-swap-oob="outerHTML"{% endif %} data-testid="mo-online-card">
   <header class="mo-head"><span class="k-badge k-badge--lg {{ '' if on_connected else 'k-badge--muted' }}">{{ ui.icon('cloud') }}</span>
-    <div class="k-grow"><h3>Online with your key <span class="k-muted mo-opt">(optional)</span> {{ ui.pill('Ready' if on_connected else 'Not set up', 'good' if on_connected else '') }}</h3>
+    <div class="k-grow"><h3>Online with your key <span class="k-muted mo-opt">(optional)</span> {% if on_connected and on_waiting %}{{ ui.pill('On hold', 'warn') }}{% else %}{{ ui.pill('Ready' if on_connected else 'Not set up', 'good' if on_connected else '') }}{% endif %}</h3>
       <p class="k-muted">Runs on your provider's computers. You pay with your own key.</p></div></header>
   {% if on_connected %}
   <dl class="mo-strip">

@@ -37,8 +37,8 @@ def _symlink(link: Path, target: Path) -> None:
     Mode or admin rights raises WinError 1314)."""
     try:
         link.symlink_to(target)
-    except OSError as exc:
-        pytest.skip(f"this system cannot create a symlink: {exc}")
+    except OSError:
+        pytest.skip("this system cannot create a symlink")
 
 
 # ------------------------------------------------------------------------- fakes
@@ -1226,3 +1226,28 @@ def test_a_rewrite_keeps_the_permission_bits_where_fchmod_exists(tmp_path):
     oe._write_text(target, "new\n")
     assert target.read_text(encoding="utf-8") == "new\n"
     assert target.stat().st_mode & 0o777 == 0o600
+
+
+# ------------------------------------------------- a value above what the computer's models fit
+@pytest.mark.parametrize(("value", "need", "declared", "verdict", "target"), [
+    ("8", 3, 3, "high", "3"),
+    ("3", 3, 3, "ok", None),  # exactly the limit is fine
+    ("2", 3, 3, "low", "3"),
+    ("8", 3, None, "ok", None),  # a computer nothing is known of: as before
+    ("8", 6, 4, "high", "4"),  # the person's own 6 stays; the value for Ollama is what fits
+    ("4", 6, 4, "low", None),  # as high as it fits: nothing to set
+    ("four", 6, 4, "unreadable", "4"),
+    (None, 6, 4, "unset", "4"),
+])
+def test_the_offer_never_passes_what_fits(value, need, declared, verdict, target):
+    row = oe.judge(oe.PARALLEL, value, need, declared)
+    assert (row.verdict, row.target) == (verdict, target)
+
+
+def test_the_sentence_for_a_value_above_what_fits_is_the_approved_one():
+    assert oe.judge(oe.PARALLEL, "8", 3, 3).sentence == (
+        "8 is more than this computer's models fit at once; Kestrel can set it to 3.")
+
+
+def test_keep_alive_is_never_judged_against_the_limit():
+    assert oe.judge(oe.KEEP_ALIVE, "1h", 4, 1).verdict == "ok"

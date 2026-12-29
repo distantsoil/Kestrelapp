@@ -37,6 +37,7 @@ from kestrel.services import model_tasks as mt
 from kestrel.services import onboarding as ob
 from kestrel.services import setup_state as ss
 from kestrel.services.setting_overrides import load_settings_with_db
+from kestrel.services.unfinished import NOTICE_KEY
 from kestrel.web.auth import LOCAL_ONLY
 from kestrel.web.deps import sessionmaker, templates
 from kestrel.web.errors import fixed_reason, plain_error
@@ -294,8 +295,10 @@ async def dashboard_with_banner(request: Request):
 
     async with sessionmaker()() as s:
         fresh = await ob.is_fresh_install(s)
+        said = await s.get(Setting, NOTICE_KEY)
     if fresh and FIRST_RUN_REDIRECT and not request.headers.get("HX-Request"):
-        return RedirectResponse("/onboarding", status_code=303)
+        # After a clear this start finished, the setup says so; any other word adds nothing.
+        return flash_redirect("/onboarding", str(said.value) if said else "")
     response = await dashboard(request)
     gap = linux_gap_html()
     if not gap:

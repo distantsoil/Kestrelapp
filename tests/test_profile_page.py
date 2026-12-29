@@ -151,7 +151,7 @@ def test_metros_round_trip_and_the_name_is_always_an_alias():
 def test_a_file_the_loader_refuses_is_rolled_back(monkeypatch):
     pe.profile_path().write_text("employment:\n  track: employment\n  full_name: Pat\n",
                                  encoding="utf-8")
-    monkeypatch.setattr("kestrel.pipeline.profile.load_profile", lambda track: None)
+    monkeypatch.setattr("kestrel.pipeline.profile.track_profile", lambda data, track: None)
     with pytest.raises(pe.ProfileEditError, match="previous file was kept"):
         pe.save_section("employment", "about", {"full_name": "Someone Else"})
     assert "Pat" in pe.profile_path().read_text(encoding="utf-8")

@@ -20,6 +20,7 @@ import html
 import json
 import re
 import sys
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -27,6 +28,7 @@ from urllib.parse import urlsplit, urlunsplit
 import httpx
 import structlog
 from pydantic import BaseModel, Field, ValidationError
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from kestrel.db.base import utcnow_iso
@@ -368,7 +370,8 @@ def _parse_iso(text: str) -> datetime:
 
 
 async def load_state(session: AsyncSession) -> UpdateState:
-    row = await session.get(Setting, STATE_KEY)
+    # populate_existing: a session that read the row before must not answer from memory.
+    row = await session.get(Setting, STATE_KEY, populate_existing=True)
     if row is None or not isinstance(row.value, dict):
         return UpdateState()
     try:
@@ -387,6 +390,20 @@ async def save_state(session: AsyncSession, state: UpdateState) -> None:
         row.value = value
         row.updated_at = utcnow_iso()
     await session.commit()
+
+
+async def change_state(
+    session: AsyncSession, change: Callable[[UpdateState], object]
+) -> UpdateState:
+    """Apply `change` to the state as it is stored now, and save it. The state is one row, so a
+    copy read earlier and written back undoes whatever was saved in between, such as Skip this
+    version (D-UPD-39902). BEGIN IMMEDIATE takes SQLite's write lock before the read, as
+    settings_io.switch_rule does, so two changes at once are made one after the other."""
+    await session.execute(text("BEGIN IMMEDIATE"))
+    state = await load_state(session)
+    change(state)
+    await save_state(session, state)
+    return state
 
 
 # Every failure below makes the page say "Couldn't reach kestrelapp.co", which carries UPD-001
@@ -466,12 +483,14 @@ async def check_now(
     given, and records notified_version only once that succeeds. Returns the new state."""
     if current is None:
         from kestrel import __version__ as current
-    state = await load_state(session)
-    feed, new_etag, not_modified = await fetch_feed(feed_url, state.etag, transport=transport)
-    state.last_checked_at = utcnow_iso()
-    state.last_check_ok = feed is not None or not_modified
-    notify_version: str | None = None
-    if feed is not None:
+    etag = (await load_state(session)).etag
+    feed, new_etag, not_modified = await fetch_feed(feed_url, etag, transport=transport)
+
+    def record(state: UpdateState) -> None:
+        state.last_checked_at = utcnow_iso()
+        state.last_check_ok = feed is not None or not_modified
+        if feed is None:
+            return
         old_latest = state.latest_version
         state.etag = new_etag
         state.latest_version = feed.version
@@ -483,6 +502,8 @@ async def check_now(
             and is_newer(feed.version, state.skipped_version)
         ):
             state.skipped_version = None
+
+    state = await change_state(session, record)
     if (
         (feed is not None or not_modified)
         and state.latest_version
@@ -490,8 +511,6 @@ async def check_now(
         and state.notified_version != state.latest_version
     ):
         notify_version = state.latest_version
-    await save_state(session, state)
-    if notify_version is not None:
         try:
             await NotificationService(notify_sessionmaker or get_sessionmaker()).notify(
                 "update",
@@ -502,8 +521,10 @@ async def check_now(
         except Exception as exc:  # a notice must never fail the check; the banner still shows
             log.warning("update_notify_failed", error_type=type(exc).__name__)
         else:
-            state.notified_version = notify_version  # only now: a failed notice retries next check
-            await save_state(session, state)
+            # only now: a failed notice retries next check
+            state = await change_state(
+                session, lambda s: setattr(s, "notified_version", notify_version)
+            )
     return state
 
 
@@ -515,19 +536,14 @@ async def mark_seen(session: AsyncSession, current: str | None = None) -> str | 
     state = await load_state(session)
     if state.last_seen_version == current:
         return None
-    previous = state.last_seen_version
-    state.last_seen_version = current
-    await save_state(session, state)
-    return previous
+    await change_state(session, lambda s: setattr(s, "last_seen_version", current))
+    return state.last_seen_version
 
 
 async def skip_version(session: AsyncSession, version: str) -> None:
-    state = await load_state(session)
-    state.skipped_version = version
-    await save_state(session, state)
+    await change_state(session, lambda s: setattr(s, "skipped_version", version))
 
 
 async def remind_later(session: AsyncSession, hours: int = 24) -> None:
-    state = await load_state(session)
-    state.remind_after = (_parse_iso(utcnow_iso()) + timedelta(hours=hours)).isoformat()
-    await save_state(session, state)
+    until = (_parse_iso(utcnow_iso()) + timedelta(hours=hours)).isoformat()
+    await change_state(session, lambda s: setattr(s, "remind_after", until))

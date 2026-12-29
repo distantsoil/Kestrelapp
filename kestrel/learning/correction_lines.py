@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from kestrel.db.models import Opportunity
 from kestrel.learning.corrections import scoring_corrections
+from kestrel.learning.groups import id_chunks
 from kestrel.pipeline.context import operator_correction_lines
 
 
@@ -32,18 +33,27 @@ async def send_mapping(s: AsyncSession):
     return mapping or None
 
 
+async def _roles(s: AsyncSession, opp_ids: Iterable[int]) -> list[Opportunity]:
+    """The roles with these ids, in id order. A panel can list every role that waits."""
+    out: list[Opportunity] = []
+    for chunk in id_chunks(int(i) for i in opp_ids):
+        out += (await s.execute(
+            select(Opportunity).where(Opportunity.id.in_(chunk)).order_by(Opportunity.id)
+        )).scalars()
+    return out
+
+
 async def lines_for(s: AsyncSession, opp_ids: Iterable[int]) -> list[str]:
     """Every line these roles' scores would state, each role's own block in turn with repeats
     left out. Never cut: each role's block is at most 20 lines, but several roles' blocks
     together can be more, and every line sent is listed (D-SCORE-3). Hidden as the send hides
     them (`send_mapping`): each name of the current employer reads as its "Show it as" text,
     where the send carries a one-time code in its place."""
-    ids = sorted({int(i) for i in opp_ids})
-    if not ids:
+    opps = await _roles(s, opp_ids)
+    if not opps:
         return []
-    opps = (await s.execute(select(Opportunity).where(Opportunity.id.in_(ids)))).scalars()
     seen: dict[str, None] = {}
-    for opp in sorted(opps, key=lambda o: o.id):
+    for opp in opps:
         for line in operator_correction_lines(await scoring_corrections(s, opp)):
             seen.setdefault(line)
     mapping = await send_mapping(s)
@@ -90,11 +100,7 @@ async def role_digest(s: AsyncSession, opp: Opportunity) -> str:
 
 async def _role_digests(s: AsyncSession, opp_ids: Iterable[int]) -> dict[int, str]:
     """Each listed role's digest, read once, in this session."""
-    ids = sorted({int(i) for i in opp_ids})
-    if not ids:
-        return {}
-    opps = (await s.execute(select(Opportunity).where(Opportunity.id.in_(ids)))).scalars()
-    return {opp.id: await role_digest(s, opp) for opp in sorted(opps, key=lambda o: o.id)}
+    return {opp.id: await role_digest(s, opp) for opp in await _roles(s, opp_ids)}
 
 
 def _panel_digest(digests: dict[int, str]) -> str:

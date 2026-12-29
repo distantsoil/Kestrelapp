@@ -646,7 +646,7 @@ _DESCRIPTIONS: dict[str, dict] = {
         "fetches": (
             "Each configured public feed (company newsrooms, layoff trackers). Every entry is a "
             "trigger candidate the model classifies. A feed that declares a DOCTYPE or ENTITY is "
-            "refused; a broken feed is skipped, never fatal."
+            "refused; a broken feed is skipped and named, never fatal."
         ),
         "provide": "A list of feed URLs (feeds). Optional: rate_per_sec.",
         "config_example": {"feeds": ["https://example.com/newsroom/rss"]},

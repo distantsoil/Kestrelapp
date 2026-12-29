@@ -21,6 +21,7 @@ import pytest
 
 from tests.browser import launch_sync, wait_for_layout
 from tests.browser_plugin import browser_artifacts  # noqa: F401
+from tests.test_help_about_browser import lasted, watch_lasts
 
 pytestmark = [
     pytest.mark.skipif(
@@ -279,6 +280,14 @@ def test_the_status_poll_sends_nothing_while_another_section_is_shown(live):
         ctx.close()
 
 
+# The note shows for 1.8 s: each time it appears is recorded by a watcher put there first.
+_WATCH_COPIED = """() => { const n = document.querySelector('[data-testid="xt-copied"]');
+  window.__shown = []; let was = n.classList.contains('is-on');
+  new MutationObserver(() => { const on = n.classList.contains('is-on');
+    if (on && !was) window.__shown.push(n.getClientRects().length ? n.innerText : '(hidden)');
+    was = on; }).observe(n, {attributes: true, attributeFilter: ['class']}); }"""
+
+
 def test_copy_key_copies_says_copied_and_leaves_access_off(live):
     from kestrel import paths
     from kestrel.services import lan_access
@@ -290,9 +299,12 @@ def test_copy_key_copies_says_copied_and_leaves_access_off(live):
         ctx.grant_permissions(["clipboard-read", "clipboard-write"], origin=live[0])
         assert _db_get("server.shared_secret") is None
         assert page.input_value('[data-testid="xt-keyfield"]') == ""
+        page.evaluate(_WATCH_COPIED)
+        watch_lasts(page, """document.querySelector('[data-testid="xt-copied"]')
+            .classList.contains('is-on')""")
         page.click('[data-testid="xt-copy"]')
-        page.wait_for_selector('[data-testid="xt-copied"].is-on')
-        assert page.inner_text('[data-testid="xt-copied"]') == "Copied"
+        page.wait_for_function("window.__shown.length >= 1")
+        assert page.evaluate("window.__shown[0]") == "Copied"
         key = _db_get("server.shared_secret")
         assert isinstance(key, str) and len(key) >= 32
         assert page.evaluate("navigator.clipboard.readText()") == key
@@ -300,9 +312,10 @@ def test_copy_key_copies_says_copied_and_leaves_access_off(live):
         assert page.input_value('[data-testid="xt-keyfield"]') == "•" * 20
         page.screenshot(path=str(_SHOTS / "app-settings-extension-light-1280-copied.png"))
         # The Copied note fades away again.
-        page.wait_for_selector('[data-testid="xt-copied"]:not(.is-on)', timeout=4000)
+        page.wait_for_selector('[data-testid="xt-copied"]:not(.is-on)')
+        lasted(page)
         page.click('[data-testid="xt-copy"]')
-        page.wait_for_selector('[data-testid="xt-copied"].is-on')
+        page.wait_for_function("window.__shown.length >= 2")
         assert _db_get("server.shared_secret") == key  # a second copy keeps the same key
         assert (paths.config_dir() / "settings.yml").read_bytes() == yml
         assert lan_access.file_value() is False and _db_get("server.bind_all") is None

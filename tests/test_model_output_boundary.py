@@ -307,14 +307,11 @@ FETCH_SITES: dict[str, str] = {
     "kestrel/setup.py": "the local Ollama address from settings",
     "kestrel/web/pages/models_ui.py": "the saved native Ollama address",
     "kestrel/web/pages/sources_ui.py": "a link the person pasted into the Sources page",
-    "kestrel/web/pages/sources.py": "a company name the person typed; it becomes lowercase "
-    "letters and digits in the path of a fixed job-board host (board_lookup.candidate_slugs)",
     "kestrel/services/source_suggestions.py": "the name of a company the person has a pursuit "
     "at (a posting's or an extracted name); it becomes lowercase letters and digits in the path "
     "of a fixed job-board host (board_lookup.candidate_slugs), never a host or a full address",
     "kestrel/web/routes_control.py": "the saved native Ollama address (/api/ps)",
     "kestrel/web/serve.py": "this computer's own health check",
-    "kestrel/cli.py": "this computer's own health check",
     "kestrel/desktop/shell.py": "this computer's own app address",
     "kestrel/desktop/mac_menu.py": "this computer's own app address (the diagnostics save)",
     "kestrel/llm/profiles.py": "freeing Kestrel's models (D-VRAM-3): the saved Ollama address "

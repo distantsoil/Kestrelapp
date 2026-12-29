@@ -10,7 +10,10 @@ looking at."""
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
+from datetime import date, datetime
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,12 +21,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from kestrel.db.models import EngagementOffer, Offer, Opportunity, Org, Pursuit
 from kestrel.intelligence.comp import MIN_OBSERVATIONS, CompRange, comp_range
 from kestrel.negotiation.valuation import engagement_value, first_year_comp
+from kestrel.pinned_day import pinned_day
 from kestrel.rules.margin import floor_comparable
 
 # CompRange / comp_range / MIN_OBSERVATIONS are the canonical comp-corpus query (SPEC-MODULES 6.1),
 # re-exported here so the negotiation module keeps a single import surface.
 __all__ = ["CompRange", "MIN_OBSERVATIONS", "OfferBenchmark", "benchmark_offer", "comp_range"]
 _OPEN_STATUSES = ("verbal", "written")
+# Mirrors services.pursuit_board.CLOSED_STATUSES (a layer above this one). `closed_at` alone is not
+# enough: an imported application, or one closed through the MCP server, has no closing date.
+_CLOSED_PURSUIT = ("accepted", "rejected", "withdrawn", "ghosted", "won", "lost", "no_response")
 
 
 @dataclass
@@ -39,16 +46,29 @@ class OfferBenchmark:
     note: str = ""
 
 
-async def _latest_offer(session: AsyncSession, pursuit_id: int, track: str):
+def received_day(raw: str | None) -> date | None:
+    """The day an offer was received, on this computer's clock. A day typed in the sheet is stored
+    bare; a blank one is stored as a UTC timestamp, which near midnight names another day."""
+    text = (raw or "").strip()
+    try:
+        if len(text) <= 10:
+            return date.fromisoformat(text)
+        return datetime.fromisoformat(text).astimezone().date()
+    except ValueError:
+        return None
+
+
+def current_offers(offers: Iterable[Any]) -> list[Any]:
+    """The current offer of each application, in application order: the one recorded last, whatever
+    its date (the owner's choice, D-UI-39758)."""
+    last = {o.pursuit_id: o for o in sorted(offers, key=lambda o: o.id)}
+    return [last[k] for k in sorted(last)]
+
+
+async def latest_offer(session: AsyncSession, pursuit_id: int, track: str) -> Any:
     model = EngagementOffer if track == "consulting" else Offer
-    return (
-        await session.execute(
-            select(model)
-            .where(model.pursuit_id == pursuit_id)
-            .order_by(model.received_at.desc(), model.id.desc())
-            .limit(1)
-        )
-    ).scalar_one_or_none()
+    rows = (await session.execute(select(model).where(model.pursuit_id == pursuit_id))).scalars()
+    return next(iter(current_offers(rows)), None)
 
 
 async def benchmark_offer(session: AsyncSession, pursuit_id: int) -> OfferBenchmark | None:
@@ -59,7 +79,7 @@ async def benchmark_offer(session: AsyncSession, pursuit_id: int) -> OfferBenchm
     if pursuit is None:
         return None
     track = pursuit.track or "employment"
-    offer = await _latest_offer(session, pursuit_id, track)
+    offer = await latest_offer(session, pursuit_id, track)
 
     opp = await session.get(Opportunity, pursuit.opportunity_id) if pursuit.opportunity_id else None
     org = await session.get(Org, opp.org_id) if opp and opp.org_id else None
@@ -108,23 +128,41 @@ async def benchmark_offer(session: AsyncSession, pursuit_id: int) -> OfferBenchm
     )
 
 
+def _passed(deadline: str | None, on: date) -> bool:
+    """The deadline is before `on`. Blank or unreadable says nothing, so it has not passed."""
+    try:
+        return date.fromisoformat((deadline or "").strip()[:10]) < on
+    except ValueError:
+        return False
+
+
 async def _competing(session: AsyncSession, pursuit_id: int, track: str) -> list[dict]:
     """Real, currently-open offers on OTHER pursuits. Only these may ever justify a competing-offer
-    script; the system never invents or implies an offer that does not exist (SPEC 4.3)."""
+    script; the system never invents or implies an offer that does not exist (SPEC 4.3). Open means
+    the current offer of an application that is not closed, with an open status and a deadline that
+    has not passed (D-UI-39751, D-UI-39758)."""
     model = EngagementOffer if track == "consulting" else Offer
     rows = (
         (
             await session.execute(
-                select(model).where(
-                    model.pursuit_id != pursuit_id, model.status.in_(_OPEN_STATUSES)
+                select(model)
+                .join(Pursuit, Pursuit.id == model.pursuit_id)
+                .where(
+                    model.pursuit_id != pursuit_id,
+                    Pursuit.track == track,
+                    Pursuit.closed_at.is_(None),
+                    Pursuit.status.not_in(_CLOSED_PURSUIT),
                 )
             )
         )
         .scalars()
         .all()
     )
+    on = pinned_day() or date.today()
     out = []
-    for o in rows:
+    for o in current_offers(rows):
+        if o.status not in _OPEN_STATUSES or _passed(o.deadline, on):
+            continue
         value = engagement_value(o) if track == "consulting" else first_year_comp(o)
         out.append({"pursuit_id": o.pursuit_id, "status": o.status, "value": value})
     return out

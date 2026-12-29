@@ -249,6 +249,35 @@ Use `--junitxml <path>` to save individual outcomes for a serial/parallel compar
 Set `KESTREL_LIVE_BROWSER=1` to include the opt-in browser tests in either mode.
 `--quick` still selects only the existing packaging and notices guards and is not a push gate.
 
+### Tests the full gate may skip
+
+The full gate stops at a skipped test that `tests/allowed_skips.txt` does not list for your
+system with the same reason. The list has lines for macOS (`darwin`) and Windows (`win32`). It has
+none for Linux, because no full gate has finished there since the list was made, so the next one
+stops at every skip. To write the Linux lines:
+
+1. Read each line the gate prints. Where the reason names something you can install (Node, a
+   browser, the bundled model), install it and run the gate again. Do not list that test.
+2. When only tests that cannot run on Linux are left, run
+   `uv run --extra dev python scripts/allowed_skips.py --write .gate/s7-suite.xml`.
+3. Commit the list, with a message line that names `tests/allowed_skips.txt` and a decision ID,
+   and run the gate again. A change that selects browser tests has a second report,
+   `.gate/s6-browser.xml` or `.gate/s9-browser.xml`. If the gate stops there, do the same with it.
+
+### Tests no full gate runs
+
+These need a switch the gate does not set, so run them yourself after a change they cover. In
+PowerShell, set the variable first: `$env:KESTREL_LIVE_BROWSER = "1"`.
+
+| Test | Command |
+|---|---|
+| `tests/test_layout_crawl_browser.py::test_dialog_crawl` | `KESTREL_LAYOUT_CRAWL=1 uv run --extra dev python -m pytest tests/test_layout_crawl_browser.py -k test_dialog_crawl` |
+| `tests/test_layout_crawl_browser.py::test_fetched_dialog_crawl` | `KESTREL_LAYOUT_CRAWL=1 uv run --extra dev python -m pytest tests/test_layout_crawl_browser.py -k test_fetched_dialog_crawl` |
+| `tests/test_layout_crawl_browser.py::test_layout_crawl` | `KESTREL_LAYOUT_CRAWL=1 uv run --extra dev python -m pytest tests/test_layout_crawl_browser.py -k "test_layout_crawl["` |
+| `tests/test_quick_round_browser.py::test_record_a_swipe_a_snooze_with_undo_and_a_tab_change` | `KESTREL_LIVE_BROWSER=1 KESTREL_QR_SHOTS=<folder> uv run --extra dev python -m pytest tests/test_quick_round_browser.py -k test_record` |
+
+### SQLite durability
+
 SQLite connections use WAL with `synchronous=NORMAL`, including migration connections.
 This keeps the database consistent after a crash while avoiding a disk sync for every commit.
 A power loss can discard recent committed transactions; queued tasks resume from their last

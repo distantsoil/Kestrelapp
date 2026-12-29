@@ -16,6 +16,40 @@
 <span class="k-consent {{ extra_cls }}" data-consent-row><label class="k-consent__label"><input type="checkbox" name="{{ name }}" value="{{ value }}" data-consent-box{% if when_field %} data-consent-field="{{ when_field }}"{% if when_prefix is not none %} data-consent-prefix="{{ when_prefix }}"{% endif %}{% endif %} data-testid="{{ tid }}" aria-describedby="{{ tid }}-hint"> <span>{{ text }}</span></label><span class="k-consent__hint" id="{{ tid }}-hint" data-consent-hint role="status" data-testid="{{ tid }}-hint">Tick the box to send</span></span>
 {% endmacro %}
 
+{# The run dialogs, Run now and Score again (D-UI-40200). `asks` is the server's one answer
+   (pages/rescore.py ask_ctx): for each choice, the steps it sends online. A part that belongs to
+   some choices only names them in data-sf-ask, and js/partials/run-now-dialog.js shows the
+   parts of the picked one. One step that is the full review reads as it always did; otherwise
+   each step is named with its service. #}
+{% macro step_sends(steps, tid='', models=true) %}
+{%- if steps|length == 1 and steps[0].tier == 'tier2' %}{{ steps[0].sends }}.
+{%- else %}{% for st in steps %}{% if not loop.first %}<br>{% endif %}<span{% if tid %} data-testid="{{ tid }}-{{ st.tier }}"{% endif %}>The {{ st.label | lower }} goes to {{ st.provider }}{% if models %} (model {% if st.picked %}<span data-sf-picked>your pick</span>{% else %}{{ st.model }}{% endif %}){% endif %}: {{ st.sends }}.</span>{% endfor %}{% endif %}
+{%- endmacro %}
+
+{# One name when every choice goes to the same service. #}
+{% macro ask_heading(asks) %}{% set to = asks.values() | map(attribute='to') | unique | list %}
+{%- if to|length > 1 %}Send this to {% for c, a in asks.items() %}<span data-sf-ask="{{ c }}">{{ a.to }}</span>{% endfor %}?
+{%- else %}Send this to {{ to[0] if to else 'the online service' }}?{% endif %}{% endmacro %}
+
+{% macro ask_sends(asks, tid) %}Sent: {% for c, a in asks.items() %}<span data-sf-ask="{{ c }}" data-steps="{{ a.steps | map(attribute='tier') | join(' ') }}">{{ step_sends(a.steps, tid) }}</span>{% endfor %}{% endmacro %}
+
+{% macro ask_handles(asks) %}{% for c, a in asks.items() %}<span data-sf-ask="{{ c }}">{{ a.to ~ ' handles' if a.providers == 1 else 'Each provider handles' }}</span>{% endfor %} what it receives under its own terms{% endmacro %}
+
+{# The choices whose full review goes online, for a line that is true of those only. #}
+{% macro full_review_choices(asks) %}{% for c, a in asks.items() if a.steps | selectattr('tier', 'equalto', 'tier2') | list %}{{ ' ' if not loop.first }}{{ c }}{% endfor %}{% endmacro %}
+
+{# The box of the plain page form. It is there before a choice is made, so it says when it is
+   needed; the script keeps it live only for a choice that goes online. #}
+{% macro ask_box(asks, tid, current_online, hosted_prefix) %}
+{% set usual = asks.usual.steps if asks.usual else [] %}
+{% set hosted = asks.hosted.steps if asks.hosted else [] %}
+{% set names = namespace(all=[], pairs=[]) %}
+{% for a in asks.values() %}{% for st in a.steps if st.provider not in names.all %}{% set names.all = names.all + [st.provider] %}{% endfor %}{% endfor %}
+{% for st in usual %}{% set names.pairs = names.pairs + [st.tier ~ '|' ~ st.provider] %}{% endfor %}
+{% set text %}<span><b>Allow sending to {{ names.all | join(' and ') }}</b><br><span class="sf-small sf-muted">{% if current_online %}Needed: your usual models are online.{% elif usual %}Needed: part of this goes online.{% else %}Only needed if you picked an online model.{% endif %} {{ step_sends(usual or hosted, models=false) }}{% if usual %}{% for st in hosted if (st.tier ~ '|' ~ st.provider) not in names.pairs %} If you pick an online model, the {{ st.label | lower }} goes to {{ st.provider }}: {{ st.sends }}.{% endfor %}{% endif %} Not sent: your name, contact details and your resume file.</span></span>{% endset %}
+{% if usual %}{{ consent_check(tid, text, extra_cls='sf-chk') }}{% else %}{{ consent_check(tid, text, extra_cls='sf-chk', when_field='model', when_prefix=hosted_prefix) }}{% endif %}
+{% endmacro %}
+
 {# The story-build panels name the step that stays on this computer (D-EMBED-8): matching notes
    uses the bundled embedding model, which never goes online (D-EMBED-1). #}
 {% set STORY_LOCAL = "Kestrel matches your notes and saved interview sketches on this computer first, so the same experience becomes one story. Only the writing step uses the online model." %}

@@ -612,7 +612,7 @@ def test_a_page_view_reads_the_epoch_and_writes_nothing():
     the fixed starting epoch and no row is made for it."""
     from test_onboarding import _app as onboarding_app
 
-    from kestrel.web.import_draft import START_EPOCH
+    from kestrel.services.import_draft import START_EPOCH
 
     with onboarding_app() as c:
         for path in ("/documents", "/settings", "/onboarding"):

@@ -196,6 +196,9 @@ class OppRow:
     # Whether the score reads as older than what scoring would send now (kestrel.learning.
     # score_age, issue 179), set by the page for the whole list in one query; None until then.
     older: bool | None = None
+    # Whether its waiting scoring task may have been sent before (kestrel/db/send_mark.py), so no
+    # chip or line says nothing was sent. Set by unscored.apply_holds and attach_rescoring.
+    maybe_sent: bool = False
     # What the Pipeline template prints for the row (kestrel.web.pipeline_view.row_view), set
     # by the page after confidential-mode redaction.
     view: dict | None = None
@@ -339,11 +342,16 @@ def live_scoring_exists():
     """EXISTS an in-flight task that would score this Opportunity again (correlated to the
     enclosing statement's Opportunity). The line between Being scored and Scoring failed
     (D-UI-56), shared by _group_expr, the grouped list and scoring_failed_count. A task the
-    track switch holds is not in flight, so it never hides a failure (D-UI-70)."""
+    track switch holds is not in flight, so it never hides a failure (D-UI-70). One that waits
+    for a service of the person's own is not running either, but it will score the role once the
+    service is connected, so the role is not shown as failed."""
+    from kestrel.queue.queue import waits_for_service
+
     oid = Task.opportunity_id  # the indexed copy of payload.opportunity_id (0030)
     return (
         select(Task.id)
-        .where(Task.type.in_(_RESCORING_TASKS), _in_flight_now(), oid == Opportunity.id)
+        .where(Task.type.in_(_RESCORING_TASKS), or_(_in_flight_now(), waits_for_service()),
+               oid == Opportunity.id)
         .correlate(Opportunity)
         .exists()
     )
@@ -917,6 +925,7 @@ async def attach_rescoring(session: AsyncSession, rows: list[OppRow]) -> None:
         r.rescoring = found.get(r.opp.id)
         if r.rescoring is not None and r.rescoring.awaiting_ok and r.fit and r.fit.word == "new":
             r.scoring = "approval"  # held for the person's OK: never a blank Waiting
+            r.maybe_sent = r.rescoring.maybe_sent
 
 
 async def hidden_unscored(session: AsyncSession, opps: list[Opportunity]) -> dict[int, str]:
@@ -1048,6 +1057,9 @@ def _apply_filters(stmt, f: OppFilters):
         stmt = stmt.where(
             or_(
                 Opportunity.comp_max.is_(None),
+                # One figure is not a top (margin.posted_comp_max, D-SCORE-39662).
+                and_(Opportunity.comp_min.is_not(None),
+                     Opportunity.comp_min == Opportunity.comp_max),
                 Opportunity.comp_source == "inferred",
                 ~native,
                 ~comparable,
@@ -1722,9 +1734,16 @@ _PROVIDER_HOSTS = (
 
 def provider_display(base_url: str | None, backend: str | None) -> str:
     """The provider as the operator knows it (OpenRouter, Anthropic...), read from where the
-    send went; the host itself for any other OpenAI-compatible service. Never the internal
-    backend name ("frontier") unless nothing else is known."""
+    send went; a service of the person's own by its name and the address it went to; the host
+    itself for any other OpenAI-compatible service. Never the internal backend name
+    ("frontier") unless nothing else is known."""
     from urllib.parse import urlsplit
+
+    from kestrel.services.other_service import label as own_label
+
+    own = own_label(backend)
+    if own:
+        return f"{own} ({base_url})" if base_url else own
 
     host = (urlsplit(base_url or "").hostname or "").lower()
     for needle, label in _PROVIDER_HOSTS:

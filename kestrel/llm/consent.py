@@ -42,7 +42,6 @@ from kestrel.config import (
     RUN_CARD_KEYS,
     HostedMode,
     Settings,
-    disclosure_reaccept_needed,
     switched_on,
     tick_current,
     tick_stale,
@@ -224,19 +223,15 @@ class EscalationApproval:
                 f"an escalation approval names a stored transmission row, not {tid!r}")
 
 
-def escalation_confirmed(approval: object | None, allow_external: bool = False) -> bool:
+def escalation_confirmed(approval: object | None) -> bool:
     """Whether a request is a confirmed deeper read, which the client sends to an online backend
     without the online models gate: `approval` must be an EscalationApproval (anything else
     raises TypeError, so a stray True, a dict, a subclass or a Mock cannot stand in for one: the
-    type is checked exactly, not with isinstance). `allow_external` is the
-    old untyped name, kept for callers that still pass it until #230 step 9 retargets them; no
-    module under kestrel/ except the guard's threading passes it."""
+    type is checked exactly, not with isinstance)."""
     if approval is not None and type(approval) is not EscalationApproval:
         raise TypeError(
             f"approval must be an EscalationApproval, not {type(approval).__name__}")
-    if may_send(UNREADABLE_STATE, "escalation", approval=approval).allowed:
-        return True
-    return bool(allow_external)
+    return may_send(UNREADABLE_STATE, "escalation", approval=approval).allowed
 
 
 def online_not_in_use(settings: Settings, rows: dict[str, Any]) -> str | None:
@@ -516,7 +511,9 @@ def accept_service(key_env: str, address: str) -> None:
     while Connect ran leaves nothing accepted."""
     stem = service_stem(key_env)
     if stem is None or not key_at_home(key_env, address):
-        raise prov.SecretWriteError("that is not this service's saved address")
+        # Not a SecretWriteError: that class is ONL-009, "the key was not saved", and this is
+        # an address that changed. The one caller says so in its own words.
+        raise ValueError("that is not this service's saved address")
     save_key(stem + "ACCEPTED_SECRET", normal_address(address))
 
 
@@ -562,6 +559,23 @@ def step_held(settings: Settings, tiers: Iterable[str]) -> str | None:
         if why is not None:
             return why
     return None
+
+
+async def online_stopped_now(sm: Any, settings: Settings, tier: str) -> bool:
+    """Whether `tier` names an online model under `settings` (the ones a client was built from)
+    and online models are not in use now, read from the rows as they are: switched off, unticked
+    or On this computer chosen since (D-UI-37607)."""
+    if not isinstance(settings, Settings) or not _names_external(settings, tier):
+        return False
+    try:
+        async with sm() as s:
+            rows = await s.run_sync(state_now)
+    except (SQLAlchemyError, ValueError) as exc:
+        log.warning("online_state_unreadable", error=type(exc).__name__)
+        return False  # not known to be stopped
+    live = hosted_mode_from_rows(settings.llm.hosted_mode, rows)
+    now = settings.model_copy(update={"llm": settings.llm.model_copy(update={"hosted_mode": live})})
+    return online_send_held(now) is not None
 
 
 def own_service_refusal(backend: Any, what: str, *, confirmed: bool) -> str | None:
@@ -801,16 +815,15 @@ def held_for_approval(
     (queue.release_holds): it then runs online if online is in use again, or on this computer if
     its step now resolves to a local model. Unstamped work is the scheduled pipeline: the
     accepted Hosted mode disclosure is its standing consent (SPEC 6.4) and the client enforces
-    it per call, so it is not held here, with two exceptions. A task that names its own model
+    it per call, so it is not held here, with these exceptions. A task that names its own model
     (`model_override`) on an online destination is never the scheduled pipeline, so without a
-    stamp it is held, whoever queued it (D-SEC-22). And while On this computer is chosen, a task
-    whose step still names an online destination (a cycle that began online) is held rather
-    than sent to the client to be refused and spend a try (D-PRIV-799). The same holds while the
-    tick is stale (the disclosure changed since it was accepted, as on an upgrade that names
-    more of what is sent, #363): the work waits for the new acceptance, never spending its tries
-    into Needs another try. And the same holds, stamped or not, while the step names a service
-    of the person's own that is held (`step_held`, issue 321): the client refuses every such
-    send, so the work waits for Connect, or for another model to be chosen."""
+    stamp it is held, whoever queued it (D-SEC-22). And while online models are not in use (On
+    this computer chosen, the switch off, no tick or a stale one), a task whose step still names
+    an online destination (a cycle that began online) is held rather than sent to the client to
+    be refused and spend a try into Needs another try (D-PRIV-799, #363, D-UI-37607). And
+    the same holds, stamped or not, while the step names a service of the person's own that is
+    held (`step_held`, issue 321): the client refuses every such send, so the work waits for
+    Connect, or for another model to be chosen."""
     tiers = tuple(tiers)
     if step_held(settings, tiers) is not None:
         return True
@@ -819,8 +832,7 @@ def held_for_approval(
     stamped = (payload or {}).get(APPROVAL_KEY)
     if stamped is None:
         return _unstamped_override_online(settings, tiers, payload) or (
-            (why_not == LOCAL_CHOSEN or disclosure_reaccept_needed(settings))
-            and any(_names_external(settings, tier) for tier in tiers)
+            not_in_use and any(_names_external(settings, tier) for tier in tiers)
         )
     expected = approval_for(settings, tiers)
     return bool(expected) and (not_in_use or not approval_covers(expected, stamped))
@@ -932,7 +944,7 @@ def settings_with_override(settings: Settings, tier: str, override: dict | None)
     which carries its own num_ctx (a raw tag would truncate silently)."""
     if not override:
         return settings
-    from kestrel.config import HOSTED_MAX_TOKENS, HostedModelCaps
+    from kestrel.config import HOSTED_MAX_TOKENS, HostedModelCaps, apply_profile_concurrency
 
     backend_name = str(override.get("backend") or "")
     model = str(override.get("model") or "")
@@ -972,6 +984,7 @@ def settings_with_override(settings: Settings, tier: str, override: dict | None)
             caps = caps.model_copy(update={"context_length": ctx})
         run.llm.hosted_model_caps[model] = caps
     run.llm.tiers[tier] = tcfg.model_copy(update=update)
+    apply_profile_concurrency(run)  # a local pick for an online step runs at the local count
     return run
 
 

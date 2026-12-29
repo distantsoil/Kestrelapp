@@ -23,7 +23,7 @@ from kestrel.db.models import (
     VerdictOverride,
 )
 from kestrel.learning.capture import not_bulk
-from kestrel.learning.groups import group_key, group_key_expr, group_keys
+from kestrel.learning.groups import group_key, group_key_expr, group_keys, id_chunks
 from kestrel.llm.embeddings import cosine, current_model, from_bytes
 from kestrel.rules.helpers import age_days
 
@@ -121,21 +121,18 @@ async def _embeddings(
     session: AsyncSession, opp_ids: list[int], model: str
 ) -> dict[int, np.ndarray]:
     """Current-model vectors only (D-EMBED-4); a stale row reads as no vector (neutral novelty)."""
-    if not opp_ids:
-        return {}
-    rows = (
-        (
+    out: dict[int, np.ndarray] = {}
+    for chunk in id_chunks(opp_ids):
+        for r in (
             await session.execute(
                 select(OpportunityEmbedding).where(
-                    OpportunityEmbedding.opportunity_id.in_(opp_ids),
+                    OpportunityEmbedding.opportunity_id.in_(chunk),
                     OpportunityEmbedding.model == model,
                 )
             )
-        )
-        .scalars()
-        .all()
-    )
-    return {r.opportunity_id: from_bytes(r.vector) for r in rows}
+        ).scalars():
+            out[r.opportunity_id] = from_bytes(r.vector)
+    return out
 
 
 def _novelty(vec: np.ndarray | None, labeled_vecs: list[np.ndarray]) -> float:
@@ -161,8 +158,7 @@ async def rank_uncertain(
     # One query for every candidate role (never one per role), then one copy per dedup group:
     # the canonical one, else the lowest id, so the choice does not depend on dict order.
     opps: dict[int, Opportunity] = {}
-    for start in range(0, len(candidates), 500):
-        chunk = candidates[start:start + 500]
+    for chunk in id_chunks(candidates):
         for opp in (
             await session.execute(select(Opportunity).where(Opportunity.id.in_(chunk)))
         ).scalars():

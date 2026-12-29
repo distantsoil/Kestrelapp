@@ -16,8 +16,6 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kestrel.analytics.metrics import collect_metrics
-from kestrel.db.models import Quarantine
-from kestrel.llm.guard import QuarantineHook
 from kestrel.llm.plain_repair import enforce
 from kestrel.llm.prompts import load_prompt
 
@@ -52,19 +50,6 @@ class AnalyticsSummary:
         """True only when there is enough evidence AND the score does not separate outcomes. This is
         the flag the page leads with; it is never masked by the model's prose."""
         return self.discriminating is False
-
-
-def _quarantine_hook(session: AsyncSession) -> QuarantineHook:
-    async def hook(messages: list[dict], raw_response: str, error: str, model: str) -> None:
-        prompt_text = "\n\n".join(f"[{m.get('role')}]\n{m.get('content')}" for m in messages)
-        session.add(
-            Quarantine(
-                opportunity_id=None, tier=12, model=model, prompt=prompt_text[:20000],
-                raw_response=(raw_response or "")[:20000], error=(error or "")[:4000], attempts=2,
-            )
-        )
-
-    return hook
 
 
 def _fallback_md(metrics: dict, discriminating: bool | None, insufficient: bool) -> str:
@@ -115,9 +100,13 @@ async def honest_summary(
     messages = [{"role": "system", "content": spec.system}, {"role": "user", "content": user}]
     # Through the Hosted mode plan (D-PRIV-1): on an online tier the confidential employer is
     # redacted before the send, or the send is refused when nothing is marked.
-    from kestrel.pipeline._shared import HOSTED_REFUSAL, run_prompt_hosted
+    from kestrel.pipeline._shared import (
+        HOSTED_REFUSAL,
+        make_quarantine_hook,
+        run_prompt_hosted,
+    )
 
-    hook = _quarantine_hook(session)
+    hook = make_quarantine_hook(session, tier=12, opportunity_id=None, keep_kind=False)
 
     async def run(msgs: list[dict], reask: bool = False) -> Any:
         return await run_prompt_hosted(

@@ -81,6 +81,12 @@ def _cards(track="employment", **kw) -> dict:
     return _db(go)
 
 
+def _tailor_link(opp_id: int) -> str:
+    """Today's Tailor resume opens what the role page's own opens (D-UI-39785)."""
+    return (f'href="/renders/new?master_id=1&amp;opportunity_id={opp_id}'
+            f'&amp;from=/opportunities/{opp_id}"')
+
+
 def _titles(data: dict) -> list[str]:
     return [c["title"] for c in data["cards"]]
 
@@ -516,6 +522,7 @@ def _expected_badge(status: str, problems: int, failed: int, cut: int, first_run
     return "alert"  # failed, stopping, interrupted, cancelled
 
 
+@pytest.mark.timeout(240)  # near 60 s on a busy Windows computer (D-TEST-40499)
 def test_the_run_badge_shows_a_check_only_for_a_finished_run(monkeypatch):
     """Every run status, with and without a problem, a failed role, a cut-off search, the
     first-run (tour) view and a next scheduled run: the check shows only when the pill is
@@ -1154,9 +1161,63 @@ def test_decisions_waiting_lists_the_undecided_backlog_and_the_listed_roles():
     assert f'hx-post="/opportunities/{ids["backlog"]}/decide/shortlist"' in undecided
     assert f'hx-post="/opportunities/{ids["backlog"]}/decide/not-for-me?reason=later"' in undecided
     listed = next(r for r in rows_html if f"/opportunities/{ids['listed']}" in r)
-    assert f'href="/opportunities/{ids["listed"]}/tailor"' in listed and ">Tailor resume<" in listed
+    assert _tailor_link(ids["listed"]) in listed and ">Tailor resume<" in listed
     assert f'hx-post="/today/decisions/{ids["pursuit_listed"]}/applied"' in listed
     assert ">I applied<" in listed
+
+
+def _tailor_hrefs(c, ids) -> dict[int, str]:
+    """Role id -> where Today's two Tailor resume links go."""
+    out = {}
+    for url, opp_id, testid in (
+        ("/today/decisions", ids["listed"], "dw-tailor"),
+        (f"/today/roles/{ids['strong']}/summary", ids["strong"], "td-drawer-tailor"),
+    ):
+        tag = re.search(rf'<a [^>]*data-testid="{testid}"', c.get(url).text).group(0)
+        out[opp_id] = re.search(r'href="([^"]*)"', tag).group(1).replace("&amp;", "&")
+    return out
+
+
+def test_tailor_resume_on_today_opens_a_whole_page(fake_pdf_maker):
+    """Both links opened /opportunities/{id}/tailor, a piece of a page with no app around it."""
+    ids = _seed()
+    with _client() as c:
+        for href in _tailor_hrefs(c, ids).values():
+            page = c.get(href)
+            assert page.status_code == 200 and "<html" in page.text, href
+            assert "/renders/" in str(page.url) and 'data-testid="tl-download"' in page.text
+
+
+def test_tailor_resume_on_today_opens_the_role_while_there_is_no_resume():
+    ids = _seed()
+
+    async def drop(s):
+        await s.delete((await s.execute(select(DocMaster))).scalar_one())
+
+    _db(drop)
+    with _client() as c:
+        for opp_id, href in _tailor_hrefs(c, ids).items():
+            assert href == f"/opportunities/{opp_id}"
+            assert "<html" in c.get(href).text
+
+
+@pytest.mark.parametrize("has_resume", [True, False], ids=["resume", "no-resume"])
+def test_the_tailor_link_of_a_page_opened_before_an_update_still_works(has_resume):
+    """Today up to 0.7.9 linked to /opportunities/{id}/tailor, and a tab can outlive an update: the
+    old link opens what today's link opens (D-ARCH-40143)."""
+    ids = _seed()
+
+    async def drop(s):
+        await s.delete((await s.execute(select(DocMaster))).scalar_one())
+
+    if not has_resume:
+        _db(drop)
+    with _client() as c:
+        for opp_id, href in _tailor_hrefs(c, ids).items():
+            old = c.get(f"/opportunities/{opp_id}/tailor", follow_redirects=False)
+            assert (old.status_code, old.headers.get("location")) == (303, href)
+        gone = c.get("/opportunities/999999/tailor", follow_redirects=False)
+        assert (gone.status_code, gone.headers.get("location")) == (303, "/opportunities/999999")
 
 
 def test_a_maybe_role_counts_in_decisions_waiting_and_in_the_your_call_chip():
@@ -1362,7 +1423,7 @@ def test_review_opens_the_pipeline_panels_read_of_the_role_and_never_decides():
     assert "Why it fits" in html and "Written by Kestrel's AI" in html
     foot = html.split('data-testid="td-drawer-foot"')[1]
     assert f'hx-post="/opportunities/{ids["strong"]}/decide/shortlist"' in foot
-    assert f'href="/opportunities/{ids["strong"]}/tailor"' in foot and ">Tailor resume<" in foot
+    assert _tailor_link(ids["strong"]) in foot and ">Tailor resume<" in foot
     assert f'href="/opportunities/{ids["strong"]}"' in foot and "Open full role" in foot
     assert gone.status_code == 404 and "That role is gone" in gone.text
     # A quick-screen role says so instead of inventing reasons.

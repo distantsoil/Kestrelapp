@@ -160,6 +160,9 @@ def test_a_tier_that_is_not_on_ollama_is_never_probed(monkeypatch, unpaused):
     settings = get_settings()
     assert "frontier" in settings.llm.backends  # the shipped OpenRouter backend
     settings.llm.tiers["tier1"].backend = "frontier"
+    hosted = settings.llm.hosted_mode  # online models in use, or the task waits (D-UI-37607)
+    hosted.enabled, hosted.acknowledged_at = True, "2026-10-12T10:00:00+00:00"
+    hosted.acknowledged_terms = hosted.disclosure_terms()
     calls: list[int] = []
 
     async def handler(sm, client, s, *, opportunity_id, profiles, **kw):

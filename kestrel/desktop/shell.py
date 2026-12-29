@@ -25,6 +25,7 @@ kept in the foreground until Ctrl+C."""
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import logging
@@ -151,19 +152,23 @@ def _acquire_lock_file() -> bool:
     assert sys.platform != "win32"  # noqa: S101  type narrowing, not input validation
     import fcntl
 
-    global _lock_file
+    global _lock_file, _lock_unsupported
     paths.ensure_dirs()
     f = open(lock_file_path(), "a+", encoding="utf-8")  # held open on purpose, not scoped
     try:
         fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
+    except OSError as exc:
         f.close()
+        # Held by another copy, or a disk (some network folders) that has no file locks at all.
+        _lock_unsupported = exc.errno not in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES)
         return False
     _lock_file = f
+    _lock_unsupported = False
     return True
 
 
 _have_lock = False  # this process holds the single-instance lock
+_lock_unsupported = False  # the data folder's disk refused a file lock: nobody may hold it
 
 
 def acquire_single_instance() -> bool:
@@ -230,7 +235,11 @@ def start_server() -> int:
     sock, port = bind_free_port()
     _port = port
     # worker AND scheduler from the lifespan, on uvicorn's single loop (never a second loop).
-    server = _make_server(build_app(worker=True, scheduler=True), log_level="info")
+    try:
+        server = _make_server(build_app(worker=True, scheduler=True), log_level="info")
+    except BaseException:
+        sock.close()  # a start that failed here must not keep the port bound
+        raise
     server_thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, name="uvicorn")
     server_thread.start()
     return port
@@ -247,6 +256,8 @@ def hide_window() -> None:
 
 
 _hidden = False  # the window is hidden to the tray
+# Windows, a quiet start: the sizing that waits for the first show (D-UI-39905), else None.
+_place_on_show: Callable[[], None] | None = None
 
 
 def window_visible() -> bool:
@@ -254,7 +265,7 @@ def window_visible() -> bool:
 
 
 def show_window() -> None:
-    global _hidden
+    global _hidden, _place_on_show
     if window is not None:
         if IS_MACOS:
             # Queued before the show: an app-level hide (the Dock bounce's) hides every
@@ -262,8 +273,16 @@ def show_window() -> None:
             _unhide_app()
         window.show()
         _hidden = False
+        place, _place_on_show = _place_on_show, None
+        if place is not None:
+            place()
+        if IS_WINDOWS and not _minimized:
+            return  # pywebview's restore() there sets the normal size, a maximized window too
         try:
-            window.restore()
+            if _frame_api is not None:
+                _frame_api._unminimize()
+            else:
+                window.restore()
         except Exception:  # not every backend implements restore(); hide/show is the contract
             pass
 
@@ -600,6 +619,32 @@ def do_quit() -> None:
     has passed does _finish_quit end a process whose server will not stop (D-UI-17). The quit is
     begun once, atomically; _quit_after_terminate acts on _try_begin_quit's ownership result."""
     _try_begin_quit()
+
+
+# How long the end of a Windows session waits for the server to stop. Windows gives a window
+# about five seconds to answer before it offers to end the app, so this stays under that.
+SESSION_END_WAIT_S = 4.0
+
+
+def _on_session_end() -> None:
+    """Windows is signing out, restarting or shutting down (frame.session_end_answer,
+    D-UI-39603): the same stop as Quit, so running work hands its leases back. This runs on the
+    window's own thread, inside the message, and Windows may end the process as soon as it
+    returns: it waits for the server to stop, a few seconds at most. The window is closed from
+    another thread, as after any quit, so a session that does not end after all still exits."""
+    from kestrel.web.app import end_session_soon
+
+    _save_geometry()
+    end_session_soon()  # before the stop: the drain must fit this wait (D-QUEUE-39605)
+    with _quit_lock:
+        owner = not _quitting
+        if owner:
+            _begin_quit()
+    if owner and window is not None:
+        threading.Thread(target=_close_with_overlay, name="closing", daemon=True).start()
+    thread = server_thread
+    if thread is not None:
+        thread.join(timeout=SESSION_END_WAIT_S)
 
 
 CLOSING_MIN_S = 0.6  # the closing screen stays at least this long, so it reads as a step
@@ -1041,7 +1086,7 @@ def _update_window_state(**values: Any) -> None:
     state.update(values)
     try:
         paths.ensure_dirs()
-        paths.window_state_json().write_text(json.dumps(state), encoding="utf-8")
+        paths.replace_text(paths.window_state_json(), json.dumps(state))
     except OSError as exc:
         log.warning("window_state_save_failed", error=str(exc))
 
@@ -1101,8 +1146,8 @@ GEOMETRY_DEBOUNCE_S = 1.0
 def _save_geometry() -> None:
     """Record where the window is. While maximized only the flag changes, so the normal rectangle
     a restore returns to is the one kept. Best effort."""
-    if window is None or not _started:
-        return
+    if window is None or not _started or _place_on_show is not None:
+        return  # not placed yet: what is saved is still right
     try:
         maximized = _frame_api._is_maximized() if _frame_api is not None else False
         geom = dict(_window_state().get("geometry") or {})
@@ -1244,7 +1289,7 @@ def run_preflight() -> None:
         if report.has_blocking_failure:
             log.warning("preflight_blocking", report=doctor.format_report(report)[:2000])
     except Exception as exc:  # preflight is advisory; never block launch on it
-        log.warning("preflight_error", error=str(exc))
+        log.warning("preflight_error", **_log_fault(exc))
 
 
 # ------------------------------------------------------------------------------------ main
@@ -1257,8 +1302,7 @@ def abort_start(reason: str, error_code: str = "") -> int:
     log.error("desktop_start_aborted", reason=reason, error_code=error_code)
     _stop_previous_server()
     release_single_instance()
-    with __import__("contextlib").suppress(OSError):
-        paths.runtime_json().unlink()
+    paths.remove_own_runtime_json()
     return 1
 
 
@@ -1319,13 +1363,25 @@ STARTING = "Starting up"
 CHECKING = "Checking your setup"
 BUSY = "Finishing closing the last session"
 BUSY_NOTE = "Kestrel opens by itself in a moment. There is no need to click again."
+COMMAND_RUNNING = (
+    'The command "kestrel {command}" is running, and only one Kestrel can work with your data at a '
+    "time. Wait for it to finish, or press Ctrl+C in the terminal window where it runs, then "
+    "choose Try again."
+)
+SERVE_RUNNING = (  # it never finishes by itself, and Try again opens its page once it answers
+    'The command "kestrel serve" is running, and only one Kestrel can work with your data at a '
+    "time. Choose Try again to open its page in your browser. To use this window instead, press "
+    "Ctrl+C in the terminal window where the command runs, then choose Try again."
+)
+STILL_CLOSING = "The last Kestrel session is still closing. Wait a moment, then try again."
 BUSY_WAIT_S = 60.0  # how long a relaunch waits for the closing copy before saying so
 
 
 # The registry code each startup card carries (SPEC-INTERFACES.md 2.7, D-ERR-15). The keys are
-# the StartupError codes plus the two cards that are not errors raised in a step.
+# the StartupError codes plus the three cards that are not errors raised in a step.
 BUSY_CODE = "busy_closing"
 CANCELED_CODE = "start_canceled"
+COMMAND_CODE = "command_running"
 STARTUP_ERROR_CODES: dict[str, str] = {
     "server_still_closing": "STA-001",
     "safe_mode_offer": "STA-002",
@@ -1335,6 +1391,7 @@ STARTUP_ERROR_CODES: dict[str, str] = {
     "health_never_up": "STA-006",
     BUSY_CODE: "STA-007",
     CANCELED_CODE: "STA-008",
+    COMMAND_CODE: "STA-009",
 }
 
 
@@ -1361,6 +1418,94 @@ class StartupError(Exception):
     def __init__(self, code: str, reason: str, details: str) -> None:
         super().__init__(code)
         self.code, self.reason, self.details = code, reason, details
+
+
+def _settings_fault() -> tuple[str, str] | None:
+    """The settings file and what is wrong with it, when settings.yml does not load; else None.
+    Asked of the settings reader itself, never read off another error's text. Only the place of
+    the fault is named: the values in the file stay out of the card and the log."""
+    import yaml
+    from pydantic import ValidationError
+
+    from kestrel import config
+
+    try:
+        config.load_settings()
+    except yaml.YAMLError as exc:
+        mark = getattr(exc, "problem_mark", None)
+        where = f" (line {mark.line + 1})" if mark is not None else ""
+        cause = f"The file is not valid YAML{where}."
+    except ValidationError as exc:
+        names = sorted({".".join(str(part) for part in err["loc"]) for err in exc.errors()})
+        cause = "Kestrel cannot use the value of: " + ", ".join(names)
+    except Exception:  # noqa: BLE001 - not a fault this can name: the general card shows
+        return None
+    else:
+        return None
+    return str(paths.config_file("settings.yml") or "settings.yml"), cause
+
+
+def _log_fault(exc: Exception, *, trace: bool = False) -> dict[str, Any]:
+    """What a startup log line says about an error (D-ERR-39606, D-ERR-39608). When a value
+    Kestrel refused (pydantic) or a YAML fault is the error or sits anywhere behind it (its
+    cause or context chain), the line holds the error types and the field names only: the text
+    of either quotes what the person typed, and a traceback prints the whole chain. Any other
+    error keeps its text, and its traceback when `trace` is set."""
+    import yaml
+    from pydantic import ValidationError
+
+    out: dict[str, Any] = {"error_type": type(exc).__name__}
+    seen: set[int] = set()
+    chain: list[BaseException | None] = [exc]
+    while chain:
+        link = chain.pop()
+        if link is None or id(link) in seen:
+            continue
+        seen.add(id(link))
+        if isinstance(link, (ValidationError, yaml.YAMLError)):
+            errors = (
+                link.errors(include_input=False, include_context=False, include_url=False)
+                if isinstance(link, ValidationError)
+                else []
+            )
+            out["fields"] = [".".join(str(part) for part in err["loc"]) for err in errors]
+            out["kinds"] = [err["type"] for err in errors]
+            if link is not exc:
+                out["behind_it"] = type(link).__name__
+            return out
+        chain += [link.__cause__, link.__context__]
+    out["error"] = str(exc)
+    if trace:
+        out["exc_info"] = exc
+    return out
+
+
+def _unplanned(exc: Exception) -> StartupError:
+    """The problem card for an error no startup step planned for (D-ERR-39602): the loading
+    window never stays on "Starting up" with no reason. A settings.yml that does not load is
+    named, because trying again cannot help until the file is fixed."""
+    from kestrel import startup_health
+
+    fault = _settings_fault()
+    if fault is not None:
+        log.error("startup_settings_unreadable", **_log_fault(exc))
+        # Starting with optional features off reads the same file: never count toward that offer.
+        startup_health.abandon_start()
+        return StartupError(
+            "health_never_up",
+            "Kestrel could not read its settings file, settings.yml. Show details says why. "
+            "Trying again will not help until the file is fixed.",
+            f"Startup step: read your settings\nFile: {fault[0]}\n{fault[1]}\n"
+            "Log file: kestrel.log (in the logs folder)",
+        )
+    log.error("startup_unplanned_error", **_log_fault(exc, trace=True))
+    return StartupError(
+        "health_never_up",
+        "Kestrel stopped while starting. Show details names the error. If trying again does "
+        "not help, include the log file when you ask for help.",
+        f"Startup step: start Kestrel\nCause: {type(exc).__name__}\n"
+        "Log file: kestrel.log (in the logs folder)",
+    )
 
 
 class _Splash:
@@ -1460,6 +1605,7 @@ def _start_backend(splash: _Splash, stop: Callable[[], bool] = lambda: False) ->
     a quit, and one already started is stopped by the caller."""
     from kestrel import startup_health
     from kestrel.db import migrate
+    from kestrel.services import unfinished
     from kestrel.web.serve import record_stuck_startup, wait_for_health, write_runtime
 
     _check(stop)
@@ -1477,9 +1623,9 @@ def _start_backend(splash: _Splash, stop: Callable[[], bool] = lambda: False) ->
     else:
         splash.say(OPENING, 30)
     try:
-        migrate.run_migrations()
+        unfinished.open_database()
     except Exception as exc:  # the operator sees a sentence; the log keeps the cause
-        log.error("startup_migrations_failed", error_type=type(exc).__name__, error=str(exc))
+        log.error("startup_migrations_failed", **_log_fault(exc))
         # A newer Kestrel left a database this build cannot read: say so plainly and offer
         # a download, never a retry (it would fail the same way) or a downgrade (it would
         # destroy data).
@@ -1604,9 +1750,7 @@ def _write_marker(**extra: Any) -> None:
     second launch waits for it and focuses it instead of taking the "still closing" path."""
     try:
         paths.ensure_dirs()
-        paths.runtime_json().write_text(
-            json.dumps({"pid": os.getpid(), **extra}), encoding="utf-8"
-        )
+        paths.replace_text(paths.runtime_json(), json.dumps({"pid": os.getpid(), **extra}))
     except OSError as exc:
         log.warning("runtime_marker_failed", error=str(exc))
 
@@ -1617,6 +1761,38 @@ def _mark_closing() -> None:
     info = _runtime_info()
     if info.get("pid") == os.getpid():
         _write_marker(**{k: v for k, v in info.items() if k != "pid"}, closing=True)
+
+
+def _wrote_marker(pid: Any) -> bool:
+    """Whether the process that wrote runtime.json is still alive. After a kill the file stays and
+    the system may give its number to another process, which then started after the file."""
+    import psutil
+
+    try:
+        started = psutil.Process(int(pid)).create_time()
+        return started <= paths.runtime_json().stat().st_mtime + 2  # file times can be coarse
+    except psutil.AccessDenied:
+        return True
+    except (psutil.Error, OSError, TypeError, ValueError):
+        return False
+
+
+def _running_command() -> str:
+    """The `kestrel` command (serve, run or worker) that holds the lock, or "" (D-UI-39906)."""
+    info = _runtime_info()
+    return str(info.get("command") or "") if _wrote_marker(info.get("pid")) else ""
+
+
+def _open_served() -> bool:
+    """Open the address of a running `kestrel serve` in the browser. False when there is none, it
+    does not answer yet, or this computer has no browser to open."""
+    port = _runtime_info().get("port")
+    if _running_command() != "serve" or not port or not _server_answers(port):
+        return False
+    try:
+        return webbrowser.open(f"http://127.0.0.1:{port}/")
+    except webbrowser.Error:
+        return False
 
 
 def _pid_alive(pid: Any) -> bool:
@@ -1664,13 +1840,16 @@ NO_MARKER_GRACE_S = 1.0  # a first copy writes its marker within milliseconds of
 
 def _second_launch(wait_s: float = SECOND_LAUNCH_WAIT_S) -> str:
     """Another process holds the lock. Returns 'focused' (its window came forward), 'running'
-    (it is alive and still loading past the wait; its own window shows it), or 'closing' (it is
-    quitting or gone: take the busy path and wait for the lock)."""
+    (it is alive and still loading past the wait; its own window shows it), 'command' (a `kestrel`
+    command with no window), or 'closing' (it is quitting or gone: take the busy path and wait
+    for the lock)."""
     start = time.monotonic()
     deadline = start + wait_s
     while True:
         if _focused:
             return "focused"
+        if _running_command():
+            return "command"
         info = _runtime_info()
         # No marker, or one without a pid (the last copy removed it on its way out while still
         # holding the lock for an instant, Mac hardware check 2026-10-27): it is closing, so take
@@ -1700,7 +1879,8 @@ def _server_answers(port: Any) -> bool:
     try:
         import httpx
 
-        return httpx.get(f"http://127.0.0.1:{port}/health", timeout=2.0).status_code == 200
+        r = httpx.get(f"http://127.0.0.1:{port}/health", timeout=2.0)
+        return r.status_code == 200 and r.json().get("service") == "kestrel"
     except Exception:
         return False
 
@@ -1731,14 +1911,13 @@ def _stop_previous_server(timeout: float = _STOP_TIMEOUT_S) -> bool:
 def _stop_server() -> None:
     """Stop a server a failed start left running (it also runs the lifespan shutdown)."""
     _stop_previous_server()
-    with __import__("contextlib").suppress(OSError):
-        paths.runtime_json().unlink()
+    paths.remove_own_runtime_json()
 
 
 def _wait_for_lock(timeout: float = BUSY_WAIT_S) -> bool:
     """A relaunch while the previous copy is still closing: wait for its lock to free, then take
     it. The Windows mutex lives while any handle is open, so this launch's own handle from the
-    failed first try is closed before each new try."""
+    failed first try is closed before each new try. A running command is not waited for."""
     global _mutex_handle, _have_lock
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline and not _quitting:
@@ -1755,8 +1934,29 @@ def _wait_for_lock(timeout: float = BUSY_WAIT_S) -> bool:
         elif _acquire_lock_file():
             _have_lock = True
             return True
+        if _running_command():
+            break
         time.sleep(0.5)
+    release_single_instance()  # Windows: an open handle keeps the lock taken for everyone else
     return False
+
+
+def _held_reason() -> str:
+    """Why this launch did not get the lock, for the person who opened the app."""
+    command = _running_command()
+    if command == "serve":
+        return SERVE_RUNNING
+    return COMMAND_RUNNING.format(command=command) if command else STILL_CLOSING
+
+
+def _say_without_a_window(reason: str) -> None:
+    """The reason where there is no window to show it in: the terminal, and a pop-up for an app
+    opened from an icon."""
+    from kestrel.services import delivery
+
+    print(reason)
+    with __import__("contextlib").suppress(Exception):
+        delivery._toast("Kestrel", reason)
 
 
 def _import_webview() -> Any:
@@ -1817,19 +2017,23 @@ def run_desktop() -> int:
             log.info("second_instance_exit", reason="quiet_start")
             return 0
         state = _second_launch()
-        if state != "closing":
+        if state == "command" and _open_served():
+            state = "opened_in_browser"
+        if state not in ("closing", "command"):
             # Focused, or alive and still loading in its own window (D-UI-89).
             log.info("second_instance_exit", reason=state)
             return 0
-        # The other copy holds the lock but is quitting: wait for it (D-UI-89).
+        # The other copy holds the lock but is quitting: wait for it (D-UI-89). A command holds
+        # it for as long as it runs: say so (D-UI-39906).
         busy = True
-        log.info("previous_instance_closing")
+        log.info("previous_instance_closing" if state == "closing" else "command_running")
     set_app_identity()
 
     webview = _import_webview()
     if webview is None:
         if busy and not _wait_for_lock():
-            log.warning("second_instance_exit", reason="previous_never_closed")
+            log.warning("second_instance_exit", reason="lock_held")
+            _say_without_a_window(_held_reason())
             return 0
         if busy:
             _write_marker(starting=True)
@@ -1837,6 +2041,9 @@ def run_desktop() -> int:
             port = _start_backend(_Splash())
         except StartupError as exc:
             return abort_start(exc.code, _card_code(exc.code))
+        except Exception as exc:  # noqa: BLE001 - logged; no window: end the start
+            code = _unplanned(exc).code
+            return abort_start(code, _card_code(code))
         return _run_in_browser(f"http://127.0.0.1:{port}/")
     return _run_window(webview, busy=busy)
 
@@ -1907,6 +2114,9 @@ def _maximize_restored() -> None:
 
 
 def _on_maximized(value: bool) -> None:
+    global _minimized
+    if value:
+        _minimized = False  # Windows reports a return from minimized to maximized only this way
     if _frame_api is not None:
         _frame_api._set_maximized(value)
     if window is not None and _started:
@@ -1957,6 +2167,20 @@ def _show_problem(
 
 
 def _boot_steps(busy: bool) -> None:
+    """One start attempt. Whatever goes wrong ends on the problem card (D-ERR-39602)."""
+    global _started
+    try:
+        _boot_run(busy)
+    except Exception as cause:  # noqa: BLE001 - logged; the card, never the loading page forever
+        exc = _unplanned(cause)
+        _started = False
+        _stop_server()
+        _write_marker(failed=True)  # the lock owner shows its problem card: a relaunch defers
+        splash = _Splash(_splash_server.channel if _splash_server is not None else None)
+        _show_problem(splash, exc.reason, exc.details, exc.code)
+
+
+def _boot_run(busy: bool) -> None:
     global _started, _boot_failed, _cancelling
     _cancelling = False  # a previous attempt's Cancel (or Try again) does not outlive this one
     splash = _Splash(_splash_server.channel if _splash_server is not None else None)
@@ -1964,13 +2188,27 @@ def _boot_steps(busy: bool) -> None:
     if _quitting:
         return
     if busy:
-        splash.say(BUSY, None, BUSY_NOTE, 0)
+        if _open_served():
+            do_quit()  # the app is open in the browser: this window has nothing left to show
+            return
+        if not _running_command():
+            splash.say(BUSY, None, BUSY_NOTE, 0)
         if not _wait_for_lock():
             if _quitting:
                 return
+            command = _running_command()
+            if command:
+                _show_problem(
+                    splash,
+                    _held_reason(),
+                    f"Startup step: wait for the command to end\nCommand: kestrel {command}\n"
+                    "Log file: kestrel.log (in the logs folder)",
+                    COMMAND_CODE,
+                )
+                return
             _show_problem(
                 splash,
-                "The last Kestrel session is still closing. Wait a moment, then try again.",
+                STILL_CLOSING,
                 f"Startup step: wait for the previous session to close\nWaited "
                 f"{int(BUSY_WAIT_S)} seconds.\nLog file: kestrel.log (in the logs folder)",
                 BUSY_CODE,
@@ -2051,7 +2289,7 @@ def _menu_options() -> dict[str, Any]:
 
 
 def _run_window(webview: Any, *, busy: bool) -> int:
-    global window, _frame_api, _quiet, _started, _splash_server, _app_channel
+    global window, _frame_api, _quiet, _started, _splash_server, _app_channel, _place_on_show
     from kestrel.desktop import frame
     from kestrel.desktop.channel import APP_EVENTS, Channel
     from kestrel.desktop.splash_server import SplashServer
@@ -2065,6 +2303,7 @@ def _run_window(webview: Any, *, busy: bool) -> int:
     global _hidden, _minimized
     _started = False
     _minimized = False
+    _place_on_show = None
     _quiet = "--tray" in sys.argv[1:]
     _hidden = _quiet
     _frame_api = frame.WindowApi(
@@ -2131,14 +2370,24 @@ def _run_window(webview: Any, *, busy: bool) -> int:
     window.events.restored += _on_restored
     set_window_frame(True)
     if IS_WINDOWS:
-        window.events.shown += lambda: frame.install_resizable_frame(window)
+        window.events.shown += lambda: frame.install_resizable_frame(window, _on_session_end)
         # WinForms keeps the client size when the border style turns to None, so the
         # frameless window comes up short by the frame it no longer has (1664x961 for
         # 1680x1000 on the hardware check): size it again once it is shown.
-        window.events.shown += lambda: _resize_to(window, width, height)
+        if not _quiet:
+            window.events.shown += lambda: _resize_to(window, width, height)
     window.events.moved += _geometry_changed
     window.events.resized += _geometry_changed
-    if maximize_on_show:
+    if IS_WINDOWS and _quiet:
+        # pywebview fires `shown` for a window created hidden too, and sizing or maximizing one
+        # there shows it: a start with the computer opened the whole window (D-UI-39905).
+        def _place() -> None:
+            _resize_to(window, width, height)
+            if maximize_on_show:
+                _maximize_restored()
+
+        _place_on_show = _place
+    elif maximize_on_show:
         # The normal rectangle first (above), then maximized, so a restore returns to it.
         window.events.shown += _maximize_restored
     if IS_MACOS:
@@ -2188,8 +2437,7 @@ def _finish_quit(joined: bool = False) -> int:
     only confirms it and a stuck server force-exits without a second full wait."""
     if server_thread is not None and not joined:
         server_thread.join(timeout=QUIT_JOIN_S)
-    with __import__("contextlib").suppress(OSError):
-        paths.runtime_json().unlink()
+    paths.remove_own_runtime_json()
     if server_thread is not None and server_thread.is_alive():
         # The drain window has passed and the server still has not stopped. Returning would leave
         # a process with no window and no tray that only Task Manager can end (0.2.0, D-UI-17), so

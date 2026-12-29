@@ -92,11 +92,8 @@
 .td-page .score-again-dialog p { margin: 0; color: var(--muted); }
 .td-page .score-again-choices { border: 0; margin: 0; padding: 0; display: flex;
   flex-direction: column; gap: .4rem; }
-.td-page .score-again-legend { font-weight: 600; padding: 0; margin-bottom: .2rem; }
-.td-page .score-again-choice { display: flex; gap: .5rem; align-items: baseline; cursor: pointer; }
 .td-page .score-again-pick { padding-left: 1.6rem; }
 .td-page .score-again-note { font-size: var(--fs-xs); }
-.td-page .score-again-actions { display: flex; justify-content: flex-end; gap: .5rem; }
 .td-page .ke-combo { position: relative; width: 100%; min-width: 0; }
 .td-page .ke-combo[hidden], .td-page .ke-combo [hidden], .td-page .ke-native[hidden] {
   display: none; }

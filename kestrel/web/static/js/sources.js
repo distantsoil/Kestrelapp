@@ -8,9 +8,7 @@
    here. */
 (function (root) {
   'use strict';
-  function reduced() {
-    return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-  }
+  function reduced() { return window.KUI.reduced(); }
   function smooth() { return reduced() ? 'auto' : 'smooth'; }
   var doc = root.document;
   if (!doc || !root.KUI || !root.KUI.page) return;
@@ -123,23 +121,46 @@
   /* ---------------------------------------------------------- the switch, then the fold out */
   // A switch's save waits for its animation, but never for the page: leaving sends it at once.
   var pending = [];
+  // The saves of pressed switches not answered yet. Until then the server's list has those rows
+  // as they were, so it is drawn only when no other switch waits (D-UI-39811).
+  var owed = [];
+  function onListSwap(e) {
+    var d = e.detail;
+    if (!d.target || d.target.id !== 'src-list') return;
+    if (owed.some(function (url) { return url !== d.requestConfig.path; })) d.shouldSwap = false;
+  }
   function toggle(box) {
     var id = box.getAttribute('data-src-toggle');
     var row = box.closest('.src-row');
     box.disabled = true;
     var sent = false;
     var url = '/sources/' + id + '/toggle';
+    owed.push(url);
+    var answered = function () { owed = owed.filter(function (u) { return u !== url; }); };
     var go = function (leaving) {
       if (sent || !root.htmx) return;
       sent = true;
       var i = pending.indexOf(go);
       if (i >= 0) pending.splice(i, 1);
-      var list = doc.getElementById('src-list');
-      if (list && leaving !== true) {
-        root.htmx.ajax('POST', url, { target: list, swap: 'outerHTML' });
+      if (leaving !== true) {
+        var seen;
+        root.KUI.send('POST', url, { target: '#src-list', swap: 'outerHTML', again: function () {
+          answered();
+          seen = reload(true);
+        } }).then(answered, function () {
+          answered();
+          // If the list could not be drawn either, the row opens again and its switch works.
+          var open = function () {
+            row.classList.remove('k-item-out');
+            row.style.maxHeight = '';
+            box.disabled = false;
+          };
+          if (seen) seen.then(open, open);
+        });
       } else {
-        // Leaving: each save is its own request (htmx would queue several from one element and
-        // keep only the last), and keepalive lets it finish if the window loads a new document.
+        answered();
+        // Leaving: each save is its own request, and keepalive lets it finish if the window
+        // loads a new document.
         root.fetch(url, { method: 'POST', credentials: 'same-origin', keepalive: true,
                           headers: { 'HX-Request': 'true' } }).catch(function () {});
       }
@@ -157,12 +178,12 @@
     $$('.src-row.is-sel').forEach(function (r) { r.classList.remove('is-sel'); });
     var row = $('#src-row-' + id); if (row) row.classList.add('is-sel');
     if (root.KUI) root.KUI.closeFlyout();
-    root.htmx.ajax('GET', '/sources/' + id + '/drawer', { target: '#src-drawer-slot', swap: 'innerHTML' });
+    root.KUI.send('GET', '/sources/' + id + '/drawer', { target: '#src-drawer-slot', swap: 'innerHTML' });
   }
   function openSheet(kind) {
     if (!root.htmx) return;
-    root.htmx.ajax('GET', '/sources/add' + (kind ? '/' + encodeURIComponent(kind) : ''),
-                   { target: '#src-sheet-slot', swap: 'innerHTML' });
+    root.KUI.send('GET', '/sources/add' + (kind ? '/' + encodeURIComponent(kind) : ''),
+                  { target: '#src-sheet-slot', swap: 'innerHTML' });
   }
   // A swap that replaces an overlay already open should not replay its slide-in.
   function reopen(el, kind, was) {
@@ -251,8 +272,10 @@
     if (t && t.id === 'src-list') apply();
   }
   // A failed switch leaves the row folded: ask for the groups again.
-  function reload() {
-    if (root.htmx && $('#src-list')) root.htmx.ajax('GET', '/sources/list', { target: '#src-list', swap: 'outerHTML' });
+  function reload(quiet) {
+    if (!$('#src-list') || (quiet && quiet.target && quiet.target.__kQuiet)) return;
+    return root.KUI.send('GET', '/sources/list',
+      { target: '#src-list', swap: 'outerHTML', quiet: quiet === true });
   }
   function onResponseError(e) {
     var p = e.detail && e.detail.pathInfo && e.detail.pathInfo.requestPath;
@@ -322,6 +345,7 @@
       state = { q: '', type: '', origin: '', health: '' };
       collapsed = null; arrive = null; drawerWasOpen = false; sheetWasOpen = false; polls = 0;
       pending = [];
+      owed = [];
       // A page change (in place: k-page-leave, before the next page is read; a full load:
       // pagehide) or the end of the page sends any switch save still waiting for its animation.
       var flush = function () { pending.slice().forEach(function (go) { go(true); }); };
@@ -343,6 +367,8 @@
       ctx.on(doc, 'htmx:afterSettle', onListSettle);
       ctx.on(doc, 'htmx:oobAfterSwap', onOobSwap);
       ctx.on(doc, 'htmx:responseError', onResponseError);
+      ctx.on(doc, 'htmx:sendError', onResponseError);
+      ctx.on(doc, 'htmx:beforeSwap', onListSwap);
       ctx.on(doc, 'htmx:sendError', reload);
       ctx.on(doc, 'kestrel:undone', reload);
       ctx.on(doc, 'input', onCheckInput);

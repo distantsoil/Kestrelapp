@@ -276,7 +276,6 @@
 .mo-opt-sub { margin: 0 0 0 26px; font-size: 13px; color: var(--muted); }
 .mo-opt-sub--flush { margin-left: 0; }
 .mo-notice { grid-column: 1 / -1; }
-.mo-purpose { margin: 0; }
 .mo-live { display: flex; flex-direction: column; gap: 8px; grid-column: 1 / -1; }
 .mo-live .mo-prog { height: 10px; }
 .mo-result-step { padding: 14px 16px; border-radius: var(--r-md); background: var(--soft); display: flex; flex-direction: column; gap: 6px; }
@@ -298,8 +297,6 @@
 @container kwin (max-width: 1000px) { .mo-adv-grid, .mo-chkg { grid-template-columns: minmax(0, 1fr); } }
 
 .mo-speed { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
-
-.md-speed-note { margin: 0; }
 
 /* Scoring quality bar (models-mockup-locked.html .qbar): readable first time, fixed after a retry,
    set aside. It grows from zero when the card arrives. */

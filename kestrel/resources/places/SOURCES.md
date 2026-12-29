@@ -7,11 +7,12 @@ nothing is sent anywhere when a search uses them.
 
 | Derived file | Rows | Size | Built from |
 |---|---|---|---|
-| `places.csv` | 10,215 incorporated places of 1,000 people or more | 361 KB | 2024 Gazetteer places file (name, state, interior point) joined to the Vintage 2023 incorporated-place population estimates |
+| `places.csv` | 15,316 incorporated and Census designated places of 1,000 people or more | 552 KB | 2024 Gazetteer places file (name, state, interior point) joined to the Vintage 2023 incorporated-place population estimates and the 2020 Census count |
 | `zips.csv` | 33,791 ZIP Code Tabulation Areas | 784 KB | 2024 Gazetteer ZCTA file (interior point) |
-| `metros.csv` | 935 metropolitan and micropolitan areas | 47 KB | OMB 2023 CBSA delineation, principal cities (list 2), joined to `places.csv` by place code |
+| `metros.csv` | 935 metropolitan and micropolitan areas | 48 KB | OMB 2023 CBSA delineation, principal cities (list 2), joined to `places.csv` by place code |
 
-Total about 1.2 MB on disk. A ZIP Code Tabulation Area approximates a ZIP code; it is not the
+Total 1,384,051 bytes (about 1.4 MB) on disk, about 553 KB compressed (measured 2026-12-24).
+A ZIP Code Tabulation Area approximates a ZIP code; it is not the
 Postal Service's own table, and a few ZIP codes (PO boxes, single buildings) have no area.
 
 ## Inputs (checksums of the files the tables were built from)

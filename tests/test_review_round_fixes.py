@@ -97,7 +97,7 @@ def test_a_profile_the_loader_refuses_says_the_previous_file_was_kept(monkeypatc
     from kestrel.web.pages import settings_roles
 
     monkeypatch.setattr(settings_roles, "load_profile", _profile_at(14))
-    monkeypatch.setattr(pipeline_profile, "load_profile", lambda track: None)
+    monkeypatch.setattr(pipeline_profile, "track_profile", lambda data, track: None)
     before = target.read_bytes()
     said = _weeks_undo(client)
     # The refusal carries its kind's code, DAT-006 (#174 batch D).
@@ -235,3 +235,56 @@ def test_profile_undo_answers_409_with_the_unreadable_sentence_for_the_real_fail
     r = client.post("/profile/undo", data={"token": pe.undo_token()})
     assert r.status_code == 409 and r.text == pe.EARLIER_VERSION_UNREADABLE
     assert yaml.safe_load(target.read_text(encoding="utf-8")) == yaml.safe_load(GOOD)
+
+
+@pytest.mark.parametrize("backup", [
+    "consulting: [unclosed\n",                 # not YAML
+    "consulting: {track: consulting}\n",       # YAML the loader refuses (made to, below)
+])
+def test_an_undo_that_fails_while_the_disk_is_full_leaves_the_profile_whole(monkeypatch, backup):
+    """The profile was put back by truncating profile.yml and writing it again; a full disk or a
+    kill in that moment left it cut short (D-UI-39995)."""
+    target = _write_profile(GOOD)
+    target.with_name(pe.PROFILE_BAK).write_text(backup, encoding="utf-8")
+    before = target.read_bytes()
+    real = Path.write_bytes
+
+    def cut_short(self, data):
+        if self == target:
+            real(self, data[:10])
+            raise OSError(28, "No space left on device")
+        return real(self, data)
+
+    def loader(data, track):
+        raise TypeError("invented")
+
+    with monkeypatch.context() as mp:
+        mp.setattr("kestrel.pipeline.profile.track_profile", loader)
+        mp.setattr(Path, "write_bytes", cut_short)
+        with pytest.raises(pe.EarlierVersionUnreadable):
+            pe.restore_backup()
+    assert target.read_bytes() == before
+
+
+def test_an_earlier_version_that_is_not_yaml_never_becomes_the_profile(monkeypatch):
+    """Nothing has to be put back, so not even a full disk can cost the profile (D-UI-39995)."""
+    target = _write_profile(GOOD)
+    target.with_name(pe.PROFILE_BAK).write_text("consulting: [unclosed\n", encoding="utf-8")
+    before = target.read_bytes()
+
+    def full(self, data):
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "write_bytes", full)
+        with pytest.raises(pe.EarlierVersionUnreadable):
+            pe.restore_backup()
+    assert target.read_bytes() == before
+
+
+def test_undo_still_puts_a_good_earlier_version_back():
+    target = _write_profile(GOOD)
+    earlier = GOOD.replace("14", "21")
+    target.with_name(pe.PROFILE_BAK).write_text(earlier, encoding="utf-8")
+    assert pe.restore_backup() == target
+    assert yaml.safe_load(target.read_text(encoding="utf-8")) == yaml.safe_load(earlier)

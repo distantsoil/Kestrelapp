@@ -42,6 +42,7 @@ import httpx
 from kestrel.errors import ROBOTS_SENTENCE
 from kestrel.ingest import failure_code
 from kestrel.ingest.base import (
+    PAGE_UNREAD,
     AdapterError,
     NoticeKind,
     PostingBatch,
@@ -52,7 +53,9 @@ from kestrel.ingest.base import (
     capped,
     failure_kind,
     rate_limited,
+    records_skipped,
 )
+from kestrel.ingest.board_read import converted
 from kestrel.ingest.country_names import country_name
 
 _RATE = 0.5  # requests/second: Personio rate-limits hard
@@ -114,11 +117,13 @@ class PersonioAdapter:
 
         pages_read = 0
         over_cap = 0  # roles beyond the job pages Kestrel reads in one run
+        odd = 0  # records that could not be read as a role
         slowed = False
         unread = Unread()  # job pages that failed, by the kind each failed with
         for position in positions:
-            posting = _to_posting(position, config, base)
+            posting = converted("Personio", lambda r=position: _to_posting(r, config, base))
             if posting is None:
+                odd += 1
                 continue
             if posting.description_html is None:
                 if pages_read >= max_results:
@@ -137,6 +142,8 @@ class PersonioAdapter:
             batch.append(posting)
         for notice in unread.notices("Personio", slug, kept=True):
             batch.add(notice)
+        if odd:
+            batch.add(records_skipped("Personio", odd, slug, kept=bool(batch)))
         if over_cap:
             batch.add(capped("Personio", slug, over_cap, max_results))
         return batch
@@ -162,7 +169,7 @@ async def _read_page(base: str, job_id: str, client: Any) -> dict | NoticeKind:
     it could not be read (a 429, robots.txt, anything else; the role keeps what the feed gave)."""
     try:
         html = await client.get_text(f"{base}/job/{job_id}", rate_per_sec=_RATE, check_robots=True)
-    except (httpx.HTTPError, PermissionError) as exc:
+    except PAGE_UNREAD as exc:
         return failure_kind(exc)
     for block in _LD_JSON.findall(html):
         try:

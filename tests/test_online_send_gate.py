@@ -245,7 +245,8 @@ def test_work_held_by_the_local_choice_stays_queued_and_spends_no_try(attempts, 
     assert task.status == "pending" and task.attempts == attempts
     assert task.payload.get(DEFERRED_KEY) and task.payload.get(DEFER_REASON_KEY) == REASON_APPROVAL
     kept = {k: v for k, v in task.payload.items() if k not in (DEFERRED_KEY, DEFER_REASON_KEY)}
-    assert kept == payload, "the held task's own payload changed"
+    mark = {} if attempts else {"send_started": False}  # set by the lease (D-QUEUE-40021)
+    assert kept == {**payload, **mark}, "the held task's own payload changed"
 
 
 def test_held_work_runs_online_again_when_online_comes_back_into_use(key):

@@ -242,7 +242,7 @@ def test_no_queued_work_and_no_run_marker_comes_from_a_backup(tmp_path):
     for key, value in (("run_model.pending.7", {"backend": "frontier", "model": "x"}),
                        ("setup.rebuild_owed", True), ("setup.recheck_owed", True),
                        ("undo.correction.abc", {"note": "invented"}),
-                       ("ui.scheme", "dark")):
+                       ("ui.scheme", "teal")):
         _exec("INSERT INTO setting (key, value, updated_at) VALUES (?, ?, ?)",
               (key, json.dumps(value), NOW))
     archive = create_backup(tmp_path)
@@ -255,7 +255,7 @@ def test_no_queued_work_and_no_run_marker_comes_from_a_backup(tmp_path):
     for gone in ("run_model.pending.7", "setup.rebuild_owed", "setup.recheck_owed",
                  "undo.correction.abc"):
         assert gone not in rows
-    assert rows["ui.scheme"] == "dark"  # ordinary data rows do come back
+    assert rows["ui.scheme"] == "teal"  # ordinary data rows do come back
     assert result.tasks_not_restored == 5
     assert "5 queued or finished jobs in the backup were not restored" in " ".join(
         result.summary_lines())

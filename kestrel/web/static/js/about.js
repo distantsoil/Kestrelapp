@@ -18,10 +18,11 @@
   function $(sel, scope) { return (scope || doc).querySelector(sel); }
   function $$(sel, scope) { return Array.prototype.slice.call((scope || doc).querySelectorAll(sel)); }
 
-  function copy(text, button, label) {
+  function copy(text, button, label, told) {
     var c = cx;  // a late clipboard answer after the page is gone starts nothing (an ended context)
     var done = function () {
       if (!button || !c) return;
+      if (told) root.KUI.toast(told);
       button.textContent = 'Copied';
       // The short confirmation (install_id.css); reduced motion turns the animation off.
       button.classList.remove('is-copied');
@@ -37,11 +38,14 @@
         if (said) said.textContent = '';  // no stale "Copied" for a screen reader to find later
       });
     };
+    var refused = function () {
+      if (c && !c.signal.aborted) root.KUI.toast('Could not copy. Select the text and copy it yourself.');
+    };
     try {
       var p = root.navigator.clipboard.writeText(text);
-      if (p && p.then) p.then(done, function () { /* clipboard refused: the button stays as it was */ });
+      if (p && p.then) p.then(done, refused);
       else done();
-    } catch (e) { /* no clipboard in this window */ }
+    } catch (e) { refused(); }  // no clipboard in this window
   }
 
   /* "Kestrel X.Y.Z" then one "label value" line per component row, exactly what the page shows. */
@@ -83,8 +87,7 @@
     var vers = t.closest('[data-copy-versions]');
     if (vers) {
       if (!vers.getAttribute('data-label')) vers.setAttribute('data-label', vers.textContent);
-      copy(versionsText(), vers, vers.getAttribute('data-label'));
-      root.KUI.toast('Copied. No personal data is included.');
+      copy(versionsText(), vers, vers.getAttribute('data-label'), 'Copied. No personal data is included.');
       return;
     }
     if (t.closest('#ab-mark')) {

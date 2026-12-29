@@ -28,12 +28,18 @@ import structlog
 from sqlalchemy import JSON, and_, func, insert, literal, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from kestrel.db import send_mark
 from kestrel.db.base import utcnow_iso
 from kestrel.db.models import Task
 from kestrel.errors import shown_failure
 from kestrel.llm.engine_cycle import engine_unreachable
 from kestrel.queue.queue import TaskQueue
-from kestrel.services.online_consent import APPROVAL_HOLD, CONSENT_PAYLOAD_KEYS
+from kestrel.services.online_consent import (
+    APPROVAL_HOLD,
+    CONSENT_PAYLOAD_KEYS,
+    SENDING_KEY,
+    close_stopped_send,
+)
 
 log = structlog.get_logger()
 
@@ -46,7 +52,6 @@ STOPPED = "Drafting stopped before it finished. Try again."
 # would send the same material twice). It is marked failed with this sentence on the Documents
 # row, and the person drafts again through the ask-first panel.
 STOPPED_ONLINE = "The draft stopped partway. Draft again to try once more."
-SENDING_KEY = "send_started"
 _OPP = func.json_extract(Task.payload, "$.opportunity_id")
 
 
@@ -62,11 +67,13 @@ def is_held(task: Task | None) -> bool:
 
 
 async def live_task(s: AsyncSession, opp_id: int) -> Task | None:
-    """The role's draft that is queued, running or held, or None. There is at most one."""
-    return (await s.execute(
+    """The role's draft that is queued, running or held, or None. There is at most one. One
+    whose send was cut off is closed here as stopped partway and is not live (D-UI-39208)."""
+    task = (await s.execute(
         select(Task).where(Task.type == TASK_TYPE, Task.status.in_(LIVE), _OPP == opp_id)
         .order_by(Task.id.desc()).limit(1)
     )).scalars().first()
+    return None if await close_stopped_send(s, task, STOPPED_ONLINE) else task
 
 
 async def latest_task(s: AsyncSession, opp_id: int) -> Task | None:
@@ -82,6 +89,9 @@ def summary(task: Task | None) -> dict[str, Any]:
     if task is None:
         return {"state": None}
     payload = task.payload or {}
+    if task.status == "pending" and payload.get(SENDING_KEY):  # cut off, not closed yet
+        return {"state": "failed", "at": task.updated_at, "quarantined": False,
+                "reason": STOPPED_ONLINE}
     if is_held(task):
         return {"state": "held", "at": task.updated_at}
     if task.status in LIVE:
@@ -231,6 +241,7 @@ async def drain(
                 crashed.append(task.id)
             continue
         finally:
+            send_mark.ended(task.id)  # it can write its own last status, with no queue call
             beat.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await beat

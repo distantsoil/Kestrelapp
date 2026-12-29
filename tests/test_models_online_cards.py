@@ -618,6 +618,7 @@ def test_a_failing_probe_still_ends_the_watcher(monkeypatch):
 
 
 # --------------------------------------------------------------------- packaging and notices
+@pytest.mark.timeout(240)  # near 60 s on a busy Windows computer (D-TEST-40499)
 def test_psutil_is_in_the_packaging_spec_and_the_third_party_notices():
     from kestrel.services import notices
     from tests.test_packaging import PACKAGING

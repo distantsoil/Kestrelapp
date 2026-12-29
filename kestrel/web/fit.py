@@ -158,11 +158,15 @@ SCORING_CHIPS: dict[str, tuple[str, str, str]] = {
 }
 
 
-def scoring_chip(state: str | None, ahead: int | None = None) -> dict[str, str]:
+def scoring_chip(
+    state: str | None, ahead: int | None = None, *, maybe_sent: bool = False
+) -> dict[str, str]:
     """The chip for a role with no score: label, tooltip and style for `state` (a
     queries.scoring_states value; None reads as not queued). A waiting role adds "N ahead" when
     its place in line is known."""
     label, tip, kind = SCORING_CHIPS.get(state or "not_queued", SCORING_CHIPS["not_queued"])
+    if maybe_sent:  # its text may have gone online before (kestrel/db/send_mark.py)
+        tip = tip.replace("Nothing was sent. ", "")
     if label == "Waiting" and ahead and ahead > 0 and state == "queued":
         label = f"Waiting, {ahead} ahead"
     return {"label": label, "tip": tip, "kind": kind}
@@ -704,7 +708,9 @@ def _detail(rule: str, opp: Any, profile: Any, settings: Any, org: Any) -> str:
             return (f"the job board's pay estimate tops out at {_money(cap)}, below your floor "
                     f"of {_money(floor)}. An estimate is not posted pay")
         if cap is not None and floor is not None:
-            return (f"the top of the posted pay is {_money(cap)}, below your floor of "
+            # One figure is not a top (D-SCORE-39662): a role set aside before that rule.
+            top = "" if cap == _get(opp, "comp_min") else "top of the "
+            return (f"the {top}posted pay is {_money(cap)}, below your floor of "
                     f"{_money(floor)}")
         return "the posted pay is below your floor"
     if rule == "rate_floor":
@@ -713,7 +719,8 @@ def _detail(rule: str, opp: Any, profile: Any, settings: Any, org: Any) -> str:
             return (f"the job board's rate estimate tops out at {_money(cap)}, below your day "
                     f"rate floor of {_money(floor)}. An estimate is not a posted rate")
         if cap is not None and floor is not None:
-            return (f"the top of the posted rate is {_money(cap)}, below your day rate floor "
+            top = "" if cap == _get(opp, "comp_min") else "top of the "
+            return (f"the {top}posted rate is {_money(cap)}, below your day rate floor "
                     f"of {_money(floor)}")
         return "the posted rate is below your day rate floor"
     if rule == "anti_title":

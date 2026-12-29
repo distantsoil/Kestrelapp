@@ -11,8 +11,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from kestrel import paths
 from kestrel.config import Settings
 from kestrel.db.models import DocRender, Opportunity, Org
-from kestrel.docs.catalog import MasterCatalog, load_catalog, resolve
+from kestrel.docs.catalog import MasterCatalog, RenderDoc, load_catalog, resolve
 from kestrel.docs.render import filename_for, render_html, render_pdf
+from kestrel.docs.stored_pdf import Page, StoredPdf, current_pdf, digest_in, digest_of
 
 # Without an opportunity there is no target org, so the filename says so instead of borrowing the
 # operator's OWN employer from the first roles block (which is what an earlier cut did, and which
@@ -61,6 +62,31 @@ def _hide_suggestions(catalog, config: dict) -> list[str]:
     ]
 
 
+def printed_page(settings: Settings, catalog: MasterCatalog, config: dict | None,
+                 ) -> tuple[RenderDoc, str]:
+    """(document, HTML) a config prints now: the person's current text, header and look, with the
+    employer hidden when the config or confidential mode says so."""
+    config = dict(config or {})
+    config["redact_orgs"] = bool(config.get("redact_orgs") or settings.confidential_mode)
+    doc = resolve(catalog, config)
+    return doc, render_html(doc)
+
+
+def page_changed(settings: Settings, catalog: MasterCatalog, render: DocRender) -> bool | None:
+    """Whether the page would print differently from the stored PDF. Decided by the page itself,
+    never by which edit was made, so no edit can be missed. None: the file does not say."""
+    made_from = digest_in(render.pdf_path)
+    if made_from is None:
+        return None
+    return made_from != digest_of(printed_page(settings, catalog, render.config)[1])
+
+
+async def download_name(session: AsyncSession, catalog: MasterCatalog, header: dict,
+                        opportunity_id: int | None) -> str:
+    """The file name a document is offered under now, never the one it was first made with."""
+    return filename_for(header, *await _target_org_role(session, catalog, opportunity_id))
+
+
 async def render_document(
     session: AsyncSession,
     settings: Settings,
@@ -74,77 +100,63 @@ async def render_document(
     catalog = await load_catalog(session, master_id)
     if catalog is None:
         return None
-    doc = resolve(catalog, config)
-    # A configured variant key that does not exist is substituted with the slot default. That is a
-    # fallback, so flag it (defaults_used) rather than render it silently (hard rule 2, SPEC 1.3).
-    defaults_used = defaults_used or bool(doc.unresolved)
-    html = render_html(doc)
-    rendered = await render_pdf(html)
+    printed: dict = {}
 
-    org, role = await _target_org_role(session, catalog, opportunity_id)
-    filename = filename_for(doc.header, org, role)
-    docs_dir = paths.data_dir() / "documents"
-    docs_dir.mkdir(parents=True, exist_ok=True)
+    async def page(s: AsyncSession, _row) -> Page | None:
+        now = await load_catalog(s, master_id)
+        if now is None:
+            return None
+        doc, printed["html"] = printed_page(now.settings, now, config)
+        # A configured variant key that does not exist is substituted with the slot default. That
+        # is a fallback, so flag it (defaults_used) rather than render it silently (hard rule 2,
+        # SPEC 1.3).
+        printed["defaults_used"] = defaults_used or bool(doc.unresolved)
+        return Page(printed["html"], await download_name(s, now, doc.header, opportunity_id))
 
-    over = rendered.page_count > settings.docs.max_pages
-    row = DocRender(
-        opportunity_id=opportunity_id,
-        doc_master_id=master_id,
-        config=config,
-        rationale=rationale or {},
-        template=config.get("layout"),
-        filename=filename,
-        page_count=rendered.page_count,
-        defaults_used=defaults_used,
-    )
-    session.add(row)
-    await session.flush()
-    # Write to an id-prefixed path so tailoring the SAME master for two opportunities never
-    # overwrites the earlier PDF (the download name stays the clean {LastName}_{Org}_{Role}.pdf).
-    pdf_path = docs_dir / f"{row.id}_{filename}"
-    pdf_path.write_bytes(rendered.pdf)
-    row.pdf_path = str(pdf_path)
-    await session.commit()
-    await session.refresh(row)
+    def new_row() -> DocRender:
+        return DocRender(
+            opportunity_id=opportunity_id, doc_master_id=master_id, config=dict(config),
+            rationale=rationale or {}, template=config.get("layout"),
+            defaults_used=printed["defaults_used"],
+        )
+
+    made = await current_pdf(session, DocRender, None, folder=paths.documents_dir(), page=page,
+                             print_pdf=render_pdf, new_row=new_row)
+    if made is None:
+        return None
+    if made.data is None:
+        raise OSError("the documents folder is not Kestrel's own")
+    over = (made.page_count or 0) > settings.docs.max_pages
     return RenderResult(
-        doc_render_id=row.id,
-        filename=filename,
-        pdf_path=str(pdf_path),
-        page_count=rendered.page_count,
+        doc_render_id=made.row_id,
+        filename=made.name,
+        pdf_path=str(made.path),
+        page_count=made.page_count or 0,
         over_page_limit=over,
-        defaults_used=defaults_used,
+        defaults_used=printed["defaults_used"],
         hide_suggestions=_hide_suggestions(catalog, config) if over else [],
-        html=html,
+        html=printed["html"],
     )
 
 
 async def refresh_pdf(
     session: AsyncSession, settings: Settings, render: DocRender
-) -> DocRender | None:
-    """Write the PDF for this render's CURRENT picks. A swap, a hide or a look change on the
-    Tailor page edits the stored config but not the file, so the file is made again here, from the
-    same resolve() and render_html() the preview uses, whenever the page hands it over. Returns
-    None when the document the render came from no longer exists. A render failure (no browser)
-    propagates so the caller can say so; the old file is left as it was."""
-    catalog = await load_catalog(session, render.doc_master_id)
-    if catalog is None:
-        return None
-    config = dict(render.config or {})
-    config["redact_orgs"] = bool(config.get("redact_orgs") or settings.confidential_mode)
-    doc = resolve(catalog, config)
-    rendered = await render_pdf(render_html(doc))
-    org, role = await _target_org_role(session, catalog, render.opportunity_id)
-    filename = render.filename or filename_for(doc.header, org, role)
-    docs_dir = paths.data_dir() / "documents"
-    docs_dir.mkdir(parents=True, exist_ok=True)
-    pdf_path = docs_dir / f"{render.id}_{filename}"
-    pdf_path.write_bytes(rendered.pdf)
-    render.pdf_path = str(pdf_path)
-    render.filename = filename
-    render.page_count = rendered.page_count
-    config = dict(render.config or {})
-    config.pop("stale", None)
-    render.config = config
-    await session.commit()
-    await session.refresh(render)
-    return render
+) -> StoredPdf | None:
+    """The PDF for this render's CURRENT picks: the stored one when it is of the page as it is
+    now, else a new print of it, from the same resolve() and render_html() the preview uses
+    (stored_pdf.current_pdf). The settings are read again with the page, because the caller's
+    can be older than the page. Returns None when the document the render came from no longer
+    exists. A render failure (no browser) propagates so the caller can say so."""
+
+    async def page(s: AsyncSession, row: DocRender) -> Page | None:
+        catalog = await load_catalog(s, row.doc_master_id)
+        if catalog is None:
+            return None
+        doc, html = printed_page(catalog.settings, catalog, row.config)
+        return Page(html, await download_name(s, catalog, doc.header, row.opportunity_id))
+
+    made = await current_pdf(session, DocRender, render.id, folder=paths.documents_dir(),
+                             page=page, print_pdf=render_pdf)
+    if made is not None:
+        await session.refresh(render)
+    return made

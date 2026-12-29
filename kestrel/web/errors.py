@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
 from kestrel import error_codes
+from kestrel.docs.stored_pdf import PageKeepsChanging
 from kestrel.error_codes import get as get_code
 from kestrel.errors import (
     ROBOTS_SENTENCE,
@@ -27,6 +28,7 @@ from kestrel.errors import (
 )
 
 GENERIC = "an unexpected problem; the details are in the log"
+DB_BUSY_MESSAGE = "Kestrel is busy saving something else. Nothing changed; try again in a moment."
 
 
 def _generic(exc: BaseException) -> str:
@@ -79,6 +81,8 @@ def fixed_reason(exc: BaseException) -> str:
         return classify_model_failure(exc)[2]
     if isinstance(exc, RobotsDisallowed):
         return ROBOTS_SENTENCE
+    if isinstance(exc, PageKeepsChanging):  # something was saved during every print
+        return DB_BUSY_MESSAGE
     if isinstance(exc, PermissionError):
         return "permission was denied"
     if isinstance(exc, FileNotFoundError):

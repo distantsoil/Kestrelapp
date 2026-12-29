@@ -23,6 +23,7 @@ files = [
   "test_csp_browser.py",
   "test_ui_events_browser.py",
   "test_search_button_fit_browser.py",
+  "test_palette_recent_browser.py", "test_foreign_link_browser.py",
 ]
 
 [soak]
@@ -98,6 +99,16 @@ patterns = [
 ]
 files = ["@shell"]
 
+# The sentence after a restore or a clear that was stopped (Today's slot and the setup's notice).
+[[rule]]
+patterns = [
+  "kestrel/web/announcements.py",
+  "kestrel/web/pages/announcements.py",
+  "kestrel/web/flash.py",
+  "kestrel/web/templates/partials/announcement.html",
+]
+files = ["test_restore_stopped_browser.py"]
+
 # ---- small surfaces --------------------------------------------------------------------------
 [[rule]]
 patterns = [
@@ -108,7 +119,6 @@ patterns = [
   "kestrel/web/templates/partials/run_now_dialog.html",
   "kestrel/web/templates/partials/score_again_dialog.html",
   "kestrel/web/static/js/partials/run-now-dialog.js",
-  "kestrel/web/static/js/partials/score-again-dialog.js",
   "kestrel/web/templates/run_now_page.html",
   "kestrel/web/pages/updates.py",
 ]
@@ -180,7 +190,7 @@ patterns = [
   "kestrel/web/pages/pipeline.py",
   "kestrel/web/pipeline_view.py",
 ]
-files = ["test_pipeline_browser.py", "test_role_id_search_browser.py", "test_not_scored_browser.py", "test_unscored_browser.py"]
+files = ["test_pipeline_browser.py", "test_pay_words_browser.py", "test_role_id_search_browser.py", "test_not_scored_browser.py", "test_unscored_browser.py"]
 
 # ---- Role page (one opportunity) ---------------------------------------------------------------
 [[rule]]
@@ -238,7 +248,7 @@ patterns = [
 files = [
   "test_applications_browser.py", "test_pursuit_filters_browser.py",
   "test_follow_up_browser.py", "test_consent_hint_browser.py", "test_perf3_board_browser.py",
-  "test_work_search_log_browser.py",
+  "test_work_search_log_browser.py", "test_add_role_linkedin_browser.py",
 ]
 
 [[rule]]
@@ -289,6 +299,19 @@ patterns = [
 ]
 files = ["test_offers_browser.py"]
 
+# What a press opens is whole and current: Today's Tailor resume, an old closed application, and
+# Download after an edit (D-DOC-39781, D-UI-39785, D-UI-39786).
+[[rule]]
+patterns = [
+  "kestrel/web/templates/partials/td_decisions.html",
+  "kestrel/web/templates/partials/td_summary.html",
+  "kestrel/web/pages/pursuits.py",
+  "kestrel/web/pages/renders.py",
+  "kestrel/docs/service.py",
+  "kestrel/docs/stored_pdf.py",
+]
+files = ["test_pages_true_browser.py"]
+
 # ---- Documents, import, tailoring ----------------------------------------------------------------
 [[rule]]
 patterns = [
@@ -299,7 +322,10 @@ patterns = [
   "kestrel/web/templates/partials/variant_suggestions.html",
   "kestrel/web/pages/documents.py",
 ]
-files = ["test_import_progress_browser.py", "test_modal_layer_browser.py"]
+files = [
+  "test_import_progress_browser.py", "test_modal_layer_browser.py",
+  "test_documents_import_placement_browser.py",
+]
 
 [[rule]]
 patterns = [
@@ -371,7 +397,7 @@ patterns = [
 files = ["test_tailored_resume_browser.py", "test_tailor_browser.py", "test_role_browser.py"]
 
 [[rule]]
-patterns = ["kestrel/docs/service.py"]
+patterns = ["kestrel/docs/service.py", "kestrel/docs/stored_pdf.py"]
 files = ["test_tailor_browser.py", "test_cover_letter_browser.py"]
 
 # kestrel/web modules that build no page context: the app factory, auth, the database retry,
@@ -454,6 +480,7 @@ patterns = [
 ]
 files = [
   "test_settings_browser.py", "test_profile_browser.py", "test_alert_sound_browser.py",
+  "test_settings_saves_browser.py",
   "test_install_id_browser.py", "test_applied_import_browser.py", "test_region_dates_browser.py",
   "test_other_service_browser.py", "test_ollama_env_browser.py",
   "test_settings_extension_browser.py",
@@ -584,7 +611,7 @@ files = ["test_import_dead_end_browser.py", "test_import_progress_browser.py", "
 
 # ---- The import draft's reset and restore mark (#310, D-UI-998) ------------------------------
 [[rule]]
-patterns = ["kestrel/web/import_draft.py"]
+patterns = ["kestrel/services/import_draft.py"]
 files = ["test_import_dead_end_browser.py", "test_settings_browser.py", "test_onboarding_browser.py"]
 
 # ---- A restore or reset that could not finish setting up (#163 A5) ---------------------------
@@ -632,7 +659,6 @@ patterns = [
   "kestrel/web/templates/partials/update_whats_new.html",
   "kestrel/web/templates/partials/first_run_break.html",
   "kestrel/web/static/js/partials/run-now-dialog.js",
-  "kestrel/web/static/js/partials/score-again-dialog.js",
   "kestrel/web/static/js/first-run-break.js",
 ]
 files = ["test_dialog_scroll_cue_browser.py"]
@@ -648,6 +674,46 @@ patterns = [
 ]
 files = ["test_press_after_swap_browser.py", "test_research_jobs_browser.py"]
 
+# Typing, presses and saves around a redraw (D-UI-37501): the listeners, the fields that wait before
+# they save, the forms that save on their own, and the add sheet of Applications.
+[[rule]]
+patterns = [
+  "kestrel/web/static/js/kestrel-ui.js",
+  "kestrel/web/static/js/applications.js",
+  "kestrel/web/templates/partials/offer_matrix.html",
+  "kestrel/web/templates/partials/pp_notes.html",
+  "kestrel/web/templates/partials/documents_body.html",
+  "kestrel/web/templates/partials/st_cutoffs.html",
+  "kestrel/web/templates/partials/st_mcp.html",
+  "kestrel/web/templates/partials/st_page_limit.html",
+  "kestrel/web/templates/partials/st_rules.html",
+]
+files = ["test_lost_input_browser.py"]
+
+# Quick presses while the server is slow (D-UI-39811): KUI.send and the pages whose saves use it.
+[[rule]]
+patterns = [
+  "kestrel/web/static/js/kestrel-ui.js",
+  "kestrel/web/static/js/applications.js",
+  "kestrel/web/static/js/pipeline.js",
+  "kestrel/web/static/js/settings.js",
+  "kestrel/web/static/js/sources.js",
+]
+files = ["test_press_queue_browser.py"]
+
+# The app's Reduce motion switch and the Copy buttons (D-UI-40120, D-UI-40121).
+[[rule]]
+patterns = [
+  "kestrel/web/static/js/kestrel-ui.js",
+  "kestrel/web/static/js/about.js",
+  "kestrel/web/static/js/company.js",
+  "kestrel/web/static/js/error.js",
+  "kestrel/web/static/js/pipeline.js",
+  "kestrel/web/static/js/settings.js",
+  "kestrel/web/static/js/today.js",
+]
+files = ["test_motion_and_copy_browser.py"]
+
 # Keyboard focus and the no-showModal fallback for every dialog (#311).
 [[rule]]
 patterns = [
@@ -658,7 +724,7 @@ patterns = [
   "kestrel/web/static/js/partials/quit-confirm.js",
   "kestrel/web/static/js/partials/assess-model.js",
 ]
-files = ["test_dialog_focus_browser.py"]
+files = ["test_dialog_focus_browser.py", "test_dialog_tab_browser.py"]
 
 # A dialog or panel a person closed stays closed when an answer arrives late (D-UI-20312).
 [[rule]]
@@ -666,7 +732,6 @@ patterns = [
   "kestrel/web/static/js/k-head.js",
   "kestrel/web/static/js/kestrel-ui.js",
   "kestrel/web/static/js/partials/run-now-dialog.js",
-  "kestrel/web/static/js/partials/score-again-dialog.js",
   "kestrel/web/static/js/partials/assess-model.js",
   "kestrel/web/static/js/today.js",
   "kestrel/web/static/js/pipeline.js",

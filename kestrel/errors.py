@@ -7,7 +7,7 @@ never renders it: the caller logs the real exception and shows `plain_error(exc)
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from kestrel.error_codes import CODES, lookup
 
@@ -368,6 +368,18 @@ def refused_send_words(error: str | None) -> str | None:
     if stop is not None:
         return stop.words
     return _plan_refusals().get(sentence, REFUSED_OTHER)
+
+
+def unsent_words(result: Any) -> str:
+    """What a page says when a confirmed deeper read did not send now: the person's words for
+    a refusal, else the reason. An earlier try of the same payload on record may have gone, so
+    that case is never called "nothing was sent" (D-UI-39208)."""
+    refused = refused_send_words(result.error)
+    if refused is not None:
+        return refused
+    if getattr(result, "transmission_id", None) is not None:
+        return f"Not sent again: {result.error}"
+    return f"Nothing was sent: {result.error}"
 
 
 class ModelFailure(NamedTuple):

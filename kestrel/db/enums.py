@@ -87,6 +87,21 @@ CLOSED_REASONS = ("http_404", "http_410", "page_text", "ats_missing")
 
 VERDICTS = ("apply", "pursue", "consider", "pass", "keep", "kill")
 
+
+def keep_or_skip(verdict: str) -> str:
+    """A rating or a Quick screen verdict as the one question the Quick screen answers."""
+    return "skip" if verdict in ("pass", "kill") else "keep"
+
+
+def verdicts_agree(tier: int, model: str, yours: str) -> bool:
+    """Whether a model's stored verdict and the person's rating say the same. The Quick screen
+    (tier 1) answers keep or kill and a rating never does, so there the two are compared as
+    keep or skip; every other step must give the same verdict."""
+    if tier == 1:
+        return keep_or_skip(model) == keep_or_skip(yours)
+    return model == yours
+
+
 # No code sets "failed" today (a task goes to "dead" after its last attempt); it stays because
 # existing databases and constraints may name it.
 TASK_STATUS = ("pending", "leased", "done", "failed", "dead", "cancelled")
@@ -145,6 +160,13 @@ APPLIED_OR_LATER = frozenset(
         "lost",
         "no_response",
     }
+)
+
+# Pursuit statuses that mean the company answered (a rejection is an answer). Applied, ghosted,
+# withdrawn and the pre-application steps are not. The one list behind every reply rate.
+REPLIED_STATUSES = frozenset(
+    {"screening", "interviewing", "final", "offer", "accepted", "rejected",
+     "conversation", "scoping", "proposal_sent", "negotiating", "won", "lost"}
 )
 
 DOC_KINDS = ("resume", "capability_statement")

@@ -4,13 +4,18 @@ count; a transient error touches nothing. Offline (a fake HTTP client, no networ
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 
 import httpx
+import pytest
 from sqlalchemy import select
 
-from kestrel.db.base import utcnow_iso
-from kestrel.db.models import Notification, Opportunity, Org, Pursuit, Source
+from kestrel.db.base import iso, utcnow_iso
+from kestrel.db.models import Notification, Opportunity, Org, Pursuit, Setting, Source
+from kestrel.errors import RobotsDisallowed
+from kestrel.ingest.http import NOT_FOUND_MSG, TOO_BIG_MSG, UNSAFE_MSG, UnsafeURLError
+from kestrel.intelligence import liveness
 from kestrel.intelligence.liveness import check_liveness, due_for_liveness, run_liveness_cycle
 
 
@@ -225,7 +230,8 @@ async def test_live_page_stays_live_no_notification(sm):
 
 
 async def _seed_many(sm, checked_ats: list[str | None], *, url="https://x/1") -> list[int]:
-    """Several pursued opportunities under one org, in rowid order of `checked_ats`."""
+    """Several pursued opportunities under one org, in rowid order of `checked_ats`. A `{}` in
+    the url takes the number, so each role is on a site of its own."""
     async with sm() as s:
         org = Org(name="Acme", normalized_name="acme")
         src = Source(track="employment", kind="greenhouse", name="board", enabled=True)
@@ -235,7 +241,7 @@ async def _seed_many(sm, checked_ats: list[str | None], *, url="https://x/1") ->
         for i, checked in enumerate(checked_ats):
             opp = Opportunity(
                 track="employment", opp_type="job_posting", org_id=org.id, source_id=src.id,
-                title=f"Role {i}", org_name="Acme", url=f"{url}/{i}", liveness="live",
+                title=f"Role {i}", org_name="Acme", url=f"{url.format(i)}/{i}", liveness="live",
                 liveness_checked_at=checked,
             )
             s.add(opp)
@@ -347,3 +353,301 @@ def test_closed_reasons_are_the_documented_set():
     from kestrel.db.enums import CLOSED_REASONS
 
     assert CLOSED_REASONS == ("http_404", "http_410", "page_text", "ats_missing")
+
+
+# --------------------------------------------------- a failed check waits its turn (D-INTEL-39871)
+class _Site:
+    """Answers per URL: a status code, an exception to raise, or a page. Counts every ask."""
+
+    def __init__(self, answers: dict, default="We are actively hiring for this role.") -> None:
+        self.answers, self.default, self.asked = answers, default, []
+
+    async def get_text(self, url: str, **kw) -> str:
+        self.asked.append(url)
+        answer = self.answers.get(url, self.default)
+        if isinstance(answer, Exception):
+            raise answer
+        if isinstance(answer, int):
+            return await _Status(answer).get_text(url)
+        return answer
+
+
+async def _cycles(sm, http, times: int) -> dict:
+    from kestrel.config import get_settings
+
+    counts: dict = {}
+    for _ in range(times):
+        counts = await run_liveness_cycle(sm, get_settings(), http)
+    return counts
+
+
+async def _due_ids(sm, *, later: timedelta) -> list[int]:
+    async with sm() as s:
+        return [o.id for o in await due_for_liveness(s, now=iso(datetime.now(UTC) + later))]
+
+
+@pytest.mark.parametrize("answer", [
+    403, 429, 500, 503, RobotsDisallowed(), httpx.ReadTimeout("slow"),
+    UnsafeURLError(TOO_BIG_MSG), RuntimeError("unexpected"),
+], ids=["403", "429", "500", "503", "robots", "read-timeout", "too-big", "unexpected"])
+async def test_a_failed_check_waits_like_a_finished_one(sm, answer):
+    (oid,) = await _seed_many(sm, [None])
+    site = _Site({"https://x/1/0": answer})
+    await _cycles(sm, site, 3)
+    assert site.asked == ["https://x/1/0"]  # one ask, not one an hour
+    opp = await _row(sm, oid)
+    assert (opp.liveness, opp.liveness_strikes, opp.closed_reason) == ("live", 0, None)
+    # Nothing was read, so no page may say the role was checked (the Company page chip reads this).
+    assert opp.liveness_checked_at is None
+    assert await _due_ids(sm, later=timedelta(days=2)) == []
+    assert await _due_ids(sm, later=timedelta(days=4)) == [oid]
+
+
+async def test_a_failed_check_of_a_role_with_a_strike_waits_the_shorter_time(sm):
+    (oid,) = await _seed_many(sm, ["2026-01-01T00:00:00.000000+00:00"])
+    async with sm() as s:
+        (await s.get(Opportunity, oid)).liveness_strikes = 1
+        await s.commit()
+    site = _Site({"https://x/1/0": 503})
+    await _cycles(sm, site, 3)
+    assert len(site.asked) == 1 and (await _row(sm, oid)).liveness_strikes == 1
+    assert await _due_ids(sm, later=timedelta(hours=20)) == []
+    assert await _due_ids(sm, later=timedelta(hours=30)) == [oid]
+
+
+async def test_refused_roles_do_not_keep_the_others_from_being_checked(sm):
+    ids = await _seed_many(sm, [None] * 201)  # one more than a pass takes
+    site = _Site({f"https://x/1/{i}": 403 for i in range(200)})
+    await _cycles(sm, site, 3)
+    assert len(site.asked) == len(set(site.asked)) == 201
+    assert (await _row(sm, ids[200])).liveness_checked_at is not None
+
+
+@pytest.mark.parametrize("gone", [
+    httpx.ConnectError("no route"), httpx.ConnectTimeout("no answer"),
+    UnsafeURLError(NOT_FOUND_MSG), UnsafeURLError(UNSAFE_MSG),
+], ids=["connect", "connect-timeout", "name", "sign-in-network"])
+async def test_no_network_on_this_computer_uses_up_no_turn(sm, gone):
+    ids = await _seed_many(sm, [None, None, None])
+    await _cycles(sm, _Site({}, default=gone), 2)
+    assert await _due_ids(sm, later=timedelta(0)) == ids
+    back = _Site({})
+    await _cycles(sm, back, 1)  # the next pass, with the network back
+    assert len(back.asked) == 3
+    assert [(await _row(sm, i)).liveness_checked_at is not None for i in ids] == [True] * 3
+
+
+async def test_one_site_that_cannot_be_reached_waits_when_others_answer(sm):
+    await _seed_many(sm, [None, None, None], url="https://s{}")
+    gone = httpx.ConnectError("no route")
+    site = _Site({"https://s0/0": gone, "https://s1/1": gone})
+    await _cycles(sm, site, 3)
+    assert len(site.asked) == 3
+
+
+@pytest.mark.timeout(240)  # near 60 s on GitHub's Windows computer (D-TEST-40495)
+async def test_unreachable_roles_do_not_keep_the_others_from_being_checked(sm):
+    ids = await _seed_many(sm, [None] * 201)
+    site = _Site({f"https://x/1/{i}": httpx.ConnectError("no route") for i in range(200)})
+    await _cycles(sm, site, 2)
+    assert "https://x/1/200" in site.asked
+    assert (await _row(sm, ids[200])).liveness_checked_at is not None
+
+
+async def test_a_read_after_a_failed_check_ends_the_wait(sm):
+    (oid,) = await _seed_many(sm, [None])
+    await _check(sm, oid, _Status(403))
+    assert await _due_ids(sm, later=timedelta(0)) == []
+    await _check(sm, oid, _Body("We are actively hiring for this role."))
+    async with sm() as s:
+        kept = (await s.execute(select(Setting.key))).scalars().all()
+    assert [k for k in kept if k.startswith("liveness_wait.")] == []
+
+
+async def test_a_dead_site_waits_once_the_network_is_back(sm):
+    ids = await _seed_many(sm, [None, None], url="https://s{}")
+    gone = httpx.ConnectError("no route")
+    await _cycles(sm, _Site({}, default=gone), 1)
+    back = _Site({"https://s0/0": gone})
+    await _cycles(sm, back, 3)
+    assert sorted(back.asked) == ["https://s0/0", "https://s1/1"]
+    assert (await _row(sm, ids[0])).liveness_checked_at is None
+
+
+@pytest.mark.parametrize("first", ["Join us.", 403], ids=["read", "refused"])
+async def test_a_network_lost_in_mid_pass_uses_up_no_turn(sm, first):
+    ids = await _seed_many(sm, [None] * 10, url="https://s{}")
+    gone = httpx.ConnectError("no route")
+    await _cycles(sm, _Site({"https://s0/0": first}, default=gone), 1)
+    back = _Site({})
+    await _cycles(sm, back, 1)
+    assert sorted(back.asked) == sorted(f"https://s{i}/{i}" for i in range(1, 10))
+    assert (await _row(sm, ids[9])).liveness_checked_at is not None
+
+
+@pytest.mark.parametrize("later", ["same-site", "robots"])
+async def test_only_an_answer_from_another_site_proves_the_network_was_up(sm, later):
+    """A robots.txt refusal may come from the copy read before the network went."""
+    url = "https://s" if later == "same-site" else "https://s{}"
+    ids = await _seed_many(sm, [None, None], url=url)
+    async with sm() as s:
+        urls = [(await s.get(Opportunity, i)).url for i in ids]
+    answer = RobotsDisallowed() if later == "robots" else "Join us."
+    site = _Site({urls[0]: httpx.ConnectError("no route"), urls[1]: answer})
+    await _cycles(sm, site, 2)
+    assert site.asked == [urls[0], urls[1], urls[0]]
+
+
+async def test_the_wait_goes_away_with_its_role(sm):
+    (oid,) = await _seed_many(sm, [None])
+    await _check(sm, oid, _Status(403))
+    async with sm() as s:
+        pursuit = (await s.execute(select(Pursuit))).scalar_one()
+        await s.delete(pursuit)
+        await s.flush()
+        await s.delete(await s.get(Opportunity, oid))
+        await s.commit()
+    async with sm() as s:
+        kept = (await s.execute(select(Setting.key))).scalars().all()
+    assert [k for k in kept if k.startswith("liveness_wait.")] == []
+
+
+async def test_a_clock_that_was_ahead_does_not_lengthen_the_wait(sm, monkeypatch):
+    (oid,) = await _seed_many(sm, [None])
+    with monkeypatch.context() as m:
+        m.setattr(liveness, "utcnow_iso", lambda: iso(datetime.now(UTC) + timedelta(days=60)))
+        await _check(sm, oid, _Status(403))
+    assert await _due_ids(sm, later=timedelta(days=4)) == [oid]
+
+
+# ------------------------------------------------ only what a visitor can read (D-INTEL-39872)
+_GONE = "This job is no longer available"
+_OPEN = "<body><h1>Pastry Chef</h1><p>Join our kitchen.</p><a href='/a'>Apply now</a>{}</body>"
+
+
+def _ld(**job) -> str:
+    return ('<script type="application/ld+json">'
+            + json.dumps({"@type": "JobPosting", "title": "Pastry Chef", **job}) + "</script>")
+
+
+@pytest.mark.parametrize("hidden", [
+    '<script>var t = {"closed": "' + _GONE + '"};</script>',
+    '<script type="application/json">{"closed": "' + _GONE + '"}</script>',
+    '<script type="application/ld+json">{"@type": "FAQPage", "text": "' + _GONE + '"}</script>',
+    "<style>.closed::after { content: '" + _GONE + "'; }</style>",
+    "<!-- <p>" + _GONE + "</p> -->",
+    "<template><p>" + _GONE + "</p></template>",
+    "<noscript>" + _GONE + "</noscript>",
+    "<div hidden><p>" + _GONE + "</p></div>",
+    '<div style="color: red; display : none"><b>' + _GONE + "</b></div>",
+    '<div style="visibility:hidden">' + _GONE + "</div>",
+    '<div class="banner hidden">' + _GONE + "</div>",
+    "<dialog><p>" + _GONE + "</p></dialog>",
+    '<div data-closed-text="' + _GONE + '"></div>',
+], ids=["script", "json", "other-ld", "style", "comment", "template", "noscript", "hidden",
+        "display", "visibility", "class", "dialog", "attribute"])
+async def test_text_a_visitor_cannot_see_never_closes_a_role(sm, hidden):
+    opp_id = await _seed(sm)
+    page = _Body(_OPEN.format(hidden))
+    await _check(sm, opp_id, page)
+    assert await _check(sm, opp_id, page) == "live"
+    opp = await _row(sm, opp_id)
+    assert opp.liveness_strikes == 0 and opp.closed_reason is None
+    assert await _notes(sm) == []
+
+
+@pytest.mark.parametrize("page", [
+    "<body><p>" + _GONE + ".</p></body>",
+    "<body style='display:none'><p>" + _GONE + ".</p></body>",  # shown by the page's own script
+    "<body><script>var a = 1;</script><div>This job\n  is closed</div></body>",
+    "<body><p>We are no&nbsp;longer accepting applications.</p></body>",
+    "<title>Position filled</title><body><p>Thank you.</p></body>",
+    "<body><h1>Pastry Chef</h1>" + _ld(description="<p>This position has been filled.</p>"),
+], ids=["text", "body-hidden-until-ready", "wrapped", "entity", "title",
+        "structured-text"])
+async def test_a_page_that_says_it_is_closed_is_still_found(sm, page):
+    opp_id = await _seed(sm)
+    await _check(sm, opp_id, _Body(page))
+    assert await _check(sm, opp_id, _Body(page)) == "closed"
+    assert (await _row(sm, opp_id)).closed_reason == "page_text"
+
+
+@pytest.mark.parametrize("data", [
+    _ld(validThrough="2999-01-31", description="Bake."),
+    _ld(description="Bake."),
+    # Employers leave an old closing date on an open role: the date alone closes nothing.
+    _ld(validThrough="2026-01-31", description="Bake."),
+    # A list of similar roles: one that ended says nothing about this one.
+    _ld(description="This position has been filled.") + _ld(description="Bake."),
+    '<script type="application/ld+json">{not json</script>',
+], ids=["still-open", "no-date", "old-date", "one-of-two", "malformed"])
+async def test_structured_data_of_an_open_role_closes_nothing(sm, data):
+    opp_id = await _seed(sm)
+    assert await _check(sm, opp_id, _Body(_OPEN.format(data))) == "live"
+    assert (await _row(sm, opp_id)).liveness_strikes == 0
+
+
+# Whether a visitor sees the notice cannot be told without a browser: some of these pages show it
+# and some hide it. So the read is neither closed nor live.
+_UNCLEAR = {
+    "hidden-p-unclosed": "<p hidden>Loading<p>" + _GONE,
+    "hidden-li-unclosed": "<ul><li hidden>x<li>" + _GONE + "</ul>",
+    "class-p-unclosed": "<p class='hidden'>x<div>" + _GONE + "</div>",
+    "hidden-unclosed": "<div hidden><p>" + _GONE,
+    "hidden-self-closed": "<div hidden/>" + _GONE + "</div>",
+    "hidden-crossed": "<b hidden><p></b>" + _GONE + "</p>",
+    "hidden-cell-crossed": "<div hidden><table><tr><td></div>" + _GONE,
+    "hidden-in-svg": "<svg><div hidden/>x</svg>" + _GONE,
+    "hidden": "<div hidden>" + _GONE + "</div>",
+    "backface": "<div style='backface-visibility:hidden'>" + _GONE + "</div>",
+    "display-none": "<main style='display:none'>" + _GONE + "</main>",
+    "opacity": "<div style='opacity:0'>" + _GONE + "</div>",
+    "some-sizes": "<div class='hidden md:block'>" + _GONE + "</div>",
+    "own-stylesheet": ("<style>.msg{display:none}</style><div class='msg'>" + _GONE
+                       + "</div><a href='/a'>Apply now</a>"),
+    "aria-hidden": "<div aria-hidden='true'>" + _GONE + "</div>",
+    "modal": ("<div class='modal fade' role='dialog' aria-hidden='true'><div class='modal-body'>"
+              + _GONE + "</div></div>"),
+    "tab": "<div class='tab-pane fade' role='tabpanel'>" + _GONE + "</div>",
+    "dialog": "<dialog open>" + _GONE + "</dialog>",
+    "details": "<details><summary>Status</summary>" + _GONE + "</details>",
+    "iframe": "<iframe src='/x'>" + _GONE + "</iframe>",
+    "comment-unclosed": "<!-- <p>" + _GONE + "</p>",
+}
+
+
+@pytest.mark.parametrize("strikes", [0, 1])
+@pytest.mark.parametrize("piece", list(_UNCLEAR.values()), ids=list(_UNCLEAR))
+async def test_a_notice_that_may_be_hidden_is_neither_closed_nor_live(sm, piece, strikes):
+    before = "2026-01-01T00:00:00.000000+00:00"
+    (oid,) = await _seed_many(sm, [before])
+    async with sm() as s:
+        (await s.get(Opportunity, oid)).liveness_strikes = strikes
+        await s.commit()
+    site = _Site({}, default="<body><h1>Pastry Chef</h1>" + piece)
+    await _cycles(sm, site, 3)
+    assert len(site.asked) == 1
+    opp = await _row(sm, oid)
+    assert (opp.liveness, opp.liveness_strikes, opp.closed_reason) == ("live", strikes, None)
+    assert opp.liveness_checked_at == before  # no page may say it was seen listed today
+    assert await _notes(sm) == []
+    assert await _due_ids(sm, later=timedelta(days=4)) == [oid]
+
+
+@pytest.mark.parametrize("piece", [
+    "<div><div><p>" + _GONE, "</div></p><p>" + _GONE + "</p>",
+    "<div class='a'>x</div><p>" + _GONE + "</p>",
+    "<svg class='i'><path d='M0'/></svg><p>" + _GONE + "</p>",
+    "<noscript><img src='/p'><div class='x'></noscript><p>" + _GONE + "</p>",
+    "<p>" + "filler " * 20000 + _GONE + "</p>",
+], ids=["unclosed", "stray-end", "after-a-class", "after-an-icon", "after-noscript", "long"])
+async def test_a_plain_notice_beside_other_markup_is_found(sm, piece):
+    opp_id = await _seed(sm)
+    await _check(sm, opp_id, _Body("<body>" + piece))
+    assert await _check(sm, opp_id, _Body("<body>" + piece)) == "closed"
+
+
+@pytest.mark.parametrize("piece", ["<p hidden>", "<p>", "<a x='", "<!--", "</a", "<!x"])
+def test_a_hostile_page_is_unclear_within_counted_work(piece):
+    """2 MB is the most the client reads. Before, 160 KB of nested tags took 4 s."""
+    assert liveness.page_verdict(piece * (2_000_000 // len(piece)) + _GONE) == "unclear"

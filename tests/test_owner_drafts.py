@@ -74,6 +74,11 @@ DRAFTS: dict[str, dict[str, str]] = {
     "kestrel/cli.py": {
         "MODELS_BUILD_HELP": "Create the derived num_ctx models from each Modelfile, sent to "
                              "Ollama directly.",
+        "KESTREL_IS_RUNNING": "Kestrel is running. Quit it from the tray first, then run "
+                              "{command} again.",
+        "NO_FILE_LOCKS": "Kestrel cannot tell whether it is already open, because the disk that "
+                         "holds {folder} does not support file locks. Nothing was started or "
+                         "changed. Keep Kestrel's data folder on a disk inside this computer.",
     },
     "kestrel/llm/egress.py": {
         "NOT_SENT_INTERNET": "not sent: a request for the local engine to an address on the "
@@ -126,7 +131,10 @@ NOT_SHOWN: dict[str, dict[str, str]] = {
     "kestrel/setup.py": {" ": "the separator joining a command's words", "/api/create": _ID,
                          "/api/pull": _ID, "build": "the kind of a model task", "model": _KEY,
                          "stream": _KEY, "utf-8": _ID},
-    "kestrel/cli.py": {"/api/create": _ID},
+    "kestrel/cli.py": {"/api/create": _ID, "pid": _KEY,
+                       "run": "the command's own name, put into KESTREL_IS_RUNNING",
+                       "serve": "the command's own name, put into KESTREL_IS_RUNNING",
+                       "worker": "the command's own name, put into KESTREL_IS_RUNNING"},
     "kestrel/llm/egress.py": {"_pool": _ID, "_uds": _ID, "base_url": _ID,
                               "follow_redirects": _KEY, "host": _KEY, "http": _ID, "https": _ID,
                               "request": _KEY, "response": _KEY, "trust_env": _KEY},

@@ -16,7 +16,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Annotated, Any
 
-from pydantic import BaseModel, ValidationError, create_model, model_validator
+from pydantic import BaseModel, create_model, model_validator
 
 from kestrel.llm.schemas import P18_MAX_LINES, P18Line, P18StoryLines, _cap, _max_items
 
@@ -139,15 +139,3 @@ def model_for(
         "P18StoryLinesForCall", __base__=P18StoryLines,
         lines=(Annotated[list[P18LineForCall], _cap(MAX_LINES), _max_items(MAX_LINES)], ...),
     )
-
-
-def validate_reply(
-    content: Any, stories: Mapping[str, Sequence[int]], sections: Sequence[str]
-) -> list[DraftLine]:
-    """Validate an already-parsed reply object end to end (used by tests and callers that hold a
-    dict): the per-call model, then the same checks again."""
-    try:
-        value = model_for(stories, sections).model_validate(content)
-    except ValidationError as exc:
-        raise StoryLineInvalid(str(exc)) from exc
-    return parse_lines(value, stories=stories, sections=sections)

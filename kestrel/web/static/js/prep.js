@@ -8,9 +8,7 @@
    coming back starts one set. The Stories page renders the same template and uses this page. */
 (function (root) {
   'use strict';
-  function reduced() {
-    return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-  }
+  function reduced() { return window.KUI.reduced(); }
   function smooth() { return reduced() ? 'auto' : 'smooth'; }
   var doc = root.document;
   if (!doc || !root.KUI || !root.KUI.page) return;
@@ -115,7 +113,7 @@
     e.stopPropagation();
     var layout = $('#pp-layout');
     var opp = layout ? layout.getAttribute('data-opp') : '';
-    if (root.htmx && opp) root.htmx.ajax('GET', '/mock/' + opp + '/online', { target: '#pp-dialog', swap: 'innerHTML' });
+    if (root.htmx && opp) root.KUI.send('GET', '/mock/' + opp + '/online', { target: '#pp-dialog', swap: 'innerHTML' });
   }
 
   /* ------------------------------------------------------------- sheets and the preview */
@@ -198,7 +196,8 @@
     var tab = layout.getAttribute('data-tab') || 'pack';
     var opp = layout.getAttribute('data-opp');
     var url = (opp ? '/prep/' + opp : '/prep') + '?tab=' + encodeURIComponent(tab);
-    root.htmx.ajax('GET', url, { target: '#pp-body', swap: 'innerHTML' });
+    root.KUI.send('GET', url, { target: '#pp-body', swap: 'innerHTML',
+      shows: function () { var l = $('#pp-layout'); return l && l.getAttribute('data-opp') + l.getAttribute('data-tab'); } });
   }
   function onResponseError(e) {
     var xhr = e.detail && e.detail.xhr;

@@ -185,6 +185,7 @@ def params():
 
 
 @pytest.mark.parametrize(("case", "mode"), params())
+@pytest.mark.timeout(240)  # near 60 s on GitHub's Windows computer (D-TEST-40495)
 def test_every_route_answers_cleanly(
     case,
     mode,

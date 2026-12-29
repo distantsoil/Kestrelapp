@@ -214,6 +214,10 @@ _FRAMES_JS = """() => new Promise(resolve => {
   const frames = [];
   const t0 = performance.now();
   const bar = () => document.querySelector('[data-pf-savebar]');
+  let slid = false;  // the bar's own slide ran to its end, however long the save took
+  document.addEventListener('transitionend', e => {
+    if (e.propertyName === 'transform' && e.elapsedTime >= 0.1
+        && e.target.matches('[data-pf-savebar]')) slid = true; }, true);
   const tick = () => {
     const b = bar();
     const kids = b ? Array.from(b.children) : [];
@@ -224,7 +228,9 @@ _FRAMES_JS = """() => new Promise(resolve => {
       toasts: Array.from(document.querySelectorAll('.k-toast')).map(
         k => ({old: k.hasAttribute('data-old'), leaving: k.classList.contains('is-leaving'),
                top: Math.round(k.getBoundingClientRect().top)}))});
-    if (performance.now() - t0 < 2200) requestAnimationFrame(tick); else resolve(frames);
+    // Until the slide has ended and the earlier toast is gone; 30 s only ends a broken page.
+    if (!(slid && !document.querySelector('.k-toast[data-old]')) && performance.now() - t0 < 30000)
+      requestAnimationFrame(tick); else resolve(frames);
   };
   requestAnimationFrame(tick);
 })"""
@@ -1055,6 +1061,17 @@ _COUNT_SCANS_JS = """() => {
   const real = Document.prototype.elementsFromPoint;
   document.elementsFromPoint = function (...a) { window.__cueScans++; return real.apply(this, a); };
 }"""
+# True once the scan count has held still for 1.5 s: one look's scans are all in, none is pending.
+_CUE_QUIET_JS = """() => {
+  if (window.__cueScans !== window.__cueSeen) {
+    window.__cueSeen = window.__cueScans; window.__cueSince = performance.now(); }
+  return performance.now() - window.__cueSince >= 1500;
+}"""
+
+
+def _wait_cue_quiet(page):
+    page.evaluate("window.__cueSeen = undefined")  # each wait counts its own quiet time
+    page.wait_for_function(_CUE_QUIET_JS)
 
 
 def test_the_scroll_cue_does_not_rescan_while_the_page_is_idle(live):
@@ -1068,19 +1085,23 @@ def test_the_scroll_cue_does_not_rescan_while_the_page_is_idle(live):
         page.goto(_url(base, "documents", master_id))
         page.wait_for_selector("#preview [data-pf-page] iframe")
         wait_for_layout(page)
-        page.evaluate("window.scrollTo(0, 200)")  # both cues may show: the scan has work to do
-        page.wait_for_timeout(1500)
         page.evaluate(_COUNT_SCANS_JS)
+        page.evaluate("window.scrollTo(0, 200)")  # both cues may show: the scan has work to do
+        # The settle's own look has happened and finished, so it cannot land in the idle count.
+        page.wait_for_function("window.__cueScans > 0")
+        _wait_cue_quiet(page)
+        page.evaluate("window.__cueScans = 0")
         page.wait_for_timeout(7000)
         assert page.evaluate("window.__cueScans") == 0, "the cue rescanned on a timer"
         # It still looks when something real happens, so the zero above means something.
         page.evaluate("window.scrollTo(0, 320)")
-        page.wait_for_timeout(1200)
+        page.wait_for_function("window.__cueScans > 0")
+        _wait_cue_quiet(page)
         after_scroll = page.evaluate("window.__cueScans")
         assert after_scroll > 0, "no look after a scroll"
         page.evaluate("""() => { const p = document.createElement('p'); p.textContent = 'new';
                         document.querySelector('.k-main').appendChild(p); }""")
-        page.wait_for_timeout(800)
+        page.wait_for_function("n => window.__cueScans > n", arg=after_scroll)
         assert page.evaluate("window.__cueScans") > after_scroll, "no look after a content change"
     finally:
         ctx.close()
@@ -1126,7 +1147,8 @@ def test_a_correction_save_gives_the_keyboard_back_to_its_pencil(live):
         card.locator('[data-testid="pf-cr-save"]').focus()
         page.keyboard.press("Enter")
         page.wait_for_selector('.k-toast[data-testid="pf-cr-toast"]')
-        page.wait_for_timeout(300)
+        page.wait_for_function("document.activeElement.hasAttribute('data-pf-cr-edit')")
+        page.wait_for_timeout(300)  # and it stays there
         assert page.evaluate("document.activeElement.hasAttribute('data-pf-cr-edit')") is True
         assert not errors, errors
     finally:

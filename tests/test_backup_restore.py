@@ -399,7 +399,28 @@ async def _seed_hostile_pdf_paths(tmp_path) -> dict[str, int]:
     return ids
 
 
-def test_restore_clears_pdf_paths_that_point_outside_the_data_folder(tmp_path):
+def _print_the_inside_pack(pack_id: int, monkeypatch) -> str:
+    """The pack inside the folder as the app leaves it: printed, so its file says which page it
+    was printed from. Afterwards nothing can print. Returns the stored path."""
+    from kestrel.docs import render as docrender
+
+    async def printed(html):
+        return docrender.RenderedPdf(pdf=b"%PDF-1.4 inside prep pack\n", page_count=1)
+
+    async def refuse(html):
+        raise RuntimeError("test: no browser")
+
+    monkeypatch.setattr(docrender, "render_pdf", printed)
+    with _client() as c:
+        assert 'data-testid="pp-pdf-ok"' in c.post(f"/prep/{pack_id}/pdf").text
+    monkeypatch.setattr(docrender, "render_pdf", refuse)
+    forget_engine()
+    _renders, preps = asyncio.run(_pdf_paths())
+    forget_engine()
+    return next(p for p in preps if p and p.endswith("_prep_pack.pdf"))
+
+
+def test_restore_clears_pdf_paths_that_point_outside_the_data_folder(tmp_path, monkeypatch):
     """A backup whose database names a file outside the data folder restores with those values
     cleared to NULL (the files they point at are never read or touched), while a path inside the
     folder survives. Afterwards the issue's own link, GET /prep/<id>/download, is a 404, and its
@@ -407,6 +428,7 @@ def test_restore_clears_pdf_paths_that_point_outside_the_data_folder(tmp_path):
     ids = asyncio.run(_seed_hostile_pdf_paths(tmp_path))
     secret = tmp_path / "elsewhere" / "id_rsa"
     straggler = tmp_path / "elsewhere" / "straggler_prep.pdf"
+    inside_prep = _print_the_inside_pack(ids["prep_inside"], monkeypatch)
 
     archive = create_backup(tmp_path)
 
@@ -422,9 +444,9 @@ def test_restore_clears_pdf_paths_that_point_outside_the_data_folder(tmp_path):
     renders, preps = asyncio.run(_pdf_paths())
 
     docs_dir = paths.data_dir() / "documents"
-    preps_dir = paths.data_dir() / "prep_packs"
+    assert str(paths.data_dir() / "prep_packs") in inside_prep
     assert None in renders and str(docs_dir / "resume.pdf") in renders
-    assert None in preps and str(preps_dir / "1_prep_pack.pdf") in preps
+    assert None in preps and inside_prep in preps
 
     # The files the hostile rows pointed at were never read, moved or deleted.
     assert secret.read_bytes() == b"PRIVATE KEY SENTINEL"
@@ -724,7 +746,7 @@ def test_restore_keeps_this_computers_local_only_settings_and_restores_the_rest(
         "llm.backends.frontier.base_url": EVIL_URL, "mcp.enabled": True, "server.bind_all": True,
         "hosted_tiers_note": "x", "updates.enabled": True, "keep_awake": True,
         "ui.autostart": True,
-        "ui.scheme": "dark", "max_posting_age_days": 30,  # ordinary: restored
+        "ui.scheme": "teal", "max_posting_age_days": 30,  # ordinary: restored
     }
     for k, v in hostile.items():
         _put_setting(k, v)
@@ -743,7 +765,7 @@ def test_restore_keeps_this_computers_local_only_settings_and_restores_the_rest(
     for gone in ("llm.backends.frontier.base_url", "mcp.enabled", "server.bind_all",
                  "hosted_tiers_note", "updates.enabled", "ui.autostart"):
         assert _get_setting(gone) is None, gone
-    assert _get_setting("ui.scheme") == "dark"
+    assert _get_setting("ui.scheme") == "teal"
     assert _get_setting("max_posting_age_days") == 30
     assert result.settings_kept == 9  # every local-only key the backup carried that differed
     assert "9 settings" in " ".join(result.summary_lines())
@@ -856,7 +878,7 @@ def test_documents_entries_only_land_as_pdfs_in_the_two_document_folders(tmp_pat
     scrubbed staged one, not the planted file."""
     paths.seed_config()
     _fresh_db()
-    _put_setting("ui.scheme", "dark")
+    _put_setting("ui.scheme", "teal")
     archive = create_backup(tmp_path)
     crafted = tmp_path / "crafted_docs.zip"
     with zipfile.ZipFile(archive) as src, zipfile.ZipFile(crafted, "w") as dst:
@@ -887,7 +909,7 @@ def test_documents_entries_only_land_as_pdfs_in_the_two_document_folders(tmp_pat
     con = sqlite3.connect(str(paths.db_path()))  # still a real, restored database
     assert con.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     con.close()
-    assert _get_setting("ui.scheme") == "dark"
+    assert _get_setting("ui.scheme") == "teal"
     assert paths.db_path().read_bytes() != b"NOT A DATABASE"
     assert live_before != b""
 
@@ -934,7 +956,7 @@ def test_a_normal_backup_round_trips_fully_except_kept_local_only_settings(tmp_p
     as kept or refused."""
     paths.seed_config()
     asyncio.run(_seed_two_orgs())
-    _put_setting("ui.scheme", "dark")
+    _put_setting("ui.scheme", "teal")
     _put_setting("llm.mode", "local")
     docs = paths.data_dir() / "documents"
     packs = paths.data_dir() / "prep_packs"
@@ -959,7 +981,7 @@ def test_a_normal_backup_round_trips_fully_except_kept_local_only_settings(tmp_p
     assert (docs / "resume.pdf").read_bytes() == b"%PDF resume"
     assert (packs / "1_pack.pdf").read_bytes() == b"%PDF pack"
     assert {p.name: p.read_bytes() for p in paths.config_dir().glob("*.yml")} == originals
-    assert _get_setting("ui.scheme") == "dark"
+    assert _get_setting("ui.scheme") == "teal"
     assert asyncio.run(_org_names()) == {"acme robotics", "beacon health"}
 
 
@@ -1033,7 +1055,7 @@ def _crafted_settings_archive(tmp_path):
         "research.searx_url": "http://192.168.1.9:8080/", "updates.feed_url": "http://10.0.0.2/f",
         "keep_awake": True, "ui.autostart": True, "server.bind_all": True,
         "llm.hosted_mode.enabled": True, "llm.hosted_mode.acknowledged_at": "2026-01-01",
-        "ui.scheme": "dark",
+        "ui.scheme": "teal",
     }.items():
         _put_setting(k, v)
     return create_backup(tmp_path)
@@ -1056,7 +1078,7 @@ def test_restore_unticked_keeps_the_live_values(tmp_path):
     assert _get_setting("llm.mode") == "local"
     assert _get_setting("mcp.enabled") is None and _get_setting("keep_awake") is False
     assert not result.local_settings_restored
-    assert _get_setting("ui.scheme") == "dark"
+    assert _get_setting("ui.scheme") == "teal"
 
 
 def test_restore_ticked_restores_the_ai_and_connection_settings(tmp_path):

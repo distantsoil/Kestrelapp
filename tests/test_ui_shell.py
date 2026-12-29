@@ -306,16 +306,16 @@ def test_status_counts_are_out_of_band_badges_that_hide_at_zero():
 
 
 # ------------------------------------------------------------------------------- appearance
-def test_appearance_route_writes_the_row_and_refuses_an_unknown_scheme():
+def test_the_scheme_save_writes_the_row_and_refuses_an_unknown_scheme():
     asyncio.run(_seed())
     with _client() as c:
-        r = c.post("/settings/appearance", data={"scheme": "teal"})
-        assert r.status_code == 200 and "Saved" in r.text
+        r = c.post("/settings/prefs/scheme", json={"scheme": "teal"}).json()
+        assert r["ok"] and r["message"]
         assert 'data-scheme="teal"' in c.get("/opportunities").text  # no restart, no wait
-        bad = c.post("/settings/appearance", data={"scheme": "mauve"})
-        assert bad.status_code == 400 and "mauve" in bad.text
-        empty = c.post("/settings/appearance", data={})
-        assert empty.status_code == 400
+        bad = c.post("/settings/prefs/scheme", json={"scheme": "mauve"}).json()
+        assert not bad["ok"] and "Choose one of the color schemes" in str(bad)
+        empty = c.post("/settings/prefs/scheme", json={}).json()
+        assert not empty["ok"]
     forget_engine()
     assert asyncio.run(_setting("ui.scheme")) == "teal"  # the refusals wrote nothing
 

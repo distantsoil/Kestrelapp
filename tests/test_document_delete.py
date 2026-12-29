@@ -163,12 +163,11 @@ def test_a_detached_choice_is_still_a_learning_signal(monkeypatch):
     rid, _pdf = _add_render(mid)
     _add_choices(rid, None, 1)
     client.post(f"/documents/{mid}/delete")
-    from kestrel.learning.capture import record_selection_override
-
     async def f(s):
-        await record_selection_override(s, doc_render_id=None, slot_key="k", model_choice="a",
-                                        operator_choice="b", opportunity_id=None,
-                                        operator_choice_text="Own words")
+        s.add(SelectionOverride(doc_render_id=None, slot_key="k", model_choice="a",
+                                operator_choice="b", opportunity_id=None,
+                                operator_choice_text="Own words"))
+        await s.commit()
         return (await s.execute(select(SelectionOverride.slot_key, SelectionOverride.doc_render_id,
                                        SelectionOverride.operator_choice_text)
                                 .order_by(SelectionOverride.id))).all()

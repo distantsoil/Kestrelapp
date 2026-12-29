@@ -234,6 +234,7 @@ def params():
 
 
 @pytest.mark.parametrize(("case", "world"), params())
+@pytest.mark.timeout(240)  # near 60 s on GitHub's Windows computer (D-TEST-40495)
 def test_no_post_turns_online_on_without_the_confirmed_form(
     case, world, world_template, egress_recorder, monkeypatch, blocked_side_effects
 ):

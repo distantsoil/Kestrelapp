@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kestrel.db.models import SavedView
@@ -60,12 +60,14 @@ async def save_view(
     session: AsyncSession, track: str | None, name: str, params: Mapping[str, Any]
 ) -> SavedView | None:
     """Create a view, or replace the filters of the one with the same name. None when the name
-    is empty. The caller commits."""
+    is empty. The caller commits, and has nothing open: this takes SQLite's write lock before it
+    looks for the name, so a double press cannot make two views (D-UI-39963)."""
     name = " ".join((name or "").split())[:NAME_MAX]
     if not name:
         return None
     filters = clean_filters(params)
     sort = filters.pop("sort", None) or str(params.get("sort") or "")
+    await session.execute(text("BEGIN IMMEDIATE"))  # first statement: no transaction yet
     existing = (
         await session.execute(
             select(SavedView).where(SavedView.track == track, SavedView.name == name).limit(1)
@@ -81,7 +83,9 @@ async def save_view(
 
 
 async def set_default(session: AsyncSession, view_id: int, *, on: bool = True) -> bool:
-    """Make a view its track's default (or clear it). The caller commits."""
+    """Make a view its track's default (or clear it). The caller commits, and has nothing open
+    (the write lock, as in save_view)."""
+    await session.execute(text("BEGIN IMMEDIATE"))  # first statement: no transaction yet
     view = await session.get(SavedView, view_id)
     if view is None:
         return False

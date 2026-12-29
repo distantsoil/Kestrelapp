@@ -167,7 +167,6 @@ html.st-rm *, html.st-rm *::before, html.st-rm *::after { animation: none !impor
 
 /* ----------------------------------------------------------------------- run mode cards */
 .st-modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-3); }
-.st-modes--2 { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: 6px; }
 .st-mc { text-align: left; border: 1.5px solid var(--line); background: var(--paper);
   border-radius: var(--r-lg); padding: 14px 12px; display: flex; flex-direction: column; gap: 10px;
   font: inherit; color: var(--ink); cursor: pointer; min-width: 0;

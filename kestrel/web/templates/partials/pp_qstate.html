@@ -10,6 +10,7 @@
   {%- elif qview.applied %}<span class="k-muted" data-testid="questions-none">No list yet. The scored review's questions apply until you write one.</span>
   {%- else %}<span class="k-muted">Marking this role Applied writes the list. Until then the scored review's questions apply.</span>
   {%- endif %}
+  {%- if qview.stopped %}<span class="k-muted" role="status" data-testid="questions-stopped">The list stopped partway. Write it again to try once more.</span>{% endif %}
   {%- if qnote %}<span class="k-muted" role="status" data-testid="questions-note">{{ qnote }}</span>{% endif %}
   {%- if qview.questions and not has_pack %}
   <ol class="pp-qlist" data-testid="question-list">{% for q in qview.questions %}<li data-testid="question">{{ q.question }}</li>{% endfor %}</ol>

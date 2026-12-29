@@ -17,6 +17,17 @@ pytestmark = pytest.mark.skipif(
 )
 
 FOLDS = ('[data-testid="hosted-disclosure-fold"]', '[data-testid="hosted-advanced"]')
+# Counts every opening motion a fold starts. The motion runs only .28 s, so a read after the click
+# can come too late on a busy computer and miss it; its events are never missed (D-TEST-40502).
+# A motion of 0 s starts too, so its end must also say that it played for at least .1 s.
+_COUNT_OPENINGS = """() => { window.__opened = []; window.__played = [];
+  document.addEventListener('animationstart', e => {
+    if (e.animationName === 'k-fold-in') window.__opened.push(e.target.parentElement); });
+  document.addEventListener('animationend', e => {
+    if (e.animationName === 'k-fold-in' && e.elapsedTime >= .1)
+      window.__played.push(e.target.parentElement); }); }"""
+_OPENED = "(sel) => window.__opened.filter(p => p && p.matches(sel)).length"
+_PLAYED = "(sel) => window.__played.some(p => p && p.matches(sel))"
 # The opening animations running on a fold's content right now.
 _OPENING = """(sel) => document.getAnimations().filter(a => a.animationName === 'k-fold-in'
   && a.effect && a.effect.target && a.effect.target.parentElement
@@ -50,19 +61,18 @@ def test_every_fold_plays_its_opening_each_time_it_opens(live):
     ctx = browser.new_context(viewport={"width": 1280, "height": 900})
     page = ctx.new_page()
     page.goto(f"{base}/settings/hosted/review", wait_until="networkidle")
+    page.evaluate(_COUNT_OPENINGS)
     for sel in FOLDS:
         page.locator(sel).scroll_into_view_if_needed()
         if page.evaluate("(s) => document.querySelector(s).open", sel):
             _toggle(page, sel)
             _wait_closed(page, sel)
         for round_ in (1, 2):  # the second open is the one that used to appear at once
+            page.evaluate("() => { window.__opened = []; window.__played = []; }")
             _toggle(page, sel)
-            # D-TEST-812: the animation registers a frame after the click. Wait (bounded) for the
-            # first read that sees one and judge that read, not a later one: it runs only .28 s.
-            seen = page.wait_for_function(
-                f"(s) => ({_OPENING})(s) || false", arg=sel, timeout=5000).json_value()
-            assert seen == 1, (sel, round_)
+            page.wait_for_function(_PLAYED, arg=sel)
             page.wait_for_timeout(400)
+            assert page.evaluate(_OPENED, sel) == 1, (sel, round_)
             _toggle(page, sel)
             _wait_closed(page, sel)
     ctx.close()

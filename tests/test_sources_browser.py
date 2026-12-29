@@ -454,7 +454,7 @@ def test_check_all_online_confirmation_opens_and_queues(live, theme, width):
     try:
         page.get_by_test_id("check-all").click()
         dialog = page.locator("#sources-check-dialog")
-        expect(dialog).to_be_visible(timeout=3000)
+        expect(dialog).to_be_visible()
         expect(dialog).to_contain_text("What will be sent")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         dialog.get_by_role("checkbox").check()

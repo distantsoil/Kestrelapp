@@ -9,10 +9,12 @@ from __future__ import annotations
 import structlog
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse
+from sqlalchemy import delete
 from sqlalchemy.exc import SQLAlchemyError
 
 from kestrel.db.base import utcnow_iso
 from kestrel.db.models import Setting
+from kestrel.services.unfinished import NOTICE_KEY
 from kestrel.web import announcements
 from kestrel.web.auth import LOCAL_ONLY
 from kestrel.web.deps import sessionmaker, templates
@@ -85,8 +87,11 @@ async def banner(request: Request):
     try:
         async with sessionmaker()() as s:
             row = await s.get(Setting, announcements.DISMISSED_KEY)
+            stopped = await s.get(Setting, NOTICE_KEY)
         dismissed = _as_ids(row.value if row else None)
-        notice = await _service_held_notice()  # work is waiting: before any one-time news
+        notice = announcements.stopped_notice(stopped.value if stopped else None)
+        if notice is None:
+            notice = await _service_held_notice()  # work is waiting: before any one-time news
         if notice is None:
             notice = announcements.pending(dismissed)
         if notice is None and announcements.PROVIDER_READS_ID not in dismissed:
@@ -105,10 +110,14 @@ async def banner(request: Request):
 @router.post("/announcements/{announcement_id}/dismiss", response_class=HTMLResponse)
 async def dismiss(announcement_id: str):
     """Unknown ids are ignored. A failed write is logged and answered plainly, never a 500."""
-    if announcement_id not in announcements.known_ids():
+    if announcement_id not in announcements.known_ids() | {announcements.STOPPED_ID}:
         return HTMLResponse("")
     try:
         async with sessionmaker()() as s:
+            if announcement_id == announcements.STOPPED_ID:  # said again after the next stop
+                await s.execute(delete(Setting).where(Setting.key == NOTICE_KEY))
+                await s.commit()
+                return HTMLResponse("")
             row = await s.get(Setting, announcements.DISMISSED_KEY)
             ids = _as_ids(row.value if row else None)
             if announcement_id not in ids:

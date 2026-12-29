@@ -105,6 +105,7 @@ async def _evals(sm, opp_id: int, tier: int) -> list[Evaluation]:
         )
 
 
+@pytest.mark.timeout(240)  # near 60 s on GitHub's Windows computer (D-TEST-40495)
 async def test_full_pipeline_both_tracks(sm):
     from kestrel.services.tracks import BOTH, save_enabled
 
@@ -239,6 +240,7 @@ async def test_hosted_tiers_redact_the_employer_in_every_worker_payload(sm):
     assert (await _by_title(sm))["Fractional CIO #3"].stage == "t2_done"
 
 
+@pytest.mark.timeout(240)  # near 60 s on GitHub's Windows computer (D-TEST-40495)
 async def test_changed_reeval_is_idempotent_on_the_same_version(sm):
     """A `changed` Tier 2 task that finds an evaluation already made against the opportunity's
     current content version must skip, so a re-leased/duplicate task cannot double-evaluate."""

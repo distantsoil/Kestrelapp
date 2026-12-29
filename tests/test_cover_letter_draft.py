@@ -275,10 +275,11 @@ def test_a_draft_in_flight_is_shared_and_survives_the_requester_leaving(ids, mon
     real = role_page._make_draft
 
     async def main():
-        gate = asyncio.Event()
+        gate, drafting = asyncio.Event(), asyncio.Event()
 
         async def slow(opp_id):
             started.append(opp_id)
+            drafting.set()
             await gate.wait()
             return await real(opp_id)
 
@@ -288,7 +289,7 @@ def test_a_draft_in_flight_is_shared_and_survives_the_requester_leaving(ids, mon
             url = GEN.format(ids["strong"])
             await c.post(url, data={})  # the first requester queues it, then leaves the sheet
             worker = asyncio.create_task(role_page.run_letter_drafts())  # the serve worker
-            await asyncio.sleep(0.5)
+            await asyncio.wait_for(drafting.wait(), 30)  # however slow the computer is
             async with get_sessionmaker()() as s:
                 (task,) = (await s.execute(select(Task))).scalars().all()
                 assert task.status == "leased", "the worker, not a request, is drafting"

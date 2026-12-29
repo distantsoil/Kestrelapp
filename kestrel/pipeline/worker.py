@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable
@@ -19,10 +20,11 @@ from dataclasses import dataclass, field
 from typing import Any, cast
 
 import structlog
-from sqlalchemy import and_, func, not_, or_, select
+from sqlalchemy import and_, case, func, not_, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from kestrel import netloc
 from kestrel.config import HostedMode, Settings
 from kestrel.db.base import utcnow_iso
 from kestrel.db.models import Opportunity, ScrapeRun, Source, Task
@@ -72,6 +74,8 @@ _TASK_LEASE_S = 900
 _RENEW_S = 120
 # After "database is locked" a renewal is retried this soon, doubling back up to _RENEW_S.
 _RENEW_LOCK_BACKOFF_S = 5.0
+# How soon a drain with only one side at work (online models, or the rest) sees the other's tasks.
+_SIDE_POLL_S = 2.0
 # Where a drained task type's counts live on RunStats, so a crashed worker is recorded where the
 # run summary and the live run panel actually read it.
 _STATS_FIELD = {"t1": "tier1", "t2": "tier2", "embed": "embed"}
@@ -150,6 +154,13 @@ def _tier_external(settings: Settings, tier: str) -> bool:
     return bool(backend and backend.external)
 
 
+def _tier_beside_local(settings: Settings, tier: str) -> bool:
+    """Whether `tier` may run while a model on this computer does (D-LLM-39404). Not the same as
+    external: a person's own service is external wherever it runs, on this computer too."""
+    return _tier_external(settings, tier) and netloc.surely_online(
+        settings.llm.backends[settings.llm.tiers[tier].backend].base_url)
+
+
 # Why scoring waits on the local AI engine, per tier ("tier1", "tier2"), while a drain finds it
 # not ready (D-WORKER-6): ENGINE_DOWN when nothing answers at Ollama's address, MODEL_MISSING when
 # the tier's model is not among its installed models. Set and cleared by Worker.drain_tier at the
@@ -185,6 +196,18 @@ def _ollama_model(settings: Settings, tier: str) -> str | None:
     if not same_engine(backend.base_url, settings.llm.ollama_native_url):
         return None  # localhost, 127.0.0.1 and ::1 are one host (round 6)
     return str(tcfg.model)
+
+
+def _model_here(settings: Settings, tier: str) -> str | None:
+    """The model `tier` runs on this computer under `settings`, or None when it runs on another
+    computer or online. Give it a task's own settings (_task_settings) to follow its override."""
+    from kestrel.llm.client import on_this_computer
+
+    tcfg = settings.llm.tiers.get(tier)
+    backend = settings.llm.backends.get(tcfg.backend) if tcfg else None
+    if tcfg is None or backend is None or backend.external:
+        return None
+    return str(tcfg.model) if on_this_computer(backend.base_url or "") else None
 
 
 def probe_engine(
@@ -361,6 +384,8 @@ class Worker:
         self._profiles = {t: load_profile(t) for t in ("employment", "consulting")}
         # The Ollama probe this drain judges against (engine_problem); None: not probed.
         self._engine_probe: tuple[str | None, list[str]] | None = None
+        # The models tasks ran on this computer, each with the task type it last ran for.
+        self._local_models: dict[str, str] = {}
 
     def request_stop(self) -> None:
         self._stop.set()
@@ -541,30 +566,41 @@ class Worker:
         except Exception as exc:  # noqa: BLE001 - freeing memory must never fail a finished run
             log.warning("release_models_after_run_failed", error_type=type(exc).__name__)
 
-    async def _unload_previous_tier(self, task_type: str) -> None:
-        """When the drain moves to another tier, unload the previous tier's local model first
-        (#112). Ollama can crash loading a second model while the first is resident; the drain
-        rule (never alternate tiers) makes this safe: nothing is about to use the old one. Memory
-        only, nothing is deleted. A tier on a hosted backend, or the same model, unloads nothing."""
+    async def _unload_previous_tier(self, task_type: str, settings: Settings) -> None:
+        """Before a task whose model runs on this computer, unload the models another tier's
+        tasks ran here (#112). Ollama can crash loading a second model while the first is
+        resident; the drain rule (never alternate tiers) makes this safe: nothing is about to use
+        the old one. Memory only, nothing is deleted.
+
+        `settings` are the ones this task runs on (_task_settings: a one-run pick or a Score
+        again model included), so what is unloaded and what is remembered follow the task, not
+        the configured tier. A task that runs on another computer or online unloads nothing and
+        is not remembered; only a model this process sent to this computer's Ollama is ever
+        unloaded (client.used_models), and never the one this task uses (D-VRAM-11)."""
         tier = _OVERRIDE_TIER.get(task_type)
-        if tier is None or await self._pending_count(task_type) == 0:
-            return  # only a tier with queued work counts as the next tier
-        cfg = self._settings.llm.tiers[tier]
-        backend = self._settings.llm.backends.get(cfg.backend)
-        model = cfg.model if backend is not None and not backend.external else None
-        previous = getattr(self, "_last_local_model", None)
-        previous_type = getattr(self, "_last_drained_type", None)
-        self._last_drained_type = task_type
-        self._last_local_model = model or previous
-        if model is None or previous is None or previous_type == task_type or previous == model:
+        model = _model_here(settings, tier) if tier is not None else None
+        if model is None:
+            return
+        from kestrel.llm.client import same_model, unload_model, used_models
+
+        native = settings.llm.ollama_native_url
+        ran_here = used_models(native)
+        previous = [m for m, ran_for in self._local_models.items()
+                    if ran_for != task_type and not same_model(m, model)]
+        for name in previous:
+            del self._local_models[name]
+        self._local_models[model] = task_type
+        previous = [m for m in previous if any(same_model(m, used) for used in ran_here)]
+        if not previous:
             return
         import httpx
 
-        from kestrel.llm.client import unload_model
-
         async with httpx.AsyncClient(trust_env=False) as http:
-            await unload_model(http, self._settings.llm.ollama_native_url, previous)
-        log.info("worker_tier_switch_unload", previous=previous, next=model)
+            # Together, so a slow Ollama costs one wait and not one for each (D-LLM-39405).
+            taken = await asyncio.gather(*(unload_model(http, native, n) for n in previous))
+        for name, ok in zip(previous, taken, strict=True):
+            if ok:
+                log.info("worker_tier_switch_unload", previous=name, next=model)
 
     async def drain_tier(
         self,
@@ -576,28 +612,33 @@ class Worker:
         """Run up to `concurrency` leases in parallel until the tier's queue is empty or a stop is
         requested. Completions feed a trailing-window ETA.
 
-        Tier 2 drains one model at a time (CLAUDE.md: model swap thrash): its claimable tasks are
-        grouped by the model they will run on (the configured Tier 2 model, or a task's
+        Tier 1 and Tier 2 drain one model at a time (CLAUDE.md: model swap thrash): claimable
+        tasks are grouped by the model they will run on (the configured one, or a task's
         `model_override`), the configured model's group first, then the largest, and each group
-        is drained to empty before the next starts. A mixed queue never alternates models."""
+        is drained to empty before the next starts. A mixed queue never alternates models. Models at
+        an internet address use no memory here, so their groups drain beside the others
+        (D-LLM-39404)."""
         # Preflight (D-WORKER-6): with the engine down or the model missing, the lease filter
         # below leaves out every task that would reach it, so none spends a try.
         await self._engine_wait(task_type)
         if task_type == "embed" and "embed" in _ENGINE_WAIT:
             return  # every embed task would reach the missing engine: none spends a try
-        await self._unload_previous_tier(task_type)
         total_at_start = await self._pending_count(task_type)
         started = time.perf_counter()
         window: deque[float] = deque(maxlen=20)
         worker_id = f"pipeline-{task_type}"
         done_lock = asyncio.Lock()
-        group: list[Any] = [None]  # the lease filter of the model group being drained
+        room_lock = asyncio.Lock()  # no local task starts while the unload before it is under way
+        here = asyncio.Lock()  # one model group at a time off the online side (_drain_groups)
         # Tasks held this drain for an unapproved destination go back to pending; excluding them
         # keeps the drain from leasing the same held task again in a loop.
         held_ids: set[int] = set()
 
-        async def one_worker(idx: int) -> None:
-            wid = f"{worker_id}-{idx}"
+        async def one_worker(
+            idx: int, group: Any = None, leased: list[int] | None = None, online: bool = False
+        ) -> None:
+            """Lease and run until nothing matches `group`, the lease filter of one model group."""
+            wid = f"{worker_id}-online-{idx}" if online else f"{worker_id}-{idx}"
             while not self._halted():
                 # Work that would run on a backend held as out of credit is not leased at all
                 # (D-LLM-8 amended): the hold is judged per task from the model it will resolve
@@ -615,8 +656,8 @@ class Worker:
                     else:
                         self._engine_probe = (None, [])
                 excl = await self._hold_exclusion(task_type)
-                where = group[0] if excl is None else (
-                    excl if group[0] is None else and_(group[0], excl)
+                where = group if excl is None else (
+                    excl if group is None else and_(group, excl)
                 )
                 if held_ids:
                     skip = Task.id.not_in(held_ids)
@@ -626,19 +667,21 @@ class Worker:
                 )
                 if task is None:
                     return
-                async with done_lock:
-                    leased[0] += 1
+                if leased is not None:
+                    leased.append(task.id)
                 # Held for the life of the handler, so a Tier 2 call that outlives the lease is
                 # renewed rather than reclaimed underneath itself (see _TASK_LEASE_S).
                 beat = asyncio.create_task(_renew_lease(self._queue, task.id, wid))
                 try:
-                    await _score_one(task, wid, task_type, task.payload or {})
+                    await _score_one(task, wid, task_type, task.payload or {}, online)
                 finally:
                     beat.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
                         await beat
 
-        async def _score_one(task: Any, wid: str, task_type: str, payload: dict) -> None:
+        async def _score_one(
+            task: Any, wid: str, task_type: str, payload: dict, online: bool
+        ) -> None:
             """Run one leased task to a terminal queue state. Never raises: a handler crash and a
             failed send both go back to the queue (the page shows the reason and Try again) and the
             worker keeps draining."""
@@ -696,8 +739,7 @@ class Worker:
 
             async def waits_for_service() -> bool:
                 """Hold the task, its try kept, when its step names a service of the person's
-                own that is held now (removed, moved or not accepted): asked before the task
-                runs and again when it fails, so a remove while it ran spends no try either."""
+                own that is held now (removed, moved or not accepted), before the task runs."""
                 why = step_held(settings, (tier,)) or step_held(client_settings, (tier,))
                 if why is None:
                     return False
@@ -706,6 +748,16 @@ class Worker:
                     task.id, f"held: {why}", worker_id=wid, reason=REASON_SERVICE)
                 stats.held += 1
                 return True
+
+            async def stopped_meanwhile() -> bool:
+                """The same for a task that failed: also held when online models went off while
+                it ran, which spends no try either."""
+                for used in (settings, client_settings):
+                    if await self._queue.hold_if_stopped(task.id, used, tier, worker_id=wid):
+                        held_ids.add(task.id)
+                        stats.held += 1
+                        return True
+                return False
 
             if local_only and (
                 lane.scores_on_hosted(settings) or lane.scores_on_hosted(client_settings)
@@ -780,28 +832,37 @@ class Worker:
                     # A run's one-run model (D-UI-72): Tier 1 stays on the configured model;
                     # only the Tier 2 task Tier 1 enqueues carries the pick.
                     kwargs["t2_model_override"] = payload.get(T2_ONLY_KEY)
-            try:
-                outcome = await handler(
-                    self._sm,
-                    client,
-                    settings,
-                    opportunity_id=opp_id,
-                    profiles=self._profiles,
-                    **kwargs,
-                )
-            except Exception as exc:  # unexpected handler crash: retry the task, keep draining
-                if await waits_for_service():
+            # An online pick that was switched off since the drain began runs on the configured
+            # model. It waits its turn there, beside no other local model (D-LLM-39404).
+            fell_back = online and not _tier_beside_local(client_settings, tier)
+            async with here if fell_back else contextlib.nullcontext():
+                if fell_back and self._halted():  # stopped while it waited: not started, no try
+                    await self._queue.give_back(task.id, {}, worker_id=wid)
                     return
-                log.error("handler_crash", task=task.id, type=task_type, error=str(exc))
-                status = await self._queue.fail(
-                    task.id, failure_record(exc), worker_id=wid, retry=True,
-                    engine_wait=engine_unreachable(exc),
-                )
-                if status == "dead":  # out of tries: Needs another try, never dropped
-                    await self.quarantine_dead([task.id])
-                async with done_lock:
-                    stats.errors += 1
-                return
+                async with room_lock:
+                    await self._unload_previous_tier(task_type, client_settings)
+                try:
+                    outcome = await handler(
+                        self._sm,
+                        client,
+                        settings,
+                        opportunity_id=opp_id,
+                        profiles=self._profiles,
+                        **kwargs,
+                    )
+                except Exception as exc:  # noqa: BLE001 - a handler crash retries the task
+                    if await stopped_meanwhile():
+                        return
+                    log.error("handler_crash", task=task.id, type=task_type, error=str(exc))
+                    status = await self._queue.fail(
+                        task.id, failure_record(exc), worker_id=wid, retry=True,
+                        engine_wait=engine_unreachable(exc),
+                    )
+                    if status == "dead":  # out of tries: Needs another try, never dropped
+                        await self.quarantine_dead([task.id])
+                    async with done_lock:
+                        stats.errors += 1
+                    return
 
             if outcome.action == "held":
                 # Something the operator confirmed changed before the send (D-SCORE-3): nothing
@@ -822,7 +883,7 @@ class Worker:
                 stats.held += 1
                 return
 
-            if outcome.action == "error" and await waits_for_service():
+            if outcome.action == "error" and await stopped_meanwhile():
                 return
             if outcome.action == "error":
                 status = await self._queue.fail(
@@ -850,20 +911,61 @@ class Worker:
                 window.append(time.perf_counter())
                 self._emit_progress(task_type, stats.completed, total_at_start, window)
 
-        leased = [0]
-        if task_type != "t2":
+        if task_type not in _OVERRIDE_TIER:
             await self._gather_workers(one_worker, concurrency, task_type, stats)
-        else:
-            while not self._halted():
-                groups = await self._model_groups(task_type, exclude_ids=held_ids)
-                if not groups:
-                    break
-                group[0] = groups[0]
-                leased[0] = 0
-                await self._gather_workers(one_worker, concurrency, task_type, stats)
-                if not leased[0]:
-                    break  # counted but not claimable after all (a lost race): next cycle
+        else:  # each model drains at its own count (D-LLM-38207)
+            await self._drain_groups(one_worker, here, concurrency, task_type, stats, held_ids)
         stats.elapsed_s = time.perf_counter() - started
+
+    async def _drain_groups(
+        self, one_worker: Any, here: asyncio.Lock, concurrency: int, task_type: str, stats: Any,
+        held_ids: set[int],
+    ) -> None:
+        """Drain the tier's model groups in order, one at a time on each side: the models at an
+        internet address, and the rest. While one side works, the other looks for new tasks every
+        _SIDE_POLL_S, so a Score again pressed during a run waits only for its own side. `here` is
+        held while a group of the rest runs, for an online pick that has to fall back to this
+        computer."""
+        async def side(where: Any, at_once: int, online: bool, leased: list[int]) -> None:
+            async with contextlib.nullcontext() if online else here:
+                await self._gather_workers(
+                    functools.partial(one_worker, group=where, leased=leased, online=online),
+                    min(concurrency, at_once), task_type, stats)
+
+        running: dict[bool, tuple[asyncio.Task, list[int]]] = {}  # by side: online or not
+        spent: set[bool] = set()
+        try:
+            while True:
+                if not self._halted():
+                    try:
+                        groups = await self._model_groups(task_type, exclude_ids=held_ids)
+                    except SQLAlchemyError as exc:  # a look that failed never cuts off work
+                        if not running:
+                            raise
+                        log.warning("drain_groups_unread", type=task_type, error=str(exc))
+                        groups = []
+                    for where, at_once, online in groups:
+                        if online in running or online in spent:
+                            continue
+                        leased: list[int] = []
+                        running[online] = (
+                            asyncio.create_task(side(where, at_once, online, leased)), leased)
+                if not running:
+                    return
+                done, _ = await asyncio.wait(
+                    [t for t, _ in running.values()], return_when=asyncio.FIRST_COMPLETED,
+                    timeout=None if len(running) == 2 or self._halted() else _SIDE_POLL_S)
+                for online, (work, leased) in list(running.items()):
+                    if work not in done:
+                        continue
+                    del running[online]
+                    work.result()
+                    if not leased:  # counted but not claimable after all (a lost race): next cycle
+                        spent.add(online)
+        finally:  # only a cancelled or failed drain still has any
+            for work, _ in running.values():
+                work.cancel()
+            await asyncio.gather(*(t for t, _ in running.values()), return_exceptions=True)
 
     async def _gather_workers(
         self, one_worker: Any, concurrency: int, task_type: str, stats: Any
@@ -973,15 +1075,19 @@ class Worker:
 
     async def _model_groups(
         self, task_type: str, *, exclude_ids: set[int] | None = None
-    ) -> list[Any]:
-        """Lease filters for the tier's claimable tasks, one per model they will run on, in
-        drain order: the configured model first, then by task count (largest first), then by
-        name, so the order is stable. An override naming the configured model joins its group."""
+    ) -> list[tuple[Any, int, bool]]:
+        """(lease filter, most at once, online) for the tier's claimable tasks, one per model they
+        will run on, in drain order: the configured model first, then by task count (largest first),
+        then by name, so the order is stable. An override naming the configured model joins its
+        group."""
         tier = _OVERRIDE_TIER[task_type]
         tcfg = self._settings.llm.tiers.get(tier)
         cfg = (str(tcfg.backend), str(tcfg.model)) if tcfg is not None else ("", "")
         backend = func.coalesce(func.json_extract(Task.payload, "$.model_override.backend"), "")
         model = func.json_extract(Task.payload, "$.model_override.model")
+        if task_type == "t1":  # Tier 1 honors an override only on a Score again
+            again = func.coalesce(func.json_extract(Task.payload, "$.rescore"), 0) == 1
+            backend, model = case((again, backend), else_=""), case((again, model))
         async with self._sm() as s:
             rows = (
                 await s.execute(
@@ -1001,30 +1107,36 @@ class Worker:
         # A group whose model resolves to a backend held as out of credit is not drained: nothing
         # of it is leased until the hold clears (D-LLM-8 amended).
         order = [k for k in order if not self._group_held(tier, k)]
-        out: list[Any] = []
+        out: list[tuple[Any, int, bool]] = []
         for key in order:
             if key is None:
-                out.append(or_(model.is_(None), model == "",
-                               and_(backend == cfg[0], model == cfg[1])))
+                where = or_(model.is_(None), model == "",
+                            and_(backend == cfg[0], model == cfg[1]))
             else:
-                out.append(and_(backend == key[0], model == key[1]))
+                where = and_(backend == key[0], model == key[1])
+            run = self._group_settings(tier, key)
+            out.append((where, int(getattr(run.concurrency, tier)), _tier_beside_local(run, tier)))
         return out
+
+    def _group_settings(self, tier: str, key: tuple[str, str] | None) -> Settings:
+        """The settings the model group `key` (None: the configured model) runs on. An override
+        that cannot run falls back to the configured model, exactly as `_task_settings`
+        resolves it."""
+        if key is None:
+            return self._settings
+        try:
+            return settings_with_override(
+                self._settings, tier, {"backend": key[0], "model": key[1]}
+            )
+        except ModelOverrideError:
+            return self._settings
 
     def _group_held(self, tier: str, key: tuple[str, str] | None) -> bool:
         """Whether the model group `key` (None: the configured model) would be sent to a backend
-        on hold as out of credit. An override that cannot run falls back to the configured model,
-        so it is judged there, exactly as `_task_settings` resolves it."""
+        on hold as out of credit."""
         if not credit.any_held() and self._engine_probe is None:
             return False
-        if key is not None:
-            try:
-                resolved = settings_with_override(
-                    self._settings, tier, {"backend": key[0], "model": key[1]}
-                )
-            except ModelOverrideError:
-                resolved = self._settings
-            return self._resolved_blocked(resolved, tier)
-        return self._resolved_blocked(self._settings, tier)
+        return self._resolved_blocked(self._group_settings(tier, key), tier)
 
     async def _hold_exclusion(self, task_type: str) -> Any:
         """A lease filter that leaves out the tasks which would run on a held backend, or None

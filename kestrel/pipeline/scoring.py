@@ -241,12 +241,6 @@ def counted_blockers(blockers: list | None) -> list[dict]:
     return [b for b in blockers or [] if isinstance(b, dict) and b.get("check", UPHELD) in COUNTED]
 
 
-def noted_blockers(blockers: list | None) -> list[dict]:
-    """The blockers the check did not uphold: shown under Worth checking, never counted."""
-    return [b for b in blockers or []
-            if isinstance(b, dict) and b.get("check", UPHELD) not in COUNTED]
-
-
 def blocks_with_notes(value: Any, extra: list[str] | None = None) -> dict:
     """The six blocks as the model gave them, plus a v4 read's worth-checking lines (D-SCORE-24)
     and the legitimacy signals the data could not check (round 7) under `worth_checking`, where

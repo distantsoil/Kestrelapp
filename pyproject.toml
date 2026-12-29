@@ -45,8 +45,6 @@ dependencies = [
   "sqlalchemy>=2",
   "aiosqlite",
   "alembic",
-  # Scheduling
-  "apscheduler",
   # ML / tokens
   "scikit-learn",
   "numpy",

@@ -473,15 +473,6 @@ def test_research_refused_for_a_missing_company_toasts_kestrels_words(ids):
     assert _toast(r)["message"] == "No company is linked to this role yet."
 
 
-def test_the_old_research_buttons_refuse_an_online_model_without_the_dialog(ids, monkeypatch):
-    _fake_online(monkeypatch)
-    with _client() as c:
-        r = c.post(f"/opportunities/{ids['strong']}/research")
-        assert "Nothing was sent" in r.text and "asks first" in r.text
-        r = c.post(f"/opportunities/{ids['strong']}/contacts")
-        assert "Nothing was sent" in r.text
-
-
 def test_research_online_approval_is_checked_before_a_task_exists(ids, monkeypatch):
     _fake_online(monkeypatch)
     url = f"/opportunities/{ids['strong']}/role/research"
@@ -596,15 +587,6 @@ def test_remove_from_more_needs_the_server_side_confirm(ids):
         assert "Nothing was removed" not in _toast(ok)["message"]
         assert not _rows(Pursuit, Pursuit.opportunity_id == ids["second"])
     assert page is not None
-
-
-def test_no_legacy_panel_still_posts_research_to_the_old_routes(ids):
-    for tpl in ("opp_decision.html", "opp_actions.html"):
-        src = open(
-            f"kestrel/web/templates/partials/{tpl}", encoding="utf-8"
-        ).read()
-        assert "/research" not in src and "/contacts" not in src, tpl
-        assert "/organization" in src, tpl
 
 
 # ---------------------------------------------------------------- cover letter

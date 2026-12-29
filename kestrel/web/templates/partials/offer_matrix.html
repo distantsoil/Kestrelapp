@@ -14,7 +14,7 @@
       <div class="of-cmp__lbl" role="rowheader">
         <span class="of-cmp__name">{{ r.label }} <small>· {{ r.sub }}</small></span>
         <span class="of-wt"><input type="range" class="of-w" min="0" max="5" step="1" name="{{ r.key }}" value="{{ r.weight }}" aria-label="Weight for {{ r.label }}"
-          hx-post="/offers/weights" hx-trigger="input changed delay:250ms" hx-include="#of-matrix .of-w" hx-target="#of-summary" hx-swap="outerHTML"><em>{{ r.word }}</em></span>
+          hx-post="/offers/weights" hx-trigger="input changed delay:250ms, k-now" hx-include="#of-matrix .of-w" hx-target="#of-summary" hx-swap="outerHTML"><em>{{ r.word }}</em></span>
       </div>
       {%- for cell in r.cells %}
       <div class="of-cell{% if cell.top %} is-top{% endif %}" role="cell">

@@ -323,11 +323,11 @@ def test_switching_to_online_updates_the_setup_checklist_without_leaving_setting
         page.wait_for_selector('#st-chk [data-testid="st-chk-tally"]')
         assert page.locator("#st-chk.is-offline").count() == 0
         page.locator('[data-testid="st-mode-online"]').click()
-        page.wait_for_selector("#st-chk.is-offline", timeout=5000)
+        page.wait_for_selector("#st-chk.is-offline")
         said = page.locator("#st-chk").inner_text()
         assert "Not needed while you use only an online model" in said
         page.locator('[data-testid="st-mode-local"]').click()
-        page.wait_for_function("!document.querySelector('#st-chk.is-offline')", timeout=5000)
+        page.wait_for_function("!document.querySelector('#st-chk.is-offline')")
         assert not errors
     finally:
         ctx.close()
@@ -778,6 +778,44 @@ def test_restore_click_sends_the_request_and_renders_the_reply(live, tmp_path):
         assert len(_restore_posts(posts)) == 1, posts  # the one click, one send
         assert _org_names() == {"acme robotics"}, _org_names()
         assert not errors, errors
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize(("theme", "width"), [("light", 1280), ("dark", 1280), ("light", 390)])
+def test_a_restore_of_a_damaged_backup_says_how_many_settings_were_left_out(
+        live, tmp_path, theme, width):
+    """The line under the restore names the count and stays inside the row (D-DATA-37403)."""
+    from kestrel.services.backup import create_backup
+    from tests.shot_dir import save_shot
+    from tests.test_notice_owed_368 import _put
+
+    _put("thresholds.apply", "a word")
+    _put("thresholds.consider", [1])
+    archive = create_backup(tmp_path)
+    for key, value in (("thresholds.apply", 4.0), ("thresholds.consider", 3.0)):
+        _put(key, value)  # this computer's own are sound
+    base, browser = live
+    ctx = browser.new_context(viewport={"width": width, "height": 900}, color_scheme=theme)
+    page = ctx.new_page()
+    try:
+        page.goto(f"{base}/settings#data")
+        wait_for_layout(page)
+        page.set_input_files("#st-restore-file", str(archive))
+        page.wait_for_selector('#st-restore-dialog[aria-hidden="false"]')
+        wait_for_layout(page)
+        save_shot(page, f"restore-damaged-dialog-{theme}-{width}")
+        page.click('[data-testid="st-restore-go"]')
+        note = page.locator('#st-restore-res [data-testid="st-restored"]')
+        note.wait_for()
+        page.wait_for_selector('#st-restore-dialog[aria-hidden="true"]', state="attached")
+        wait_for_layout(page)
+        note.scroll_into_view_if_needed()
+        assert ("2 settings had a value Kestrel cannot use and were left out."
+                in " ".join(note.inner_text().split()))
+        assert note.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+        save_shot(page, f"restore-damaged-result-{theme}-{width}")
     finally:
         ctx.close()
 

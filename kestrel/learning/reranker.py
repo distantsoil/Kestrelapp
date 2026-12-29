@@ -31,7 +31,7 @@ from kestrel.db.models import (
 from kestrel.learning import signing
 from kestrel.learning.capture import labeled_examples
 from kestrel.learning.features import FittedFeatures, embedding_of, fit_features
-from kestrel.learning.groups import group_key
+from kestrel.learning.groups import group_key, id_chunks
 from kestrel.llm.embeddings import current_model
 from kestrel.pipeline.scoring import (
     _TOP_VERDICT,  # single source of truth for the per-track verdict
@@ -77,20 +77,21 @@ async def _corpus_embeddings(
     session: AsyncSession, opp_ids: list[int], model: str | None = None
 ) -> dict[int, np.ndarray]:
     """Vectors by opportunity. With `model`, only that embed model's rows: vectors from two models
-    live in different spaces (and usually widths), so a corpus must never mix them (D-EMBED-4)."""
-    if not opp_ids:
-        return {}
-    stmt = select(OpportunityEmbedding).where(OpportunityEmbedding.opportunity_id.in_(opp_ids))
-    if model is not None:
-        stmt = stmt.where(OpportunityEmbedding.model == model)
-    rows = (
-        (
-            await session.execute(stmt)
+    live in different spaces (and usually widths), so a corpus must never mix them (D-EMBED-4).
+    In ascending role order, which the PCA fit depends on."""
+    out: dict[int, np.ndarray] = {}
+    for chunk in id_chunks(opp_ids):
+        stmt = (
+            select(OpportunityEmbedding)
+            .where(OpportunityEmbedding.opportunity_id.in_(chunk))
+            .order_by(OpportunityEmbedding.opportunity_id)
         )
-        .scalars()
-        .all()
-    )
-    return {r.opportunity_id: embedding_of(r.vector) for r in rows}
+        if model is not None:
+            stmt = stmt.where(OpportunityEmbedding.model == model)
+        for r in (await session.execute(stmt)).scalars():
+            if (vec := embedding_of(r.vector)) is not None:
+                out[r.opportunity_id] = vec
+    return out
 
 
 async def build_rows(
@@ -104,20 +105,16 @@ async def build_rows(
         .all()
     )
     opp_by_id = {o.id: o for o in opps}
-    ids = list(opp_by_id)
-    emb = await _corpus_embeddings(session, ids, model)
+    emb = await _corpus_embeddings(session, list(opp_by_id), model)
 
     labeled = {ex.opportunity_id: ex for ex in await labeled_examples(session, track)}
     # tier-2 holistic and tier-1 verdict maps
     t2, t1 = {}, {}
-    for ev in (
-        (
-            await session.execute(
-                select(Evaluation).where(Evaluation.opportunity_id.in_(ids)).order_by(Evaluation.id)
-            )
-        )
-        .scalars()
-        .all()
+    for ev in await session.execute(
+        select(Evaluation.opportunity_id, Evaluation.tier, Evaluation.score, Evaluation.verdict)
+        .join(Opportunity, Opportunity.id == Evaluation.opportunity_id)
+        .where(Opportunity.track == track)
+        .order_by(Evaluation.id)
     ):
         if ev.tier == 2 and ev.score is not None:
             t2[ev.opportunity_id] = ev.score
@@ -571,10 +568,9 @@ async def promotion_status(
     opp_ids = [ex.opportunity_id for ex in labeled]
     emb = await _corpus_embeddings(session, opp_ids, current_model(settings))
     # "usable" must mirror build_rows EXACTLY: `emb.get(oid) is not None`, not `oid in emb`.
-    # _corpus_embeddings maps rows through embedding_of, which returns None for a zero-length blob
-    # while LEAVING THE KEY PRESENT. Counting keys therefore let the panel report "enough labels,
-    # go train" while train_reranker refused with "insufficient usable labels", which is the drift
-    # this count exists to avoid.
+    # A zero-length blob is no vector. Counting one as usable once let the panel report "enough
+    # labels, go train" while train_reranker refused with "insufficient usable labels", which is
+    # the drift this count exists to avoid.
     n_labeled = sum(1 for ex in labeled if emb.get(ex.opportunity_id) is not None)
 
     min_labels = settings.learning.min_labels_for_reranker

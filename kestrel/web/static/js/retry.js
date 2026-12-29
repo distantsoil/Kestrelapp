@@ -111,7 +111,7 @@
   // Undo of Remove, or any change the page cannot patch row by row: ask for the card again.
   function reload() {
     if (!root.htmx || !$('#rt-card')) return;
-    root.htmx.ajax('GET', '/quarantine?step=' + encodeURIComponent(stepNow()),
+    root.KUI.send('GET', '/quarantine?step=' + encodeURIComponent(stepNow()),
                    { target: '#rt-card', swap: 'outerHTML' });
   }
 

@@ -986,6 +986,7 @@ async def add_found_role(
     most once. A failed fetch is reported and any pasted text is kept; with nothing to keep, no
     opportunity is created. Pasted text wins over fetched text as the posting body."""
     from kestrel.errors import RobotsDisallowed
+    from kestrel.ingest.http import LinkedInNotOpened
     from kestrel.ingest.manual import manual_ingest
 
     url = (url or "").strip() or None
@@ -1015,6 +1016,11 @@ async def add_found_role(
                 )
                 if not text:
                     fetched = None
+        except LinkedInNotOpened as exc:
+            # No request was made (D-SRC-5): the link stays the role's address, the text is
+            # the person's to paste.
+            notes.append(str(exc))
+            fetched = None
         except FetchRefused as exc:
             notes.append(f"{exc}, so Kestrel did not read it. Copy the posting text from your "
                          "browser and paste it instead.")

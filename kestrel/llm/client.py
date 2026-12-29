@@ -12,6 +12,7 @@ required) is applied ONCE here, in json_schema mode.
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import json
 import re
@@ -100,7 +101,7 @@ class OllamaClient:
     def unload_others(self, keep: str | None = None, timeout: float = 30.0) -> int:
         """Unload every loaded model except `keep` (the doctor's probes; #112). Same logic as the
         async client's recovery: /api/ps, then keep_alive 0 per model. Never raises."""
-        if not recovery_allowed(self.native_url):
+        if not recovery_allowed(self.native_url, self.base_url):
             return 0
         try:
             r = egress.send_sync("GET", f"{self.native_url}/api/ps", purpose="local",
@@ -428,7 +429,7 @@ def build_request_body(
         body["chat_template_kwargs"] = {"enable_thinking": False}  # oMLX / vLLM
     # thinking_control == "none": neither
 
-    if backend.provider == "openrouter":
+    if is_openrouter(backend):
         _apply_openrouter_options(
             body, backend, reasoning_hint, mode=mode, caps=caps, repair=repair
         )
@@ -437,11 +438,28 @@ def build_request_body(
     return body
 
 
+def is_openrouter(backend: BackendConfig) -> bool:
+    """Whether BACKEND is OpenRouter: the one place that decides it (D-PRIV-39101), for the privacy
+    options (`data_collection`, `zdr`) and everything else this client sends only there. Its
+    `provider` says so, or its address is OpenRouter's: a `provider` that a damaged settings file
+    lost, or that a restored backup renamed, reads "generic", and a request to OpenRouter's
+    address must still carry this computer's privacy options."""
+    if backend.provider == "openrouter":
+        return True
+    # The host the request is sent to, as the sender reads it: httpx also takes U+3002, U+FF0E
+    # and U+FF61 as a full stop, which another reading of the address would miss.
+    try:
+        host = httpx.URL(backend.base_url or "").raw_host.decode("ascii").lower().rstrip(".")
+    except (httpx.InvalidURL, ValueError, TypeError):
+        return False  # an address httpx refuses is never sent to
+    return host == "openrouter.ai" or host.endswith(".openrouter.ai")
+
+
 def request_json_mode(backend: BackendConfig, caps: HostedModelCaps | None = None) -> JsonMode:
     """The JSON mode one request uses. On OpenRouter a model's recorded capability wins (a model
     that lists only response_format cannot take a strict schema, and one that lists neither
     takes no response_format at all); everywhere else the backend's `json_mode` decides."""
-    if backend.provider == "openrouter" and caps is not None:
+    if is_openrouter(backend) and caps is not None:
         # "unknown" (the model's record could not be fetched when it was assigned) is sent as
         # JSON mode, which routes on any endpoint taking response_format, never strict.
         return "json_object" if caps.json_mode == "unknown" else caps.json_mode
@@ -1069,18 +1087,20 @@ def on_this_computer(url: str) -> bool:
     return bool(url.strip()) and netloc.classify_url(url) == netloc.THIS_COMPUTER
 
 
-def recovery_allowed(native_url: str) -> bool:
+def recovery_allowed(native_url: str, server_url: str | None = None) -> bool:
     """Whether the native recovery requests (/api/ps, keep_alive 0: after a load crash, on a
-    tier switch, in the doctor's probes) may go to `native_url`: never to an address netloc
-    classifies as the internet (D-VRAM-3 round 4), whatever the consent state, since no consent
-    covers freeing memory on a server online. This computer and the local network are
-    unchanged (whether a LAN Ollama keeps crash recovery is the owner's open decision). Logged,
-    never the address."""
-    if egress.local_address(native_url):  # the door's own rule, asked here to log the skip
+    tier switch, in the doctor's probes) may go to `native_url`: only to an Ollama on this
+    computer. One on the internet (D-VRAM-3 round 4) or elsewhere on the network (the owner's
+    decision, D-VRAM-11) is never asked, whatever the consent state: its memory is not Kestrel's
+    to free. `server_url`, when given, is the server the step ran on: a crash on another
+    computer never unloads this computer's models. Logged, never the address."""
+    if (egress.local_address(native_url)  # the door's own rule, asked here to log the skip
+            and on_this_computer(native_url)
+            and (server_url is None or on_this_computer(server_url))):
         return True
     import structlog
 
-    structlog.get_logger().info("ollama_recovery_skipped_not_local")
+    structlog.get_logger().info("ollama_recovery_skipped_not_this_computer")
     return False
 
 
@@ -1170,13 +1190,10 @@ async def unload_loaded_models(
     except (httpx.HTTPError, ValueError) as exc:
         structlog.get_logger().warning("ollama_unload_list_failed", error=type(exc).__name__)
         return 0
-    sent = 0
-    for name in names:
-        if same_model(name, keep):
-            continue
-        if await unload_model(client, native_url, name, timeout):
-            sent += 1
-    return sent
+    # Together, so a slow Ollama costs one wait and not one for each (D-LLM-39405).
+    return sum(await asyncio.gather(*(
+        unload_model(client, native_url, name, timeout)
+        for name in names if not same_model(name, keep))))
 
 
 _HTTP_HINTS = {
@@ -1357,7 +1374,7 @@ class LLMClient:
         The operator's own effort setting is sent as written, so it counts as asked."""
         if not self._reasoning_off(tier, backend, reasoning_hint):
             return False
-        if backend.hosted.reasoning_effort is not None or backend.provider != "openrouter":
+        if backend.hosted.reasoning_effort is not None or not is_openrouter(backend):
             return True
         _, tcfg = self._backend_and_tier(tier)
         return openrouter_effort_none_verified(self.settings.llm.hosted_model_caps.get(tcfg.model))
@@ -1367,7 +1384,7 @@ class LLMClient:
         that takes the field, and no operator-set effort (which always wins). The guard re-asks
         with reasoning off only when that re-ask would differ from the call that just failed."""
         backend, _ = self._backend_and_tier(tier)
-        return backend.provider in ("openrouter", "openai") and (
+        return (is_openrouter(backend) or backend.provider == "openai") and (
             backend.hosted.reasoning_effort is None
         )
 
@@ -1401,7 +1418,7 @@ class LLMClient:
             wanted = self._hosted_tier(tier, backend) and h.tier1_reasoning_off
         else:
             wanted = backend.external
-        if backend.provider != "openrouter" or not wanted or h.reasoning_effort is not None:
+        if not is_openrouter(backend) or not wanted or h.reasoning_effort is not None:
             return None
         # Only the verified shape: a record listing `include_reasoning` alone would make the
         # body builder fall back to `enabled: false`, which is not verified to stop thinking.
@@ -1418,7 +1435,7 @@ class LLMClient:
             return "schema"
         caps = (
             self.settings.llm.hosted_model_caps.get(tcfg.model)
-            if backend.provider == "openrouter"
+            if is_openrouter(backend)
             else None
         )
         return request_json_mode(backend, caps)
@@ -1433,7 +1450,6 @@ class LLMClient:
         max_tokens: int | None = None,
         schema_name: str = "response",
         timeout: float | None = None,
-        allow_external: bool = False,
         reasoning_hint: str | None = None,
         repair: bool = False,
         max_tokens_cap: int | None = None,
@@ -1445,10 +1461,9 @@ class LLMClient:
         that repair, applied only when reasoning is off for the request (or the backend is
         local), so a cap sized for the answer is never eaten by thinking. A backend marked
         `external: true` is refused unless the caller passes `approval`, the EscalationApproval
-        of a confirmed Tier 3 escalation (allow_external=True is its old untyped name, kept
-        until #230 step 9) OR the operator has turned on and acknowledged Hosted mode
-        (SPEC.md 6.4), so the worker, MCP, or any other path can never transmit operator data
-        off the machine by accident (hard rule 1).
+        of a confirmed Tier 3 escalation, OR the operator has turned on and acknowledged Hosted
+        mode (SPEC.md 6.4), so the worker, MCP, or any other path can never transmit operator
+        data off the machine by accident (hard rule 1).
         """
         backend, tcfg = self._backend_and_tier(tier)
         if backend.engine != "http":
@@ -1458,7 +1473,7 @@ class LLMClient:
             )
         from kestrel.llm.consent import escalation_confirmed
 
-        confirmed = escalation_confirmed(approval, allow_external)
+        confirmed = escalation_confirmed(approval)
         if backend.external and not confirmed:
             # A refusal for online being off is typed as the check before the request types it, so
             # the guard never reads its words as a failed connection (D-UI-20311).
@@ -1539,7 +1554,16 @@ class LLMClient:
         # longer than a Tier 1 verdict), with the explicit argument winning and 180s as the floor
         # default. A timeout is a retryable request error, never a quarantine.
         if timeout is None:
-            timeout = tcfg.timeout_s if tcfg.timeout_s is not None else 180.0
+            timeout = float(tcfg.timeout_s) if tcfg.timeout_s is not None else 180.0
+        if is_openrouter(backend) and backend.protocol != "chat_completions":
+            # Only the chat completions body has a place for OpenRouter's privacy options
+            # (D-PRIV-39101): a settings file or a restored backup that names another form for
+            # that address would send the text without them, so nothing goes.
+            raise ExternalBackendError(
+                f"backend '{tcfg.backend}' for tier '{tier}' is OpenRouter, which is sent to "
+                "only as chat completions so that its privacy options go with every request; "
+                "nothing was sent"
+            )
         if backend.protocol == "responses":
             body = build_responses_body(
                 model=tcfg.model,
@@ -1572,7 +1596,7 @@ class LLMClient:
                 schema_name=schema_name,
                 reasoning_hint=reasoning_hint,
                 caps=self.settings.llm.hosted_model_caps.get(tcfg.model)
-                if backend.provider == "openrouter"
+                if is_openrouter(backend)
                 else None,
                 repair=repair,
             )
@@ -1627,15 +1651,17 @@ class LLMClient:
                                   backend=backend if backend.external else None)
             if not backend.external and is_load_crash(r.status_code, r.text or ""):
                 # Ollama's model server died loading this model, usually with another model
-                # still loaded (#112). Free the memory and try once more. Logged: model and
-                # status only, never the prompt.
+                # still loaded (#112). Free the memory, when it is this computer's (D-VRAM-11),
+                # and try once more. Logged: model and status only, never the prompt.
                 import structlog
 
                 slog = structlog.get_logger()
                 slog.warning("ollama_load_crash", model=tcfg.model, status=r.status_code)
-                unloaded = await unload_loaded_models(
-                    client, self.settings.llm.ollama_native_url, timeout, keep=tcfg.model
-                )
+                native = self.settings.llm.ollama_native_url
+                unloaded = 0
+                if recovery_allowed(native, backend.base_url):
+                    unloaded = await unload_loaded_models(
+                        client, native, timeout, keep=tcfg.model)
                 r = await egress.send(client, url, purpose="inference", json=body,
                                       headers=headers, request_timeout=timeout,
                                       settings=self.settings, online=online, what=what)

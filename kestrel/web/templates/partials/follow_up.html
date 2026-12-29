@@ -13,7 +13,7 @@
   <button type="button" class="k-btn k-btn--primary" data-follow-up-copy>Copy draft</button>
   <p class="ap-v" role="status" id="ap-copy-status"></p>
   {% elif task and task.status == 'dead' %}
-  <p role="alert" data-k-refused>The draft could not be written. Check Models, then try again.</p>
+  <p role="alert" data-k-refused>{% if stopped %}The draft stopped partway. Draft again to try once more.{% else %}The draft could not be written. Check Models, then try again.{% endif %}</p>
   {% endif %}
   {% if not pending and not result and eligible %}
   <details><summary>Facts used for this draft</summary><dl class="ap-draft-facts">

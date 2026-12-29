@@ -13,7 +13,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from kestrel.ingest.base import RawPosting, SourceConfigError, path_segment
+from kestrel.ingest.base import RawPosting, ShapeError, SourceConfigError, path_segment
+from kestrel.ingest.board_read import read_records
 
 _BASE = "https://boards-api.greenhouse.io/v1/boards"
 
@@ -32,8 +33,10 @@ class GreenhouseAdapter:
         token = config["token"]
         url = f"{_BASE}/{token}/jobs?content=true"
         data = await client.get_json(url)
-        jobs = data.get("jobs", []) if isinstance(data, dict) else []
-        return [self._to_posting(j, token) for j in jobs if isinstance(j, dict)]
+        jobs = data.get("jobs") if isinstance(data, dict) else None
+        if not isinstance(jobs, list):
+            raise ShapeError(f"Greenhouse reply for {token} had an unexpected shape")
+        return read_records("Greenhouse", token, jobs, lambda j: self._to_posting(j, token))
 
     def _to_posting(self, j: dict, token: str) -> RawPosting:
         loc = j.get("location")

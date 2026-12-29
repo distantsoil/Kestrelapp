@@ -107,8 +107,10 @@ def test_an_install_with_no_profile_keeps_the_shipped_counts():
         ("cpu_8gb", (1, 1, 1)),
         ("mac_16gb", (2, 1, 2)),
         ("mac_32gb", (3, 2, 3)),
-        ("gpu_16gb", (4, 2, 4)),
-        ("gpu_24gb", (4, 2, 4)),
+        # At most the limit each profile declares (D-LLM-38201).
+        ("gpu_16gb", (1, 1, 1)),
+        ("gpu_24gb", (2, 2, 2)),
+        ("mac_64gb", (4, 2, 4)),
     ],
 )
 def test_a_local_profile_sets_the_counts_nobody_chose(profile, expected):
@@ -163,7 +165,7 @@ def test_an_online_tier_is_not_capped_by_the_profile():
 
 
 def test_the_profile_change_is_seen_on_the_next_load():
-    _use_profile("gpu_16gb")
+    _use_profile("mac_64gb")
     assert load_settings().concurrency.tier1 == 4
     _use_profile("cpu_8gb")
     assert load_settings().concurrency.tier1 == 1
@@ -190,7 +192,7 @@ def test_saving_the_speed_form_unchanged_keeps_the_profile_count_automatic():
     _use_profile("cpu_8gb")
     with TestClient(build_app(worker=False)) as c:
         assert c.post("/models/speed", data={"tier1": "1", "tier2": "1"}).status_code == 200
-    _use_profile("gpu_16gb")
+    _use_profile("mac_64gb")
     after = asyncio.run(effective())
     assert (after.concurrency.tier1, after.concurrency.tier2) == (4, 2)
     # A count the person does type stays theirs.
@@ -221,7 +223,8 @@ def test_the_settings_layer_reads_the_same_counts_as_the_catalog():
 
     cat = profiles.load_catalog()
     for name, prof in cat.profiles.items():
-        expected = None if prof.hosted else (prof.concurrency.tier1, prof.concurrency.tier2)
+        c = prof.concurrency
+        expected = None if prof.hosted else (min(c.tier1, c.parallel), min(c.tier2, c.parallel))
         assert config.profile_counts_for(name) == expected, name
     assert config.profile_counts_for("no_such_profile") is None
 

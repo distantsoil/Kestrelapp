@@ -14,8 +14,8 @@
   {% set changes = ck_changes %}
   <section class="k-card mo-card {{ 'mo-edge-good' if changes else 'mo-edge-info' }}" data-testid="ck-recommendation">
     <header class="mo-head"><span class="k-badge {{ 'k-badge--good' if changes else '' }}">{{ ui.icon('check' if changes else 'info') }}</span>
-      <div class="k-grow"><h3>Recommendation</h3></div>
-      <span class="k-muted" data-testid="ck-from">From your check on {{ ck_when }} · {{ ck_latest.answer_key_roles }} roles in the answer key{% if ck_latest.answer_key %} ({{ ck_latest.answer_key }}){% endif %}</span></header>
+      <div class="k-grow mo-row"><h3>Recommendation</h3>
+      <span class="k-muted" data-testid="ck-from">From your check on {{ ck_when }} · {{ ck_latest.answer_key_roles }} roles in the answer key{% if ck_latest.answer_key %} ({{ ck_latest.answer_key }}){% endif %}</span></div></header>
     {% if not ck_steps or not (ck_steps|selectattr('enough')|list) %}
       <p data-testid="ck-summary"><b>Too few rated roles to check your models yet.</b> Rate at least {{ ck_min }} roles in Calibrate, then check again.</p>
     {% else %}

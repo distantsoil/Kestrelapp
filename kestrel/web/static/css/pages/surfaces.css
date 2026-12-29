@@ -1,7 +1,7 @@
 /* Small surfaces (D-UI-152): Score again, Run now, the error page, the update banner and what's
    new, announcements and the notification list. Token colors only (tests/test_ui_tokens.py), every
    class prefixed sf-. The look follows the locked design mockup (kept privately)
-   Loaded by each fragment that needs it, so it works on converted and legacy pages alike. */
+   Loaded by base.html: a fragment that brought it painted unstyled first (D-UI-40278). */
 
 /* ----------------------------------------------------------------------------- the dialog */
 dialog.sf-dialog { padding: 0; border: 1px solid var(--line); border-radius: var(--r-xl);
@@ -67,7 +67,6 @@ a.sf-a:hover { text-decoration: underline; }
   background: var(--paper); }
 .sf-card--info { background: var(--tint-info); border-color: var(--tint-info-line); }
 .sf-card--warn { background: var(--tint-warn); border-color: var(--tint-warn-line); }
-.sf-card--bad { background: var(--bad-bg); border-color: var(--bad); }
 .sf-card p { margin: 0 0 6px; color: var(--ink); }
 .sf-card p:last-child { margin-bottom: 0; }
 .sf-stack { display: flex; flex-direction: column; gap: 8px; }
@@ -90,18 +89,7 @@ a.sf-a:hover { text-decoration: underline; }
 .sf-ln { display: flex; gap: 10px; align-items: flex-start; }
 .sf-ln > .k-ic { width: 16px; height: 16px; margin-top: 3px; color: var(--brand); }
 .sf-ln > span { flex: 1; min-width: 0; }
-.sf-list { display: flex; flex-direction: column; gap: 2px; }
-.sf-li { display: flex; align-items: center; gap: 10px; padding: 8px 10px;
-  border-radius: var(--r-md); cursor: pointer; margin: 0; }
-.sf-li:hover { background: var(--soft); }
-.sf-li > input { accent-color: var(--brand); width: 16px; height: 16px; flex: none; }
-.sf-li .sf-tx { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
-.sf-list[data-off] { opacity: .45; pointer-events: none; }
-.sf-status:empty { display: none; }
-.sf-status { font-size: var(--fs-sm); }
-.sf-status .score-again-done { color: var(--good); }
-.sf-status .score-again-error { color: var(--bad); }
-.sf-confirm[hidden], .sf-main[hidden] { display: none !important; }
+.sf-confirm[hidden] { display: none !important; }
 
 /* ----------------------------------------------------------------------------- the banner */
 .sf-bn { display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
@@ -110,7 +98,6 @@ a.sf-a:hover { text-decoration: underline; }
 /* At the top of the window, above the search row (surfaces mockup .sf-banners). */
 #update-banner:has(.sf-bn) { padding: 10px 22px 0; }
 @media (max-width: 760px) { #update-banner:has(.sf-bn) { padding: 8px 16px 0; } }
-.sf-bn--warn { background: var(--tint-warn); border-color: var(--tint-warn-line); }
 .sf-bn .sf-ic { width: 30px; height: 30px; border-radius: 8px; }
 .sf-bn .sf-ic .k-ic { width: 16px; height: 16px; }
 .sf-bn .sf-msg { flex: 1; min-width: 220px; }
@@ -120,15 +107,11 @@ a.sf-a:hover { text-decoration: underline; }
 .sf-bn .sf-more[hidden] { display: none; }
 
 /* --------------------------------------------------------------------- what's new, release */
-.sf-new { display: flex; gap: 14px; align-items: flex-start; }
-.sf-new .sf-tx > span { color: var(--muted); }
 .sf-priv { display: flex; gap: 10px; align-items: center; padding: 10px 12px;
   border-radius: var(--r-md); background: var(--good-bg); color: var(--ink); }
 .sf-priv .k-ic { color: var(--good); }
 .sf-notes h4 { margin: 10px 0 4px; font-size: var(--fs-md); }
 .sf-notes ul { margin: 0 0 6px; padding-left: 20px; }
-.sf-inline { margin: 0 0 12px; }
-.sf-inline .sf-body { padding-top: 6px; }
 
 /* ----------------------------------------------------------------------------- error page */
 .sf-err-wrap { min-height: 60vh; display: grid; place-items: center; padding: 24px 16px; }
@@ -252,7 +235,6 @@ dialog.sf-upd[open]::backdrop { animation: sf-upd-scrim var(--dur-2) ease both; 
 .sf-menu-list button { background: none; border: 0; text-align: left; padding: 7px 10px;
   border-radius: var(--r-sm); font: inherit; color: var(--ink); cursor: pointer; }
 .sf-menu-list button:hover { background: var(--soft); }
-.sf-np-foot { margin: 6px 6px 2px; color: var(--muted); font-size: 12px; }
 
 /* Score again footer: the two button groups swap in place; their wrappers add no box. */
 .sf-foot-main, .sf-foot-confirm { display: contents; }

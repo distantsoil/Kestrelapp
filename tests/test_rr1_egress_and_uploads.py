@@ -44,15 +44,15 @@ class _ExhaustedThenUnreachable:
 async def test_p3_1_a_reask_that_cannot_connect_still_counts_the_first_send():
     from kestrel.llm.guard import run_guarded
     from kestrel.pipeline import tier3
+    from tests.approval_helper import approved_guard
     from tests.test_review_round1_failing_first import _p3_model
 
     client = _ExhaustedThenUnreachable()
     res = await run_guarded(
         client,
         tier=tier3._FRONTIER_TIER,
-        messages=[{"role": "user", "content": "x"}],
         model_cls=_p3_model(),
-        allow_external=True,
+        **approved_guard([{"role": "user", "content": "x"}]),
     )
     assert client.calls == 2, "the guard did not make its reasoning-off re-ask"
     assert res.ok is False

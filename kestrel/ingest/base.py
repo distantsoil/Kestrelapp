@@ -79,14 +79,17 @@ def _at(where: str | None) -> str:
     return f" for {where}" if where else ""
 
 
-def _server_sentence(board: str, where: str | None = None) -> str:
-    return f"{board} had a problem on their side{_at(where)}. Kestrel will try again next run."
+def _server_sentence(board: str, where: str | None = None, count: int = 0) -> str:
+    tail = _outcome(count, False) if count else ""
+    return (f"{board} had a problem on their side{_at(where)}.{tail} Kestrel will try again next "
+            "run.")
 
 
 def _unread_sentence(board: str, where: str | None, count: int, kept: bool) -> str:
     at = f" at {where}" if where else ""
     done = "added without a description" if kept else "left out this run"
-    return (f"{board} did not return the details of {count} of its roles{at}. They were {done}. "
+    were = "It was" if count == 1 else "They were"
+    return (f"{board} did not return the details of {count} of its roles{at}. {were} {done}. "
             "Kestrel will try again next run.")
 
 
@@ -281,6 +284,9 @@ class PostingBatch(list):
     cannot auto-disable it."""
 
     notices: list[Notice]
+    # The careers page these were read from, set by its reader only: their ids are then matched to
+    # the stored roles before they are saved (careers_identity, D-SRC-39721).
+    page_url: str | None = None
 
     def __init__(self, items: Any = ()) -> None:
         super().__init__(items)
@@ -300,6 +306,12 @@ class PostingBatch(list):
         """Every notice's sentence, in the order they were added; None when there is none. Read
         only: an adapter adds a `Notice` instead of writing words here."""
         return " ".join(n.sentence for n in self.notices) or None
+
+
+# What asking for one page can raise when its address came from a board's reply: httpx keeps
+# InvalidURL outside HTTPError, and urllib and the link guard raise a ValueError. It costs only the
+# role it belongs to.
+PAGE_UNREAD = (httpx.HTTPError, httpx.InvalidURL, PermissionError, ValueError)
 
 
 def failure_kind(exc: BaseException) -> NoticeKind:
@@ -337,9 +349,9 @@ def rate_limited_problem(board: str, status: int = 429, where: str | None = None
     return Problem(_rate_sentence(board, where), status, NoticeKind.RATE_LIMITED, _via=_BUILT)
 
 
-def server_error(board: str, where: str | None = None) -> Notice:
-    """The one sentence for a 5xx (SRC-003)."""
-    return _built(NoticeKind.SERVER_ERROR, _server_sentence(board, where))
+def server_error(board: str, where: str | None = None, count: int = 0) -> Notice:
+    """The one sentence for a 5xx (SRC-003), with the roles it held back when known."""
+    return _built(NoticeKind.SERVER_ERROR, _server_sentence(board, where, count))
 
 
 def server_error_problem(board: str, status: int, where: str | None = None) -> Problem:
@@ -375,10 +387,53 @@ def body_empty(board: str, empty: int, total: int) -> Notice:
                   "checking: open a posting and paste its description.")
 
 
-def details_not_read(board: str, count: int, where: str) -> Notice:
-    """The notice of an adapter that left out roles whose own detail could not be read, so the
-    run is partial and says so instead of returning fewer roles in silence (D-ERR-24)."""
-    return body_unread(board, where, count)
+def _left_out(count: int, kept: bool) -> str:
+    were = "It was" if count == 1 else "They were"
+    return f"{were} left out{', and the rest were kept' if kept else ''}."
+
+
+def records_skipped(board: str, count: int, where: str | None = None, *, kept: bool) -> Notice:
+    """Records a board sent that could not be read as a job. `kept`: other jobs of it were."""
+    jobs = "1 job" if count == 1 else f"{count} jobs"
+    return Notice(NoticeKind.STOPPED, f"{board} sent {jobs} Kestrel could not read{_at(where)}. "
+                  f"{_left_out(count, kept)}")
+
+
+def jobs_alike(board: str, count: int) -> Notice:
+    """Jobs on one page that nothing tells from another: one is kept, the others counted."""
+    jobs = "1 job" if count == 1 else f"{count} jobs"
+    return Notice(NoticeKind.STOPPED, f"{board} listed {jobs} Kestrel could not tell apart from "
+                  f"another on the page. {_left_out(count, True)}")
+
+
+def list_stopped(board: str, where: str | None, count: int) -> Notice:
+    """A board whose list ended part way for a reason that is not a 429 or a 5xx."""
+    tail = _outcome(count, False) if count else ""
+    return Notice(NoticeKind.STOPPED, f"{board} stopped sending its list of roles part way"
+                  f"{_at(where)}.{tail} The roles read before that were kept. Kestrel will try "
+                  "again next run.")
+
+
+def list_short(board: str, where: str | None, count: int) -> Notice:
+    """A board whose list ended before its own count (`count` 0 when it gives none)."""
+    if not count:
+        said = "did not send all of its jobs"
+    else:
+        said = f"says it has {count} more {'job' if count == 1 else 'jobs'} than it sent"
+    return Notice(NoticeKind.STOPPED, f"{board} {said}{_at(where)}. The jobs it sent were kept. "
+                  "Kestrel will try again next run.")
+
+
+def board_capped(board: str, where: str | None, limit: int, left: int) -> Notice:
+    """Kestrel's own limit on the jobs it reads from one board (`left` 0 when the board does not
+    say how many it has). Not a failure; a health check ignores it."""
+    first = "job" if limit == 1 else f"{limit} jobs"
+    if left:
+        rest = f"{left} more {'was' if left == 1 else 'were'} left out."
+    else:
+        rest = "Any others were left out."
+    return _built(NoticeKind.CAPPED, f"Kestrel read the first {first} from {board}{_at(where)}, "
+                  f"its limit for one run. {rest}")
 
 
 def capped(board: str, where: str, count: int, limit: int) -> Notice:

@@ -9,13 +9,19 @@ pages can be followed one level. Pure functions, no network, no model."""
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
+from collections import Counter, defaultdict
+from collections.abc import Iterator
 from datetime import UTC, date, datetime
 from html.parser import HTMLParser
+from itertools import count
 from typing import Any
 from urllib.parse import urldefrag, urljoin, urlsplit
 
 from kestrel.ingest.base import RawPosting
+from kestrel.ingest.normalize import _description
 
 MAX_NODES = 5000  # JSON-LD dicts examined per page; a page with more is not a careers list
 _INTERVALS = {"HOUR": "hour", "DAY": "day", "MONTH": "month", "YEAR": "year"}
@@ -211,16 +217,25 @@ def job_postings(html: str, page_url: str) -> list[dict]:
     return found
 
 
+def title_of(obj: dict) -> str | None:
+    return _text(obj.get("title")) or _text(obj.get("name"))
+
+
+def is_stub(obj: dict) -> bool:
+    """True for a job whose title or text is only on a page of its own."""
+    return not title_of(obj) or not _text(obj.get("description"))
+
+
 def to_raw_posting(
     obj: dict, page_url: str, *, org_fallback: str | None = None, today: date | None = None
 ) -> RawPosting | None:
     """The RawPosting for one JobPosting, or None when it has no title or no description, or is
     past its `validThrough` date (an expired role is not an opening)."""
-    title, body = _text(obj.get("title")) or _text(obj.get("name")), _text(obj.get("description"))
+    title, body = title_of(obj), _text(obj.get("description"))
     if not title or not body or is_expired(obj, today):
         return None
-    url = _text(obj.get("url"))
-    url = urldefrag(urljoin(page_url, url))[0] if url else page_url
+    named = _text(obj.get("url"))
+    url = urldefrag(urljoin(page_url, named))[0] if named else page_url
     remote = obj.get("jobLocationType") == "TELECOMMUTE"
     place = _place(obj.get("jobLocation"))
     if remote and not place:
@@ -250,5 +265,116 @@ def to_raw_posting(
         comp_currency=currency if low is not None or high is not None else None,
         comp_interval=interval,
         date_posted=posted[:10] if posted else None,
-        raw={"validThrough": _text(obj.get("validThrough")), "identifier": ident},
+        raw={"validThrough": _text(obj.get("validThrough")), "identifier": ident,
+             "linked": named is not None},
     )
+
+
+# Parameters that say where a visitor came from or which visit it is, never which job. Anything not
+# named here may be the job's own id, so it stays (D-SRC-39724).
+_TRACKING = {
+    "gclid", "gbraid", "wbraid", "dclid", "fbclid", "msclkid", "ttclid", "twclid", "li_fat_id",
+    "igshid", "mc_cid", "mc_eid", "_ga", "_gl", "gh_src", "sid", "sessionid", "session_id",
+    "phpsessid", "jsessionid",
+}
+
+
+def _tracks(name: str) -> bool:
+    return name.lower().startswith("utm_") or name.lower() in _TRACKING
+
+
+def plain_link(url: str) -> str:
+    """The link without its tracking parameters, for comparing two links; never fetched."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return url
+    path = re.sub(r";jsessionid=[^/;]*", "", parts.path, flags=re.IGNORECASE)
+    query = "&".join(q for q in parts.query.split("&") if not _tracks(q.partition("=")[0]))
+    return parts._replace(path=path, query=query, fragment="").geturl()
+
+
+def number_of(ident: str | None) -> str | None:
+    """The identifier when it can be a job number: one with a digit in it. A bare word is a
+    company or a department."""
+    return ident if ident and any(c.isdigit() for c in ident) else None
+
+
+def words_of(title: str | None, place: str | None, text: str | None) -> tuple[str, str, str]:
+    """A job's title, place and text in the form two readings are compared in; the text, which can
+    be long, as a digest."""
+    body = " ".join((text or "").split()).encode("utf-8", "surrogatepass")
+    return (title or "").strip(), (place or "").strip(), hashlib.sha256(body).hexdigest()
+
+
+def job_text(posting: RawPosting) -> str | None:
+    """A posting's text as Kestrel stores it."""
+    try:
+        return _description(posting)
+    except (ValueError, TypeError, AttributeError, LookupError, RecursionError):
+        return posting.description_html  # one odd text never costs the page its other jobs
+
+
+def job_words(posting: RawPosting) -> tuple[str, str, str]:
+    """`words_of` a posting."""
+    return words_of(posting.title, posting.location_raw, job_text(posting))
+
+
+def link_ids(posting: RawPosting) -> Iterator[str]:
+    """Ids for a job that no identifier or link of its own names: its link with its title and
+    place, then the same numbered."""
+    base = f"{posting.url}#{posting.title}|{posting.location_raw or ''}"
+    yield base
+    for n in count(2):
+        yield f"{base}|{n}"
+
+
+def distinct_ids(postings: list[RawPosting], page_url: str) -> tuple[list[RawPosting], int]:
+    """The jobs of one page, each under an id of its own, and how many were left out because
+    nothing tells them from another.
+
+    The same job listed twice is one: the same identifier, link, title, place and text; or, for a
+    job page that names no link, the same number, title, place and text. Left out and counted is a
+    copy whose link is not its own (every job has it, or none), so it may be a second opening. An
+    identifier several jobs share is not a job's id: some sites put the company there."""
+    words = {id(p): job_words(p) for p in postings}
+    by_link: dict[str, set] = defaultdict(set)
+    by_number: dict[str, set] = defaultdict(set)
+    for p in postings:
+        by_link[plain_link(p.url or "")].add(words[id(p)])
+        by_number[_ident(p) or ""].add(words[id(p)])
+    jobs: list[RawPosting] = []
+    urls: dict[tuple, str | None] = {}
+    numbered: set[tuple] = set()
+    alike = 0
+    for p in postings:
+        ident, link = _ident(p), plain_link(p.url or "")
+        number = number_of(ident) if len(by_number[ident or ""]) == 1 else None
+        if number and not (p.raw or {}).get("linked") and (number, words[id(p)]) in numbered:
+            continue
+        key = (ident, link, words[id(p)])
+        if key in urls:
+            own = link != plain_link(page_url) and len(by_link[link]) == 1 and urls[key] == p.url
+            alike += not (own or number)
+            continue
+        urls[key] = p.url
+        numbered.add((ident, words[id(p)]))
+        jobs.append(p)
+    ids = Counter(p.external_id for p in jobs)
+    links = Counter(plain_link(p.url or "") for p in jobs)
+    given = {p.external_id for p in jobs if ids[p.external_id] == 1}
+    for p in jobs:
+        if ids[p.external_id] == 1:
+            continue
+        link = plain_link(p.url or "")
+        own_link = p.url if link != plain_link(page_url) and links[link] == 1 else None
+        others = link_ids(p)
+        p.external_id = own_link or next(others)
+        while p.external_id in given:
+            p.external_id = next(others)
+        given.add(p.external_id)
+    return jobs, alike
+
+
+def _ident(posting: RawPosting) -> str | None:
+    return (posting.raw or {}).get("identifier")

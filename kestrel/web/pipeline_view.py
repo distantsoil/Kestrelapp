@@ -127,6 +127,11 @@ def _money(value: float, currency: str | None) -> str:
     return f"{head}{value:,.0f}"
 
 
+def one_end(lo: float | None, hi: float | None) -> str:
+    """The words after pay with one stated end: "$85,000 or more", "$90,000 or less"."""
+    return " or more" if lo and hi is None else " or less" if hi and lo is None else ""
+
+
 def pay_text(opp) -> str:
     """"$118,000 to $142,000", "$552 to $650 a day", or "" when no pay was posted or inferred.
     A pay the model or the pay corpus estimated (comp_source "inferred") ends in "est.": it is
@@ -143,7 +148,7 @@ def pay_text(opp) -> str:
         getattr(opp, "comp_interval", None) or "", ""
     )
     est = " est." if getattr(opp, "comp_source", None) == "inferred" else ""
-    return f"{text}{unit}{est}"
+    return f"{text}{unit}{one_end(lo, hi)}{est}"
 
 
 def is_estimate(opp) -> bool:

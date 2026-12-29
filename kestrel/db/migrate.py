@@ -40,7 +40,8 @@ def optimize_db(target: Path) -> None:
 
 
 def run_migrations(db_path: str | Path | None = None) -> None:
-    """Upgrade the database at db_path (default: the app DB) to head."""
+    """Upgrade the database at db_path (default: the app DB) to head. A start of Kestrel calls
+    services.unfinished.open_database instead, which first ends what an earlier stop left."""
     paths.ensure_dirs()
     target = Path(db_path) if db_path else paths.db_path()
     with paths.resource_path(paths.packaged_migrations()) as mig_dir:

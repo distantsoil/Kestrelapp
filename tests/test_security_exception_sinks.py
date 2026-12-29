@@ -701,27 +701,6 @@ def test_score_again_model_list_failure_names_the_provider_and_nothing_else(monk
     _nothing_of_it(why)
 
 
-# --- Role page: the decision panel
-def test_decision_panel_for_a_vanished_role_does_not_echo_the_callers_error(monkeypatch):
-    from kestrel.web import routes_pages
-    from kestrel.web.pages import opportunity_actions as oa
-    from tests.test_pursuit_board import _fresh, _seed
-
-    async def bad(*_a, **_k):
-        raise UserFacingError(f"Could not write {PLANTED}")
-
-    async def gone(session, opp_id):
-        return None
-
-    monkeypatch.setattr(oa, "add_to_list", bad)
-    monkeypatch.setattr(routes_pages, "decision_context", gone)
-    client = _fresh()
-    opp_id, _pid = _seed(track="employment", status="shortlisted")
-    r = client.post(f"/opportunities/{opp_id}/add")
-    assert "Opportunity not found." in r.text
-    _nothing_of_it(r.text)
-
-
 # --- Model check promote: tuning a model
 def _gpu_machine_with(monkeypatch, tag: str) -> None:
     """The Models screen tests' world: a GPU machine, Ollama up, the base models present."""

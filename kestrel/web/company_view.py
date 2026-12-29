@@ -16,6 +16,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kestrel.db.base import utcnow_iso
+from kestrel.db.enums import REPLIED_STATUSES as _REPLIED
 from kestrel.db.models import (
     Contact,
     ContactImport,
@@ -25,7 +26,7 @@ from kestrel.db.models import (
     Pursuit,
 )
 from kestrel.errors import refusal_shown
-from kestrel.phone import display_only, locale_region
+from kestrel.phone import display_only
 from kestrel.research import org_summary as osum
 from kestrel.research.connections import KEPT_SOURCE, SOURCE, connection_paths
 from kestrel.services.pursuit_board import stage_name
@@ -49,12 +50,6 @@ SOURCE_KINDS = {
     "search": "Web search result",
     "pasted": "Text you pasted",
 }
-# Pursuit statuses that mean the company answered (a rejection is an answer). Applied, ghosted,
-# withdrawn and the pre-application steps are not.
-_REPLIED = frozenset(
-    {"screening", "interviewing", "final", "offer", "accepted", "rejected",
-     "conversation", "scoping", "proposal_sent", "negotiating", "won", "lost"}
-)
 _GOOD = frozenset({"offer", "accepted", "won", "interviewing", "final", "conversation", "scoping"})
 _BAD = frozenset({"rejected", "lost"})
 
@@ -416,8 +411,18 @@ async def _drafts_for(session: AsyncSession, contact_ids: list[int]) -> dict[int
 
 
 def _phone_shown(text: str | None) -> str | None:
-    """A contact's phone formatted for display; the stored text is never rewritten (D-PHONE-2)."""
-    return display_only(text, locale_region()) if text else None
+    """A contact's phone formatted for display, under the home country the person chose beside
+    their own number (SPEC-INTERFACES 2.1a); the stored text is never rewritten (D-PHONE-2)."""
+    return display_only(text, _home_country()) if text else None
+
+
+def _home_country() -> str | None:
+    """The chosen home country, or None (the computer's own region) while none is chosen."""
+    from kestrel.db.enums import TRACKS
+    from kestrel.pipeline.profile import operator_block
+
+    chosen = ((operator_block(track) or {}).get("phone_country") for track in TRACKS)
+    return next((str(c) for c in chosen if c), None)
 
 
 async def public_contacts(session: AsyncSession, org_id: int) -> list[dict[str, Any]]:

@@ -158,7 +158,7 @@ percentages; "2,5" is not 25). A number in the story found in no sketch or proof
 Named details are not checked (deferred).
 
 **Version history.** `cover/v4` (D-LETTER-2: accepted stories are a third source, with their own claim keys), `cover/v3` and `engagement_outline/v3` (D-UI-241: first person, to the employer or organization), `cover/v2`, `engagement_outline/v2`, `story_consolidate/v4` (D-STORY-219: a reflection only when a sketch or a note states one, otherwise empty), `story_consolidate/v3` (D-LLM-13: themes narrowed to the 8 behavioral themes with at most 3 per story, and the story prompt names the plain-writing rules it should avoid up front), `story_consolidate/v2`,
-`mock_critique/v2`, `negotiate/v2`, `analytics_summary/v2`, `interview_questions/v2`,
+`mock_critique/v2`, `negotiate/v3` (D-LLM-39753: the key of each situation is in the prompt, and `scenario` is an enum of the keys asked for), `negotiate/v2`, `analytics_summary/v2`, `interview_questions/v2`,
 `org_summary/v2`, `follow_up/v2` (the block). `evaluate/v2` is unchanged. The `/v1` files stay for stored rows; a queued
 follow-up task written under `follow_up/v1` is drafted with `v2`.
 
@@ -2055,7 +2055,7 @@ mechanism; a single 0.35 signal means little, three of them mean something is ha
 
 ## P11 — Negotiation Scripts
 
-**Version:** `negotiate/v2` · **Tier:** `tier3` · **Temp:** 0.4 · **Max tokens:** 2500
+**Version:** `negotiate/v3` · **Tier:** `tier3` · **Temp:** 0.4 · **Max tokens:** 2500
 
 ### System
 
@@ -2089,6 +2089,9 @@ Hard rules:
 
 6. Voice: direct, confident, warm, unhurried. Not adversarial and not apologetic.
    Never open with "I hate to ask" or "I know this might be difficult".
+
+7. Script only the situations listed, one script for each. Each line gives the situation's key,
+   then what it means. Set "scenario" to that key exactly as written.
 ```
 
 ### Schema
@@ -2105,7 +2108,7 @@ Hard rules:
         "type": "object",
         "required": ["scenario", "script", "justification_basis", "likely_pushback", "response_to_pushback"],
         "properties": {
-          "scenario":            { "type": "string" },
+          "scenario":            { "type": "string", "enum": ["<the keys asked for in this call>"] },
           "script":              { "type": "string" },
           "justification_basis": { "type": "string" },
           "likely_pushback":     { "type": "string" },
@@ -2118,6 +2121,12 @@ Hard rules:
   }
 }
 ```
+
+`scenario` is built per call (the P3 and P13 pattern): an enum of the situations asked for, whose
+keys are listed in the prompt beside their meaning. Any other value is a validation failure: one
+repair, then quarantine. `competing_offer` is asked for only when a real, open offer is recorded for
+another application (`SPEC-MODULES.md` 4.3), and with none recorded a script that claims
+one in a known wording is left out in code and the page says that none is recorded (D-LLM-39754). When nothing is left to ask for, no call is made.
 
 ---
 

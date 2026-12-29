@@ -48,6 +48,7 @@ ISSUED: tuple[str, ...] = (
     "STA-006",
     "STA-007",
     "STA-008",
+    "STA-009",
     # ---- DAT
     "DAT-001",
     "DAT-002",
@@ -202,6 +203,7 @@ FROZEN_TITLES: dict[str, str] = {
     "STA-006": "The local server did not answer",
     "STA-007": "The last session is still closing",
     "STA-008": "The start was canceled",
+    "STA-009": "A Kestrel command is running",
     # ---- DAT
     "DAT-001": "Backup file not usable",
     "DAT-002": "Data file not copied",

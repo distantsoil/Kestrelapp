@@ -17,12 +17,14 @@ from kestrel.llm import consent
 from tests.browser import (
     LINES_JS,
     TIMER_PROBE_JS,
+    _wrap_browser,
     assert_page_remounts_clean,
     launch_sync,
     wait_for_layout,
 )
 from tests.browser_plugin import browser_artifacts  # noqa: F401
 from tests.model_check_seed import seed_check, seed_labels
+from tests.shot_dir import save_shot
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("KESTREL_LIVE_BROWSER") != "1",
@@ -53,10 +55,11 @@ def _overlaps(a, b) -> bool:
 
 
 @pytest.fixture
-def live(monkeypatch):
-    """A server on the test's own throwaway data directory, a seeded check and a browser. The
-    Ollama probe and hardware are patched so the page does not depend on the machine."""
-    from playwright.sync_api import sync_playwright
+def live(request, monkeypatch):
+    """A server on the test's own throwaway data directory, a seeded check and a browser (WebKit
+    when a test asks for it by parameter). The Ollama probe and hardware are patched so the page
+    does not depend on the machine."""
+    from playwright.sync_api import Error, sync_playwright
 
     from kestrel import paths
     from kestrel.db import migrate
@@ -72,7 +75,13 @@ def live(monkeypatch):
     seed_labels(9)
     seed_check(changes=1)
     with running_server(worker=False) as base, sync_playwright() as p:
-        browser = launch_sync(p)
+        if getattr(request, "param", "chromium") == "webkit":
+            try:
+                browser = _wrap_browser(p.webkit.launch())
+            except Error as exc:  # not installed: say so, never pass silently
+                pytest.skip(f"WebKit is not installed ({str(exc)[:60]})")
+        else:
+            browser = launch_sync(p)
         yield base, browser
         browser.close()
 
@@ -127,6 +136,40 @@ def test_no_overlap_no_wrapping_no_sideways_scroll(live, path, theme, width):
         # The shell's scene band runs to the window edge (the page padding sits inside it).
         assert scene["r"] <= width + 1
         assert not page.query_selector("#announcement-slot")
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+# The words of a heading, not its box: a heading squeezed to no width still prints over its
+# neighbor.
+_TEXT_BOX = """el => { const r = document.createRange(); r.selectNodeContents(el);
+  const b = r.getBoundingClientRect();
+  return {t: el.textContent.trim().slice(0, 30), l: b.left, r: b.right, tp: b.top,
+          bt: b.bottom}; }"""
+
+
+@pytest.mark.parametrize("live", ["chromium", "webkit"], indirect=True)
+@pytest.mark.parametrize("theme,width,source_is", [
+    ("light", 390, "below"), ("dark", 390, "below"), ("light", 720, "beside"),
+    ("light", 1280, "beside"), ("dark", 1280, "beside")])
+def test_the_recommendation_heading_and_its_source_never_overlap(live, theme, width, source_is):
+    """D-UI-39935: under each other in a narrow window, side by side in a wide one."""
+    ctx, page, errors = _open(live, "/bench", theme, width)
+    try:
+        head = page.locator('[data-testid="ck-recommendation"] .mo-head')
+        title = head.locator("h3").evaluate(_TEXT_BOX)
+        source = head.locator('[data-testid="ck-from"]').evaluate(_TEXT_BOX)
+        assert title["t"] == "Recommendation" and source["t"].startswith("From your check on")
+        assert not _overlaps(title, source), (title, source)
+        card = page.locator('[data-testid="ck-recommendation"]').bounding_box()
+        assert max(title["r"], source["r"]) <= card["x"] + card["width"]
+        placed = "below" if source["tp"] >= title["bt"] - 1 else "beside"
+        assert placed == source_is, (title, source)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth") is True
+        page.locator('[data-testid="ck-recommendation"]').evaluate(
+            "el => el.scrollIntoView({block: 'center', behavior: 'instant'})")
+        save_shot(page, f"model-check-{theme}-{width}")
         assert not errors, errors
     finally:
         ctx.close()
@@ -524,6 +567,33 @@ _TABLES = """() => Array.from(document.querySelectorAll('.mo-page .mo-scroll'))
         const labelEnd = c.getBoundingClientRect().left + (parseFloat(pre.width) || 0);
         return [c.dataset.label, pre.content, left === null || left >= labelEnd - 1,
                 Math.round(left), Math.round(labelEnd)]; })}))"""
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_quick_screen_shows_how_often_it_agreed_on_keep_or_skip(live, width):
+    """Six roles the Quick screen kept, two of them passed on by the person: 4 of 6 agree, not
+    none because the two speak in different words (D-LEARN-39843)."""
+    import threading
+
+    from tests.model_check_seed import seed_quick_screen
+
+    # The browser fixture owns this thread's event loop, so the write runs on a thread of its own.
+    worker = threading.Thread(target=seed_quick_screen, args=(6,))
+    worker.start()
+    worker.join()
+    ctx, page, errors = _open(live, "/models", "light", width)
+    try:
+        page.locator("#mo-history summary").click()
+        page.wait_for_function("() => document.querySelector('#mo-history').open")
+        wait_for_layout(page)
+        cell = page.locator('#model-compare td[data-label="Agreement"]')
+        assert cell.count() == 1 and cell.inner_text().strip() == "67% of 6"
+        assert "For Quick screen it is keep or skip" in page.inner_text("#mo-history")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth") is True
+        assert page.evaluate(_CELLS_OUTSIDE) == [], width
+        assert not errors, errors
+    finally:
+        ctx.close()
 
 
 @pytest.mark.parametrize("theme,width", [

@@ -221,13 +221,14 @@ def test_a_server_row_written_by_the_models_page_stays_one_row(tmp_path):
     """Regrouping keeps the shape the Models page deletes by (`llm.backends.<name>`)."""
     _fresh_db()
     paths.seed_config()
-    _put("llm.backends.lan_box", {"base_url": "http://192.168.7.7:8000/v1", "json_mode": "none"})
+    _put("llm.backends.lan_box",
+         {"base_url": "http://192.168.7.7:8000/v1", "json_mode": "json_object"})
     archive = create_backup(tmp_path)
     _this_computer()
     restore_backup(archive, restore_local_settings=True)
     rows = _rows()
     assert rows["llm.backends.lan_box"] == {"base_url": "http://192.168.7.7:8000/v1",
-                                            "json_mode": "none"}
+                                            "json_mode": "json_object"}
     assert not any(k.startswith("llm.backends.lan_box.") for k in rows)
 
 
@@ -438,12 +439,12 @@ def test_unloadable_settings_here_refuse_the_opt_in(tmp_path):
 def test_a_corrupt_settings_yml_here_does_not_stop_a_restore(tmp_path, ticked):
     _fresh_db()
     paths.seed_config()
-    _put("ui.scheme", "dark")
+    _put("ui.scheme", "teal")
     archive = create_backup(tmp_path)
     _this_computer()
     (paths.config_dir() / "settings.yml").write_text("llm: [unclosed\n", encoding="utf-8")
     result = restore_backup(archive, restore_local_settings=ticked)
-    assert result.db_restored and _rows()["ui.scheme"] == "dark"
+    assert result.db_restored and _rows()["ui.scheme"] == "teal"
     assert _rows()["confidential_mode"] is True  # unknown here, so treated as on
     assert result.local_settings_refused is ticked
 

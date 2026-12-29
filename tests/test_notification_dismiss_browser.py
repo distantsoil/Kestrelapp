@@ -25,20 +25,34 @@ pytestmark = pytest.mark.skipif(
 
 PANEL = '[data-testid="notifications-panel"]'
 
-# Watches the item with this id: whether it painted the leaving state (opacity under 1 while the
-# panel is swapping), and when it left the page.
+# Watches the item with this id: whether the leaving state has a real transition, and when the
+# item left the page. The slide lasts .18 s, too short to sample by frame: the moment the panel
+# starts swapping, the item's transition is paused and read half way through.
 _WATCH_JS = """(id) => {
   const item = document.querySelector('[data-note-id="' + id + '"]');
-  window.__leave = {faded: false, removed: false, duration: 0};
-  const look = () => {
-    if (!item.isConnected) { window.__leave.removed = true; return; }
-    const cs = getComputedStyle(item);
-    window.__leave.duration = Math.max(window.__leave.duration,
-                                       parseFloat(cs.transitionDuration) || 0);
-    if (item.closest('.htmx-swapping') && parseFloat(cs.opacity) < 1) window.__leave.faded = true;
-    requestAnimationFrame(look);
-  };
-  requestAnimationFrame(look);
+  window.__leave = {faded: false, removed: false, duration: 0, held: false};
+  let read = false, slide = null;
+  // The item stays long enough to slide. This timer is set before htmx sets its own (180 ms) to
+  // remove the item, so at any speed this one fires first, unless htmx waits under .1 s.
+  document.addEventListener('htmx:beforeSwap', e => {
+    if (e.detail.target.contains(item)) setTimeout(() => {
+      window.__leave.held = item.isConnected && !!slide && slide.playState !== 'idle'; }, 100); });
+  new MutationObserver((_, seen) => {
+    if (!item.isConnected) { window.__leave.removed = true; seen.disconnect(); return; }
+    if (read || !item.closest('.htmx-swapping')) return;
+    read = true;
+    getComputedStyle(item).opacity;  // the style update that starts the transition
+    for (const a of item.getAnimations().filter(a => a.transitionProperty === 'opacity')) {
+      const ms = a.effect.getComputedTiming().duration;
+      a.pause();
+      a.currentTime = ms / 2;
+      const o = parseFloat(getComputedStyle(item).opacity);
+      window.__leave.faded = o > 0 && o < 1;
+      window.__leave.duration = ms / 1000;
+      a.play();
+      slide = a;
+    }
+  }).observe(document.body, {subtree: true, childList: true, attributeFilter: ['class']});
 }"""
 
 
@@ -108,14 +122,14 @@ def test_dismiss_slides_the_item_to_dismissed_and_restore_brings_it_back(live, t
         assert page.inner_text("#bellcount") == "2"
 
         leave = _leave(page, ids["src"], "notif-dismiss")
-        assert leave["faded"] and leave["duration"] > 0, leave
+        assert leave["faded"] and leave["duration"] >= 0.1 and leave["held"], leave
         page.wait_for_function("document.querySelector('#bellcount').textContent.trim() === '1'")
         assert page.locator(f'[data-note-id="{ids["src"]}"]').count() == 0
 
         page.get_by_test_id("notif-tab-dismissed").click()
         page.wait_for_selector(f'{PANEL}[data-tab="dismissed"] [data-note-id="{ids["src"]}"]')
         leave = _leave(page, ids["src"], "notif-restore")
-        assert leave["faded"], leave
+        assert leave["faded"] and leave["duration"] >= 0.1 and leave["held"], leave
         page.wait_for_selector(f'{PANEL}[data-tab="dismissed"] [data-testid="notif-empty"]')
         assert "No dismissed notifications." in page.inner_text('[data-testid="notif-empty"]')
 
@@ -246,5 +260,27 @@ def test_a_finished_item_shows_a_round_check_named_complete_and_no_pill(live, th
         if out:
             page.wait_for_timeout(400)  # the panel's slide, for the picture only
             page.screenshot(path=os.path.join(out, f"notif-complete-{theme}-{width}.png"))
+    finally:
+        ctx.close()
+
+
+def test_the_panel_needs_no_stylesheet_the_page_has_not_loaded(live):
+    """The bell opened on Help painted square, unstyled marks until surfaces.css arrived with the
+    list. Every sheet asked for after the page has loaded is refused here, so a panel that still
+    needs one is seen without it (D-UI-40278)."""
+    base, browser, ids = live
+    ctx = browser.new_context(viewport={"width": 1280, "height": 900},
+                              service_workers="block")  # else a sheet can skip the route below
+    try:
+        page = ctx.new_page()
+        page.goto(f"{base}/help")
+        wait_for_layout(page)
+        page.route("**/*.css*", lambda route: route.abort())
+        page.locator('[data-testid="bell"]').click()
+        item = f'{PANEL} [data-note-id="{ids["done"]}"]'
+        page.wait_for_selector(item)
+        look = page.locator(item).get_by_role("img", name="Complete", exact=True).evaluate(
+            "e => [Math.round(e.getBoundingClientRect().width), getComputedStyle(e).borderRadius]")
+        assert look == [16, "50%"]
     finally:
         ctx.close()

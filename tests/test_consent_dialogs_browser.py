@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -42,6 +43,27 @@ TRACE_JS = """(sel) => {
   const el = document.querySelector(sel);
   window.__trace = [];
   window.__changeAt = null;
+  // A slow computer can paint no frame inside the .3 s fade. The moment the hint loses is-on, its
+  // fade is paused, read part way through, and let run.
+  window.__fade = [];
+  window.__faded = 0;  // seconds the fade had played when it reached its own end
+  el.addEventListener('transitionend', e => {
+    if (e.target === el && e.propertyName === 'opacity') window.__faded = e.elapsedTime; });
+  new MutationObserver((_, seen) => {
+    if (el.classList.contains('is-on')) return;
+    getComputedStyle(el).opacity;  // the style update that starts the transition
+    for (const a of el.getAnimations().filter(a => a.transitionProperty === 'opacity')) {
+      const t = a.effect.getComputedTiming();
+      a.pause();
+      for (const f of [0.1, 0.25, 0.5]) {
+        a.currentTime = t.duration * f;
+        window.__fade.push({o: parseFloat(getComputedStyle(el).opacity), ms: t.delay + t.duration});
+      }
+      a.currentTime = 0;
+      a.play();
+    }
+    seen.disconnect();
+  }).observe(el, {attributes: true, attributeFilter: ['class']});
   // D-TEST-810: stamp the moment the tick reaches the page, so a test counts frames after it
   // and never reads wall-clock time that a busy machine stretches.
   document.addEventListener('change', () => {
@@ -147,6 +169,26 @@ def live(request, monkeypatch):
         browser.close()
 
 
+def _steps_online(*tiers: str) -> None:
+    """Point these steps at an online model, as the saved settings would. In a thread of its
+    own: Playwright's sync API owns this one's event loop."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from kestrel.db.engine import forget_engine, get_sessionmaker
+    from kestrel.db.models import Setting
+
+    async def go() -> None:
+        async with get_sessionmaker()() as s:
+            for tier in tiers:
+                await s.merge(Setting(key=f"llm.tiers.{tier}.backend", value="frontier"))
+                await s.merge(Setting(key=f"llm.tiers.{tier}.model", value="vendor/usual-model"))
+            await s.commit()
+        forget_engine()
+
+    with ThreadPoolExecutor(1) as pool:
+        pool.submit(lambda: asyncio.run(go())).result()
+
+
 def _open(live, path: str, *, reduced: bool = False, width: int = 1280):
     base, browser, ids = live
     ctx = browser.new_context(
@@ -187,11 +229,28 @@ def _tick_and_trace(page, box, hint_selector):
     return page.evaluate("window.__trace")
 
 
-def _fades(trace) -> None:
-    """The hint left by fading: some frame between the ends, and it ended hidden."""
+_HIDDEN_JS = """sel => { const el = document.querySelector(sel);
+  return getComputedStyle(el).visibility === 'hidden' && !el.getAnimations().length
+    && {o: parseFloat(getComputedStyle(el).opacity), v: 'hidden'}; }"""
+
+
+def _tick_and_fade(page, box, hint_selector) -> None:
+    """The hint left by fading: part way through it is between the ends, and it ends hidden."""
+    trace = _tick_and_trace(page, box, hint_selector)
+    # The trace stops by the clock, so on a slow computer before the fade ends: read the end too.
+    trace.append(page.wait_for_function(_HIDDEN_JS, arg=hint_selector).json_value())
+    # Two frames, so an end event of the frame that hid the hint has been delivered.
+    faded = page.evaluate("""() => new Promise(done => requestAnimationFrame(
+        () => requestAnimationFrame(() => done(window.__faded))))""")
+    assert faded >= 0.1, f"the fade never played to its end, or lasted under .1 s: {faded}"
+    _fades(trace, page.evaluate("window.__fade"))
+
+
+def _fades(trace, fade) -> None:
     ops = [round(s["o"], 3) for s in trace]
     assert ops[-1] == 0 and trace[-1]["v"] == "hidden", ops[-5:]
-    assert any(0.05 < o < 0.95 for o in ops), f"the hint snapped away, opacities: {ops[:40]}"
+    assert any(0.05 < s["o"] < 0.95 for s in fade), f"the hint snapped away: {fade}, {ops[:40]}"
+    assert max(s["ms"] for s in fade) <= 1200, f"the fade takes too long: {fade}"
     assert ops == sorted(ops, reverse=True) or max(ops) > 0.5, ops[:40]
 
 
@@ -259,7 +318,7 @@ def test_score_again_dialog_asks_before_an_online_pick_and_fades_the_hint(live):
     try:
         hint = page.locator(hint_sel)
         _unticked_press(page, send, box, hint, posts)
-        _fades(_tick_and_trace(page, box, hint_sel))
+        _tick_and_fade(page, box, hint_sel)
         with page.expect_request(lambda r: r.method == "POST" and r.url.endswith("/rescore")):
             send.click()
         assert not errors, errors
@@ -267,12 +326,10 @@ def test_score_again_dialog_asks_before_an_online_pick_and_fades_the_hint(live):
         ctx.close()
 
 
-def test_score_again_with_usual_models_online_needs_the_box_for_the_usual_pick(live, monkeypatch):
+def test_score_again_with_usual_models_online_needs_the_box_for_the_usual_pick(live):
     """The usual models are online and "Same model" is picked: the box is required, an unticked
     press shows the hint and sends nothing (no POST), as in Run now."""
-    from kestrel.web.pages import rescore
-
-    monkeypatch.setattr(rescore, "tier2_where", lambda settings: ("online", True))
+    _steps_online("tier2")
     ctx, page, errors, posts = _open(live, "/rescore/choose?opp_ids={strong}&page=1&next=/")
     dlg = page.locator('[data-testid="score-again-dialog"]')
     send = dlg.locator('[data-testid="score-again-go"]')
@@ -327,7 +384,7 @@ def test_run_now_dialog_asks_before_an_online_pick_and_fades_the_hint(live):
     ctx, page, errors, posts, send, box, hint_sel = _run_now(live)
     try:
         _unticked_press(page, send, box, page.locator(hint_sel), posts)
-        _fades(_tick_and_trace(page, box, hint_sel))
+        _tick_and_fade(page, box, hint_sel)
         with page.expect_request(lambda r: r.method == "POST" and r.url.endswith("/run-now")):
             send.click()
         assert not errors, errors
@@ -455,6 +512,308 @@ def test_the_confirm_step_opens_at_its_heading_and_a_second_enter_sends_nothing(
         ctx.close()
 
 
+# ------------------------------------------------- what each run-choice dialog sends (D-UI-40180)
+# One script runs all three. (where it opens, its test ids, its first choice, where it posts, the
+# fields every send of it carries)
+_RUN_CHOICE = {
+    "scan": ("/scan/choose", "run-now", "usual", "/scan/start", {"scope": "all"}),
+    "source": ("/sources/{source}/run-now/choose", "run-now", "usual",
+               "/sources/{source}/run-now", {}),
+    "score-again": ("/rescore/choose?opp_ids={strong}", "score-again", "same", "/rescore",
+                    {"opp_ids": "{strong}"}),
+}
+_RUN_CHOICE_SLOT = """url => {
+  document.getElementById('rc-box')?.remove();
+  const box = document.createElement('div');
+  box.id = 'rc-box';
+  box.innerHTML = '<div id="sources-panel"></div><span class="score-again">'
+    + '<button class="score-again-btn" type="button">Open</button>'
+    + '<span class="score-again-slot" id="rc-slot"></span>'
+    + '<span class="score-again-status"></span></span>';
+  document.body.appendChild(box);
+  htmx.ajax('GET', url, {target: '#rc-slot', swap: 'innerHTML'});
+}"""
+
+
+class _RunChoice:
+    """One dialog on Today; `sent` is (path, fields) of every POST it made."""
+
+    def __init__(self, live, which: str):
+        self.ids = live[2]
+        self.url, self.tid, self.first, action, always = _RUN_CHOICE[which]
+        self.action = action.format(**self.ids)
+        self.always = {k: v.format(**self.ids) for k, v in always.items()}
+        self.ctx, self.page, self.errors, _ = _open(live, "/")
+        self.sent: list[tuple[str, dict]] = []
+        self.page.on("request", self._saw)
+
+    def _saw(self, req) -> None:
+        path = urlsplit(req.url).path
+        if req.method != "POST" or path not in ("/scan/start", "/rescore", self.action):
+            return
+        fields = parse_qs(req.post_data or "", keep_blank_values=True)
+        # Values from the page the server drew: only that they ride along is asked here.
+        for name in ("online_approval", "corrections_digest", "asked"):
+            if name in fields:
+                fields[name] = ["(as drawn)"]
+        self.sent.append((path, fields))
+
+    def at(self, name: str):
+        return self.page.get_by_test_id(f"{self.tid}-{name}")
+
+    def open(self) -> None:
+        self.page.evaluate(_RUN_CHOICE_SLOT, self.url.format(**self.ids))
+        self.at("dialog").wait_for()
+        wait_for_layout(self.page)
+
+    def gone(self) -> None:
+        self.at("dialog").wait_for(state="detached")
+        wait_for_layout(self.page)
+
+    def expected(self, **fields) -> tuple[str, dict]:
+        drawn = ["online_approval", "asked"]
+        if self.tid == "score-again":
+            drawn.append("corrections_digest")
+        return self.action, {
+            **{k: [v] for k, v in {**self.always, **fields}.items()},
+            **dict.fromkeys(drawn, ["(as drawn)"]),
+        }
+
+
+@pytest.mark.parametrize("which", list(_RUN_CHOICE))
+@pytest.mark.parametrize("live", ["chromium", "webkit"], indirect=True)
+def test_a_run_choice_dialog_sends_a_local_choice_at_once_and_exactly(live, which):
+    d = _RunChoice(live, which)
+    try:
+        d.open()
+        d.at("go").click()
+        d.gone()
+        usual = {"model_choice": d.first}
+        if which == "score-again":
+            usual["model"] = "same"
+        assert d.sent == [d.expected(**usual)]
+
+        d.sent.clear()
+        d.open()
+        d.at("other").check()
+        d.at("go").click()  # nothing picked: nothing goes, focus is on the picker
+        wait_for_layout(d.page)
+        assert d.sent == []
+        assert d.at("pick-input").evaluate("el => el === document.activeElement")
+        d.at("pick-input").click()
+        d.page.locator('[role="option"][data-value="local-one:latest"]').click()
+        d.at("go").click()
+        d.gone()
+        assert d.sent == [d.expected(model_choice="other", model="local-one:latest")]
+        assert not d.errors, d.errors
+    finally:
+        d.ctx.close()
+
+
+@pytest.mark.parametrize("pick", ["another-model", "usual-models-online"])
+@pytest.mark.parametrize("which", list(_RUN_CHOICE))
+@pytest.mark.parametrize("live", ["chromium", "webkit"], indirect=True)
+def test_a_run_choice_dialog_sends_online_only_from_its_confirm_step(live, which, pick):
+    """Not on the first press, after Back, on a second press, or after a send that failed."""
+    if pick == "usual-models-online":
+        _steps_online("tier2")
+    d = _RunChoice(live, which)
+    if pick == "another-model":
+        want = d.expected(model_choice="other", model="hosted:" + MODEL, confirmed="1")
+    elif which == "score-again":
+        want = d.expected(model_choice="same", model="same", confirmed="1")
+    else:
+        want = d.expected(model_choice="usual", confirmed="1")
+
+    def ask() -> None:
+        d.open()
+        if pick == "another-model":
+            d.at("other").check()
+            _pick_hosted_model(d.page, f"{d.tid}-pick")
+        d.at("go").click()
+        d.at("confirm").wait_for()
+        wait_for_layout(d.page)
+
+    try:
+        ask()
+        assert d.sent == []
+        d.at("back").click()
+        d.at("go").click()
+        d.at("confirm").wait_for()
+        assert d.sent == []
+        d.ctx.set_offline(True)
+        d.at("send").evaluate("el => { el.click(); el.click(); }")
+        d.gone()
+        assert d.sent == [want], "two presses of Send are one send"
+        d.ctx.set_offline(False)
+        ask()  # the retry asks again
+        assert d.sent == [want]
+        d.at("send").click()
+        d.gone()
+        assert d.sent == [want, want]
+        assert not d.errors, d.errors
+    finally:
+        d.ctx.close()
+
+
+LOCAL_PICK = "kestrel-tier2:latest"
+QUICK, FULL, SIGNALS = ("The quick screen goes to", "The full review goes to",
+                        "The signals check goes to")
+
+
+@pytest.fixture
+def local_pick(monkeypatch, live):
+    """One local model that can run the full review, and a source run that reaches no board."""
+    from kestrel.web.pages import rescore, sources
+
+    async def ran(*_a, **_k):
+        return "Ran."
+
+    monkeypatch.setattr(sources, "_trigger_run", ran)
+    monkeypatch.setattr(rescore, "_local_models", lambda settings: ([LOCAL_PICK], None))
+
+
+def _choose_local(d) -> None:
+    d.at("other").check()
+    d.at("pick-input").click()
+    d.page.locator(f'[role="option"][data-value="{LOCAL_PICK}"]').click()
+
+
+# (what is online, the dialog, the choice, the steps the person must see)
+_STEP_CASES = [
+    *[("tier1", w, "usual", [QUICK]) for w in _RUN_CHOICE],
+    *[("tier1", w, "local", [QUICK]) for w in ("scan", "source")],
+    *[("tier1 tier2", w, "local", [QUICK]) for w in ("scan", "source")],
+    *[("trigger", "scan", c, [SIGNALS]) for c in ("usual", "local")],
+    *[("tier1 tier2", w, "usual", [QUICK, FULL]) for w in _RUN_CHOICE],
+]
+
+
+@pytest.mark.parametrize(("online", "which", "choice", "steps"), _STEP_CASES,
+                         ids=[f"{o.replace(' ', '+')}-{w}-{c}" for o, w, c, _ in _STEP_CASES])
+@pytest.mark.parametrize("live", ["chromium", "webkit"], indirect=True)
+def test_a_run_choice_dialog_asks_for_whichever_step_goes_online(live, local_pick, online, which,
+                                                                 choice, steps):
+    """D-UI-40200: asked, the right steps, Back and closing send nothing, a double press is one
+    send, and the server takes it."""
+    _steps_online(*online.split())
+    d = _RunChoice(live, which)
+    answers: list = []
+    d.page.on("response", lambda r: answers.append(r) if r.request.method == "POST"
+              and urlsplit(r.url).path == d.action else None)
+
+    def ask() -> None:
+        d.open()
+        if choice == "local":
+            _choose_local(d)
+        d.at("go").click()
+        d.at("confirm").wait_for()
+        wait_for_layout(d.page)
+
+    try:
+        ask()
+        text = " ".join(d.at("confirm").inner_text().split())
+        assert [s for s in (QUICK, FULL, SIGNALS) if s in text] == steps, text
+        # A model on this computer is never said to use the person's key.
+        assert d.page.locator("[data-sf-model]").is_visible() == (FULL in steps)
+        assert "vendor/usual-model" in text and LOCAL_PICK not in text
+        d.at("back").click()
+        d.at("go").click()
+        d.at("confirm").wait_for()
+        d.page.keyboard.press("Escape")
+        d.gone()
+        assert d.sent == []
+        ask()
+        d.at("send").evaluate("el => { el.click(); el.click(); }")
+        d.gone()
+        assert [f["confirmed"] for _, f in d.sent] == [["1"]]
+        assert "nothing was sent" not in answers[0].text().lower()
+        assert not d.errors, d.errors
+    finally:
+        d.ctx.close()
+
+
+@pytest.mark.parametrize("which", list(_RUN_CHOICE))
+@pytest.mark.parametrize("live", ["chromium", "webkit"], indirect=True)
+def test_a_step_switched_online_behind_the_open_dialog_is_refused_and_asked_again(live, local_pick,
+                                                                                  which):
+    _steps_online("tier1")
+    d = _RunChoice(live, which)
+    try:
+        d.open()
+        d.at("go").click()
+        d.at("confirm").wait_for()
+        assert FULL not in d.at("confirm").inner_text()
+        _steps_online("tier2")
+        with d.page.expect_response(lambda r: urlsplit(r.url).path == d.action) as got:
+            d.at("send").click()
+        assert "nothing was sent" in got.value.text().lower()
+        d.gone()
+        d.open()
+        d.at("go").click()
+        d.at("confirm").wait_for()
+        assert FULL in d.at("confirm").inner_text()
+        assert len(d.sent) == 1
+        assert not d.errors, d.errors
+    finally:
+        d.ctx.close()
+
+
+@pytest.mark.parametrize("path", [
+    "/scan/choose?page=1", "/sources/{source}/run-now/choose?page=1",
+    "/rescore/choose?opp_ids={strong}&page=1&next=/opportunities",
+])
+@pytest.mark.parametrize("live", ["chromium", "webkit"], indirect=True)
+def test_the_page_form_asks_for_the_quick_screen_too(live, local_pick, path):
+    _steps_online("tier1")
+    ctx, page, errors, posts = _open(live, path)
+    tid = "score-again" if "rescore" in path else "run-now"
+    action = page.locator("form[data-score-again-form]").get_attribute("action")
+    send, box = page.get_by_test_id(f"{tid}-go"), page.get_by_test_id(f"{tid}-ok")
+    try:
+        assert QUICK in page.locator(".k-consent__label").inner_text()
+        title = page.locator('.sf-form > .sf-sub, [data-testid="score-again-role"]').last
+        assert title.evaluate("el => el.scrollHeight <= el.clientHeight"), "the title is cut"
+        _unticked_press(page, send, box, page.locator(f"#{tid}-ok-hint"), posts)
+        box.check()
+        with page.expect_response(lambda r: urlsplit(r.url).path == action) as got:
+            send.click()
+        assert got.value.status == 303
+        assert "not_confirmed" not in got.value.headers["location"]
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize("live", ["chromium", "webkit"], indirect=True)
+def test_the_page_forms_box_is_live_only_for_a_choice_that_goes_online(live, local_pick):
+    """Score again on a local model sends nothing online, so no tick is asked for, and a tick
+    given for one choice is not carried to another."""
+    _steps_online("tier1", "tier2")
+    ctx, page, errors, posts = _open(
+        live, "/rescore/choose?opp_ids={strong}&page=1&next=/opportunities")
+    box = page.get_by_test_id("score-again-ok")
+    try:
+        box.check()
+        page.get_by_test_id("score-again-other").check()
+        page.get_by_test_id("score-again-pick-input").click()
+        page.locator(f'[role="option"][data-value="{LOCAL_PICK}"]').click()
+        assert box.is_disabled() and not box.is_checked()
+        page.get_by_test_id("score-again-same").check()
+        assert box.is_enabled() and not box.is_checked()
+        page.get_by_test_id("score-again-other").check()
+        with page.expect_response(lambda r: urlsplit(r.url).path == "/rescore") as got:
+            page.get_by_test_id("score-again-go").click()
+        assert "outcome=queued" in got.value.headers["location"]
+        # Opened with the local model already picked: not asked for either.
+        page.goto(f"{live[0]}/rescore/choose?opp_ids={live[2]['strong']}&page=1&model={LOCAL_PICK}")
+        assert page.get_by_test_id("score-again-other").is_checked()
+        assert box.is_disabled()
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
 # ------------------------------------------------------------------------------ Models change
 def _models_change(live, reduced=False):
     ctx, page, errors, posts = _open(live, "/models", reduced=reduced)
@@ -479,7 +838,7 @@ def test_models_change_asks_before_an_online_pick_and_fades_the_hint(live):
         send = form.get_by_test_id("mo-change-save")
         box = form.get_by_test_id("mo-confirm-online")
         _unticked_press(page, send, box, page.locator("#mo-confirm-online-hint"), posts)
-        _fades(_tick_and_trace(page, box, "#mo-confirm-online-hint"))
+        _tick_and_fade(page, box, "#mo-confirm-online-hint")
         with page.expect_request(lambda r: r.method == "POST" and "/models/change/" in r.url):
             send.click()
         assert not errors, errors
@@ -518,7 +877,7 @@ def test_bench_advanced_asks_before_an_online_pick_and_fades_the_hint(live):
         send = form.get_by_test_id("bench-run-btn")
         box = form.get_by_test_id("ck-adv-confirm")
         _unticked_press(page, send, box, page.locator("#ck-adv-confirm-hint"), posts)
-        _fades(_tick_and_trace(page, box, "#ck-adv-confirm-hint"))
+        _tick_and_fade(page, box, "#ck-adv-confirm-hint")
         with page.expect_request(lambda r: r.method == "POST" and r.url.endswith("/bench/run")):
             send.click()
         assert not errors, errors

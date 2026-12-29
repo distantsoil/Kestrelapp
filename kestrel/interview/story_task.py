@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 from collections.abc import Callable
 from typing import Any
 
@@ -22,6 +23,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from kestrel.config import Settings
+from kestrel.db import send_mark
 from kestrel.db.base import utcnow_iso
 from kestrel.db.models import Setting, Task
 from kestrel.errors import failure_record, shown_failure, task_failure_text
@@ -39,7 +41,7 @@ LEASE_S = 600
 _RENEW_S = 120
 # After "database is locked" a renewal is tried again this soon, doubling up to _RENEW_S.
 _RENEW_LOCK_BACKOFF_S = 5.0
-_STOPPED = "it stopped before it finished (Kestrel was closed or crashed)"
+_STOPPED = send_mark.STOPPED
 
 
 async def build_pending(session: AsyncSession) -> bool:
@@ -131,13 +133,15 @@ async def _record(sm: async_sessionmaker[AsyncSession], value: dict) -> None:
 
 
 async def _record_failed_ids(sm: async_sessionmaker[AsyncSession], task_id: int,
-                             failed_ids: list[int] | None) -> None:
+                             failed_ids: list[int] | None, *,
+                             tally: dict | None = None) -> None:
     """Record the ids of the groups a pass that raised had already failed, in the task's payload
     (D-STORY-2). The pass hands them back on the exception (stories.FAILED_IDS_ATTR) because its
     `result` is lost to the raise; writing them before `queue.fail` means the retry of this build
     reads the same skip list the give_back path would have written, so a failed group is never
-    resent. Merged with any skip list an earlier pass of this build already left behind."""
-    if not failed_ids:
+    resent. Merged with any skip list an earlier pass of this build already left behind. `tally`
+    is what the build wrote so far, kept for its last pass."""
+    if not failed_ids and tally is None:
         return
     async with sm() as s:
         task = await s.get(Task, task_id)
@@ -145,8 +149,10 @@ async def _record_failed_ids(sm: async_sessionmaker[AsyncSession], task_id: int,
             return
         payload = dict(task.payload or {})
         skip = {int(i) for i in payload.get(_SKIP_KEY) or []}
-        skip |= {int(i) for i in failed_ids}
+        skip |= {int(i) for i in failed_ids or []}
         payload[_SKIP_KEY] = sorted(skip)
+        if tally is not None:
+            payload[_TALLY_KEY] = tally
         task.payload = payload
         task.updated_at = utcnow_iso()
         await s.commit()
@@ -199,6 +205,7 @@ async def drain_story_builds(
         beat = asyncio.create_task(_renew(queue, task.id, wid))
         payload = dict(task.payload or {})
         skip = frozenset(int(i) for i in payload.get(_SKIP_KEY) or [])
+        sending = getattr(client, "settings", settings)
         try:
             async with sm() as s:
                 # Passes only when Tier 2 is online: a local model shares the GPU with scoring,
@@ -207,7 +214,7 @@ async def drain_story_builds(
                 res = await consolidate_stories(
                     s, client, settings, skip_ids=skip,
                     pass_seconds=PASS_SECONDS if _use_passes(settings) else None,
-                    halted=halted,
+                    halted=halted, stopped=functools.partial(queue.stop_reason, sending, TIER),
                 )
         except asyncio.CancelledError as exc:
             # Quit cut the pass off (D-STORY-4). The groups this pass already failed are kept in
@@ -234,6 +241,8 @@ async def drain_story_builds(
             # worker cycle, the same as the suppressed _record below.
             with contextlib.suppress(Exception):
                 await _record_failed_ids(sm, task.id, getattr(exc, FAILED_IDS_ATTR, None))
+            if await queue.hold_if_stopped(task.id, sending, TIER, worker_id=wid):
+                break  # the send was stopped, the task did not fail
             status = await queue.fail(task.id, failure_record(exc), worker_id=wid, retry=True,
                                       engine_wait=engine_unreachable(exc))
             if status == "dead":
@@ -255,13 +264,22 @@ async def drain_story_builds(
         # it skips; later passes see only what is left, so they add only what they refused.
         tally.setdefault("sketches", res.sketches)
         tally["skipped"] = res.skipped if first else int(tally.get("skipped", 0)) + res.refused
+        if res.more or res.failed_ids:
+            # When sends are stopped the task is held. What was written is saved, the groups that
+            # failed are recorded, and those that were not sent stay for the pass after the hold.
+            with contextlib.suppress(Exception):
+                await _record_failed_ids(sm, task.id, res.failed_ids, tally=tally)
+            if await queue.hold_if_stopped(task.id, sending, TIER, worker_id=wid):
+                break
         if res.more:
             # Stopped between groups at the pass deadline (D-STORY-2): what it wrote is saved,
             # and the task goes back to the queue so the worker runs searches, letters and the
             # rest before the next pass carries on. Not a failure: the attempt is refunded.
-            await queue.give_back(task.id, {
+            if await queue.give_back(task.id, {
                 **payload, _SKIP_KEY: sorted(skip | set(res.failed_ids)), _TALLY_KEY: tally,
-            }, worker_id=wid)
+            }, worker_id=wid) == "dead":  # a group got no answer: there is no next pass
+                with contextlib.suppress(Exception):
+                    await _notify_owed(sm)
             log.info("build_stories_paused", task=task.id, created=tally["created"],
                      attached=tally["attached"])
             break

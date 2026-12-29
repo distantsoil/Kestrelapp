@@ -48,6 +48,7 @@ from kestrel.ingest.base import (
     rate_limited,
     robots_refused,
 )
+from kestrel.ingest.board_read import read_records
 from kestrel.ingest.country_names import country_name
 from kestrel.ingest.http import UnsafeURLError
 
@@ -85,11 +86,8 @@ class TeamtailorAdapter:
             feed = outcome
             if not isinstance(feed, dict) or not isinstance(feed.get("items"), list):
                 raise ShapeError(f"Teamtailor feed for {domain} had an unexpected shape")
-            for item in feed["items"]:
-                posting = _from_json(item, config) if isinstance(item, dict) else None
-                if posting is not None:
-                    batch.append(posting)
-            return batch
+            return read_records(
+                "Teamtailor", domain, feed["items"], lambda item: _from_json(item, config))
         # No JSON feed: try the RSS once before saying the feeds are off.
         text = await self._get_text(f"https://{domain}/jobs.rss", client, domain, batch)
         if batch.notices:
@@ -97,8 +95,7 @@ class TeamtailorAdapter:
         if text is None:
             batch.add(feeds_off(domain))
             return batch
-        batch.extend(_from_rss(text, config))
-        return batch
+        return _from_rss(text, config)
 
     async def _get(self, url: str, client: Any, domain: str, batch: PostingBatch) -> Any:
         """The JSON feed parsed, or None when this site has none (missing, gone or not JSON).
@@ -185,7 +182,7 @@ def _from_json(item: dict, config: dict) -> RawPosting | None:
 
 
 # ------------------------------------------------------------------------------------------ RSS
-def _from_rss(text: str, config: dict) -> list[RawPosting]:
+def _from_rss(text: str, config: dict) -> PostingBatch:
     upper = text.upper()
     if "<!DOCTYPE" in upper or "<!ENTITY" in upper:
         raise AdapterError(
@@ -199,38 +196,41 @@ def _from_rss(text: str, config: dict) -> list[RawPosting]:
     if channel is None:
         raise ShapeError(f"Teamtailor RSS for {config['domain']} had an unexpected shape")
     channel_title = _strip(channel.findtext("title"))
-    out: list[RawPosting] = []
-    for item in channel.findall("item"):
-        ident = _strip(item.findtext("guid")) or _strip(item.findtext("link"))
-        if ident is None:
-            continue
-        labels: list[str] = []
-        for loc in item.findall(f"{_TT}locations/{_TT}location"):
-            label = _label(
-                _strip(loc.findtext(f"{_TT}city")), _strip(loc.findtext(f"{_TT}country"))
-            )
-            if label and label not in labels:
-                labels.append(label)
-        status = (_strip(item.findtext("remoteStatus")) or "").lower()
-        out.append(
-            RawPosting(
-                external_id=ident,
-                url=_strip(item.findtext("link")),
-                title=_strip(item.findtext("title")),
-                org_name=_strip(config.get("company_name")) or channel_title or config["domain"],
-                location_raw="; ".join(labels) or None,
-                description_html=_strip(item.findtext("description")),
-                is_remote=True if status == "remote" else None,
-                remote_hint={"remote": "Remote", "hybrid": "Hybrid"}.get(status),
-                date_posted=_rfc2822(item.findtext("pubDate")),
-                raw={
-                    "guid": ident,
-                    "department": _strip(item.findtext(f"{_TT}department")),
-                    "remoteStatus": status or None,
-                },
-            )
+    return read_records(
+        "Teamtailor", config["domain"], channel.findall("item"),
+        lambda item: _from_item(item, config, channel_title))
+
+
+def _from_item(
+    item: ElementTree.Element, config: dict, channel_title: str | None
+) -> RawPosting | None:
+    ident = _strip(item.findtext("guid")) or _strip(item.findtext("link"))
+    if ident is None:
+        return None
+    labels: list[str] = []
+    for loc in item.findall(f"{_TT}locations/{_TT}location"):
+        label = _label(
+            _strip(loc.findtext(f"{_TT}city")), _strip(loc.findtext(f"{_TT}country"))
         )
-    return out
+        if label and label not in labels:
+            labels.append(label)
+    status = (_strip(item.findtext("remoteStatus")) or "").lower()
+    return RawPosting(
+        external_id=ident,
+        url=_strip(item.findtext("link")),
+        title=_strip(item.findtext("title")),
+        org_name=_strip(config.get("company_name")) or channel_title or config["domain"],
+        location_raw="; ".join(labels) or None,
+        description_html=_strip(item.findtext("description")),
+        is_remote=True if status == "remote" else None,
+        remote_hint={"remote": "Remote", "hybrid": "Hybrid"}.get(status),
+        date_posted=_rfc2822(item.findtext("pubDate")),
+        raw={
+            "guid": ident,
+            "department": _strip(item.findtext(f"{_TT}department")),
+            "remoteStatus": status or None,
+        },
+    )
 
 
 def _rfc2822(value: str | None) -> str | None:

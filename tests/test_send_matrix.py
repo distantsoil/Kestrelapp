@@ -805,6 +805,7 @@ def fake_pdf_render(monkeypatch):
     monkeypatch.setattr(service, "render_pdf", fake)
 
 
+@pytest.mark.timeout(240)  # near 60 s on a busy Windows computer (D-TEST-40499)
 @pytest.mark.parametrize(("case", "state"), CELLS)
 def test_send_matrix_cell(case, state, wire, confidential, fake_pdf_render):
     from tests.test_settings_routes import _client

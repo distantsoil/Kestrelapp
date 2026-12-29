@@ -8,6 +8,26 @@ var CHROME = (function () {
   try { return Object.assign({desktop: false, pages: [], multi: false, cur: ''}, JSON.parse(el ? el.textContent : '{}')); }
   catch (e) { return {desktop: false, pages: [], multi: false, cur: ''}; }
 })();
+// The palette's Recent list in this browser: {e: the data epoch, refs: where each pick leads}.
+// A ref is a path of Kestrel's own ("/opportunities/12") or one of its actions; it is never a
+// title or a name (D-SEC-39637). Anything else under the key (an older build stored the rows'
+// text), and a list of another epoch (a reset or a restore), is removed, here at every page
+// load and whenever the epoch changes.
+var RECENT_KEY = 'kestrel-palette-recent';
+var RECENT_REF = /^(?:action:[a-z]+|\/(?:opportunities|orgs)\/\d+|\/[a-z][a-z0-9\/?=&#_-]*)$/;
+function recentRefs() {
+  var e = document.documentElement.getAttribute('data-k-epoch') || '', o = null;
+  try { o = JSON.parse(localStorage.getItem(RECENT_KEY) || 'null'); } catch (err) {}
+  var sound = o && !Array.isArray(o) && Object.keys(o).length === 2 && typeof o.e === 'string'
+    && Array.isArray(o.refs)
+    && o.refs.every(function (r) { return typeof r === 'string' && RECENT_REF.test(r); });
+  if (sound && e && o.e === e) return o.refs;
+  if (!sound || e) { try { localStorage.removeItem(RECENT_KEY); } catch (err) {} }
+  return [];
+}
+recentRefs();
+new MutationObserver(recentRefs).observe(document.documentElement,
+  {attributes: true, attributeFilter: ['data-k-epoch']});
 function kChrome() {
   return {
     theme: (function () { try { return localStorage.getItem('kestrel-theme') || 'auto'; } catch (e) { return 'auto'; } })(),
@@ -110,7 +130,9 @@ function kChrome() {
       this.opener = document.activeElement;
       this.q = ''; this.idx = 0; this.found = { roles: [], companies: [] };
       this.palette = true; this.more = false;
+      this.recentItems = [];
       this.render();
+      this.loadRecent();
       this.$nextTick(() => {
         const pq = this.$refs.pq;
         if (!pq) return;
@@ -118,18 +140,43 @@ function kChrome() {
         pq.setSelectionRange(pq.value.length, pq.value.length);  // after any early keys
       });
     },
-    recent() {
-      try { return JSON.parse(localStorage.getItem('kestrel-palette-recent') || '[]') || []; }
-      catch (e) { return []; }
-    },
+    // Recent (D-SEC-39637): the browser keeps only where each pick leads (recentRefs, above).
+    // The words of a role or a company come from the server each time the palette opens, as
+    // the marks and Confidential mode show them now; until it answers, and if it cannot,
+    // Recent shows nothing.
+    recentItems: [],
     remember(item) {
-      const keep = {g: item.g, t: item.t, s: item.s, ic: item.ic, href: item.href, id: item.id};
-      const list = [keep].concat(this.recent().filter(r => r.t !== item.t)).slice(0, 4);
-      try { localStorage.setItem('kestrel-palette-recent', JSON.stringify(list)); } catch (e) {}
+      const e = document.documentElement.getAttribute('data-k-epoch') || '';
+      const ref = item.href || (item.id ? 'action:' + item.id : '');
+      if (!e || !RECENT_REF.test(ref)) return;
+      const refs = [ref].concat(recentRefs().filter(r => r !== ref)).slice(0, 4);
+      try { localStorage.setItem(RECENT_KEY, JSON.stringify({e: e, refs: refs})); } catch (err) {}
+    },
+    loadRecent() {
+      const refs = recentRefs();
+      const ids = p => refs.map(r => (r.match(p) || [])[1]).filter(Boolean).join(',');
+      const roles = ids(/^\/opportunities\/(\d+)$/), orgs = ids(/^\/orgs\/(\d+)$/);
+      const show = d => {
+        const known = {};
+        this.actions.concat(this.pages, window.KPalette.SETTINGS.map(
+          x => Object.assign({g: 'Settings', ic: 'setting'}, x)))
+          .forEach(x => { known[x.href || 'action:' + x.id] = x; });
+        d.roles.forEach(x => { known[x.href] = Object.assign({g: 'Roles', ic: 'role'}, x); });
+        d.companies.forEach(x => { known[x.href] = Object.assign({g: 'Companies', ic: 'company'}, x); });
+        this.recentItems = refs.map(r => known[r]).filter(Boolean);
+        this.render();
+      };
+      if (!roles && !orgs) { show({roles: [], companies: []}); return; }
+      // no-store: a browser's kept copy of an earlier answer is not what the server says now.
+      fetch('/palette/search?roles=' + roles + '&orgs=' + orgs,
+            {credentials: 'same-origin', cache: 'no-store'})
+        .then(r => r.ok ? r.json() : null)
+        .then(d => { if (d) show(d); })
+        .catch(() => {});
     },
     render() {
       this.view = window.KPalette.results(this.q, {actions: this.actions, pages: this.pages,
-        roles: this.found.roles, companies: this.found.companies, recent: this.recent(),
+        roles: this.found.roles, companies: this.found.companies, recent: this.recentItems,
         dark: this.isDark()});
       if (this.idx >= this.view.count) this.idx = 0;
     },

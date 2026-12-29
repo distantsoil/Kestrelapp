@@ -684,6 +684,19 @@ def test_an_over_budget_run_without_a_waiver_is_a_problem_naming_every_unchecked
     assert "waiver" in problems[0]
 
 
+def test_an_over_budget_commit_says_to_run_again_and_that_proven_commits_are_kept(toy):
+    base = _two_unchecked_fix_commits(toy)
+    problems, _warnings = tf.red_first_problems(base, budget=-1, log=lambda _l: None, repo=toy)
+    assert problems[0].count("budget: run again; proven commits are kept") == 2, problems
+
+
+def test_an_over_budget_commit_says_a_red_commit_is_not_kept(toy):
+    """No record is saved for a commit that a later one proves (D-GATE-29009)."""
+    base = _two_unchecked_fix_commits(toy)
+    problems, _warnings = tf.red_first_problems(base, budget=-1, log=lambda _l: None, repo=toy)
+    assert problems[0].count("are kept, except red ones") == 2, problems
+
+
 def _waive(toy, *entries: tuple[str, str, str], decisions: str = "D-TOY-1 (invented) ok\n"):
     (toy / "the private decision log").write_text(decisions, encoding="utf-8")
     waivers = toy / "docs" / "handoff" / "red-first-waivers.toml"
@@ -2705,6 +2718,47 @@ def test_the_later_fix_is_found_in_few_runs(toy, tmp_path, monkeypatch, green):
     assert len(runs) - 1 <= 10
     late, why = tf.red_commit_proof(red, ["tests/test_calc.py"], tmp_path, toy, 0.0)
     assert late is None and "budget ended" in why
+
+
+def test_a_red_commit_runs_only_its_own_tests(toy, tmp_path, monkeypatch):
+    """The other tests of its file say nothing about it, and can take many minutes."""
+    old = "\n\ndef test_old():\n    assert add(5, 0) == 5\n"
+    _change(toy, "test: old", {"tests/test_calc.py": "from calc import add\n" + old})
+    red = _change(toy, "test: red", {"tests/test_calc.py": _ADD_TEST + old})
+    fix = _change(toy, "fix: add", {"calc.py": _FIXED})
+    real, asked = tf._pytest, []
+    monkeypatch.setattr(tf, "_pytest", lambda *a, ids=None, **k: (
+        asked.append(ids) or real(*a, ids=ids, **k)))
+    proof, why = tf.red_commit_proof(red, ["tests/test_calc.py"], tmp_path, toy, float("inf"))
+    assert why == "" and proof["green_at"] == fix
+    assert asked == [[_ADD_ID], [_ADD_ID]]
+
+
+def test_the_test_names_never_make_a_command_line_windows_refuses(toy, tmp_path, monkeypatch):
+    """Windows stops at 32,767 characters, and one commit has needed 9,300."""
+    names = [f"{n:03d}-{'x' * 100}" for n in range(400)]
+    _change(toy, "test: many", {"tests/test_many.py": (
+        "import pytest\n\n\n@pytest.mark.parametrize('name', "
+        "[f'{n:03d}-' + 'x' * 100 for n in range(401)])\n"
+        "def test_n(name):\n    assert name\n")})
+    ids = [f"tests/test_many.py::test_n[{name}]" for name in names]
+    real, longest = subprocess.run, []
+    monkeypatch.setattr(tf.subprocess, "run", lambda cmd, *a, **k: (
+        longest.append(len(subprocess.list2cmdline(cmd))) or real(cmd, *a, **k)))
+    code, outcome = tf._pytest(toy, ["tests/test_many.py"], ids=ids)
+    assert code == 0 and sorted(outcome.ids("passed")) == ids  # those named, and not the last one
+    assert max(longest) < 32_767
+
+
+def test_a_red_commit_with_a_name_pytest_cannot_collect_is_still_proven(toy, tmp_path):
+    """A shared base class is no test of its own, and naming it would run nothing at all."""
+    base = "\n\nclass Shared:\n    def test_shared(self):\n        assert add(5, 0) == 5\n"
+    red = _change(toy, "test: red", {"tests/test_calc.py": _ADD_TEST + base})
+    fix = _change(toy, "fix: add", {"calc.py": _FIXED})
+    assert "tests/test_calc.py::Shared::test_shared" in tf.own_tests(
+        red, ["tests/test_calc.py"], toy)
+    proof, why = tf.red_commit_proof(red, ["tests/test_calc.py"], tmp_path, toy, float("inf"))
+    assert why == "" and proof["green_at"] == fix
 
 
 _SAME_BEFORE = (

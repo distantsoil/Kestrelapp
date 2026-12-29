@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select, text
 from sqlalchemy.exc import OperationalError
 
 from kestrel.analytics.progress import scoring_progress
@@ -55,6 +55,57 @@ async def test_an_orphan_is_requeued_once_then_shown_stuck(sm):
         await s.commit()
     assert await requeue_orphans(sm) == {"requeued": 0, "stuck": 2}
     assert len(await _tasks(sm, t0)) == 1 and len(await _tasks(sm, t1)) == 1
+
+
+async def test_the_startup_sweep_finds_a_roles_task_by_its_index(sm):
+    """D-QUEUE-39842: with many finished tasks, the sweep must not read all of them again for
+    every waiting role. Asserted on SQLite's own plan for the statement the sweep sends."""
+    oid = await _opp(sm, "w", "t0_pass")
+    async with sm() as s:
+        s.add_all(Task(type="t1", payload={"opportunity_id": oid + 1000 + i}, status="done")
+                  for i in range(300))
+        await s.commit()
+        await s.execute(text("ANALYZE"))
+        await s.commit()
+    sent: list[tuple[str, tuple]] = []
+
+    def keep(_conn, _cur, statement, parameters, *_rest) -> None:
+        if statement.startswith("SELECT opportunity.id") and "FROM task" in statement:
+            sent.append((statement, parameters))
+
+    engine = sm.kw["bind"].sync_engine
+    event.listen(engine, "before_cursor_execute", keep)
+    try:
+        assert await requeue_orphans(sm) == {"requeued": 1, "stuck": 0}
+    finally:
+        event.remove(engine, "before_cursor_execute", keep)
+    assert len(sent) == 1
+    async with sm() as s:
+        raw = await s.connection()
+        plan = [r[3] for r in (await raw.exec_driver_sql("EXPLAIN QUERY PLAN " + sent[0][0],
+                                                         sent[0][1])).all()]
+    on_task = [step for step in plan if step.split()[1] == "task"]
+    assert on_task, plan
+    assert all("ix_task_opportunity_id (opportunity_id=?)" in step for step in on_task), plan
+
+
+async def test_a_waiting_task_whose_role_column_is_empty_is_still_seen(sm):
+    """An old row can have no value in task.opportunity_id: its payload still names the role, so
+    the role is not queued a second time. A finished one like it holds nothing back."""
+    waiting = await _opp(sm, "old", "t1_pass")
+    orphan = await _opp(sm, "over", "t1_pass")
+    async with sm() as s:
+        s.add(Task(type="t2", payload={"opportunity_id": waiting}, status="pending"))
+        s.add(Task(type="t2", payload={"opportunity_id": orphan}, status="dead"))
+        s.add(Task(type="t2", payload={"note": "names no role"}, status="pending"))
+        await s.commit()
+        await s.execute(text("UPDATE task SET opportunity_id = NULL"))
+        await s.commit()
+        assert (await s.execute(text(
+            "SELECT count(*) FROM task WHERE opportunity_id IS NOT NULL"))).scalar_one() == 0
+    assert await requeue_orphans(sm) == {"requeued": 1, "stuck": 0}
+    assert len(await _tasks(sm, waiting)) == 1
+    assert [t.status for t in await _tasks(sm, orphan)] == ["dead", "pending"]
 
 
 async def test_a_scored_role_leaves_the_record_and_others_are_left_alone(sm):

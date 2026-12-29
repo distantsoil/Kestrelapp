@@ -167,8 +167,9 @@ async def test_qualitative_ratings_are_the_operators_and_reach_the_matrix():
     await _record(base="185000")
     oid = (await _rows())[0].id
     with _client() as c:
-        r = c.post(f"/offers/{oid}/qual", data={"qual_level_scope": "4", "qual_org_risk": "2"})
-    assert r.status_code == 200
+        for axis, value in (("level_scope", "4"), ("org_risk", "2")):
+            r = c.post(f"/offers/employment/{oid}/rate", data={"axis": axis, "value": value})
+            assert r.status_code == 200
 
     o = (await _rows())[0]
     assert o.qual_json == {"level_scope": 4.0, "org_risk": 2.0}
@@ -187,9 +188,10 @@ async def test_a_rating_is_clamped_to_zero_five():
     await _record(base="185000")
     oid = (await _rows())[0].id
     with _client() as c:
-        r = c.post(f"/offers/{oid}/qual", data={"qual_level_scope": "99", "qual_org_risk": "-3"})
-    assert r.status_code == 200
-    assert (await _rows())[0].qual_json == {"level_scope": 5.0, "org_risk": 0.0}
+        for axis, value in (("level_scope", "99"), ("org_risk", "-3")):
+            r = c.post(f"/offers/employment/{oid}/rate", data={"axis": axis, "value": value})
+            assert r.status_code == 200
+    assert (await _rows())[0].qual_json == {"level_scope": 5.0}  # below zero is not a rating
 
 
 async def test_matrix_weights_are_the_operators_and_persist():
@@ -218,7 +220,8 @@ async def test_two_offers_produce_a_comparison_matrix_with_both_parts():
     ids = [o.id for o in await _rows()]
     with _client() as c:
         for oid in ids:
-            c.post(f"/offers/{oid}/qual", data={"qual_level_scope": "5", "qual_org_risk": "1"})
+            for axis, value in (("level_scope", "5"), ("org_risk", "1")):
+                c.post(f"/offers/employment/{oid}/rate", data={"axis": axis, "value": value})
         r = c.get("/offers")
 
     assert r.status_code == 200

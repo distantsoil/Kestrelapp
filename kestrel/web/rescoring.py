@@ -23,7 +23,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from kestrel.db.base import utcnow_iso
 from kestrel.db.models import Evaluation, Task
-from kestrel.queue.queue import in_flight, is_deferred
+from kestrel.db.send_mark import may_have_sent
+from kestrel.queue.queue import in_flight, is_deferred, waits_for_service
 
 TITLE = "Being scored again"
 FIRST_TITLE = "Being scored"
@@ -51,6 +52,7 @@ class Rescoring:
     typical: str | None = None
     again: bool = True  # the role already has a Tier 2 score; False: its first one
     stalled: bool = False  # deferred: it cannot run now, so nothing to watch for
+    maybe_sent: bool = False  # held, and its text may have gone online before
 
     @property
     def awaiting_ok(self) -> bool:
@@ -65,7 +67,8 @@ class Rescoring:
     @property
     def hint(self) -> str:
         if self.awaiting_ok:
-            return APPROVAL_HINT
+            return APPROVAL_HINT.replace("Nothing was sent. ", "") if self.maybe_sent \
+                else APPROVAL_HINT
         if self.stalled:
             return STALLED_HINT
         if self.state == "running":
@@ -124,24 +127,28 @@ async def rescoring_states(session: AsyncSession, opp_ids: list[int]) -> dict[in
     oid = func.json_extract(Task.payload, "$.opportunity_id")
     is_held = func.coalesce(Task.last_error, "") == APPROVAL_HOLD
     # One read for the live tasks and the ones held for the person's OK (a pending task whose
-    # last_error is the hold; in_flight leaves those out because they wait for the person).
+    # last_error is the hold; in_flight leaves those out because they wait for the person), and
+    # the ones that wait for a service to be connected, shown as stalled.
     rows = (
         await session.execute(
-            select(oid, Task.id, Task.priority, Task.status, is_deferred(), is_held).where(
+            select(oid, Task.id, Task.priority, Task.status, is_deferred(), is_held,
+                   Task.payload, Task.attempts, Task.created_at, Task.updated_at).where(
                 Task.type.in_(_TASKS),
                 oid.in_(ids),
-                or_(and_(in_flight(utcnow_iso()), ~is_held),
+                or_(and_(or_(in_flight(utcnow_iso()), waits_for_service()), ~is_held),
                     and_(Task.status == "pending", is_held)),
             )
         )
     ).all()
-    held = {int(o) for o, _t, _p, _s, _d, h in rows if h and o is not None}
+    held = {int(r[0]) for r in rows if r[5] and r[0] is not None}
+    sent = {int(r[0]) for r in rows if r[5] and r[0] is not None and may_have_sent(r)}
     live = [r[:5] for r in rows if not r[5]]
     if not live:
         if not held:
             return {}
         earlier = await _scored(session, list(held))
-        return {o: Rescoring("approval", 0, None, o in earlier) for o in held}
+        return {o: Rescoring("approval", 0, None, o in earlier, maybe_sent=o in sent)
+                for o in held}
     # Per role the task that decides it: running beats queued; of several queued, the first.
     pick: dict[int, tuple[int, int, str, bool]] = {}
     for o, tid, prio, status, deferred in live:
@@ -201,7 +208,7 @@ async def rescoring_states(session: AsyncSession, opp_ids: list[int]) -> dict[in
     if waiting_ok:
         again_ok = await _scored(session, list(waiting_ok))
         for o in waiting_ok:
-            out[o] = Rescoring("approval", 0, None, o in again_ok)
+            out[o] = Rescoring("approval", 0, None, o in again_ok, maybe_sent=o in sent)
     for o, (_tid, _prio, status, deferred) in pick.items():
         again = o in scored
         if status == "leased":

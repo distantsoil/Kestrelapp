@@ -13,7 +13,7 @@ from typing import Any
 
 import structlog
 from fastapi import APIRouter, Request
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from sqlalchemy.orm.exc import StaleDataError
 
 from kestrel import ui_events
@@ -39,7 +39,7 @@ from kestrel.web.fit import (
     fit_word_for_verdict,
     forced_words,
 )
-from kestrel.web.pipeline_view import row_view, signal_view
+from kestrel.web.pipeline_view import one_end, row_view, signal_view
 from kestrel.web.queries import (
     GROUP_ORDER,
     GROUP_ROWS,
@@ -633,7 +633,7 @@ def rule_context(detail: dict) -> tuple[RuleWhy | None, str | None]:
 
 
 def decision_extras(detail: dict) -> dict:
-    """What partials/opp_decision.html needs beyond get_detail: the fit word, the Fit line's two
+    """What the role's panels need beyond get_detail: the fit word, the Fit line's two
     opinions when the model and the scoring rules differ, the one-line Why, the Watch lines, the
     operator's own word, and the tailor link that offers the way back to this role."""
     opp, ev, override = detail["opp"], detail["ev"], detail.get("override")
@@ -658,13 +658,6 @@ def decision_extras(detail: dict) -> dict:
     if override is not None:
         mine = fit_word_for_verdict(override.operator_verdict, override.operator_score)
     rule_why, override_note = rule_context(detail)
-    master = detail.get("tailor_master")
-    tailor_href = None
-    if master is not None:
-        tailor_href = (
-            f"/renders/new?master_id={master.id}&opportunity_id={opp.id}"
-            f"&from=/opportunities/{opp.id}"
-        )
     return {
         "fit": fit,
         "model_word": model_word,
@@ -679,7 +672,7 @@ def decision_extras(detail: dict) -> dict:
         "ai_disclaimer": AI_DISCLAIMER,
         "mine": mine,
         "fit_words": FIT_WORDS,
-        "tailor_href": tailor_href,
+        "tailor_href": tailor_href(detail.get("tailor_master"), opp.id),
         "tailor_label": words(opp.track)["tailor"],
         "archive_reasons": ARCHIVE_REASONS,
         "forced_words": forced_words,
@@ -687,12 +680,6 @@ def decision_extras(detail: dict) -> dict:
         "rule_why": rule_why,
         "override_note": override_note,
     }
-
-
-async def decision_context(s, opp_id: int) -> dict | None:
-    """The full context for re-rendering partials/opp_decision.html after an action: the detail
-    page's (redacted) context, which already carries decision_extras."""
-    return await _detail_context(s, opp_id)
 
 
 def row_summary_from_json(ev_json: dict | None) -> str | None:
@@ -732,13 +719,22 @@ def _money(value: float, currency: str | None) -> str:
 def _comp_line(opp) -> str | None:
     """'$230k to $260k' (a year is the default) or '$2.2k a day'; None when nothing was parsed."""
     lo, hi = opp.comp_min, opp.comp_max
-    if lo is None and hi is None:
+    one = lo if hi is None else hi
+    if one is None:
         return None
     units = {"day": " a day", "hour": " an hour", "week": " a week", "month": " a month"}
     unit = units.get(opp.comp_interval or "", "")
     if lo is not None and hi is not None and lo != hi:
         return f"{_money(lo, opp.comp_currency)} to {_money(hi, opp.comp_currency)}{unit}"
-    return f"{_money(hi if hi is not None else lo, opp.comp_currency)}{unit}"
+    return f"{_money(one, opp.comp_currency)}{unit}{one_end(lo, hi)}"
+
+
+def tailor_href(master, opp_id: int) -> str | None:
+    """Where Tailor goes for a role, with the way back to it; None with no document to tailor."""
+    if master is None:
+        return None
+    return (f"/renders/new?master_id={master.id}&opportunity_id={opp_id}"
+            f"&from=/opportunities/{opp_id}")
 
 
 def _pick_master(masters: list, track: str):
@@ -918,6 +914,20 @@ async def opportunity_detail(request: Request, opp_id: int):
     from kestrel.web.pages.role import render_page
 
     return await render_page(request, opp_id, "evaluation")
+
+
+@router.get("/opportunities/{opp_id}/tailor")
+async def old_tailor_link(opp_id: int) -> RedirectResponse:
+    """Today up to 0.7.9 linked here, and an open tab can outlive an update (D-ARCH-40143)."""
+    from kestrel.db.models import Opportunity
+    from kestrel.web.pages.pursuits import _tailor_master
+
+    opp_id = int(opp_id)  # it is one already; a code scanner cannot tell (D-CI-40279)
+    async with sessionmaker()() as s:
+        opp = await s.get(Opportunity, opp_id)
+        master = await _tailor_master(s, opp.track) if opp is not None else None
+    return RedirectResponse(
+        tailor_href(master, opp_id) or f"/opportunities/{opp_id}", status_code=303)
 
 
 async def _questions_view(s, opp_id: int, detail: dict) -> dict:

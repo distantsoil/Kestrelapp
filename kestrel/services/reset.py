@@ -25,10 +25,12 @@ from __future__ import annotations
 
 import asyncio
 import shutil
+import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import structlog
+from sqlalchemy.exc import SQLAlchemyError
 
 from kestrel import paths
 from kestrel.errors import UserFacingError
@@ -79,8 +81,10 @@ def backup_dir() -> Path:
 
 
 def reset_everything(*, keep_keys: bool = True, backup: bool = True) -> ResetResult:
+    from kestrel.services import unfinished
     from kestrel.services.backup import create_backup
 
+    unfinished.finish()  # so the backup below is of one computer's data (D-DATA-40111)
     home = paths.data_home()
     zip_path: Path | None = None
     if backup and home.exists():
@@ -96,17 +100,20 @@ def reset_everything(*, keep_keys: bool = True, backup: bool = True) -> ResetRes
     kept: list[str] = []
     if home.exists():
         env = paths.dotenv_path()
-        # The database folder first: if anything still holds kestrel.db open, the reset stops
-        # there with the config and keys untouched, instead of half way (review finding 8).
-        for entry in sorted(home.iterdir(), key=lambda e: (e.name != "data", e.name)):
-            if keep_keys and entry.resolve() == Path(env).resolve():
-                kept.append(entry.name)
-                continue
-            if entry.is_dir() and not entry.is_symlink():
-                shutil.rmtree(entry)
-            else:
-                entry.unlink(missing_ok=True)
-            removed.append(entry.name)
+        with unfinished.clearing(keep_keys):  # stopped in here, the next start finishes it
+            # The database folder first: if anything still holds kestrel.db open, the reset stops
+            # there with the config and keys untouched, instead of half way (review finding 8).
+            for entry in sorted(home.iterdir(), key=lambda e: (e.name != "data", e.name)):
+                if entry.name == unfinished.CLEAR_MARK:
+                    continue
+                if keep_keys and entry.resolve() == Path(env).resolve():
+                    kept.append(entry.name)
+                    continue
+                if entry.is_dir() and not entry.is_symlink():
+                    shutil.rmtree(entry)
+                else:
+                    entry.unlink(missing_ok=True)
+                removed.append(entry.name)
     log.info("reset_everything", removed=removed, kept=kept, backup=str(zip_path or ""))
     return ResetResult(backup=zip_path, removed=removed, kept=kept)
 
@@ -118,15 +125,22 @@ MAINTENANCE_WAIT_S = 30.0
 # Files under the config dir that are the operator's or seeded from the package. The machine's
 # hardware_profile.json and models/ (rendered Modelfiles) are not in this list and stay.
 _CONFIG_SUFFIXES = (".yml", ".yaml")
-_CONFIG_EXTRA = ("profile.yml.bak", "profile.yml.editing", "profile.yml.incoming")
-# Generated output under the data dir: renders, prep packs, the reranker and its PCA.
-_DATA_SUBDIRS = ("documents", "prep_packs", "ml")
+_CONFIG_EXTRA = ("settings.yml.bak", "settings.yml.incoming")
+# Every side file of the profile holds the person's text: the Undo copy, one a killed save left
+# (profile.yml.editing.<random>) and the ones Start fresh keeps (profile.yml.broken-<time>).
+_PROFILE_SIDE = "profile.yml."
+# The person's files under the data dir: renders, prep packs, the reranker and its PCA, the
+# profile photo and the gold sets made from their judged roles (D-SEC-39633). What stays is
+# listed with its reason in tests/test_reset_files.py: a new folder there is added here or there.
+_DATA_SUBDIRS = ("documents", "prep_packs", "ml", "profile", "evals")
 
 
 def _clear_files(keep_keys: bool) -> tuple[list[str], list[str], list[str]]:
     """Remove the operator's files. Never raises for one file: a PDF open in a viewer on Windows
     cannot be deleted, and one locked file must not leave the app half reset (review finding
     5). Returns removed, kept, and the ones that could not be removed."""
+    from kestrel.services import unfinished
+
     removed: list[str] = []
     kept: list[str] = []
     failed: list[str] = []
@@ -142,7 +156,9 @@ def _clear_files(keep_keys: bool) -> tuple[list[str], list[str], list[str]]:
     cfg = paths.config_dir()
     if cfg.exists():
         for f in sorted(cfg.iterdir()):
-            if f.is_file() and (f.suffix in _CONFIG_SUFFIXES or f.name in _CONFIG_EXTRA):
+            # .yml.bak.N: the files earlier restores saved (backup._save_own_file).
+            if f.is_file() and (f.suffix in _CONFIG_SUFFIXES or f.name in _CONFIG_EXTRA
+                                or ".yml.bak" in f.name or f.name.startswith(_PROFILE_SIDE)):
                 _gone(f"config/{f.name}", lambda f=f: f.unlink(missing_ok=True))
             else:
                 kept.append(f"config/{f.name}")
@@ -158,6 +174,8 @@ def _clear_files(keep_keys: bool) -> tuple[list[str], list[str], list[str]]:
         for f in sorted(db.parent.glob(f"{db.name}.pre-restore*")):
             if f.is_file():
                 _gone(f"data/{f.name}", lambda f=f: f.unlink(missing_ok=True))
+    for folder in unfinished.folders():
+        _gone(f"data/{folder.name}", lambda folder=folder: shutil.rmtree(folder))
     env = paths.dotenv_path()
     if env.exists():
         if keep_keys:
@@ -219,15 +237,17 @@ async def put_back(app_mod, first=(), last=(), *, seed_config: bool = False) -> 
         raise SetupUnfinished() from first_failure
 
 
-async def _empty_tables(sessionmaker, on_emptied=None) -> int:
+async def _empty_tables(sessionmaker, on_emptied=None, *, keep_keys: bool | None = None) -> int:
     """Delete every row of every table except alembic_version, children first, in one
     transaction: either all of it goes or none of it does. The model downloads and builds this
     computer is running keep their task rows (D-QUEUE-21): the setup loop runs through a reset,
     and its models are this computer's, not the person's data. `on_emptied` is called once the
     commit has succeeded, so a caller knows the rows are gone even if closing the session fails or
-    the reset is cancelled."""
-    from kestrel.db import models as _models  # noqa: F401  (registers every table)
+    the reset is cancelled. With KEEP_KEYS given, the same transaction leaves the row that has the
+    next start clear the files when this process is stopped before it does (D-DATA-40111)."""
+    from kestrel.db import models as _models  # (registers every table)
     from kestrel.db.base import Base
+    from kestrel.services import unfinished
     from kestrel.services.model_tasks import TYPES as MODEL_TASK_TYPES
 
     tables = list(reversed(Base.metadata.sorted_tables))
@@ -237,6 +257,8 @@ async def _empty_tables(sessionmaker, on_emptied=None) -> int:
                 await s.execute(table.delete().where(table.c.type.not_in(MODEL_TASK_TYPES)))
             else:
                 await s.execute(table.delete())
+        if keep_keys is not None:
+            s.add(_models.Setting(key=unfinished.RESET_KEY, value={"keep_keys": keep_keys}))
         # A cancel can land while SQLite is still committing on its own thread, so the commit is
         # shielded and its own outcome, not the cancel, says whether the rows are gone.
         commit = asyncio.ensure_future(s.commit())
@@ -246,7 +268,33 @@ async def _empty_tables(sessionmaker, on_emptied=None) -> int:
             await asyncio.wait([commit])
             if on_emptied is not None and not commit.cancelled() and commit.exception() is None:
                 on_emptied()
+    try:
+        await _rewrite_database(sessionmaker)
+    except (SQLAlchemyError, sqlite3.Error, OSError) as exc:
+        log.warning("reset_database_not_rewritten", error_type=type(exc).__name__)
+        raise _TextLeft(len(tables)) from exc
     return len(tables)
+
+
+class _TextLeft(Exception):
+    """The rows are gone, but the file could not be rewritten: their text may still be in it."""
+
+    def __init__(self, tables: int) -> None:
+        super().__init__("the database file was not rewritten")
+        self.tables = tables
+
+
+async def _rewrite_database(sessionmaker) -> None:
+    """Rewrite the database file so the deleted rows' text is not in it, its WAL or its journal
+    (D-SEC-39638): a deleted row's pages stay in the file, readable by a text search, until the
+    file is rewritten. Raises when it cannot (a full disk, a file another program holds, a
+    reader that keeps the WAL), so the caller reports it instead of saying all is gone."""
+    async with sessionmaker() as s:
+        conn = await s.connection(execution_options={"isolation_level": "AUTOCOMMIT"})
+        await conn.exec_driver_sql("VACUUM")
+        busy = (await conn.exec_driver_sql("PRAGMA wal_checkpoint(TRUNCATE)")).first()
+        if busy is not None and busy[0]:
+            raise OSError("the WAL could not be emptied: the database is in use")
 
 
 async def reset_in_app(sessionmaker, *, keep_keys: bool = True) -> ResetResult:
@@ -254,7 +302,7 @@ async def reset_in_app(sessionmaker, *, keep_keys: bool = True) -> ResetResult:
     no backup means no reset. The worker is paused for the duration and put back the way it was;
     a unit of work already in flight when the rows go fails on its own and is logged, which is
     harmless because there is nothing left for it to finish."""
-    from kestrel.services import maintenance
+    from kestrel.services import maintenance, unfinished
     from kestrel.services.backup import create_backup
     from kestrel.web import app as app_mod
 
@@ -307,7 +355,13 @@ async def reset_in_app(sessionmaker, *, keep_keys: bool = True) -> ResetResult:
                 emptied = True
 
             try:
-                n_tables = await _empty_tables(sessionmaker, _mark_emptied)
+                try:
+                    n_tables = await _empty_tables(
+                        sessionmaker, _mark_emptied, keep_keys=keep_keys)
+                except _TextLeft as left:
+                    # Said as a file that stayed, never as a reset that worked.
+                    n_tables = left.tables
+                    failed.append("data/kestrel.db")
                 removed.append(f"{n_tables} tables emptied")
                 r, k, f = await asyncio.to_thread(_clear_files, keep_keys)
                 cleared = True
@@ -322,6 +376,8 @@ async def reset_in_app(sessionmaker, *, keep_keys: bool = True) -> ResetResult:
                 # Whatever happened once the rows were deleted, the app is put back into a working
                 # state: the seeded config, sources, layouts and fresh caches (review finding 5).
                 if emptied:
+                    # Before anything new is made here, so no later start clears it.
+                    await asyncio.to_thread(unfinished.settle)
                     try:
                         await put_back(app_mod, seed_config=True)
                     except SetupUnfinished as exc:

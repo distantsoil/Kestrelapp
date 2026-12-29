@@ -429,16 +429,19 @@ def test_a_tab_change_fades_the_new_pane_in_without_a_flash(live):
     ctx, page, errors = _page(live, "light", 1400)
     try:
         for tab in ("posting", "organization", "evaluation"):
-            page.evaluate("""() => { window.__f = [];
+            # 90 frames counted from the swap, never from the press: the request takes as long as
+            # it takes.
+            page.evaluate("""() => { window.__f = []; window.__done = false;
               const pane = document.getElementById('rl-pane');
-              const first = pane.firstElementChild; let n = 0;
+              const first = pane.firstElementChild;
               const tick = () => { const c = pane.firstElementChild;
                 if (c !== first) window.__f.push(+getComputedStyle(c).opacity
                                                  * +getComputedStyle(pane).opacity);
-                if (++n < 90) requestAnimationFrame(tick); };
+                if (window.__f.length < 90) requestAnimationFrame(tick);
+                else window.__done = true; };
               requestAnimationFrame(tick); }""")
             page.click(f'#rl-tabs a[data-tab="{tab}"]')
-            page.wait_for_timeout(1700)
+            page.wait_for_function("window.__done === true")
             seen = page.evaluate("window.__f")
             assert seen and seen[0] < 0.5, (tab, seen[:6])
             rising = all(b >= a - 0.01 for a, b in zip(seen, seen[1:], strict=False))
@@ -842,9 +845,7 @@ def test_corrections_save_moves_the_row_and_undo_restores_it(live):
         back = _row(page, _PROCESS)
         assert "rl-card--good" in back.locator("xpath=ancestor::section").get_attribute("class")
         assert page.get_by_test_id("wheel-center").text_content() == before
-        page.wait_for_function(
-            "() => !document.querySelector('#rl-cx.on')", timeout=5000
-        )
+        page.wait_for_function("() => !document.querySelector('#rl-cx.on')")
         assert not errors, errors
     finally:
         ctx.close()
@@ -861,15 +862,18 @@ def test_corrections_save_and_undo_keep_the_keyboard_on_the_row(live):
         row.get_by_test_id("match-save").focus()
         page.keyboard.press("Enter")
         page.locator(".k-toast", has_text="Saved. Now not met on this role.").wait_for()
-        page.wait_for_timeout(500)
+        page.wait_for_function(
+            "document.activeElement.getAttribute('data-testid') === 'match-undo'")
+        page.wait_for_timeout(500)  # and it stays there
         assert page.evaluate("document.activeElement.getAttribute('data-testid')") == "match-undo"
         assert page.evaluate("document.activeElement.closest('.rl-mrow').dataset.id") == \
             _row(page, _PROCESS).get_attribute("data-id")
         _row(page, _PROCESS).get_by_test_id("match-undo").focus()
         page.keyboard.press("Enter")
-        page.wait_for_function("() => !document.querySelector('[data-testid=match-pill]')",
-                               timeout=8000)
-        page.wait_for_timeout(500)
+        page.wait_for_function("() => !document.querySelector('[data-testid=match-pill]')")
+        page.wait_for_function(
+            "document.activeElement.getAttribute('data-testid') === 'match-pencil'")
+        page.wait_for_timeout(500)  # and it stays there
         assert page.evaluate("document.activeElement.getAttribute('data-testid')") == "match-pencil"
         assert not errors, errors
     finally:

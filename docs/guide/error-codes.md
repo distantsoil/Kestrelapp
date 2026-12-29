@@ -16,6 +16,7 @@ This page is generated from Kestrel's list of codes by `scripts/error_codes_tabl
 | <a id="sta-006"></a>STA-006 | **The local server did not answer.** Kestrel's local server did not answer in time, or stopped while it was starting. | If the card says the server did not answer in time, choose Try again. If it says the server stopped while starting, fix the cause named in Show details first, then choose Try again. |
 | <a id="sta-007"></a>STA-007 | **The last session is still closing.** A relaunch waited a minute, but the last Kestrel session had not finished closing. | Wait a moment, then choose Try again. |
 | <a id="sta-008"></a>STA-008 | **The start was canceled.** You chose Cancel while Kestrel was starting, so it stopped on purpose. | Choose Try again to start Kestrel, or Quit to close it. |
+| <a id="sta-009"></a>STA-009 | **A Kestrel command is running.** A Kestrel command in a terminal window is working with Kestrel's data, so the app did not start beside it. | Wait for the command to finish, or press Ctrl+C in its terminal window, then choose Try again. |
 
 ## Your data, backup and restore (DAT)
 

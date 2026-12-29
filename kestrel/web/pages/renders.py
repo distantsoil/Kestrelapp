@@ -35,14 +35,11 @@ from fastapi.responses import (
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from kestrel import paths
 from kestrel.config import Settings
 from kestrel.db.models import (
     DocMaster,
     DocRender,
     DocSection,
-    DocSlot,
-    DocVariant,
     Evaluation,
     Opportunity,
     Org,
@@ -58,12 +55,13 @@ from kestrel.docs.catalog import (
     resolve,
 )
 from kestrel.docs.render import render_html
+from kestrel.docs.service import download_name, page_changed
 from kestrel.learning.capture import choice_texts
 from kestrel.llm.consent import tier_is_hosted
 from kestrel.services import pursuit_undo
 from kestrel.services.setting_overrides import load_settings_with_db
 from kestrel.web import tailor_view as tv
-from kestrel.web.attachment import PDF_MISSING, pdf_download, pdf_not_served
+from kestrel.web.attachment import pdf_download, pdf_not_served
 from kestrel.web.deps import sessionmaker, templates
 from kestrel.web.errors import fixed_reason, plain_error
 from kestrel.web.pipeline_view import pay_text, place_text
@@ -497,11 +495,13 @@ async def _build_ctx(
         {"key": c["key"], "label": c["label"], "short": c["short"], "group": g["title"]}
         for g in ctx["groups"] for c in g["cards"] if c["optional"] and not c["hidden"]
     ]
+    changed = page_changed(settings, catalog, render)
+    stale = bool(config.get("stale")) if changed is None else changed
     ctx["guard"] = {
         "limit": settings.docs.max_pages, "pages": render.page_count,
-        "stale": bool(config.get("stale")), "optional": optional,
+        "stale": stale, "optional": optional,
         "over": bool(render.page_count and render.page_count > settings.docs.max_pages
-                     and not config.get("stale")),
+                     and not stale),
     }
     # Coverage from the role's evaluation, and the posting's words against the printed text.
     blocks = await _evaluation_blocks(session, render.opportunity_id)
@@ -552,7 +552,7 @@ async def _build_ctx(
         for g in ctx["groups"] for c in g["cards"]
     ]
     ctx["route"] = await _pick_route(session, settings, render.doc_master_id)
-    ctx["dl_name"] = render.filename or "resume.pdf"
+    ctx["dl_name"] = await download_name(session, catalog, doc.header, render.opportunity_id)
     # Suggested lines from the person's stories (#242): pending drafts are listed in their own
     # panel only, never in the preview, the cards or What Kestrel chose.
     from kestrel.web.pages.tailored_resume import panel_ctx
@@ -907,101 +907,6 @@ async def skills(request: Request, render_id: int):
     group = str(form.get("group") or "").strip()
     on = str(form.get("on") or "") == "1"
     return await _do_swap(request, render_id, f"skills:{group}", "show" if on else "hide")
-
-
-_WORDING_MAX = 2000
-
-
-def _next_key(taken: set[str]) -> str:
-    n = 1
-    while f"mine{n}" in taken:
-        n += 1
-    return f"mine{n}"
-
-
-@router.post("/renders/{render_id}/wording", response_class=HTMLResponse)
-async def edit_wording(request: Request, render_id: int):
-    """Save the operator's own typed text for one part as a NEW wording of theirs, chosen for this
-    render through the same override path as a swap; the original stays available. The Tailor
-    page no longer offers free editing (edits happen in Profile, Documents), but the route keeps
-    answering for any older caller. The operator wrote it, so it is the source of truth: the
-    verbatim check that guards model output and imports does not apply here, the same as the
-    Documents page's own "edit wording" route. The model is not involved."""
-    form = await request.form()
-    slot_key = str(form.get("slot_key") or "").strip()
-    text = str(form.get("text") or "").strip()
-    async with sessionmaker()() as s:
-        render = await s.get(DocRender, render_id)
-        if render is None:
-            return PlainTextResponse("not found", status_code=404)
-        catalog = await load_catalog(s, render.doc_master_id)
-        if catalog is None:
-            return PlainTextResponse(
-                "the document master for this render no longer exists", status_code=404
-            )
-        config = dict(render.config or {})
-        notice = None
-        from kestrel.privacy import contains_live_code
-
-        if contains_live_code(text):  # D-PRIV-1 save boundary
-            notice = "Not saved: it contains a stand-in code instead of a name."
-        elif not text or len(text) > _WORDING_MAX:
-            notice = (
-                "Not saved: type the wording first." if not text
-                else f"Not saved: a wording can be at most {_WORDING_MAX} characters."
-            )
-        elif slot_key == "summary":
-            master = await s.get(DocMaster, render.doc_master_id)
-            current = [dict(v) for v in (master.summary_variants or [])]
-            key = _next_key({str(v.get("key")) for v in current})
-            _allowed, current_choice = _choice_for(catalog, config, "summary")
-            model_choice = await _model_choice(s, render, "summary", current_choice)
-            master.summary_variants = [*current, {"key": key, "text": text}]  # a new list
-            s.add(SelectionOverride(
-                doc_render_id=render.id, opportunity_id=render.opportunity_id,
-                slot_key="summary", model_choice=model_choice, operator_choice=key,
-                **await choice_texts(s, render.doc_master_id, "summary", model_choice, key),
-            ))
-            render.config = _apply_choice(config, "summary", key)
-            notice = "Saved as a new summary wording. The original is still available."
-        else:
-            slot = (
-                await s.execute(
-                    select(DocSlot)
-                    .join(DocSection, DocSection.id == DocSlot.doc_section_id)
-                    .where(
-                        DocSlot.key == slot_key,
-                        DocSection.doc_master_id == render.doc_master_id,
-                    )
-                )
-            ).scalars().first()
-            if slot is None:
-                return PlainTextResponse(
-                    f"unknown slot key: {repr(slot_key)}", status_code=400
-                )
-            variants = (
-                await s.execute(select(DocVariant).where(DocVariant.doc_slot_id == slot.id))
-            ).scalars().all()
-            key = _next_key({v.key for v in variants})
-            chosen = (config.get("slots") or {}).get(slot_key, slot.default_variant_key)
-            base = next((v for v in variants if v.key == chosen), None)
-            s.add(DocVariant(
-                doc_slot_id=slot.id, key=key, text=text,
-                tags=list(base.tags or []) if base else [], derived=False,
-            ))
-            model_pick = await _model_choice(s, render, slot_key, chosen)
-            s.add(SelectionOverride(
-                doc_render_id=render.id, opportunity_id=render.opportunity_id,
-                slot_key=slot_key, model_choice=model_pick, operator_choice=key,
-                **await choice_texts(s, render.doc_master_id, slot_key, model_pick, key),
-            ))
-            render.config = _apply_choice(config, slot_key, key)
-            notice = "Saved as a new wording of your own. The original is still available."
-        await s.commit()
-        await s.refresh(render)
-        ctx = await _page_response(request, s, render)
-    ctx["wording_notice"] = notice
-    return templates().TemplateResponse(request, "partials/render_review.html", ctx)
 
 
 # ------------------------------------------------------------------------------ look and privacy
@@ -1383,11 +1288,12 @@ async def undo_attach(request: Request, render_id: int):
 
 @router.get("/renders/{render_id}/download")
 async def download(request: Request, render_id: int):
-    """The PDF for what the page shows now. The file is made again from the current picks when
-    they changed since it was written (or when none was written), so the download is never an
-    older version than the preview. While any line still needs the operator's pick the server
-    asks first (`anyway=1`) and records the choice on the render, so a document with an unresolved
-    pick never leaves silently; the wording used is still the operator's own text (hard rule 2)."""
+    """The PDF for what the page shows now (refresh_pdf): the stored file when it was printed from
+    this page, else a new print, so the download is never an older version than the preview. A
+    stored file that is a link is refused with its reason. While any line
+    still needs the operator's pick the server asks first (`anyway=1`) and records the choice on
+    the render, so a document with an unresolved pick never leaves silently; the wording used is
+    still the operator's own text (hard rule 2)."""
     anyway = request.query_params.get("anyway") == "1"
     async with sessionmaker()() as s:
         render = await s.get(DocRender, render_id)
@@ -1405,28 +1311,18 @@ async def download(request: Request, render_id: int):
                 config["left_unresolved"] = sorted(pending)
                 render.config = config
                 await s.commit()
-        config = dict(render.config or {})
-        path = paths.stored_pdf(render.pdf_path)  # confined to the documents folder
-        if config.get("stale") or path is None or not path.is_file():
-            try:
-                from kestrel.docs.service import refresh_pdf
+        try:
+            from kestrel.docs.service import refresh_pdf
 
-                settings = await load_settings_with_db(s)
-                fresh = await refresh_pdf(s, settings, render)
-            except Exception as exc:  # no browser on this machine: say so, never a 500
-                log.warning("tailor_pdf_failed", render_id=render_id,
-                            error_type=type(exc).__name__)
-                return PlainTextResponse(
-                    f"Could not make the PDF: {fixed_reason(exc)}", status_code=503)
-            if fresh is None:
-                return PlainTextResponse("The document this came from no longer exists.",
-                                    status_code=404)
-            render = fresh
-        path = paths.stored_pdf(render.pdf_path)
-        if path is None:
-            return PlainTextResponse(PDF_MISSING, status_code=404)
-        data, why = paths.read_servable_why(path, paths.documents_dir())
-        if data is None:
-            return PlainTextResponse(pdf_not_served(why), status_code=404)
-        name = render.filename or path.name
-    return pdf_download(data, name)
+            made = await refresh_pdf(s, await load_settings_with_db(s), render)
+        except Exception as exc:  # noqa: BLE001 (no browser here: say so, never a 500)
+            log.warning("tailor_pdf_failed", render_id=render_id,
+                        error_type=type(exc).__name__)
+            return PlainTextResponse(
+                f"Could not make the PDF: {fixed_reason(exc)}", status_code=503)
+    if made is None:
+        return PlainTextResponse("The document this came from no longer exists.",
+                                 status_code=404)
+    if made.data is None:
+        return PlainTextResponse(pdf_not_served(made.why), status_code=404)
+    return pdf_download(made.data, made.name)

@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import re
 
+import pytest
+
 from kestrel.services import notices
 
 
@@ -16,6 +18,7 @@ def test_runtime_closure_has_runtime_deps_and_no_dev_tools():
     assert not names & dev_tools
 
 
+@pytest.mark.timeout(240)  # near 60 s on a busy Windows computer (D-TEST-40499)
 def test_notices_carry_jobspy_license_text_and_copyright():
     text = notices.build_notices()
     section = text.split("python-jobspy ", 1)[1].split("=" * 78, 2)
@@ -45,6 +48,7 @@ def test_bundled_file_wins_over_a_live_build(monkeypatch, tmp_path):
     assert notices.notices_text() == "from the build\n"
 
 
+@pytest.mark.timeout(240)  # near 60 s on a busy Windows computer (D-TEST-40499)
 def test_no_notices_file_is_committed_and_no_source_counts_as_a_license():
     from importlib.resources import files
 
@@ -65,6 +69,7 @@ def test_spec_bundles_notices_and_ships_lgpl_as_plain_files():
     assert 'module_collection_mode={"pystray": "py", "Xlib": "py"}' in spec
 
 
+@pytest.mark.timeout(240)  # near 60 s on a busy Windows computer (D-TEST-40499)
 def test_linux_notices_name_the_appimage_runtime_and_its_mit_license(tmp_path):
     """The AppImage embeds AppImage/type2-runtime (MIT, statically linked with its own
     libraries), which no Python metadata describes, so the build passes its notice in (#44)."""
@@ -80,6 +85,7 @@ def test_linux_notices_name_the_appimage_runtime_and_its_mit_license(tmp_path):
     assert 'sys.platform == "linux"' in spec  # only the Linux build embeds the runtime
 
 
+@pytest.mark.timeout(240)  # near 60 s on a busy Windows computer (D-TEST-40499)
 def test_the_shipped_interface_font_and_its_license_are_in_the_notices():
     """D-UI-127: Manrope is vendored, so its OFL text ships in the notices."""
     from pathlib import Path
@@ -92,6 +98,7 @@ def test_the_shipped_interface_font_and_its_license_are_in_the_notices():
     assert "Manrope (the interface font)" in text and "SIL Open Font License" in text
 
 
+@pytest.mark.timeout(240)  # near 60 s on a busy Windows computer (D-TEST-40499)
 def test_phonenumbers_is_in_the_notices_with_its_apache_license():
     """#207, D-PHONE-1: the phone formatter's package is a runtime dependency under Apache 2.0."""
     names = {d.metadata["Name"].lower() for d in notices.runtime_closure()}

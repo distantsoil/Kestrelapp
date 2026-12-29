@@ -775,7 +775,7 @@ def test_refusal_wording_cannot_excuse_a_post_that_proceeded():
 # and sent with pdf_download (D-SEC-55).
 SERVES = re.compile(r"FileResponse|pdf_download\(")
 DELETES = re.compile(r"\.unlink\(|os\.remove|rmtree")
-STORED = re.compile(r"pdf_path|stored_pdf|stored_prep_pdf")
+STORED = re.compile(r"pdf_path|stored_pdf|stored_prep_pdf|refresh_pdf")
 
 
 def _file_routes(route_table) -> dict[str, str]:
@@ -975,11 +975,23 @@ async def _letter_state(path: str, ids: dict[str, int]) -> int:
     return ids["letter"]
 
 
+async def _named_for_its_row(own: Path, row_id: int) -> None:
+    """The control file as Kestrel would have made it for the letter: its name starts with the
+    row's id, and no other row names it. Anything else stays where it is (D-DOC-39788)."""
+    async with get_sessionmaker()() as s:
+        for row in (await s.execute(select(DocRender))).scalars():
+            row.pdf_path = str(own) if row.id == row_id else None
+        await s.commit()
+
+
 def _drive_file_route(route, where, tmp_path):
     doc = _stored(where, tmp_path, paths.documents_dir())
     prep = _stored(where, tmp_path / "prep", paths.prep_packs_dir())
     ids = asyncio.run(_file_world(str(doc), str(prep)))
     method, path = route.split(" ", 1)
+    if where == "inside" and method == "POST":
+        doc = doc.rename(doc.with_name(f"{ids['letter']}_{doc.name}"))
+        asyncio.run(_named_for_its_row(doc, ids["letter"]))
     ids["prep_pack_id"] = ids["pack"]
     ids["render_id"] = (asyncio.run(_letter_state(path, ids)) if "cover-letter" in path
                         else ids["tailored"])
@@ -993,11 +1005,26 @@ def _drive_file_route(route, where, tmp_path):
 
 
 @pytest.mark.parametrize("route", sorted(r for r in FILE_ROUTES if r.startswith("GET ")))
-def test_a_stored_path_inside_the_documents_folder_is_served(route, tmp_path, no_browser):
+def test_a_stored_path_inside_the_documents_folder_is_served(route, tmp_path, request,
+                                                             monkeypatch):
     """The control: the same request, the same route, with the file where it belongs, must serve
-    it, which proves the outside cases reach the code they are meant to test."""
-    _method, _doc, _prep, r, shown = _drive_file_route(route, "inside", tmp_path)
-    assert r.status_code == 200, f"control not served: {shown}"
+    it, which proves the outside cases reach the code they are meant to test. The seeded file has
+    no record of the page it was printed from, so the first request prints it again in its place
+    (D-DOC-39781); the second has no browser and can only serve the stored file."""
+    from kestrel.docs import render as docrender
+
+    async def printed(html):
+        return docrender.RenderedPdf(pdf=OUTSIDE_PDF, page_count=1)
+
+    with monkeypatch.context() as m:
+        m.setattr(docrender, "render_pdf", printed)
+        m.setattr(docservice, "render_pdf", printed)
+        _method, _doc, _prep, first, shown = _drive_file_route(route, "inside", tmp_path)
+    assert first.status_code == 200, f"control not served: {shown}"
+    request.getfixturevalue("no_browser")
+    with TestClient(_build_app(), raise_server_exceptions=False) as client:
+        r = client.get(first.request.url.path)
+    assert r.status_code == 200, f"stored file not served: {shown} {r.text[:200]!r}"
     assert r.content == OUTSIDE_PDF, f"control not served: {shown}"
 
 
@@ -1308,8 +1335,6 @@ SWEEP_REFUSES = {
     # try route swept just before) queues nothing and spends no try: 409 (D-UI-790).
     "/runs/quarantine/{quarantine_id}/retry": REFUSES_STATE,
     "/runs/start": REFUSES_STATE,
-    "/settings/appearance": REFUSES_FORM,
-    "/settings/calibration/{calibration_id}/{action}": REFUSES_FORM,
     "/settings/computer/action/{name}": REFUSES_NO_ROW,
     "/settings/computer/mode": REFUSES_FORM,
     "/settings/roles/cutoffs": REFUSES_FORM,
@@ -2175,3 +2200,72 @@ def test_no_system_change_from_a_post_without_its_exact_button(route_table, monk
     for path in _system_routes(route_table, "POST"):
         client.post(path, data=form)
         assert rec.calls == [], f"POST {path} changed the system without its button"
+
+
+# ------------------------------------------------------------------------ 5. scripted requests
+# D-UI-39811. Without a `source` htmx files a request a script makes under the page body, which
+# keeps one waiting: a third press replaces the second without a word. KUI.send (kestrel-ui.js) is
+# the usual way; it gives each request its own sender.
+
+JS_DIR = ROOT / "kestrel" / "web" / "static" / "js"
+
+
+def _sourceless_ajax(text: str) -> list[str]:
+    """The address of every htmx.ajax call in `text` that names no source."""
+    out = []
+    for m in re.finditer(r"\bhtmx\s*\.\s*ajax\s*\(", text):
+        depth, end = 1, m.end()
+        while depth and end < len(text):
+            depth += {"(": 1, ")": -1}.get(text[end], 0)
+            end += 1
+        call = text[m.end():end - 1]
+        if not re.search(r"\bsource\s*:", call):
+            out.append(call.split(",")[1].strip() if "," in call else call)
+    return out
+
+
+def test_every_scripted_request_names_its_sender():
+    found = {}
+    for path in [*JS_DIR.rglob("*.js"), *TEMPLATES.rglob("*.html")]:
+        if path.name.endswith(".min.js"):
+            continue
+        bad = _sourceless_ajax(path.read_text(encoding="utf-8"))
+        if bad:
+            found[path.relative_to(ROOT).as_posix()] = bad
+    assert not found, f"use KUI.send, or name a source that no answer takes away: {found}"
+
+
+def test_a_scripted_request_with_no_sender_is_caught():
+    assert _sourceless_ajax("root.htmx.ajax('POST', '/x/' + id(1), { target: '#a' });") == [
+        "'/x/' + id(1)"]
+    assert _sourceless_ajax("htmx.ajax('POST', '/x', '#a')") == ["'/x'"]
+    assert _sourceless_ajax("htmx.ajax('POST', '/x', { source: el, values: v(1) })") == []
+
+
+# --------------------------------------------------------------------------- 6. Reduce motion
+# D-UI-40120. The app's own switch stops the style sheet's motion, not what a script starts, so
+# every script asks KUI.reduced, which reads the switch and the system setting. The first-run
+# picture and its notice run before kestrel-ui.js and read both themselves.
+OWN_MOTION = {"kestrel-ui.js", "first-run-art.js", "first-run-break.js"}
+
+
+def _unasked_motion(text: str) -> list[str]:
+    """Where `text` reads the system motion setting itself, or scrolls smoothly without asking."""
+    return re.findall(r"matchMedia\([^)]*prefers-reduced-motion|behavior:\s*['\"]smooth", text)
+
+
+def test_every_script_asks_the_one_helper_before_it_moves_anything():
+    found = {}
+    for path in JS_DIR.rglob("*.js"):
+        if path.name.endswith(".min.js") or path.name in OWN_MOTION:
+            continue
+        bad = _unasked_motion(path.read_text(encoding="utf-8"))
+        if bad:
+            found[path.name] = bad
+    assert not found, f"ask KUI.reduced, which also reads the app's own switch: {found}"
+
+
+def test_a_script_that_reads_only_the_system_setting_is_caught():
+    assert _unasked_motion("root.matchMedia('(prefers-reduced-motion: reduce)').matches")
+    assert _unasked_motion("el.scrollBy({ top: 9, behavior: 'smooth' })")
+    assert not _unasked_motion("el.scrollBy({ behavior: KUI.reduced() ? 'auto' : 'smooth' })")

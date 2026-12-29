@@ -332,15 +332,15 @@ def test_the_error_page_mounts_unmounts_and_mounts_again_with_one_set_of_everyth
 
 
 def _settled_listeners(page, selector: str) -> int:
-    """The live listener count once it stops changing: the model picker binds its own after the
-    dialog's script has run, a moment later on a busy machine."""
+    """The live listener count once it has held for a second: the model picker binds its own
+    after the dialog's script has run, a moment later on a busy machine."""
     last = -1
     for _ in range(40):
         now = page.evaluate("sel => window.__g4Listeners.live(sel)", selector)
         if now == last:
             return now
         last = now
-        page.wait_for_timeout(250)
+        page.wait_for_timeout(1000)
     raise AssertionError(f"listener count never settled: {last}")
 
 

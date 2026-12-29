@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
+import re
 import sys
 import time
 from collections.abc import Callable, Iterable
@@ -18,21 +19,23 @@ from urllib.parse import urlsplit
 
 import structlog
 from fastapi import FastAPI, Request, Response
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.exc import SQLAlchemyError
+from starlette.datastructures import Headers
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from kestrel import paths
 from kestrel.services import app_activity, maintenance
 from kestrel.web.auth import (
+    OwnAddresses,
     auth_response,
     current_key,
+    host_name,
     install_lan_auth,
     key_is_valid,
-    local_addresses,
 )
-from kestrel.web.errors import json_error, route_of
+from kestrel.web.errors import DB_BUSY_MESSAGE, code_headers, json_error, route_of
 from kestrel.web.routes_api import router as api_router
 from kestrel.web.routes_learning import router as learning_router
 from kestrel.web.routes_pages import router as pages_router
@@ -52,7 +55,7 @@ _PAGE_MODULES = (
     "setup", "onboarding",
     "dashboard", "chrome", "documents", "profile", "pursuits", "renders", "orgs", "stories",
     "prep", "mock", "offers", "sources_ui", "sources", "settings", "analytics", "bench", "about",
-    "escalate", "opportunity_actions", "runs_page", "runs_detail", "needs_try", "models",
+    "escalate", "runs_page", "runs_detail", "needs_try", "models",
     "backup", "applied", "rescore", "updates", "announcements", "pipeline", "role",
     "role_corrections", "settings_prefs", "settings_roles", "settings_learn", "settings_data",
     "settings_computer", "settings_privacy", "settings_extension", "work_search_log",
@@ -487,6 +490,15 @@ async def _ensure_install_id() -> None:
         log.warning("install_id_start_failed", error_type=type(exc).__name__)
 
 
+async def _clear_left_pdfs() -> None:
+    """Remove the PDFs that could not go when their document was saved or deleted (D-DOC-39788)."""
+    from kestrel.db.engine import get_sessionmaker
+    from kestrel.docs.stored_pdf import clear_at_start
+
+    async with get_sessionmaker()() as s:
+        await clear_at_start(s)
+
+
 async def _load_enabled_tracks() -> None:
     """Warm the enabled-tracks cache the templates read (D-UI-26)."""
     from kestrel.db.engine import get_sessionmaker
@@ -899,9 +911,6 @@ async def _worker_loop(stop: asyncio.Event) -> None:
         _open_cycle["cycle"] = None
 
 
-DB_BUSY_MESSAGE = "Kestrel is busy saving something else. Nothing changed; try again in a moment."
-
-
 async def _online_lane(stop: asyncio.Event) -> None:
     """The online lane (D-WORKER-2): story builds (Tier 2) and cover letter drafts (Tier 3) run
     here when their model is online, concurrently with the worker loop's board work, on the same
@@ -992,6 +1001,21 @@ async def _online_lane(stop: asyncio.Event) -> None:
 # row and its lease is released below with the attempt refunded, so it resumes at the next launch
 # (hard rule 5). Quit never waits longer than the grace plus these two small bounds, whatever the
 # model call does (even one that ignores its cancel).
+# D-QUEUE-39605: a Windows sign-out, restart or shutdown leaves a few seconds, not the grace.
+# Running work is cancelled at once and the leases are handed back within these two bounds,
+# which with serve.GRACEFUL_REQUEST_S fit inside shell.SESSION_END_WAIT_S. The cut-off task keeps
+# its row and its attempt, as after any quit. A normal quit keeps its own times.
+SESSION_END_CANCEL_WAIT_S = 1.0
+SESSION_END_RELEASE_WAIT_S = 1.5
+_session_ending = False
+
+
+def end_session_soon() -> None:
+    """The desktop shell, before it stops the server because the Windows session is ending."""
+    global _session_ending
+    _session_ending = True
+
+
 WORKER_STOP_S = 5.0  # fallback when settings cannot be read
 CANCEL_WAIT_S = 2.0  # after the cancel, how long a call that ignores it is waited for
 RELEASE_WAIT_S = 3.0  # the lease release write
@@ -1065,7 +1089,11 @@ async def _graceful_worker_shutdown(
 
     try:
         stop.set()
-        grace = _quit_grace_s() if grace_s is None else grace_s
+        cancel_wait = SESSION_END_CANCEL_WAIT_S if _session_ending else CANCEL_WAIT_S
+        if _session_ending:
+            grace = 0.0
+        else:
+            grace = _quit_grace_s() if grace_s is None else grace_s
         loops = [t for t in (task, *also) if t is not None]
         running = {t for t in loops if not t.done()}
         if running:
@@ -1073,10 +1101,10 @@ async def _graceful_worker_shutdown(
         if running:
             for t in running:
                 t.cancel()
-            _done, running = await asyncio.wait(running, timeout=CANCEL_WAIT_S)
+            _done, running = await asyncio.wait(running, timeout=cancel_wait)
             for t in running:
                 log.warning("worker_ignored_cancel_on_quit", loop=t.get_name(),
-                            waited_s=CANCEL_WAIT_S)
+                            waited_s=cancel_wait)
         for t in loops:  # a loop's own error is logged, never raised into Quit
             if t.done() and not t.cancelled() and t.exception() is not None:
                 exc = t.exception()
@@ -1106,7 +1134,7 @@ async def _graceful_worker_shutdown(
         try:
             released = await asyncio.wait_for(
                 asyncio.shield(_release_and_close()),
-                timeout=RELEASE_WAIT_S,
+                timeout=SESSION_END_RELEASE_WAIT_S if _session_ending else RELEASE_WAIT_S,
             )
             if released:
                 log.info("released_leases_on_shutdown", count=released)
@@ -1351,8 +1379,8 @@ async def _mark_update_seen() -> None:
         log.warning("update_mark_seen_failed", error_type=type(exc).__name__, error=str(exc))
 
 
-# Loopback hostnames the UI can legitimately be served from. The port deliberately is NOT pinned:
-# the app moves along the 8765 ladder, so the browser's Origin will carry whichever rung it took.
+# Loopback hostnames the UI can legitimately be served from. No port is listed here because the
+# app moves along the 8765 ladder; the port is held to the request's own by _names_this_server.
 # urlsplit().hostname strips brackets, so an IPv6 literal arrives as "::1", never "[::1]".
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
@@ -1362,13 +1390,12 @@ _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 # the three extension schemes says what was actually meant.
 _EXTENSION_SCHEMES = frozenset({"chrome-extension", "moz-extension", "safari-web-extension"})
 
-# GET routes that CHANGE STATE, and so must be guarded like a POST despite the method.
-# /renders/new creates a DocRender row and launches Edge through Playwright to write a PDF. Left
-# under the GET exemption, a hostile page could drive it with a bare <img src=...> in a loop:
-# unbounded headless-browser spawns and disk writes on the operator's machine, which is precisely
-# the drive-by this guard exists to stop. The right long-term fix is to make it a POST; guarding it
-# here closes the hole without breaking the existing links that reach it.
-_UNSAFE_GETS = frozenset({"/renders/new"})
+# The only GETs a page that is not Kestrel's own may make (D-SEC-39636): /health tells nothing
+# of the person's (the extension finds Kestrel by it before it has a key), and the extension's
+# routes check its key themselves (D-EXT-741). Every other GET is refused for another site's
+# page whatever it does, so a new route that makes a PDF, writes or hands out a file is guarded
+# without anyone listing it. tests/test_origin_port.py walks the route table to hold this.
+_OPEN_GET = re.compile(r"/health|/api/extension/.*")
 
 
 class _VersionedStatic(StaticFiles):
@@ -1395,13 +1422,35 @@ def _is_extension_origin(origin: str) -> bool:
         return False
 
 
+class _OwnHostMiddleware(TrustedHostMiddleware):
+    """The Host check under bind_all: the fixed names, or an address this computer has now."""
+
+    def __init__(self, app, *, own_addresses: OwnAddresses, **kwargs) -> None:  # noqa: ANN001,ANN003
+        super().__init__(app, **kwargs)
+        self.own_addresses = own_addresses
+
+    async def __call__(self, scope, receive, send) -> None:  # noqa: ANN001 - ASGI
+        if scope["type"] in ("http", "websocket"):
+            host = Headers(scope=scope).get("host", "").split(":")[0]  # as the parent reads it
+            if host not in self.allowed_hosts and host in await self.own_addresses.for_request(
+                host
+            ):
+                await self.app(scope, receive, send)
+                return
+        await super().__call__(scope, receive, send)
+
+
 def _is_own_origin(
-    origin: str, *, bind_all: bool = False, public_hostnames: tuple[str, ...] = ()
+    origin: str, *, own_hosts: frozenset[str] = _LOOPBACK_HOSTS,
+    public_hostnames: tuple[str, ...] = (),
 ) -> bool:
     """True if this Origin is Kestrel's own UI rather than a third-party page.
 
     An http(s) origin must be on a loopback host, unless the operator has turned on bind_all, in
-    which case the UI is legitimately reached over the LAN and its Origin carries the LAN address.
+    which case the UI is legitimately reached over the LAN, its Origin carries the LAN address,
+    and `own_hosts` is what this computer answers to now (OwnAddresses). Deliberately NOT "any
+    hostname": that would count an attacker's own origin as ours exactly when the app is most
+    exposed.
     A malformed or "null" Origin is refused rather than guessed at. Extension origins are NOT own
     origins: they are handled separately by _extension_refusal, because the scheme alone names a
     whole class of software, not the one extension the operator installed.
@@ -1417,13 +1466,28 @@ def _is_own_origin(
         # hostname the operator listed. An exact, operator-declared name, https only, so a
         # DNS-rebound attacker's hostname is still refused.
         return True
-    if bind_all:
-        # LAN mode: the phone reaches the UI on this machine's LAN address, so that Origin has to
-        # be accepted. Deliberately NOT "any hostname": accepting anything would mean an attacker's
-        # own origin counted as ours and the guard would be off exactly when the app is most
-        # exposed. Only addresses this machine actually answers on are allowed.
-        return parts.hostname in set(local_addresses())
-    return parts.hostname in _LOOPBACK_HOSTS
+    return parts.hostname in own_hosts
+
+
+def _names_this_server(
+    origin: str, request: Request, public_hostnames: tuple[str, ...] = ()
+) -> bool:
+    """True if the Origin's scheme, host and port are the request's own (D-SEC-39631).
+
+    A host name alone let a page served by any other program on this computer pass, since it
+    is on localhost too, only on another port. Kestrel's own page and the request it sends
+    always share all three, on any rung of the port ladder and on a LAN address. A declared
+    tunnel name is the exception: its request reaches the app as plain http, so it is held to
+    the exact https name in _is_own_origin instead.
+    """
+    try:
+        parts = urlsplit(origin)
+    except ValueError:
+        return False
+    if parts.scheme == "https" and parts.hostname in public_hostnames:
+        return True
+    own = f"{request.url.scheme}://{request.headers.get('host', '')}"
+    return origin.lower() == own.lower()
 
 
 # Sec-Fetch-Site values that mean "another site initiated this". `same-origin` is our own UI's
@@ -1534,6 +1598,7 @@ def build_app(*, worker: bool = True, scheduler: bool = False) -> FastAPI:
         # The install ID (D-INST-1): an existing install gets one on its first start after the
         # upgrade, a new one on its first start. Never sent anywhere (D-INST-2).
         await _ensure_install_id()
+        await _clear_left_pdfs()
         # Safe mode (#130, D-UI-252): the person chose "Start with optional features off" on the
         # loading window. The database, the web app and the pipeline worker stay; every optional
         # start below is skipped for this run.
@@ -1701,6 +1766,7 @@ def build_app(*, worker: bool = True, scheduler: bool = False) -> FastAPI:
     from kestrel.web.auth import public_hostnames as _public_hostnames
 
     public_hostnames = _public_hostnames()
+    own_addresses = OwnAddresses() if bind_all else None
 
     def _note_import_refusal(request: Request, reason: str, status: int = 403) -> None:
         """A document-import request the origin checks turned away is still a line in the log
@@ -1813,15 +1879,16 @@ def build_app(*, worker: bool = True, scheduler: bool = False) -> FastAPI:
         scrapes against job boards and SEC EDGAR from the operator's IP, which is hard rule 7.
 
         Keyed on Origin for unsafe METHODS because browsers send Origin on every cross-origin
-        unsafe request, including form posts and no-cors sends. The state-changing GETs in
-        _UNSAFE_GETS also consult Sec-Fetch-Site, because browsers OMIT Origin on a no-cors GET
+        unsafe request, including form posts and no-cors sends. Every GET but those in
+        _OPEN_GET (D-SEC-39636) also consults Sec-Fetch-Site: browsers OMIT Origin on a no-cors GET
         (<img src>, <link>, a navigation) and that is exactly how a hostile page would drive
         /renders/new. An extension origin must carry the shared key (see _extension_refusal). A
         request with neither Origin nor Sec-Fetch-Site (curl, the MCP server, tests) is not
         browser-driven and is left alone. The LAN shared-key middleware is a different control:
         it exempts loopback, so it does not cover this.
         """
-        unsafe_get = request.url.path in _UNSAFE_GETS
+        unsafe_get = (request.method in ("GET", "HEAD")
+                      and _OPEN_GET.fullmatch(request.url.path) is None)
         if request.method not in ("GET", "HEAD", "OPTIONS") or unsafe_get:
             origin = request.headers.get("origin")
             if origin:
@@ -1831,14 +1898,21 @@ def build_app(*, worker: bool = True, scheduler: bool = False) -> FastAPI:
                         _note_import_refusal(request, "extension_refused",
                                              status=getattr(refusal, "status_code", 403))
                         return refusal
-                elif not _is_own_origin(
-                    origin, bind_all=bind_all, public_hostnames=public_hostnames
-                ):
-                    _note_import_refusal(request, "cross_origin")
-                    return json_error(
-                        "cross-origin request refused", "NET-004", 403,
-                        route="origin check", key="detail",
-                    )
+                else:
+                    own_hosts = _LOOPBACK_HOSTS
+                    if own_addresses is not None:  # the Origin must name the request's own Host
+                        own_hosts = await own_addresses.for_request(
+                            host_name(request.headers.get("host", "")))
+                    if not (
+                        _is_own_origin(origin, own_hosts=own_hosts,
+                                       public_hostnames=public_hostnames)
+                        and _names_this_server(origin, request, public_hostnames)
+                    ):
+                        _note_import_refusal(request, "cross_origin")
+                        return json_error(
+                            "cross-origin request refused", "NET-004", 403,
+                            route="origin check", key="detail",
+                        )
             elif unsafe_get:
                 # No Origin, so this is either a no-cors browser GET or a non-browser client.
                 # Every browser that omits Origin here still sends Sec-Fetch-Site, so the
@@ -1846,9 +1920,22 @@ def build_app(*, worker: bool = True, scheduler: bool = False) -> FastAPI:
                 # `none` (typed URL, bookmark) and absent (no browser at all) are the operator.
                 # `same-site` is refused too: on loopback it means another local server's page,
                 # which is not ours.
+                # The extension's own fetch of a download carries its key; what a browser
+                # calls that request here was not verified, so the key decides (D-SEC-39635).
                 site = request.headers.get("sec-fetch-site", "").strip().lower()
-                if site in _FOREIGN_FETCH_SITES:
+                if site in _FOREIGN_FETCH_SITES and (
+                    not request.headers.get("X-Kestrel-Key")
+                    or await _extension_refusal(request) is not None
+                ):
                     _note_import_refusal(request, "cross_site")
+                    if (request.headers.get("sec-fetch-mode"), request.headers.get(
+                            "sec-fetch-dest")) == ("navigate", "document"):
+                        # A link on another site: the page it names is not run. The browser
+                        # is sent to Kestrel's own start page, which it then asks for itself.
+                        return HTMLResponse(
+                            '<!doctype html><meta http-equiv="refresh" content="0;url=/">'
+                            "<title>Kestrel</title>", status_code=403,
+                            headers=code_headers("NET-004"))
                     return json_error(
                         "cross-site request refused", "NET-004", 403,
                         route="origin check", key="detail",
@@ -1923,14 +2010,16 @@ def build_app(*, worker: bool = True, scheduler: bool = False) -> FastAPI:
     # the same way when the operator opts into serving beyond loopback.
     # NOT ["*"] under bind_all: that would re-open DNS rebinding at exactly the moment the app is
     # most exposed, and since a rebound request arrives on loopback the shared key does not backstop
-    # it. Pinned to the addresses this machine actually answers on.
-    app.add_middleware(
-        TrustedHostMiddleware,
-        allowed_hosts=[
-            *([*local_addresses(), "[::1]"] if bind_all else ["127.0.0.1", "localhost", "[::1]"]),
-            *public_hostnames,  # the tunnel forwards the public Host header (docs/WEBAPP.md)
-        ],
-    )
+    # it. Pinned to the addresses this machine answers on now (_OwnHostMiddleware, D-SEC-39991).
+    fixed_hosts = [
+        "127.0.0.1", "localhost", "[::1]",
+        *public_hostnames,  # the tunnel forwards the public Host header (docs/WEBAPP.md)
+    ]
+    if own_addresses is not None:
+        app.add_middleware(
+            _OwnHostMiddleware, own_addresses=own_addresses, allowed_hosts=fixed_hosts)
+    else:
+        app.add_middleware(TrustedHostMiddleware, allowed_hosts=fixed_hosts)
 
     app.mount("/static", _VersionedStatic(directory=paths.web_static_dir()), name="static")
     from kestrel.web.csp import router as frame_css_router

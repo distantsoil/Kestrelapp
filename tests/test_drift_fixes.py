@@ -239,7 +239,8 @@ def test_a12_axis_labels_in_comparison_matrix():
     opp_id, _ = asyncio.run(_seed_basic())
     asyncio.run(_seed_second_offer(opp_id))
     c = _client()
-    c.post(f"/offers/{opp_id}/qual", data={"qual_level_scope": "5", "qual_org_risk": "1"})
+    for axis, value in (("level_scope", "5"), ("org_risk", "1")):
+        c.post(f"/offers/employment/{opp_id}/rate", data={"axis": axis, "value": value})
 
     html = c.get("/offers").text
 

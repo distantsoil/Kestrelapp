@@ -63,22 +63,46 @@ def _synthetic_ladder(n: int) -> tuple[list[int], list[socket.socket]]:
     Tests assert against THIS ladder rather than the real 8765 one, so they neither depend on what
     else is listening on the operator's machine nor transiently deny a real rung to a Kestrel that
     happens to be launching. Returns the ports and the still-open holders of the ports it did not
-    hand back, so the caller can decide what to occupy.
+    hand back, so the caller can decide what to occupy. The system may hand out one of its last
+    ports, with too few above it, so it is asked again; no ports at all is a failure, not a skip.
     """
-    holders: list[socket.socket] = []
-    ports: list[int] = []
     # Under the gate launcher the rungs come from this worker's slice of the run's leased block,
     # which no other process is handed, so a freed rung stays free (D-GATE-982). Without a lease
     # they start at the OS's next ephemeral port, as before, and stay below 65536 (bind() raises
     # OverflowError, NOT an OSError, above it).
-    for candidate in port_block.candidates():
-        held = _occupy(candidate)
-        if held is not None:
-            holders.append(held)
-            ports.append(candidate)
-        if len(ports) == n:
-            break
-    return ports, holders
+    for _ in range(_LADDER_ATTEMPTS):
+        holders: list[socket.socket] = []
+        ports: list[int] = []
+        for candidate in port_block.candidates():
+            held = _occupy(candidate)
+            if held is not None:
+                holders.append(held)
+                ports.append(candidate)
+            if len(ports) == n:
+                return ports, holders
+        for h in holders:
+            h.close()
+    pytest.fail(f"could not reserve {n} free ports in {_LADDER_ATTEMPTS} attempts")
+
+
+def test_a_ladder_is_reserved_even_when_the_first_ports_are_too_few(monkeypatch):
+    """The system may hand out one of its last ports, with none above it. Two tests then skipped,
+    which stops the full gate, because the skip is not on tests/allowed_skips.txt (#328)."""
+    real, asked = port_block.candidates, []
+
+    def candidates():
+        asked.append(1)
+        found = list(real())
+        return iter(found[:1] if len(asked) == 1 else found)
+
+    monkeypatch.setattr(port_block, "candidates", candidates)
+    ports, holders = _synthetic_ladder(2)
+    try:
+        assert len(ports) == 2 and len(set(ports)) == 2
+        assert [h.getsockname()[1] for h in holders] == ports
+    finally:
+        for h in holders:
+            h.close()
 
 
 # A rung this test frees can be taken by another process before bind_free_port reaches it (seen
@@ -118,10 +142,6 @@ def _bind_on_synthetic_ladder(
     collisions: list[list] = []
     for _ in range(_LADDER_ATTEMPTS):
         ladder, holders = _synthetic_ladder(2)
-        if len(ladder) < 2:
-            for h in holders:
-                h.close()
-            pytest.skip("could not reserve a synthetic ladder")
         for h in holders[keep_held:]:
             h.close()  # free these so the binder can take one
         real = serve._try_bind
@@ -261,8 +281,6 @@ def test_a_rung_lost_on_every_attempt_fails_instead_of_passing(monkeypatch):
 
 def test_falls_back_to_ephemeral_when_every_rung_is_taken(monkeypatch):
     ladder, holders = _synthetic_ladder(2)
-    if len(ladder) < 2:
-        pytest.skip("could not reserve a synthetic ladder")
     try:
         # Every rung stays held, so the binder cannot take one.
         monkeypatch.setattr(serve, "PORT_LADDER", tuple(ladder))
@@ -329,13 +347,16 @@ class TestCrossOriginGuard:
 
     def test_same_origin_ui_still_works(self):
         with self._c() as c:
-            r = c.post("/api/scan/now", headers={"Origin": "http://127.0.0.1:8765"})
+            r = c.post("/api/scan/now", headers={"Host": "127.0.0.1:8765",
+                                                 "Origin": "http://127.0.0.1:8765"})
         assert r.status_code != 403
 
     def test_any_ladder_rung_counts_as_same_origin(self):
-        # The app moves along the ladder, so the UI's own Origin carries whichever rung it took.
+        # The app moves along the ladder, so the UI's own Origin carries whichever rung it took,
+        # and so does the request's Host (D-SEC-39631: the two must name the same port).
         with self._c() as c:
-            r = c.post("/api/scan/now", headers={"Origin": "http://localhost:8771"})
+            r = c.post("/api/scan/now", headers={"Host": "localhost:8771",
+                                                 "Origin": "http://localhost:8771"})
         assert r.status_code != 403
 
     def test_extension_origin_with_the_shared_key_works(self):
@@ -466,7 +487,8 @@ class TestStateChangingGetIsGuarded:
 
     def test_same_origin_state_changing_get_still_works(self):
         with self._c() as c:
-            r = c.get("/renders/new?master_id=1", headers={"Origin": "http://127.0.0.1:8765"})
+            r = c.get("/renders/new?master_id=1", headers={"Host": "127.0.0.1:8765",
+                                                           "Origin": "http://127.0.0.1:8765"})
         assert r.status_code != 403
 
     def test_ordinary_reads_are_still_exempt(self):
@@ -522,7 +544,7 @@ class TestOutOfRangeIdsAreNotServerErrors:
     def test_a_huge_id_is_not_found_not_a_server_error(self):
         with self._c() as c:
             for path in (
-                f"/opportunities/{self._BIG}/archive",
+                f"/opportunities/{self._BIG}/role/archive",
                 f"/opportunities/{self._BIG}",
                 f"/api/opportunities/{self._BIG}",
             ):

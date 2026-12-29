@@ -404,16 +404,6 @@ async def test_the_import_after_a_removal_is_a_fresh_first_import(sm):
         assert prev.first_import and len(prev.new) == 6
 
 
-# ----------------------------------------------------------------- the legacy one-step wrapper
-async def test_the_one_step_wrapper_stores_no_email(sm):
-    from kestrel.research.graph import import_linkedin_csv
-
-    async with sm() as s:
-        assert await import_linkedin_csv(s, FIRST) == 5  # five of the six have a company
-        assert await import_linkedin_csv(s, "not a connections file") == 0
-        assert all(c.email is None for c in (await s.execute(select(Contact))).scalars())
-
-
 # ------------------------------------------------------------------- privacy: no email, ever
 def _dump(path) -> str:
     con = sqlite3.connect(path)
@@ -571,22 +561,6 @@ async def test_rematch_never_erases_or_downgrades_an_existing_link(sm):
         assert wren.match == "none"  # a name that still matches nothing is left as it was
 
 
-# ----------------------------------------------------------- review fixes: the one-step wrapper
-async def test_the_one_step_importer_links_unmatched_companies_without_seeded_orgs(sm):
-    from kestrel.research.graph import import_linkedin_csv, warm_paths
-
-    async with sm() as s:
-        assert await import_linkedin_csv(s, FIRST) == 5
-        orgs = {o.name: o.id for o in (await s.execute(select(Org))).scalars()}
-        assert "Ledgerwood Partners" in orgs and "Cedar Ridge Foods Inc." in orgs
-        wren = (await s.execute(select(Contact).where(Contact.name.like("Wren%")))).scalar_one()
-        assert wren.org_id == orgs["Ledgerwood Partners"] and wren.source == cx.SOURCE
-        got = await warm_paths(s, orgs["Ledgerwood Partners"])
-        assert [(w.contact.name, w.tier) for w in got] == [("Wren Calloway", 1)]
-        assert await import_linkedin_csv(s, FIRST) == 5  # again: refreshed, not duplicated
-        assert await cx.imported_contact_count(s) == 6
-
-
 # ----------------------------------------------------------------- last review items
 HEAD = "First Name,Last Name,Company,Position,Connected On\n"
 
@@ -618,16 +592,15 @@ async def test_two_rows_cannot_claim_the_same_stored_person(sm):
         assert len(prev.new) == 1 and prev.n_unchanged == 1 and prev.missing == []
 
 
-async def test_the_one_step_importer_is_one_transaction(sm, monkeypatch):
-    from kestrel.research.graph import import_linkedin_csv
-
+async def test_a_failed_import_stores_nothing(sm, monkeypatch):
+    """The import is one transaction: an error at its last step leaves no row behind."""
     async def boom(*a, **k):
-        raise RuntimeError("adopt failed")
+        raise RuntimeError("removal failed")
 
-    monkeypatch.setattr(cx, "adopt_org", boom)
+    monkeypatch.setattr(cx, "_remove_contacts", boom)
     async with sm() as s:
         with pytest.raises(RuntimeError):
-            await import_linkedin_csv(s, FIRST)
+            await cx.apply_import(s, cx.parse_connections_csv(FIRST), keep_missing=False)
     async with sm() as s:
-        for model in (Org, Contact, ContactImport, ConnectionPosition):
+        for model in (Contact, Connection, ContactImport, ConnectionPosition):
             assert (await s.execute(select(func.count()).select_from(model))).scalar() == 0

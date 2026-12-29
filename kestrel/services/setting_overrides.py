@@ -7,16 +7,24 @@ never live in the setting table (config.load_settings' db_overrides is for non-b
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable
+from functools import cache
 from typing import Any
 
+import structlog
+from pydantic import TypeAdapter, ValidationError
+from pydantic_settings import InitSettingsSource
 from sqlalchemy import select
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kestrel import config as config_mod
+from kestrel import paths
 from kestrel.db.models import Setting
 from kestrel.services.install_id import KEY as INSTALL_ID_KEY
 from kestrel.services.updater import STATE_KEY as UPDATE_STATE_KEY
+
+log = structlog.get_logger()
 
 # Keys that must never be overridden from the DB (chicken-and-egg with paths/logging).
 BOOTSTRAP_KEYS = frozenset({"log_level"})
@@ -52,6 +60,8 @@ TRANSIENT_KEYS = frozenset({
 # D-UI-72), `retry_removed.` a role taken off Needs another try (kestrel.services.retry_removal,
 # D-UI-104), `retry_group_dismissed.` a Needs another try group banner closed (D-UI-550),
 # `saved_role.` a role kept with Save for later (kestrel.services.saved_roles, D-UI-96),
+# `liveness_wait.` a check of whether a job is still open that failed
+# (kestrel.intelligence.liveness, D-INTEL-39871),
 # `undo.pursuit.` an Applications Undo snapshot (kestrel.services.pursuit_undo),
 # `undo.correction.` a role page correction's Undo (kestrel.web.pages.role_corrections), and
 # `sources.title_variants_removed` the search variants taken out (D-TTL-2).
@@ -59,6 +69,7 @@ NON_CONFIG_PREFIXES: tuple[str, ...] = (
     "prep_notes.", "tier0_override.", "run_model.pending.", "tier0_recheck.", "retry_removed.",
     "retry_group_dismissed.",
     "saved_role.",
+    "liveness_wait.",
     "undo.pursuit.", "undo.applied.", "undo.correction.",
     "applied.copy.",  # the import's copy with Kestrel IDs: the person's whole file, kept a day
     "tier0_pay_share.",  # one row mapping every kept role to its stored pre_score (D-SCORE-920)
@@ -138,9 +149,338 @@ def nest_overrides(flat: dict[str, Any]) -> dict[str, Any]:
         parts = key.split(".")
         cursor = nested
         for part in parts[:-1]:
-            cursor = cursor.setdefault(part, {})
+            # A copy, so nesting never writes into a row's own value; and a value standing where a
+            # section belongs gives way to the row inside that section.
+            inside = cursor.get(part)
+            cursor[part] = dict(inside) if isinstance(inside, dict) else {}
+            cursor = cursor[part]
         cursor[parts[-1]] = value
     return nested
+
+
+# ------------------------------------------------------------------ settings from outside
+# What a restore keeps is rebuilt from the settings schema value by value (D-SEC-20, D-DATA-37401):
+# each value is judged on its own, so a bad one costs only itself.
+# Far past anything Kestrel writes: a value deeper or larger than this is refused, not walked.
+MAX_DEPTH = 40
+MAX_VALUES = 200_000
+
+# A place in a settings tree: the keys that lead to it.
+SettingPath = tuple[Any, ...]
+
+
+def plain_copy(value: Any) -> Any:
+    """VALUE rebuilt from new mappings and lists, sharing nothing with it (a YAML file can name one
+    mapping twice). ValueError when it is nested too deep or holds too much."""
+    left = MAX_VALUES
+
+    def copy(node: Any, depth: int) -> Any:
+        nonlocal left
+        left -= 1
+        if depth > MAX_DEPTH or left < 0:
+            raise ValueError("nested too deep or too large for a setting")
+        if isinstance(node, dict):
+            return {k: copy(v, depth + 1) for k, v in node.items()}
+        if isinstance(node, list):
+            return [copy(v, depth + 1) for v in node]
+        return node
+
+    return copy(value, 0)
+
+
+def text_keys(value: Any, path: str = "") -> tuple[Any, list[str]]:
+    """VALUE without the mapping entries whose key is not text (YAML reads `7:`, `on:` and a date as
+    other things, and no setting has such a name), at any depth, and where each one was."""
+    dropped: list[str] = []
+    if isinstance(value, list):
+        inside = [text_keys(v, path) for v in value]
+        return [v for v, _ in inside], [d for _, found in inside for d in found]
+    if not isinstance(value, dict):
+        return value, dropped
+    out: dict[str, Any] = {}
+    for k, v in value.items():
+        at = f"{path}.{k}" if path else str(k)
+        if isinstance(k, str):
+            out[k], found = text_keys(v, at)
+            dropped += found
+        else:
+            dropped.append(at)
+    return out, dropped
+
+
+def _within(tree: Any, loc: SettingPath) -> tuple[SettingPath, bool]:
+    """The part of a validation error's LOC that leads to a value in TREE (a list is one value),
+    and whether it does: False when LOC names a key TREE does not have."""
+    path: list[Any] = []
+    for part in loc:
+        if part == "[key]" or not isinstance(tree, dict):
+            break
+        if part not in tree:
+            return tuple(path), False
+        path.append(part)
+        tree = tree[part]
+    return tuple(path), True
+
+
+def without(tree: dict, path: SettingPath) -> dict:
+    """TREE as a new mapping with no value at PATH; a section that leaves empty goes with it."""
+    first, *rest = path
+    out = dict(tree)
+    if rest:
+        inside = without(out[first], tuple(rest))
+        if inside:
+            out[first] = inside
+            return out
+    del out[first]
+    return out
+
+
+@cache
+def _schema(section: str) -> TypeAdapter:
+    return TypeAdapter(config_mod.Settings.model_fields[section].annotation)
+
+
+def _errors(section: str, value: Any) -> list[tuple[str, SettingPath]]:
+    """What the settings schema says is wrong with VALUE as SECTION: (kind, place in VALUE)."""
+    try:
+        _schema(section).validate_python(value)
+    except ValidationError as exc:
+        return [(e["type"], e["loc"]) for e in exc.errors(
+            include_url=False, include_context=False, include_input=False)]
+    except Exception as exc:  # noqa: BLE001 - outside text: what the schema chokes on is refused
+        log.warning("setting_not_judged", section=section, error_type=type(exc).__name__)
+        return [("unusable", ())]
+    return []
+
+
+def _outermost(paths: Iterable[SettingPath]) -> set[SettingPath]:
+    found = set(paths)
+    return {p for p in found if not any(p[:i] in found for i in range(len(p)))}
+
+
+def sound_values(
+    values: dict[str, Any], *, skip: Callable[[str], bool] = lambda key: False,
+    is_setting: Callable[[str], bool] = is_config_key,
+) -> tuple[dict[str, Any], list[str]]:
+    """VALUES (setting rows, or the sections of a settings file) without what the settings schema
+    does not accept, and the dotted name of each value left out. Each key is judged alone, and
+    inside a section only the bad values go. A field an entry needs and lacks is not judged here
+    (another row or the file may hold it: `complete_rows`, `complete_file`). Keys that are not
+    settings, and those SKIP names, are returned as they are."""
+    kept: dict[str, Any] = {}
+    refused: list[str] = []
+    for key, value in values.items():
+        if skip(key) or not is_setting(key):
+            kept[key] = value
+            continue
+        section, *above = key.split(".")
+        depth = len(above)
+        tree = value
+        for part in reversed(above):
+            tree = {part: tree}
+        try:
+            tree = plain_copy(tree)
+        except ValueError:
+            refused.append(key)
+            continue
+        while bad := _outermost(
+            _within(tree, loc)[0] for kind, loc in _errors(section, tree) if kind != "missing"
+        ):
+            if any(len(path) <= depth for path in bad):
+                refused.append(key)
+                break
+            for path in bad:
+                tree = without(tree, path)
+                refused.append(".".join(map(str, (section, *path))))
+            if not tree:  # nothing of the row is left
+                break
+        else:
+            for part in above:
+                tree = tree[part]
+            kept[key] = tree
+    return kept, refused
+
+
+# A model step names its server and its model together: one of the two is no setting on its own.
+STEP_SECTIONS = ("tiers", "hosted_tiers")
+STEP_PAIR = ("backend", "model")
+
+
+def _steps_in(name: str) -> str | None:
+    """The model step a dotted NAME is or lies in (`llm.tiers.tier1`), if any."""
+    parts = name.split(".")
+    if len(parts) > 2 and parts[0] == "llm" and parts[1] in STEP_SECTIONS:
+        return ".".join(parts[:3])
+    return None
+
+
+def broken_steps(refused: Iterable[str], rows: dict[str, Any], *, in_file: bool) -> set[str]:
+    """The model steps whose server or model is among the REFUSED values and is not in ROWS either
+    (the same side's setting rows). The other half would be paired with one from somewhere else, a
+    local model with an online server, so such a step goes whole (D-DATA-37406). A refused section
+    counts in the settings file, which is all there is under the rows; between rows it does not."""
+    names = {n for n in refused if in_file or (
+        _steps_in(n) and n.count(".") > 2 and n.split(".")[3] in STEP_PAIR)}
+    layer = nest_overrides({k: v for k, v in rows.items() if is_config_key(k)})
+    steps = {s for n in names if (s := _steps_in(n))}
+    for section in STEP_SECTIONS:
+        inside = _at(layer, ("llm", section))
+        steps |= {f"llm.{section}.{name}" for name in inside} if isinstance(inside, dict) else set()
+    return {
+        step for step in steps for half in STEP_PAIR
+        if any(f"{step}.{half}.".startswith(n + ".") or n.startswith(f"{step}.{half}.")
+               for n in names)
+        and _at(layer, (*step.split("."), half)) is None
+    }
+
+
+def drop_steps(values: dict[str, Any], steps: Iterable[str]) -> dict[str, Any]:
+    """VALUES (setting rows, or the sections of a settings file) with nothing of STEPS."""
+    out: dict[str, Any] = {}
+    for key, value in values.items():
+        given = value
+        for step in steps:
+            if f"{key}.".startswith(step + "."):
+                break
+            if step.startswith(key + ".") and isinstance(value, dict):
+                inside = tuple(step[len(key) + 1:].split("."))
+                if _at(value, inside) is not None:
+                    value = without(value, inside)
+        else:
+            if value or not given:
+                out[key] = value
+    return out
+
+
+def _count(value: Any) -> int:
+    """How many values VALUE holds; an empty section counts as one."""
+    if isinstance(value, dict) and value:
+        return sum(_count(v) for v in value.values())
+    return 1
+
+
+def _load_errors(rows: dict[str, Any], tree: dict[str, Any]) -> list[tuple[str, SettingPath]]:
+    """What stops the settings from loading with ROWS over the settings file TREE, through the
+    same sources in the same order as `config.load_settings`, the environment included."""
+
+    class Judged(config_mod.Settings):
+        @classmethod
+        def settings_customise_sources(
+            cls, settings_cls, init_settings, env_settings, dotenv_settings, file_secret_settings,
+        ):
+            return (init_settings, env_settings, dotenv_settings,
+                    InitSettingsSource(settings_cls, with_shipped_backends(tree)),
+                    file_secret_settings)
+
+    layer = overrides_from_rows(rows.items())
+    layer.pop(config_mod.RUN_CARD_OVERRIDE, None)
+    try:
+        Judged(**layer)
+    except ValidationError as exc:
+        return [(e["type"], e["loc"]) for e in exc.errors(
+            include_url=False, include_context=False, include_input=False)]
+    except ValueError:  # the environment itself cannot be read: no row is the cause
+        return []
+    return []
+
+
+def complete_rows(
+    rows: dict[str, Any], tree: dict[str, Any]
+) -> tuple[dict[str, Any], int]:
+    """ROWS without the ones the settings file TREE leaves incomplete (a model step with no model
+    named in either), and how many values that left out. Only a row that is part of what fails is
+    ever dropped; when the environment is the cause, none is."""
+    left_out = 0
+    while errors := _load_errors(rows, tree):
+        layer = nest_overrides({k: v for k, v in rows.items() if is_config_key(k)})
+        bad: set[SettingPath] = set()
+        for kind, loc in errors:
+            path, found = _within(layer, loc[:-1] if kind == "missing" else loc)
+            if path and found:
+                bad.add(path)
+        kept: dict[str, Any] = {}
+        before = left_out
+        for key, value in rows.items():
+            parts = tuple(key.split("."))
+            if is_config_key(key):
+                if any(parts[:i] in bad for i in range(1, len(parts) + 1)):
+                    left_out += _count(value)
+                    continue
+                if isinstance(value, dict):
+                    for path in _outermost(p for p in bad if p[:len(parts)] == parts):
+                        inside, found = _within(value, path[len(parts):])
+                        if inside and found:
+                            left_out += _count(_at(value, inside))
+                            value = without(value, inside)
+                    if not value and rows[key]:
+                        continue
+            kept[key] = value
+        if left_out == before:
+            break
+        rows = kept
+    return rows, left_out
+
+
+def _at(tree: Any, path: SettingPath) -> Any:
+    """The value at PATH in TREE, or None."""
+    for part in path:
+        if not isinstance(tree, dict) or part not in tree:
+            return None
+        tree = tree[part]
+    return tree
+
+
+def _shipped() -> dict[str, Any]:
+    import yaml
+
+    text = (paths.packaged_config() / "settings.yml").read_text(encoding="utf-8")
+    return yaml.safe_load(text)
+
+
+def with_shipped_backends(tree: dict[str, Any]) -> dict[str, Any]:
+    """TREE with the shipped model servers it does not name, as `config` adds them to a file."""
+    llm = tree.get("llm") or {}
+    if not isinstance(llm, dict) or not isinstance(llm.get("backends") or {}, dict):
+        return tree
+    backends = {**_shipped()["llm"]["backends"], **(llm.get("backends") or {})}
+    return {**tree, "llm": {**llm, "backends": backends}}
+
+
+def complete_file(
+    tree: dict[str, Any], broken: Iterable[str] = ()
+) -> tuple[dict[str, Any], int]:
+    """The settings file TREE made to load on its own, so a row removed later never uncovers a
+    broken one: a field an entry needs comes from the shipped file, and an entry the shipped file
+    does not have goes. A BROKEN model step nobody else had is the shipped one. Returns it with how
+    many values that left out."""
+    left_out = 0
+    for step in broken:
+        path = tuple(step.split("."))
+        shipped_step = _at(_shipped(), path)
+        if shipped_step is not None and _at(tree, path) is None:
+            tree = _with(tree, path, shipped_step)
+    while missing := _outermost(
+        loc for kind, loc in _errors("llm", with_shipped_backends(tree).get("llm", {}))
+        if kind == "missing"
+    ):
+        shipped = _shipped()["llm"]
+        for path in missing:
+            llm = tree.get("llm") or {}
+            found = _at(shipped, path)
+            if found is not None:
+                tree = {**tree, "llm": _with(llm, path, found)}
+            else:
+                left_out += _count(_at(llm, path[:-1]))
+                tree = without(tree, ("llm", *path[:-1]))
+    return tree, left_out
+
+
+def _with(tree: dict[str, Any], path: SettingPath, value: Any) -> dict[str, Any]:
+    """TREE as a new mapping with VALUE at PATH."""
+    first, *rest = path
+    if rest:
+        value = _with(tree.get(first) or {}, tuple(rest), value)
+    return {**tree, first: value}
 
 
 async def db_override_dict(session: AsyncSession) -> dict[str, Any]:

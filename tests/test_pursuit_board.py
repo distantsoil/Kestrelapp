@@ -259,7 +259,7 @@ def test_i_applied_form_offers_this_roles_renders_without_file_names():
     assert "None / not tailored" in html
     assert "Acme-secret" not in html and "Acme-secret" not in board
     # Tailor opens the drawer's own entry (a render of the track's resume), with the way back
-    # here; /opportunities/{id}/tailor is a bare partial and never a link target.
+    # here; /opportunities/{id}/tailor is gone (D-ARCH-40143) and never a link target.
     assert f"/renders/new?master_id=1&amp;opportunity_id={opp_id}&amp;from=/pursuits" in board
     assert f"/renders/new?master_id=1&amp;opportunity_id={opp_id}&amp;from=/pursuits" in html
     bare = f"/opportunities/{opp_id}/tailor"

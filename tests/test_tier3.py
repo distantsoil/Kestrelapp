@@ -204,7 +204,7 @@ async def test_confirm_transmits_payload_byte_for_byte_and_audits(sm, monkeypatc
         )
         assert res.sent is True and res.evaluation_id is not None
         # what was transmitted is byte-for-byte what was previewed, and carries the typed
-        # approval of this confirmation (#230 step 6: it was allow_external=True)
+        # approval of this confirmation (#230 step 6)
         assert client.calls[0]["messages"] == preview.messages
         assert isinstance(client.calls[0]["approval"], EscalationApproval)
         assert client.calls[0]["tier"] == "frontier"
@@ -359,9 +359,10 @@ async def test_confidential_mode_without_redaction_map_refuses_send(sm, monkeypa
 
 
 async def test_external_backend_refused_without_explicit_optin(sm):
-    """The client refuses an external backend unless allow_external=True or Hosted mode is on AND
-    acknowledged (SPEC 6.4) — so the worker, MCP, or any other path can never transmit off-machine
-    by accident (hard rule 1). Hosted mode is off by default, and `enabled` alone is not enough."""
+    """The client refuses an external backend unless the call carries a confirmed deeper read's
+    approval or Hosted mode is on AND acknowledged (SPEC 6.4) — so the worker, MCP, or any other
+    path can never transmit off-machine by accident (hard rule 1). Hosted mode is off by
+    default, and `enabled` alone is not enough."""
     settings = get_settings()
     assert settings.llm.hosted_mode.active is False  # the shipped default
     client = LLMClient(settings)

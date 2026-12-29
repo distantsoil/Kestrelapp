@@ -13,6 +13,7 @@ import pytest
 from bs4 import BeautifulSoup
 from sqlalchemy import inspect as sa_inspect
 
+from kestrel.config import get_settings
 from kestrel.db.models import DocMaster, DocSection
 from tests.test_documents_editor import ORIGINAL, _app, _rows
 
@@ -48,8 +49,16 @@ def _catalog(*, sections: bool, look: dict | None = None, kind: str = "resume"):
                 summary_variants=[], skill_groups=[], look=look or {},
                 education=[EDU] if sections else [], certifications=[CERT] if sections else [],
                 licenses=[LIC] if sections else [], projects=[PROJ] if sections else None)
-    return MasterCatalog(master=master, sections=[SectionView(sec, [
+    return MasterCatalog(master=master, settings=get_settings(), sections=[SectionView(sec, [
         SlotView("r1_cost", False, "original", [variant])])], layouts=_shipped_layouts())
+
+
+def test_a_catalog_cannot_be_made_without_its_settings():
+    """Left out, they were None, and a resume was drawn on settings nobody gave (D-DATA-40119)."""
+    from kestrel.docs.catalog import MasterCatalog
+
+    with pytest.raises(TypeError, match="settings"):
+        MasterCatalog(master=NS(), sections=[], layouts=[])
 
 
 def _html(layout: str | None, *, sections: bool = True, look: dict | None = None,
@@ -455,28 +464,28 @@ def test_accent_is_saved_on_the_master_and_used_by_the_preview(monkeypatch):
     assert soup.select_one("input#accent_custom[type=color]") is not None
     assert soup.select_one("input#accent")["value"] == ""
 
-    r = client.post(f"/documents/{mid}/accent", data={"accent": "#1F3A5F"})
-    assert "Saved #1F3A5F." in r.text
+    r = client.post(f"/documents/{mid}/look", data={"accent": "#1F3A5F"})
+    assert "Look saved." in r.text
     (m,) = _rows(DocMaster, id=mid)
     assert m.look == {"accent": "#1F3A5F"}
     r = client.post(f"/documents/{mid}/preview", data={"layout": "technical"})
     inner = BeautifulSoup(BeautifulSoup(r.text, "html.parser").iframe["srcdoc"], "html.parser")
     assert inner.body["data-accent"] == "#1F3A5F"  # saved accent beats the layout's orange
 
-    r = client.post(f"/documents/{mid}/accent",
+    r = client.post(f"/documents/{mid}/look",
                     data={"accent": "custom", "accent_custom": "#12ab9c"})
-    assert "Saved #12AB9C." in r.text
+    assert "Look saved." in r.text
     page = BeautifulSoup(client.get("/documents").text, "html.parser")
     assert page.select_one("input#accent")["value"] == "custom"
     assert page.select_one("input#accent_custom")["value"] == "#12ab9c"
 
-    bad = client.post(f"/documents/{mid}/accent",
+    bad = client.post(f"/documents/{mid}/look",
                       data={"accent": "custom", "accent_custom": "#12ab9<"})
     assert "Nothing was saved" in bad.text and "<" not in bad.text.replace("<span", "").replace(
         "</span>", "")
     (m,) = _rows(DocMaster, id=mid)
     assert m.look == {"accent": "#12AB9C"}
-    client.post(f"/documents/{mid}/accent", data={"accent": ""})
+    client.post(f"/documents/{mid}/look", data={"accent": ""})
     (m,) = _rows(DocMaster, id=mid)
     assert m.look == {}
 

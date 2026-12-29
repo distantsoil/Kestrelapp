@@ -42,7 +42,7 @@ shells = ["cli", "desktop", "doctor", "setup"]
 "kestrel/db/models.py" = 1
 
 [upward."domain>interfaces"]
-# 28 sites in 9 files
+# 27 sites in 8 files
 "kestrel/analytics/models_history.py" = 1
 "kestrel/analytics/progress.py" = 2
 "kestrel/analytics/run_summary.py" = 4
@@ -51,7 +51,6 @@ shells = ["cli", "desktop", "doctor", "setup"]
 "kestrel/docs/imports.py" = 1
 "kestrel/learning/corrections.py" = 2
 "kestrel/learning/ledger.py" = 1
-"kestrel/learning/score_age.py" = 1
 
 [upward."domain>services"]
 # 48 sites in 18 files
@@ -202,7 +201,7 @@ shells = ["cli", "desktop", "doctor", "setup"]
 "kestrel/config.py" = 2
 
 [web_from_below]
-# 61 sites in 33 files
+# 60 sites in 32 files
 "kestrel/analytics/models_history.py" = 1
 "kestrel/analytics/progress.py" = 2
 "kestrel/analytics/run_summary.py" = 4
@@ -212,7 +211,6 @@ shells = ["cli", "desktop", "doctor", "setup"]
 "kestrel/ingest/runner.py" = 1
 "kestrel/learning/corrections.py" = 2
 "kestrel/learning/ledger.py" = 1
-"kestrel/learning/score_age.py" = 1
 "kestrel/pipeline/deadletter.py" = 1
 "kestrel/pipeline/orphans.py" = 1
 "kestrel/pipeline/tier2.py" = 1
@@ -288,7 +286,6 @@ files = [
     "kestrel/web/db_retry.py",
     "kestrel/web/deps.py",
     "kestrel/web/errors.py",
-    "kestrel/web/import_draft.py",
     "kestrel/web/install_id_view.py",
     "kestrel/web/pages/about.py",
     "kestrel/web/pages/about_install.py",

@@ -104,9 +104,9 @@ async def test_prep_pack_pdf_renders_locally(sm, browser_fallback):
     opp_id = await _seed(sm)
     async with sm() as s:
         pack = await assemble_prep_pack(s, opp_id)
-        path = await render_prep_pack_pdf(s, pack.id)
+        made = await render_prep_pack_pdf(s, pack.id)
 
-    assert path is not None
-    pdf = Path(path)
+    assert made is not None
+    pdf = Path(made.path)
     assert pdf.exists() and pdf.stat().st_size > 0
     assert pdf.read_bytes()[:4] == b"%PDF"

@@ -149,9 +149,10 @@ async def test_research_searx_skip_logs_no_url():
 
 
 async def test_rss_feed_error_logs_no_url():
-    with capture_logs() as events:
-        out = await RssSignalSource().fetch({"feeds": [URL]}, _Raises(_embeds))
-    assert len(out) == 0
+    with capture_logs() as events, pytest.raises(AdapterError) as failed:
+        await RssSignalSource().fetch({"feeds": [URL]}, _Raises(_embeds))
+    # the only address failed, so the check fails; its words name the host alone (D-SRC-39723)
+    assert "feeds.example.invalid" in str(failed.value) and SECRET not in str(failed.value)
     _assert_clean([e for e in events if e["event"] == "rss_feed_error"])
 
 
@@ -198,9 +199,10 @@ def test_log_host_keeps_only_the_host(value, expected):
 async def test_rss_feed_error_schemeless_many_colons_logs_no_url():
     """Review r1 blocker: a schemeless feed whose query holds colons was logged whole."""
     feed = f"feeds.example.invalid/private/rss?token={SECRET}&since=10:00:00"
-    with capture_logs() as events:
-        out = await RssSignalSource().fetch({"feeds": [feed]}, _Raises(_embeds))
-    assert len(out) == 0
+    with capture_logs() as events, pytest.raises(AdapterError) as failed:
+        await RssSignalSource().fetch({"feeds": [feed]}, _Raises(_embeds))
+    # the only address failed, so the check fails; its words name the host alone (D-SRC-39723)
+    assert "feeds.example.invalid" in str(failed.value) and SECRET not in str(failed.value)
     lines = [e for e in events if e["event"] == "rss_feed_error"]
     _assert_clean(lines)
     assert all(e.get("host") == "feeds.example.invalid" for e in lines), lines
@@ -278,9 +280,10 @@ async def test_pe_portfolio_fetch_failure_logs_no_url():
     from kestrel.ingest.signal_sources.pe_portfolio import PePortfolioSignalSource
 
     firm = {"name": "Firm", "url": URL}
-    with capture_logs() as events:
-        out = await PePortfolioSignalSource().fetch({"firms": [firm]}, _Raises(_embeds))
-    assert out == []
+    with capture_logs() as events, pytest.raises(AdapterError) as failed:
+        await PePortfolioSignalSource().fetch({"firms": [firm]}, _Raises(_embeds))
+    # the only address failed, so the check fails; its words name the host alone (D-SRC-39723)
+    assert "feeds.example.invalid" in str(failed.value) and SECRET not in str(failed.value)
     lines = [e for e in events if e["event"] == "pe_portfolio.fetch_failed"]
     _assert_clean(lines)
     assert all(e.get("host") == "feeds.example.invalid" for e in lines), lines

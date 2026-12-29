@@ -1,7 +1,7 @@
-"""Label/outcome/selection-override capture (SPEC-MODULES 5.1). verdict_override is written by the
-Phase 6 review UI; this module records the other three signals. Every one is cheap to capture at the
-moment the operator is already acting; labeling is a one-click side effect of reviewing, never a
-separate chore.
+"""Label capture (SPEC-MODULES 5.1), and the wording behind a changed document choice. The review
+page writes verdict_override, a closed offer writes an outcome and the document pages write a
+selection override. Every signal is cheap to capture at the moment the operator is already acting;
+labeling is a one-click side effect of reviewing, never a separate chore.
 
 `labeled_examples` unifies the operator's judgments into (opportunity, operator_score, verdict,
 dimensions) rows, drawing from BOTH explicit `label` rows and `verdict_override` rows (an override
@@ -24,11 +24,9 @@ from kestrel.db.models import (
     Evaluation,
     Label,
     Opportunity,
-    Outcome,
-    SelectionOverride,
     VerdictOverride,
 )
-from kestrel.learning.groups import group_keys
+from kestrel.learning.groups import group_key_expr, group_keys, id_chunks
 
 # A Pipeline bulk decision (Shortlist, Not for me or Mark reviewed on a selection, including a whole
 # group) applies to every selected role but is not the operator's considered word on any one of
@@ -98,33 +96,6 @@ async def record_label(
     return row
 
 
-async def record_outcome(
-    session: AsyncSession,
-    *,
-    pursuit_id: int,
-    opportunity_id: int,
-    final_status: str | None = None,
-    furthest_stage: str | None = None,
-    days_to_first_response: int | None = None,
-    rejection_reason: str | None = None,
-    operator_retrospective: str | None = None,
-) -> Outcome:
-    row = Outcome(
-        pursuit_id=pursuit_id,
-        opportunity_id=opportunity_id,
-        final_status=final_status,
-        furthest_stage=furthest_stage,
-        days_to_first_response=days_to_first_response,
-        rejection_reason=rejection_reason,
-        operator_retrospective=operator_retrospective,
-        recorded_at=utcnow_iso(),
-    )
-    session.add(row)
-    await session.commit()
-    await session.refresh(row)
-    return row
-
-
 async def choice_texts(
     session: AsyncSession, master_id: int | None, slot_key: str,
     model_choice: str | None, operator_choice: str | None,
@@ -154,63 +125,49 @@ async def choice_texts(
     return out
 
 
-async def record_selection_override(
-    session: AsyncSession,
-    *,
-    doc_render_id: int | None,
-    slot_key: str,
-    model_choice: str | None,
-    operator_choice: str | None,
-    opportunity_id: int | None = None,
-    model_choice_text: str | None = None,
-    operator_choice_text: str | None = None,
-) -> SelectionOverride:
-    """A resume/capability slot changed after model selection (consumed in Phase 8). The row
-    outlives its render (D-DOC-7): the opportunity and the wordings are copied onto it."""
-    row = SelectionOverride(
-        doc_render_id=doc_render_id,
-        opportunity_id=opportunity_id,
-        slot_key=slot_key,
-        model_choice=model_choice,
-        operator_choice=operator_choice,
-        model_choice_text=model_choice_text,
-        operator_choice_text=operator_choice_text,
-        created_at=utcnow_iso(),
-    )
-    session.add(row)
-    await session.commit()
-    await session.refresh(row)
-    return row
-
-
 async def _latest_eval_map(session: AsyncSession, opp_ids: list[int]) -> dict[int, Evaluation]:
-    if not opp_ids:
-        return {}
-    rows = (
-        (
+    latest: dict[int, Evaluation] = {}
+    for chunk in id_chunks(opp_ids):
+        for ev in (
             await session.execute(
                 select(Evaluation)
-                .where(Evaluation.opportunity_id.in_(opp_ids), Evaluation.tier == 2)
+                .where(Evaluation.opportunity_id.in_(chunk), Evaluation.tier == 2)
                 .order_by(Evaluation.opportunity_id, Evaluation.id)
             )
-        )
-        .scalars()
-        .all()
-    )
-    latest: dict[int, Evaluation] = {}
-    for ev in rows:  # ascending id -> last write per opp wins
-        latest[ev.opportunity_id] = ev
+        ).scalars():  # ascending id -> last write per opp wins
+            latest[ev.opportunity_id] = ev
     return latest
 
 
 async def _eval_by_id(session: AsyncSession, eval_ids: list[int]) -> dict[int, Evaluation]:
-    ids = [e for e in eval_ids if e is not None]
-    if not ids:
-        return {}
-    rows = (
-        (await session.execute(select(Evaluation).where(Evaluation.id.in_(ids)))).scalars().all()
+    out: dict[int, Evaluation] = {}
+    for chunk in id_chunks(e for e in eval_ids if e is not None):
+        for ev in (
+            await session.execute(select(Evaluation).where(Evaluation.id.in_(chunk)))
+        ).scalars():
+            out[ev.id] = ev
+    return out
+
+
+async def labeled_count(session: AsyncSession, track: str) -> int:
+    """`len(await labeled_examples(session, track))`, counted by the database without reading one
+    rating: for a caller that asks often and needs only the number (D-LEARN-39933)."""
+    rated = (
+        select(Label.opportunity_id)
+        .where(Label.track == track, Label.score.is_not(None))
+        .union(
+            select(VerdictOverride.opportunity_id)
+            .join(Opportunity, Opportunity.id == VerdictOverride.opportunity_id)
+            .where(Opportunity.track == track, VerdictOverride.operator_score.is_not(None),
+                   not_bulk())
+        )
+        .subquery()
     )
-    return {ev.id: ev for ev in rows}
+    return (await session.execute(
+        select(func.count(func.distinct(group_key_expr())))
+        .select_from(Opportunity)
+        .join(rated, rated.c.opportunity_id == Opportunity.id)
+    )).scalar_one()
 
 
 async def labeled_examples(session: AsyncSession, track: str) -> list[LabeledExample]:

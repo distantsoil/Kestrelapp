@@ -7,7 +7,7 @@
 <form id="cl-ask" class="cl-ask" hx-post="/opportunities/{{ opp_id }}/role/tailored-resume/generate" hx-target="#cl-main" hx-swap="innerHTML" hx-sync="this:drop" data-testid="tailored-ask">
   <div class="cl-ask__body">
     <h3>{{ texts.S7 }}</h3>
-    {% if held %}<p class="rl-quiet" role="status" data-testid="tailored-held"><b>On hold. Nothing was sent.</b> The model or online service changed since you confirmed, so Kestrel stopped before sending. Check the details below and confirm again.</p>{% endif %}
+    {% if held %}<p class="rl-quiet" role="status" data-testid="tailored-held"><b>On hold. Nothing was sent.</b> {% if held_why %}{{ held_why }}{% else %}The model or online service changed since you confirmed, so Kestrel stopped before sending. Check the details below and confirm again.{% endif %}</p>{% endif %}
     <p class="rl-quiet">{{ route.provider }}, using your own credit. Kestrel picks your resume lines for {{ opp.title or 'this role' }}{% if opp.org_name %} at {{ opp.org_name }}{% endif %} and drafts up to 5 new lines from your stories. Nothing is sent until you press the button, and nothing goes on your resume until you use it.</p>
     <div class="cl-panel rl-send">
       <b>What will be sent</b>

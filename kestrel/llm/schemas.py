@@ -953,6 +953,8 @@ SCHEMA_BY_VERSION: dict[str, type[BaseModel]] = {
     "story_consolidate/v3": P8Story,
     "story_consolidate/v2": P8Story,
     "mock_critique/v2": P9Mock,
+    # v3 lists each situation's key; the call narrows `scenario` to those asked for (D-LLM-39753).
+    "negotiate/v3": P11Negotiate,
     "negotiate/v2": P11Negotiate,
     "analytics_summary/v2": P12Analytics,
     "interview_questions/v2": P14InterviewQuestions,

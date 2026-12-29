@@ -41,6 +41,7 @@ from kestrel.db import migrate
 from kestrel.db.engine import forget_engine, make_async_engine
 from kestrel.db.models import Setting
 from kestrel.llm import consent
+from tests.approval_helper import approved_call
 
 pytestmark = pytest.mark.usefixtures("_isolate_data_home")
 
@@ -525,7 +526,8 @@ def test_with_online_models_off_the_status_says_every_step_runs_here_and_a_deepe
 def test_a_deeper_read_is_sent_on_its_confirmation_with_online_models_off(monkeypatch):
     """The fact the off and held sentences rest on, at the last step before the request: the
     send gate holds (online models are off), a scoring call to the online service is refused,
-    and the confirmed deeper-read call (allow_external, as pipeline/tier3.py makes it) goes."""
+    and the confirmed deeper-read call (its approval and seal, as pipeline/tier3.py makes them)
+    goes."""
     import httpx
 
     from kestrel.llm.client import ExternalBackendError, LLMClient
@@ -544,7 +546,8 @@ def test_a_deeper_read_is_sent_on_its_confirmation_with_online_models_off(monkey
             async with httpx.AsyncClient() as http:
                 try:
                     await LLMClient(settings, http=http).complete(
-                        tier="frontier", messages=ask, schema=schema, schema_name="probe", **kw)
+                        tier="frontier", schema=schema, schema_name="probe",
+                        **{"messages": ask, **kw})
                 except ExternalBackendError:
                     pass
             return route.call_count
@@ -554,11 +557,11 @@ def test_a_deeper_read_is_sent_on_its_confirmation_with_online_models_off(monkey
         settings = _settings()
         assert consent.online_send_held(settings) == consent.ONLINE_OFF
         assert asyncio.run(call(settings)) == 0
-        assert asyncio.run(call(settings, allow_external=True)) == 1
+        assert asyncio.run(call(settings, **approved_call(ask))) == 1
 
 # The Deeper reads chip. A deeper read never goes by itself: it is sent only after the person
 # confirms it for that one role, and that confirmation is its whole gate (the run choice and the
-# online models switch do not hold it; pipeline/tier3.py passes allow_external=True). So the
+# online models switch do not hold it; pipeline/tier3.py passes its approval). So the
 # chip says what the step is, in every state where the step names an online service (owner,
 # 2026-11-25: "chip says 'online, asks first for each one' always").
 DEEPER_ASKS = "online, asks first for each one"

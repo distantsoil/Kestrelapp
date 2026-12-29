@@ -109,7 +109,7 @@
   {% call ui.modal('ap-add', 'Add ' ~ ('a lead' if wide else 'a role') ~ ' you found elsewhere') %}
     <form id="ap-add-form" class="ap-addform" hx-post="/pursuits/add" data-testid="add-role-form">
       <input type="hidden" name="track" value="{{ track }}">
-      <p class="ap-v">Paste a link, the posting text, or both. Kestrel scores it like any other role. A link is read once, as a public page, and if that fails the text you pasted is kept. Nothing is sent anywhere.</p>
+      <p class="ap-v">Paste a link, the posting text, or both. Kestrel scores it like any other role. A link is read once, as a public page, and if that fails the text you pasted is kept. A LinkedIn link is kept but never opened. Nothing is sent anywhere.</p>
       <label class="ap-fl">Link to the posting<input type="url" name="url" placeholder="https://" autocomplete="off"></label>
       <label class="ap-fl">Or paste the posting text<textarea name="text" rows="5" placeholder="Paste the job description here"></textarea></label>
       <div class="ap-frow2">

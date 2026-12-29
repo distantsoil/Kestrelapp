@@ -38,6 +38,7 @@ from kestrel.ingest.base import (
     SourceConfigError,
     rate_limited,
 )
+from kestrel.ingest.board_read import read_records
 
 _BASE = "https://{slug}.recruitee.com/api/offers/"
 _RATE = 1.0  # requests/second; one request per scan
@@ -85,12 +86,9 @@ class RecruiteeAdapter:
         offers = data.get("offers") if isinstance(data, dict) else None
         if not isinstance(offers, list):
             raise ShapeError(f"Recruitee reply for {slug} had an unexpected shape")
-        for offer in offers:
-            if isinstance(offer, dict) and offer.get("status", "published") == "published":
-                posting = self._to_posting(offer, config)
-                if posting is not None:
-                    batch.append(posting)
-        return batch
+        shown = [o for o in offers
+                 if not isinstance(o, dict) or o.get("status", "published") == "published"]
+        return read_records("Recruitee", slug, shown, lambda o: self._to_posting(o, config))
 
     def _to_posting(self, o: dict, config: dict) -> RawPosting | None:
         if o.get("id") in (None, ""):

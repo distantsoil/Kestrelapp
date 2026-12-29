@@ -22,8 +22,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from kestrel.db.models import MockSession, Opportunity
 from kestrel.interview.mock import (
     MODES,
+    QuestionMoved,
     acknowledge_claim,
     end_session,
+    keep_draft,
     skip_question,
     start_session,
     submit_answer,
@@ -104,8 +106,10 @@ _HELD = (
 
 async def chat_ctx(
     request: Request, s: AsyncSession, opportunity_id: int, *, ms: MockSession | None = None,
-    just_answered: bool = False, error: str | None = None, **extra: object,
+    just_answered: bool = False, error: str | None = None, draft: str | None = None,
+    **extra: object,
 ) -> dict:
+    """`draft` is what the box must hold, when that is not the text stored for the question."""
     ctx = await pv.body_ctx(request, s, "practice", opportunity_id)
     if ms is not None:
         # a session just answered or ended may no longer be the open one
@@ -115,6 +119,9 @@ async def chat_ctx(
         ctx["turns"] = pv.turns_of(ms, ctx["emp"], ctx["conf"])
         ctx["live_mean"] = pv._mean(ms.mean_scores) if ms.ended_at is None else None
         ctx["hint"] = await pv.practice_hint(s, opportunity_id, pending)
+        ctx.update(pv.box_of(ms))
+    if draft is not None:
+        ctx["draft"] = draft
     ctx.update(just_answered=just_answered, error=error, oob=False, **extra)
     return ctx
 
@@ -170,7 +177,8 @@ async def start(request: Request, opportunity_id: int):
 async def answer(request: Request, mock_session_id: int):
     """Critique the pending answer (P9). Renders the scores, what worked and what to change, and
     any claim that is not in the operator's own proof points or stories, then the next question.
-    A quarantined critique or an unreachable model degrades to a message here, never a 500."""
+    A quarantined critique or an unreachable model degrades to a message here, never a 500, and
+    the typed text is stored first and stays in the box (D-UI-39961)."""
     import httpx
 
     from kestrel.llm.client import LLMClient
@@ -184,41 +192,78 @@ async def answer(request: Request, mock_session_id: int):
         opp_id = ms.opportunity_id
     if not answer_text:
         return await _chat(request, opp_id, ms=ms, error="Write an answer before submitting.")
+    asked = str(form.get("turn") or "") or None
+
+    async def again(error: str):
+        return await _not_added(request, mock_session_id, answer_text, asked, error)
+
     async with sessionmaker()() as s:
+        try:
+            asked = await keep_draft(s, mock_session_id, answer_text, turn=asked)
+        except QuestionMoved:
+            return await again(_MOVED)
         settings, why, ran_on = await _client_settings(s, form)
         if settings is None:
-            return await _chat(request, opp_id, ms=ms, error=why)
+            return await again(why or "Nothing was sent.")
         try:
             async with httpx.AsyncClient() as http:
                 client = LLMClient(settings, http=http)
-                turn = await submit_answer(s, client, mock_session_id, answer_text, ran_on=ran_on)
+                turn = await submit_answer(
+                    s, client, mock_session_id, answer_text, ran_on=ran_on, turn=asked)
+        except QuestionMoved:
+            return await again(_MOVED)
         except Exception as exc:  # a model that is not running must not 500 the page
             log.warning("mock_answer_failed", mock_session_id=mock_session_id,
                         error_type=type(exc).__name__, error=str(exc))
-            return await _chat(
-                request, opp_id, ms=ms,
-                error=f"Practice needs the model running: {plain_error(exc)}",
-            )
+            return await again(f"Practice needs the model running: {plain_error(exc)}")
         if turn is None:
-            await s.rollback()
-            return await _chat(
-                request, opp_id, ms=ms,
-                error="The feedback failed and was set aside for review. Try again.",
-            )
+            return await again("The feedback failed and was set aside for review. Try again.")
         ms = await s.get(MockSession, mock_session_id)
         await s.refresh(ms)
     return await _chat(request, opp_id, ms=ms, just_answered=True)
 
 
+_MOVED = (
+    "That question is no longer waiting for an answer, so nothing was added. "
+    "Your text is still here."
+)
+
+
+async def _not_added(
+    request: Request, mock_session_id: int, typed: str, asked: str | None, error: str
+):
+    """The page as the session is now, after a press that added no answer. Text the session does
+    not hold is handed back in the box. When the question waiting now has text of its own, the box
+    still belongs to the question it was typed for (`asked`), so no press can replace that text."""
+    async with sessionmaker()() as s:
+        ms = await s.get(MockSession, mock_session_id)
+    if ms is None:
+        return _not_found()
+    if not typed or any(typed in (t.get("answer"), t.get("draft")) for t in ms.transcript or []):
+        return await _chat(request, ms.opportunity_id, ms=ms,
+                           error=None if error == _MOVED else error)
+    own = {"turn_id": asked} if pv.box_of(ms)["draft"] else {}
+    return await _chat(request, ms.opportunity_id, ms=ms, draft=typed, error=_MOVED, **own)
+
+
 @router.post("/mock/session/{mock_session_id}/skip", response_class=HTMLResponse)
 async def skip(request: Request, mock_session_id: int):
+    """Another question. Text already in the box is kept with the question it was typed for."""
+    form = await request.form()
+    typed, asked = str(form.get("answer") or "").strip(), str(form.get("turn") or "") or None
     async with sessionmaker()() as s:
         ms = await s.get(MockSession, mock_session_id)
         if ms is None:
             return HTMLResponse("not found", status_code=404)
         lv = await live_view(s, ms.opportunity_id)
-        new = await skip_question(s, mock_session_id, [q["question"] for q in (lv.questions if lv
-                                                                              else [])])
+        try:
+            new = await skip_question(
+                s, mock_session_id, [q["question"] for q in (lv.questions if lv else [])],
+                answer=typed, turn=asked,
+            )
+        except QuestionMoved:
+            await s.rollback()
+            return await _not_added(request, mock_session_id, typed, asked, _MOVED)
         await s.refresh(ms)
     return await _chat(
         request, ms.opportunity_id, ms=ms,
@@ -228,10 +273,20 @@ async def skip(request: Request, mock_session_id: int):
 
 @router.post("/mock/session/{mock_session_id}/end", response_class=HTMLResponse)
 async def end(request: Request, mock_session_id: int):
+    form = await request.form()
+    typed, asked = str(form.get("answer") or "").strip(), str(form.get("turn") or "") or None
+    moved = False
     async with sessionmaker()() as s:
+        if typed:  # what is in the box now, kept in the session (D-UI-39961)
+            try:
+                await keep_draft(s, mock_session_id, typed, turn=asked)
+            except QuestionMoved:  # another question waits, or it already ended in another tab
+                moved = True
         ms = await end_session(s, mock_session_id)
     if ms is None:
         return HTMLResponse("not found", status_code=404)
+    if moved:
+        return await _not_added(request, mock_session_id, typed, asked, _MOVED)
     n = ms.question_count or 0
     return await _chat(
         request, ms.opportunity_id,

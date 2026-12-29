@@ -35,6 +35,7 @@ import pytest
 from kestrel.db.models import Notification, Setting
 from kestrel.services import install_id
 from tests import route_driver, sql_row_guard
+from tests.approval_helper import approved_call
 
 ROOT = Path(__file__).resolve().parents[1]
 PKG = ROOT / "kestrel"
@@ -575,7 +576,7 @@ async def _drive_model_calls(monkeypatch):
     s.llm.tiers["frontier"].model = "invented/model"
     async with httpx.AsyncClient() as http:
         await LLMClient(s, http=http).complete(
-            tier="frontier", messages=msgs, schema=schema, allow_external=True)
+            tier="frontier", schema=schema, **approved_call(msgs))
 
 
 async def _drive_source_fetch():

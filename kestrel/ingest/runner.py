@@ -19,6 +19,7 @@ from kestrel.db.base import utcnow_iso
 from kestrel.db.models import Notification, ScrapeRun, Source, Task
 from kestrel.ingest import (
     board_discovery,
+    careers_identity,
     employer_links,
     empty_bodies,
     failure_code,
@@ -123,6 +124,10 @@ async def run_source(
                 postings.add(daily_limit(source_name, cap))
             else:
                 postings = await adapter.fetch(source.config, http)
+                page_url = getattr(postings, "page_url", None)
+                if page_url:
+                    await careers_identity.keep_stored_ids(
+                        session, source_id, postings, page_url)
             counts["fetched"] = len(postings)
             if not getattr(adapter, "discovery_only", False):
                 # A search board that stopped early or could not start (a key not saved, a 429,
@@ -254,7 +259,9 @@ async def run_source(
 
         if postings and source_kind == "jobspy":
             # A search's postings name company boards to watch (D-SRC-7). Finding none, or
-            # failing to, never changes how the run itself went.
+            # failing to, never changes how the run itself went. Saved first, because following a
+            # short link waits for the network and must not hold the database meanwhile.
+            await session.commit()
             try:
                 counts["boards_found"] = await board_discovery.discover_boards(
                     session, postings, search=source, http=http

@@ -15,7 +15,7 @@
                 hx-get="/offers?tab=negotiate&pursuit={{ x.pursuit_id }}" hx-include="#of-neg-form" hx-target="#of-body" hx-swap="innerHTML" hx-push-url="false">{{ x.org }}</button>
         {%- endfor %}
       </div>
-      <p class="of-foot">{% if con %}{{ chosen.offer.day_rate|money }} a day · {{ chosen.offer.days_committed or 'no' }} days{% else %}Base {{ ov.money_k(chosen.offer.base) or 'not given' }} · first year {{ chosen.total.text }}{% endif %}</p>
+      <p class="of-foot">{% if con %}{{ ov.num(chosen.offer.day_rate)|money }} a day · {{ chosen.offer.days_committed or 'no' }} days{% else %}Base {{ ov.money_k(ov.num(chosen.offer.base)) or 'not given' }} · first year {{ chosen.total.text }}{% endif %}</p>
     </section>
     <section class="k-card of-walk">
       <header class="k-sec-head"><span class="k-badge k-badge--warn">{{ icon('alert') }}</span><div class="k-grow"><h3>Your walk-away</h3></div></header>

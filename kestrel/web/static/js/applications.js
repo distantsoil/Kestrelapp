@@ -29,11 +29,7 @@
     if (a) a.click();
   }
   function board() { return $('#apps-board'); }
-  function reduced() {
-    // The OS setting or the app's own Reduce motion switch (as role.js and profile.js read it).
-    return !!(root.matchMedia && root.matchMedia('(prefers-reduced-motion: reduce)').matches) ||
-      document.documentElement.getAttribute('data-reduce-motion') === '1';
-  }
+  function reduced() { return root.KUI.reduced(); }
   function fold(t) {
     return String(t || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
   }
@@ -117,14 +113,30 @@
     out.range = st.range;
     return out;
   }
+  /* The board and the panel share one queue (KUI.send): a change answers with both, so none of
+     their answers may pass another (D-UI-39811). */
+  function ask(method, url, target, swap, more) {
+    return root.KUI.send(method, url,
+      Object.assign({ target: target, swap: swap, queue: 'applications' }, more));
+  }
+  // A change. With no answer in time the board is asked for, and `then` waits for that too.
+  function change(url, opts, then) {
+    var seen;
+    opts.again = function () { seen = redraw(true); redrawPanel(); };
+    root.KUI.send('POST', url, opts).then(then, function () {
+      if (seen) seen.then(then, then); else then();
+    });
+  }
   var fetchTimer = 0;
+  var asking = false;  // one search at a time: the words typed since are asked for after it
   function queueServer() {
     var b = board();
     if (!b || !root.htmx || filterKey() === b.getAttribute('data-fkey')) return;
     root.clearTimeout(fetchTimer);
     fetchTimer = root.setTimeout(function () {
       var b2 = board();
-      if (!b2 || filterKey() === b2.getAttribute('data-fkey')) return;
+      if (asking || !b2 || filterKey() === b2.getAttribute('data-fkey')) return;
+      asking = true;
       var key = filterKey();
       var q = new root.URLSearchParams({
         track: b2.getAttribute('data-track') || 'employment',
@@ -132,8 +144,8 @@
       });
       // A new search or filter opens on the first page of its matches, not the page that was open.
       if (b2.getAttribute('data-paged') === '1') q.set('page', '1');
-      root.htmx.ajax('GET', '/pursuits?' + q.toString(), { target: '#apps-board', swap: 'outerHTML' })
-        .then(function () { if (key !== filterKey()) queueServer(); });
+      var asked = function () { asking = false; if (key !== filterKey()) queueServer(); };
+      ask('GET', '/pursuits?' + q.toString(), '#apps-board', 'outerHTML').then(asked, asked);
     }, 280);
   }
 
@@ -322,8 +334,18 @@
     var pb = el.closest('[data-panel-id]');
     return pb ? pb.getAttribute('data-panel-id') : null;
   }
-  function post(url, values) {
-    return root.htmx.ajax('POST', url, { target: '#apps-board', swap: 'outerHTML', values: values || {} });
+  var marking = {};  // the marks pressed whose saved state is not on the board yet
+  function post(url, values, replaces) {
+    change(url, { target: '#apps-board', swap: 'outerHTML', queue: 'applications', values: values,
+      replaces: replaces }, function () { marking[url] = false; });
+  }
+  // The mark is a flip, and its menu shows the old one until the board is drawn: pressed again
+  // before that it is the same press, and sending it would take the mark off (D-UI-39820).
+  function mark(id) {
+    var url = '/pursuits/' + id + '/priority';
+    if (marking[url]) return;
+    marking[url] = true;
+    post(url, {});
   }
   function openStageMenu(anchor) {
     var id = ownerId(anchor), menu = $('#ap-menu-stage');
@@ -366,7 +388,7 @@
     if (!ctx) return;
     var id = ctx.id;
     if (btn.hasAttribute('data-stage-pick')) {
-      post('/pursuits/' + id + '/status', { to_status: btn.getAttribute('data-stage-pick') });
+      post('/pursuits/' + id + '/status', { to_status: btn.getAttribute('data-stage-pick') }, true);
     } else if (btn.hasAttribute('data-pick')) {
       var key = btn.getAttribute('data-pick');
       if (key.indexOf('form:') === 0) openPanel(id, key.slice(5));
@@ -375,7 +397,7 @@
       var card = ctx.card, what = btn.getAttribute('data-more-pick');
       if (what === 'tailor') follow(card, 'tailor');
       else if (what === 'full') follow(card, 'full');
-      else if (what === 'priority') post('/pursuits/' + id + '/priority', {});
+      else if (what === 'priority') mark(id);
       else if (what === 'link') copyLink(card.getAttribute('data-full'));
       else if (what === 'remove') removeCard(id, !!card.getAttribute('data-confirm'));
     }
@@ -402,7 +424,7 @@
     if (!panel || !root.htmx) return;
     if (String(st.panel) !== String(id)) panelScroll = 0;
     var sig = cx.signal, asked = performance.now();
-    root.htmx.ajax('GET', url, { target: '#ap-panel-in', swap: 'innerHTML' }).then(function () {
+    ask('GET', url, '#ap-panel-in', 'innerHTML').then(function () {
       // The page was left, or the panel closed, while this was on its way (D-UI-20312).
       if (sig.aborted || root.KDialog.late(panel, asked)) return;
       st.panel = id;
@@ -628,36 +650,59 @@
     var id = drag.id, from = drag.col;
     drag.id = drag.col = null;
     if (from === col.getAttribute('data-col')) return;
-    post('/pursuits/' + id + '/status', { to_status: col.getAttribute('data-status') });
+    post('/pursuits/' + id + '/status', { to_status: col.getAttribute('data-status') }, true);
   }
 
   /* ----------------------------------------------------------------------- add a role sheet */
-  function onAddDone(e) {
+  var adding = [];  // the roles sent and not answered yet, in order, as the form held them
+  function formWords(form) { return JSON.stringify(Array.from(new FormData(form))); }
+  // A press takes the words as they are now: htmx would keep the press and read the form again
+  // when its turn came, with the next role half typed or the form cleared (D-UI-39815). The same
+  // words pressed again while they are on their way are the first press.
+  function onAddPress(e) {
     var form = e.target;
-    if (!form || form.id !== 'ap-add-form') return;
-    var xhr = e.detail && e.detail.xhr;
+    if (form.id !== 'ap-add-form') return;
+    e.preventDefault();
+    var words = formWords(form);
+    if (adding.indexOf(words) >= 0) return;
+    adding.push(words);
+    form.classList.add('htmx-request');
+    var answered = function () {
+      adding = adding.filter(function (w) { return w !== words; });
+      if (!adding.length) form.classList.remove('htmx-request');
+    };
+    // In a line of its own: a link can take a minute to read, and the board stays free meanwhile.
+    change('/pursuits/add', { target: '#apps-board', swap: 'none', limit: 180, queue: 'add',
+      values: Object.fromEntries(new FormData(form)) }, answered);
+  }
+  function onAddDone(e) {
+    var d = e.detail || {}, form = $('#ap-add-form');
+    if (!form || !d.requestConfig || d.requestConfig.path !== '/pursuits/add') return;
+    var newer = formWords(form) !== adding[0];
+    if (!d.successful) return;  // told by the shell; what was typed stays
     var err = $('#ap-add-err');
-    var hadToast = xhr && /k-toast/.test(xhr.getResponseHeader('HX-Trigger') || '');
-    cx.after(30, function () {
-      var note = $('#apps-board [data-testid="board-notice"]');
-      if (hadToast) {
-        if (err) err.textContent = '';
-        form.reset();
-        if (root.KUI) root.KUI.closeModal();
-      } else if (note && note.classList.contains('ap-notice')) {
-        if (err) err.textContent = note.textContent;
-      } else {
-        if (err) err.textContent = '';
-        if (note) toast(note.textContent);
-        form.reset();
-        if (root.KUI) root.KUI.closeModal();
-      }
-    });
+    var hadToast = /k-toast/.test(d.xhr.getResponseHeader('HX-Trigger') || '');
+    // The board in the answer may be older than the one on screen, so only its words are read.
+    var note = new root.DOMParser().parseFromString(d.xhr.responseText || '', 'text/html')
+      .querySelector('[data-testid="board-notice"]');
+    var refused = !hadToast && note && note.classList.contains('ap-notice');
+    if (err) {
+      err.textContent = refused ? note.textContent : '';
+      err.toggleAttribute('data-k-refused', !!refused);  // out of sight, the shell says it
+    }
+    if (refused) return;
+    redraw();
+    if (!hadToast && note) toast(note.textContent);
+    // The next role may be in the form already: only the words that were sent are cleared.
+    if (newer) return;
+    form.reset();
+    // Now, while the answer is handled, so a sheet opened since stays (D-UI-37505).
+    if (root.KUI) root.KUI.closeModal();
   }
 
   /* ------------------------------------------------------------- the rest of the listeners */
   function openDraft(id) {
-    root.htmx.ajax('GET', '/pursuits/' + id + '/follow-up', { target: '#ap-follow-up-body', swap: 'innerHTML' });
+    root.KUI.send('GET', '/pursuits/' + id + '/follow-up', { target: '#ap-follow-up-body', swap: 'innerHTML' });
     root.KUI.openModal('#ap-follow-up');
   }
   function onFollowUpClick(event) {
@@ -707,34 +752,49 @@
     }
     // The table's sort rides along, so a page, a card action or a filter keeps the order. An
     // empty sort says "none", so a saved cookie does not bring one back after a third press.
-    e.detail.parameters.sort = sortState.col;
-    e.detail.parameters.dir = String(sortState.dir);
+    // A press on a header names its own order, and keeps it while it waits.
+    if (!/[?&]sort=/.test(path)) {
+      e.detail.parameters.sort = sortState.col;
+      e.detail.parameters.dir = String(sortState.dir);
+    }
     if (st.panel !== null) e.detail.parameters.panel = st.panel;
   }
   function onPanelClosed(e) {
     if (e.target && e.target.id === 'ap-panel') { st.panel = null; markSelected(); }
+  }
+  function redraw(quiet) {
+    var b = board();
+    var view = b && b.getAttribute('data-view') === 'table' ? 'table' : 'kanban';
+    return ask('GET', '/pursuits?view=' + view + '&track=' + track(), '#apps-board', 'outerHTML',
+      { quiet: quiet });
+  }
+  // The open panel too, but never over what is being typed in it.
+  function redrawPanel() {
+    function typing() {
+      return $$('#ap-panel-in input, #ap-panel-in textarea').some(function (f) {
+        return f === doc.activeElement || f.value !== f.defaultValue || f.checked !== f.defaultChecked;
+      });
+    }
+    if (st.panel === null || typing()) return;
+    ask('GET', '/pursuits/' + st.panel + '/panel', '#ap-panel-in', 'innerHTML',
+      { quiet: true, shows: function () { return st.panel + ' ' + typing(); } });
   }
   // A card that is gone (removed elsewhere): say so and show the board as it is.
   function onResponseError(e) {
     var path = String((e.detail && e.detail.pathInfo && e.detail.pathInfo.requestPath) || '');
     if (path.indexOf('/pursuits') !== 0) return;
     e.detail.kHandled = true;
+    if (e.target.__kQuiet) return;  // the board could not be read either: it stays as it is
     toast('That card is no longer on the board.');
     closePanel();
-    var b = board();
-    var view = b && b.getAttribute('data-view') === 'table' ? 'table' : 'kanban';
-    root.htmx.ajax('GET', '/pursuits?view=' + view + '&track=' + track(), { target: '#apps-board', swap: 'outerHTML' });
+    redraw();
   }
   // Undo from a toast: ask for the board again, and the panel when one is open. The listener goes
   // with the page, so an Undo pressed after leaving asks for nothing of this page.
   function onUndone() {
-    root.htmx.ajax('GET', '/status/counts', { swap: 'none', headers: {'X-Kestrel-Background': '1'} });
-    var b = board();
-    var view = b && b.getAttribute('data-view') === 'table' ? 'table' : 'kanban';
-    root.htmx.ajax('GET', '/pursuits?view=' + view + '&track=' + track(), { target: '#apps-board', swap: 'outerHTML' });
-    if (st.panel !== null) {
-      root.htmx.ajax('GET', '/pursuits/' + st.panel + '/panel', { target: '#ap-panel-in', swap: 'innerHTML' });
-    }
+    root.KUI.send('GET', '/status/counts', { headers: {'X-Kestrel-Background': '1'} });
+    redraw();
+    if (st.panel !== null) ask('GET', '/pursuits/' + st.panel + '/panel', '#ap-panel-in', 'innerHTML');
   }
 
   /* ------------------------------------------------------------------ view memory and sorting (#121) */
@@ -782,6 +842,7 @@
   var SORT_FIRST = { role: 1, stage: 1, due: -1, applied: -1, fit: -1 };  // first press: most useful end
   var flipFrom = null;   // row tops by id, taken before the table is asked for again
   var refocus = '';      // the header whose button had focus, to focus again after the swap
+  var sorts = 0;         // header presses not answered yet
   var flipBoard = null;  // the board drawn when the press was made (its replacement is the answer)
 
   /* The sort the server drew is the truth: read it back from the board after every swap. */
@@ -855,6 +916,7 @@
 
   /* Runs after every swap: read the sort back, mark the headers, glide the rows. */
   function afterSortSwap() {
+    if (sorts > 1) { flipBoard = board(); markSort(); return; }  // the glide is for the last order
     // An out of band piece of the reply (the rail) is swapped before the board is: wait for the
     // new board, or the glide and the focus would be spent on the old one.
     var waiting = flipBoard !== null && board() === flipBoard;
@@ -880,8 +942,10 @@
     flipBoard = board();
     refocus = col;
     // A new order starts at page 1; the filters and the sort ride along (onConfigRequest).
-    root.htmx.ajax('GET', '/pursuits?view=table&track=' + track() + '&page=1',
-      { target: '#apps-board', swap: 'outerHTML' });
+    sorts++;
+    var sorted = function () { sorts = Math.max(0, sorts - 1); };
+    ask('GET', '/pursuits?view=table&track=' + track() + '&page=1&sort=' + sortState.col +
+      '&dir=' + sortState.dir, '#apps-board', 'outerHTML').then(sorted, sorted);
   }
 
   root.KUI.page.define('applications', {
@@ -890,6 +954,10 @@
       cx = ctx;
       st = freshState();
       pending = false;
+      asking = false;
+      sorts = 0;
+      adding = [];
+      marking = {};
       panelScroll = 0;
       drag = { id: null, col: null, el: null };
       readState();
@@ -923,6 +991,7 @@
       ctx.on(doc, 'htmx:beforeSwap', onBeforeSwap);
       ctx.on(doc, 'htmx:load', afterSwap);
       ctx.on(doc, 'htmx:configRequest', onConfigRequest);
+      ctx.on(doc, 'htmx:confirm', onAddPress);
       ctx.on(doc, 'htmx:afterRequest', onAddDone);
       ctx.on(doc, 'k-closed', onPanelClosed);
       ctx.on(doc, 'apps-close-panel', closePanel);

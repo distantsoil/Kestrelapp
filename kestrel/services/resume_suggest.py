@@ -34,6 +34,7 @@ from sqlalchemy import JSON, CursorResult, and_, func, insert, literal, or_, sel
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from kestrel.config import Settings
+from kestrel.db import send_mark
 from kestrel.db.base import utcnow_iso
 from kestrel.db.models import (
     DocMaster,
@@ -47,7 +48,7 @@ from kestrel.db.models import (
 )
 from kestrel.llm.consent import APPROVAL_KEY, approval_covers, approval_for
 from kestrel.queue.queue import TaskQueue
-from kestrel.services.online_consent import APPROVAL_HOLD
+from kestrel.services.online_consent import APPROVAL_HOLD, SENDING_KEY, close_stopped_send
 
 log = structlog.get_logger()
 
@@ -57,7 +58,6 @@ LIVE = ("pending", "leased")
 MAX_ATTEMPTS = 3
 CANCELLED = "cancelled"
 WORKER_ID = "pipeline-resume"
-SENDING_KEY = "send_started"
 DIGEST_KEY = "inputs_digest"
 STOPPED = "Drafting stopped before it finished. Try again."
 STOPPED_ONLINE = "Drafting stopped partway. Generate it again to try once more."
@@ -76,11 +76,13 @@ def is_held(task: Task | None) -> bool:
 
 
 async def live_task(s: AsyncSession, opp_id: int) -> Task | None:
-    """The role's task that is queued, running or held, or None. There is at most one."""
-    return (await s.execute(
+    """The role's task that is queued, running or held, or None. There is at most one. One
+    whose send was cut off is closed here as stopped partway and is not live (D-UI-39208)."""
+    task = (await s.execute(
         select(Task).where(Task.type == TASK_TYPE, Task.status.in_(LIVE), _OPP == opp_id)
         .order_by(Task.id.desc()).limit(1)
     )).scalars().first()
+    return None if await close_stopped_send(s, task, STOPPED_ONLINE) else task
 
 
 async def latest_task(s: AsyncSession, opp_id: int) -> Task | None:
@@ -213,6 +215,8 @@ def summary(task: Task | None) -> dict[str, Any]:
     if task is None:
         return {"state": None}
     payload = task.payload or {}
+    if task.status == "pending" and payload.get(SENDING_KEY):  # cut off, not closed yet
+        return {"state": "failed", "reason": STOPPED_ONLINE}
     if is_held(task):
         return {"state": "held", "online": is_online(task)}
     if task.status in LIVE:
@@ -424,7 +428,6 @@ async def _select(s: AsyncSession, client: Any, inputs: Inputs, opp: Opportunity
         defaults_used=bool(sel.defaults_used),
     )
     s.add(render)
-    await s.flush()
     return render
 
 
@@ -461,6 +464,7 @@ async def _draft_lines(
         counts["failed"] = 1
         return counts
     resume, person = await _person_texts(s, inputs)
+    await s.flush()  # the last model call is over: the render gets the id its lines name
     every_line = list(inputs.resume_lines)
     for line in lines:
         story = inputs.stories[line.story]
@@ -503,8 +507,11 @@ async def run(
         if is_online(task) and payload.get(DIGEST_KEY) != inputs.digest():
             # What would be sent is not what the dialog showed: ask again, send nothing.
             return {"held": True}
-        render = await _select(s, client, inputs, opp, settings)
-        counts = await _draft_lines(s, client, inputs, opp, render)
+        # Nothing is written before the last model call has answered, so a page can still save
+        # while one is thinking (D-DB-1); everything lands in the one commit below.
+        with s.no_autoflush:
+            render = await _select(s, client, inputs, opp, settings)
+            counts = await _draft_lines(s, client, inputs, opp, render)
         await s.commit()
         await make_pdf(s, settings, render)
         dropped = {k: v for k, v in counts.items() if k in ("length", "fact", "repeat") and v}
@@ -521,7 +528,8 @@ async def make_pdf(s: AsyncSession, settings: Settings, render: DocRender) -> bo
     from kestrel.docs.service import refresh_pdf
 
     try:
-        return await refresh_pdf(s, settings, render) is not None
+        made = await refresh_pdf(s, settings, render)
+        return made is not None and made.data is not None
     except Exception as exc:  # noqa: BLE001 - no browser: the file is made on Download instead
         await s.rollback()
         await s.refresh(render)  # the caller keeps using it; nothing was written
@@ -667,6 +675,7 @@ async def drain(
                 crashed.append(task.id)
             continue
         finally:
+            send_mark.ended(task.id)  # it can write its own last status, with no queue call
             beat.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await beat

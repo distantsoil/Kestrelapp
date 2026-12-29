@@ -39,6 +39,7 @@ from bs4 import BeautifulSoup
 from kestrel.errors import ROBOTS_SENTENCE
 from kestrel.ingest import failure_code
 from kestrel.ingest.base import (
+    PAGE_UNREAD,
     AdapterError,
     NoticeKind,
     PostingBatch,
@@ -49,7 +50,9 @@ from kestrel.ingest.base import (
     capped,
     failure_kind,
     rate_limited,
+    records_skipped,
 )
+from kestrel.ingest.board_read import converted
 
 _RATE = 1.0  # requests/second; one detail request per role
 _DEFAULT_MAX_RESULTS = 100
@@ -84,11 +87,13 @@ class BreezyAdapter:
 
         pages_read = 0
         over_cap = 0  # roles beyond the pages Kestrel reads in one run
+        odd = 0  # records that could not be read as a role
         slowed = False
         unread = Unread()  # role pages that failed, by the kind each failed with
         for row in rows:
-            posting = _to_posting(row, config)
+            posting = converted("Breezy HR", lambda r=row: _to_posting(r, config))
             if posting is None:
+                odd += 1
                 continue
             if pages_read >= max_results:
                 over_cap += 1
@@ -106,11 +111,13 @@ class BreezyAdapter:
             batch.append(posting)
         for notice in unread.notices("Breezy HR", slug, kept=True):
             batch.add(notice)
+        if odd:
+            batch.add(records_skipped("Breezy HR", odd, slug, kept=bool(batch)))
         if over_cap:
             batch.add(capped("Breezy HR", slug, over_cap, max_results))
         return batch
 
-    async def _list(self, slug: str, client: Any, batch: PostingBatch) -> list[dict] | None:
+    async def _list(self, slug: str, client: Any, batch: PostingBatch) -> list | None:
         try:
             data = await client.get_json(
                 f"https://{slug}.breezy.hr/json", rate_per_sec=_RATE, check_robots=True
@@ -133,7 +140,7 @@ class BreezyAdapter:
             raise AdapterError(f"Breezy HR reply for {slug} was not valid JSON") from exc
         if not isinstance(data, list):
             raise ShapeError(f"Breezy HR reply for {slug} had an unexpected shape")
-        return [r for r in data if isinstance(r, dict)]
+        return data
 
 
 async def _read_page(slug: str, friendly_id: str, client: Any) -> str | None | NoticeKind:
@@ -143,7 +150,7 @@ async def _read_page(slug: str, friendly_id: str, client: Any) -> str | None | N
         html = await client.get_text(
             f"https://{slug}.breezy.hr/p/{friendly_id}", rate_per_sec=_RATE, check_robots=True
         )
-    except (httpx.HTTPError, PermissionError) as exc:
+    except PAGE_UNREAD as exc:
         return failure_kind(exc)
     return _description(html)
 

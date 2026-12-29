@@ -11,7 +11,7 @@ import tempfile
 
 import pytest
 
-from tests.browser import launch_sync, wait_for_layout
+from tests.browser import default_timeout_ms, launch_sync, wait_for_layout
 from tests.browser_plugin import browser_artifacts  # noqa: F401
 
 pytestmark = [
@@ -128,6 +128,7 @@ def test_in_the_app_window_a_capture_shows_its_toast_within_a_few_seconds(live):
     page.add_init_script("window.pywebview = {};")  # pywebview's marker on its own pages
     errors: list[str] = []
     page.on("pageerror", lambda e: errors.append(str(e)))
+    held = []
     try:
         page.goto(f"{base}/about")
         page.wait_for_selector("h1")
@@ -137,6 +138,13 @@ def test_in_the_app_window_a_capture_shows_its_toast_within_a_few_seconds(live):
             page.wait_for_timeout(50)
         assert channel.last_fetch is not None, "the page never opened the window channel"
         page.wait_for_timeout(300)  # the first rail poll (at load) has answered: nothing waits
+        # The rail's own 10 s refresh must not land inside the measurement: hold the next one.
+        # htmx sends no other while it is out, so the rail cannot carry the capture either.
+        page.route("**/status/rail*", lambda route: held.append(route))
+        deadline = time.monotonic() + default_timeout_ms() / 1000
+        while not held and time.monotonic() < deadline:
+            page.wait_for_timeout(50)
+        assert held, "the rail never refreshed"
         key = page.request.post(f"{base}/settings/extension/key").json()["key"]
         seen: list[str] = []
         page.on("request", lambda q: seen.append(q.url.split(base, 1)[-1]))
@@ -162,6 +170,8 @@ def test_in_the_app_window_a_capture_shows_its_toast_within_a_few_seconds(live):
         page.screenshot(path=str(_SHOTS / "capture-notice-window.png"))
         assert not errors, errors
     finally:
+        for route in held:
+            route.continue_()
         desktop_bridge.set_window_api(None, None)
         desktop_bridge.set_window_frame(False)
         desktop_bridge.set_quit_handler(None)

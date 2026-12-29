@@ -115,16 +115,14 @@ def test_the_role_page_shows_the_wait_then_the_new_score_in_place(role_live):
         # The worker picks it up: the line changes in place, nothing is redrawn.
         rh.lease(task)
         page.wait_for_function(
-            "document.querySelector('[data-testid=rescoring]').dataset.rescoring === 'running'",
-            timeout=9000)
+            "document.querySelector('[data-testid=rescoring]').dataset.rescoring === 'running'")
         assert "Scoring now." in page.get_by_test_id("rescoring-hint").inner_text()
         assert page.get_by_test_id("score-holistic").inner_text() == before
         # The new evaluation lands: the card updates itself.
         page.evaluate(_SAMPLER, ['[data-testid="score-card"]', '[data-testid="score-holistic"]'])
         rh.land(oid, task, score=4.9)
         page.wait_for_function(
-            "document.querySelector('[data-testid=score-holistic]')?.textContent.trim() === '4.9'",
-            timeout=9000)
+            "document.querySelector('[data-testid=score-holistic]')?.textContent.trim() === '4.9'")
         page.wait_for_timeout(700)
         frames = page.evaluate("window.__sample = false; window.__frames")
         _no_blank_frames(frames)
@@ -166,7 +164,7 @@ def test_a_score_landing_does_not_discard_an_open_correction_and_its_note(
         # the poll sees the task gone: it says so and waits instead of swapping the pane
         page.wait_for_function(
             "document.querySelector('[data-testid=rescoring-hint]')?.textContent"
-            ".includes('close or save')", timeout=12000)
+            ".includes('close or save')")
         page.wait_for_timeout(600)
         assert "is-open" in row.get_attribute("class")
         assert row.locator("[data-rl-note]").input_value() == (
@@ -176,8 +174,7 @@ def test_a_score_landing_does_not_discard_an_open_correction_and_its_note(
         # closing the panel lets the new score in
         row.locator("[data-rl-mcancel]").click()
         page.wait_for_function(
-            "document.querySelector('[data-testid=score-holistic]')?.textContent.trim() === '4.9'",
-            timeout=9000)
+            "document.querySelector('[data-testid=score-holistic]')?.textContent.trim() === '4.9'")
         assert page.get_by_test_id("rescoring").count() == 0
         if SHOTS_FIXD:
             page.screenshot(path=f"{SHOTS_FIXD}/rescore-landed-after-close-{theme}-{width}.png")
@@ -205,7 +202,7 @@ def test_leaving_the_role_page_stops_the_poll(role_live):
         # timer had not had its afterSwap yet.
         page.get_by_test_id("tab-posting").click()
         page.wait_for_selector("#rl-tab-posting")
-        page.wait_for_function("KUI.page._stats().timers === 0", timeout=4000)
+        page.wait_for_function("KUI.page._stats().timers === 0")
     finally:
         ctx.close()
 
@@ -234,17 +231,16 @@ def test_the_pipeline_row_and_panel_update_when_the_score_lands(today_live):
         # Running: the list poll (10 s) redraws the row, and the open panel follows it.
         rh.lease(task)
         page.wait_for_function(
-            f"document.getElementById('row-{oid}').dataset.rescoring === 'running'", timeout=16000)
+            f"document.getElementById('row-{oid}').dataset.rescoring === 'running'")
         page.wait_for_function(
-            "document.querySelector('#pl-panel .pl-panel__in').dataset.rescoring === 'running'",
-            timeout=6000)
+            "document.querySelector('#pl-panel .pl-panel__in').dataset.rescoring === 'running'")
         assert "Scoring now." in panel.inner_text()
         page.evaluate(_SAMPLER, [f"#row-{oid}", "[data-fit-score]"])
         rh.land(oid, task, score=4.9)
         page.wait_for_function(
-            f"!document.getElementById('row-{oid}').dataset.rescoring", timeout=16000)
+            f"!document.getElementById('row-{oid}').dataset.rescoring")
         page.wait_for_function(
-            "!document.querySelector('#pl-panel .pl-panel__in').dataset.rescoring", timeout=6000)
+            "!document.querySelector('#pl-panel .pl-panel__in').dataset.rescoring")
         page.wait_for_timeout(500)
         frames = page.evaluate("window.__sample = false; window.__frames")
         _no_blank_frames([{**f, "score": f["score"] or ""} for f in frames])
@@ -345,10 +341,24 @@ def test_back_from_score_again_names_outcomes_ticks_roles_and_shows_state(
         assert page.evaluate(_NO_OVERLAP) == []
         _shot(page, f"back-from-score-again-{tag}.png")
         note.get_by_role("button", name="Dismiss").click()
-        page.wait_for_selector("[data-testid=pl-notice]", state="detached", timeout=3000)
+        page.wait_for_selector("[data-testid=pl-notice]", state="detached")
         assert not errors, errors
     finally:
         ctx.close()
+
+
+# The delay of the timer that takes the cue down, read where the page asks for it.
+_DELTA_HELD_JS = """(() => {
+  const real = window.setTimeout;
+  window.setTimeout = function (fn, ms, ...rest) {
+    if (typeof fn !== 'function') return real.call(window, fn, ms, ...rest);
+    return real.call(window, function (...args) {
+      const on = document.querySelector('.pl-delta.is-in');
+      fn.apply(this, args);
+      if (on && !on.classList.contains('is-in')) window.__deltaHeld = ms;
+    }, ms, ...rest);
+  };
+})()"""
 
 
 @pytest.mark.parametrize("reduce", [False, True])
@@ -360,16 +370,17 @@ def test_a_finished_rescore_shows_old_and_new_once_then_settles(today_live, redu
                               reduced_motion="reduce" if reduce else "no-preference")
     page = ctx.new_page()
     try:
+        page.add_init_script(_DELTA_HELD_JS)
         page.goto(f"{base}/opportunities")
         page.wait_for_selector(f"#row-{oid}[data-rescoring]")
         wait_for_layout(page)
         old = page.locator(f"#row-{oid}").get_attribute("data-score")
         rh.lease(task)
         page.wait_for_function(
-            f"document.getElementById('row-{oid}').dataset.rescoring === 'running'", timeout=16000)
+            f"document.getElementById('row-{oid}').dataset.rescoring === 'running'")
         rh.land(oid, task, score=4.9)
         cue = page.locator(f"#row-{oid}").get_by_test_id("row-delta")
-        cue.wait_for(state="visible", timeout=16000)
+        cue.wait_for(state="visible")
         assert cue.inner_text() == f"{old} to 4.9"
         assert page.locator("[data-testid=row-delta]").count() == 1  # once
         dur = page.evaluate(
@@ -377,7 +388,8 @@ def test_a_finished_rescore_shows_old_and_new_once_then_settles(today_live, redu
             f"#row-{oid} .pl-delta")
         assert (dur == "0s") is reduce  # reduced motion shows it without animation
         _shot(page, f"finished-rescore-{'reduced' if reduce else 'motion'}.png")
-        page.wait_for_selector("[data-testid=row-delta]", state="detached", timeout=9000)
+        page.wait_for_selector("[data-testid=row-delta]", state="detached")
+        assert page.evaluate("window.__deltaHeld") <= 8500  # a few seconds, then it settles
         assert page.locator(f"#row-{oid} [data-fit-score]").inner_text().startswith("4.9")
     finally:
         ctx.close()

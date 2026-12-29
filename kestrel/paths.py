@@ -13,11 +13,14 @@ Rules it enforces (CLAUDE.md, SPEC.md 2, SPEC-INTERFACES.md 1.4):
 
 from __future__ import annotations
 
+import json
 import os
 import stat
 import sys
+import threading
+import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from importlib.resources import as_file, files
 from importlib.resources.abc import Traversable
 from pathlib import Path
@@ -68,6 +71,40 @@ def dotenv_path() -> Path:
 
 def runtime_json() -> Path:
     return data_home() / "runtime.json"
+
+
+def remove_own_runtime_json() -> None:
+    """Remove runtime.json at the end of a run, only when it names this process. Another copy may
+    have written it since: without it, that copy looks closed (D-UI-39908). One that cannot be
+    read is left alone; every reader takes it as no file, and the next start writes over it."""
+    with suppress(OSError, ValueError, AttributeError):
+        if json.loads(runtime_json().read_text(encoding="utf-8")).get("pid") == os.getpid():
+            runtime_json().unlink()
+
+
+_replace_lock = threading.Lock()  # two threads saving one file share its temporary name
+
+
+def replace_text(target: Path, text: str) -> None:
+    """Write a small state file whole: into a temporary file beside it, then renamed over it, so a
+    kill at any moment leaves the earlier file or the new one, never half of one (D-UI-39904).
+    Windows refuses the rename while another process reads the file, which takes milliseconds, so
+    it is tried for about half a second. A file held open for longer is written in place, which
+    Windows allows: a start never fails for it."""
+    tmp = target.with_name(target.name + ".tmp")
+    with _replace_lock:
+        try:
+            tmp.write_text(text, encoding="utf-8")
+            for wait in (0.02, 0.05, 0.1, 0.3, 0):
+                try:
+                    os.replace(tmp, target)
+                    return
+                except PermissionError:
+                    time.sleep(wait)
+            target.write_text(text, encoding="utf-8")
+        finally:
+            with suppress(OSError):
+                tmp.unlink(missing_ok=True)
 
 
 def startup_health_json() -> Path:

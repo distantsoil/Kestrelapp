@@ -13,7 +13,7 @@
   {% if vector_failure %}<section class="k-card rl-card" role="status" data-testid="eval-vector"><p class="rl-quiet">{{ vector_failure }}</p></section>{% endif %}
   {% if scoring_held %}<section class="k-card rl-card" role="status" data-testid="scoring-held">
     <h3>Waiting for your confirmation</h3>
-    <p>The model or online service changed. Nothing was sent. Choose Score again to review and approve the current destination.</p>
+    <p>The model or online service changed. {% if not held_maybe_sent %}Nothing was sent. {% endif %}Choose Score again to review and approve the current destination.</p>
     <a class="k-btn k-btn--sm" href="/rescore/choose?opp_ids={{ opp.id }}&page=1&next={{ base }}">Score again</a>
   </section>{% endif %}
  {% if override_note and not scored %}<p class="rl-quiet" data-testid="eval-rule-override">{{ override_note }}</p>{% endif %}

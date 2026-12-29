@@ -584,10 +584,7 @@
      filters as you type, folds a removed card away before its request, and shows the toast with
      Undo. Undo posts the exact snapshot the server gave and puts the answer back in its place.
      Nothing here sends anything online: a rescore only ever opens /rescore/choose. */
-  function crReduced() {
-    return !!(root.matchMedia && root.matchMedia('(prefers-reduced-motion: reduce)').matches) ||
-      doc.documentElement.getAttribute('data-reduce-motion') === '1';
-  }
+  function crReduced() { return root.KUI.reduced(); }
   function crList() { return doc.getElementById('pf-cr-list'); }
   function crCards() {
     var l = crList();

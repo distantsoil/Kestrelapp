@@ -500,7 +500,7 @@ def templates() -> Jinja2Templates:
         t.env.globals["nav_title"] = nav_title
         t.env.globals["ui_scheme"] = ui_scheme
         t.env.globals["ui_prefs"] = ui_prefs
-        from kestrel.web.import_draft import page_epoch
+        from kestrel.services.import_draft import page_epoch
 
         t.env.globals["draft_epoch"] = page_epoch  # the import draft's data epoch (D-UI-998)
         t.env.globals["test_mode"] = _test_mode

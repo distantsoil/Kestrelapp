@@ -253,8 +253,8 @@ async def deliver_pending(
             note.delivered_channels = list(_SUPPRESSED)  # handled, but never shown
             result.suppressed += 1
 
+    await session.commit()  # before the channels are asked: a page can save meanwhile (D-DB-39845)
     if not deliverable:
-        await session.commit()
         return result
 
     if len(deliverable) == 1:

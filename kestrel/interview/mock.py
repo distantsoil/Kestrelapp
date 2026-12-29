@@ -10,14 +10,15 @@ question awaiting an answer."""
 
 from __future__ import annotations
 
+import hashlib
+import uuid
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kestrel.db.base import utcnow_iso
-from kestrel.db.models import MockSession, Quarantine, Story
-from kestrel.llm.guard import QuarantineHook
+from kestrel.db.models import MockSession, Story
 from kestrel.llm.plain_repair import enforce
 from kestrel.llm.prompts import load_prompt
 from kestrel.pipeline.profile import load_profile
@@ -36,26 +37,6 @@ _STORY_MARKER = '{for each story: "- {title}: {one-line}"}'
 
 def _pp(p: Any, attr: str) -> Any:
     return p.get(attr) if isinstance(p, dict) else getattr(p, attr, None)
-
-
-def _quarantine_hook(session: AsyncSession) -> QuarantineHook:
-    """Preserve a failed P9 critique with its raw response (hard rule 3), never a silent no-op."""
-
-    async def hook(messages: list[dict], raw_response: str, error: str, model: str) -> None:
-        prompt_text = "\n\n".join(f"[{m.get('role')}]\n{m.get('content')}" for m in messages)
-        session.add(
-            Quarantine(
-                opportunity_id=None,
-                tier=9,
-                model=model,
-                prompt=prompt_text[:20000],
-                raw_response=(raw_response or "")[:20000],
-                error=(error or "")[:4000],
-                attempts=2,
-            )
-        )
-
-    return hook
 
 
 def build_mock_context(proof_points: list, stories: list[Story]) -> tuple[str, str]:
@@ -115,8 +96,79 @@ async def start_session(
     return ms
 
 
+class QuestionMoved(Exception):
+    """The question an answer was written for is no longer waiting: it was answered or skipped from
+    another press or tab, or the session ended. Nothing is stored under any other question."""
+
+
+async def _locked(session: AsyncSession, mock_session_id: int) -> MockSession | None:
+    """The session as it is now, read under SQLite's write lock: its transcript is one value, so a
+    change made from an older read would undo whatever was saved in between (D-UI-39962). Commits
+    what the caller had open; the caller commits or rolls back."""
+    await session.commit()
+    await session.execute(text("BEGIN IMMEDIATE"))
+    return await session.get(MockSession, mock_session_id, populate_existing=True)
+
+
+def turn_id(turn: dict) -> str:
+    """Which question this is, wherever it stands in the session: Skip and an answer put another
+    question in the same place, never the same id (D-UI-39964). A question stored before ids
+    existed is known by its text."""
+    return turn.get("id") or hashlib.sha256(str(turn.get("question")).encode()).hexdigest()[:12]
+
+
+def waiting_turn(ms: MockSession | None) -> dict | None:
+    """The question waiting for an answer; None when there is none or the session ended."""
+    if ms is None or ms.ended_at is not None:
+        return None
+    return next((t for t in ms.transcript or []
+                 if t.get("answer") is None and not t.get("skipped")), None)
+
+
+def _open_turn(
+    ms: MockSession | None, turn: str | None
+) -> tuple[MockSession, list[dict], int]:
+    """(the session, a copy of its transcript, the place of the question that waits). `turn` is the
+    id of the question the page showed; another one waiting now, or none, raises QuestionMoved. A
+    copy, because a JSON column is not change-tracked."""
+    waiting = waiting_turn(ms)
+    if ms is None or waiting is None or turn not in (None, turn_id(waiting)):
+        raise QuestionMoved
+    transcript = [dict(t) for t in ms.transcript or []]
+    return ms, transcript, transcript.index(waiting)
+
+
+def _unanswered(ms: MockSession | None, turn: str) -> tuple[MockSession, list[dict], dict]:
+    """(the session, a copy of its transcript, the question with this id in it), skipped or not, in
+    an ended session too. QuestionMoved when it has an answer or is gone."""
+    if ms is not None:
+        transcript = [dict(t) for t in ms.transcript or []]
+        for t in transcript:
+            if t.get("answer") is None and turn_id(t) == turn:
+                return ms, transcript, t
+    raise QuestionMoved
+
+
+async def keep_draft(
+    session: AsyncSession, mock_session_id: int, answer: str, *, turn: str | None = None
+) -> str:
+    """Store what the person typed on the question it was typed for (`turn`, see `_open_turn`),
+    before anything can fail (D-UI-39961): the page shows it again until the answer is accepted.
+    Returns that question's id. Commits."""
+    try:
+        ms, transcript, at = _open_turn(await _locked(session, mock_session_id), turn)
+    except QuestionMoved:
+        await session.rollback()
+        raise
+    transcript[at]["draft"] = answer
+    ms.transcript = transcript
+    await session.commit()
+    return turn_id(transcript[at])
+
+
 def _pending_turn(question: str) -> dict:
     return {
+        "id": uuid.uuid4().hex[:12],
         "question": question,
         "answer": None,
         "critique": None,
@@ -137,17 +189,22 @@ async def submit_answer(
     proof_points: list | None = None,
     stories: list[Story] | None = None,
     ran_on: str | None = None,
+    turn: str | None = None,
 ) -> dict | None:
     """Critique the answer to the pending question (P9), record the turn, and pose the next
     question. Returns the filled transcript turn, or None if there was no pending question or the
-    call failed. The unsupported_claims list is preserved on the turn — it is the whole point."""
+    call failed. `turn` is the id of the question the answer is for (`keep_draft` returns it);
+    without it the waiting one. A question skipped, or a session ended, while the model worked
+    still gets its answer and score; the skip's question then stays the next one, and an ended
+    session stays ended. Raises QuestionMoved when the question got another answer meanwhile, or
+    is gone. The unsupported_claims list is preserved on the turn — it is the whole point."""
     ms = await session.get(MockSession, mock_session_id)
-    if ms is None:
-        return None
-    transcript = list(ms.transcript or [])
-    pending = next((t for t in transcript if t.get("answer") is None), None)
-    if pending is None:
-        return None
+    if turn is None:
+        waiting = waiting_turn(ms)
+        if waiting is None:
+            return None
+        turn = turn_id(waiting)
+    asked = _unanswered(ms, turn)[2]["question"]
 
     if proof_points is None:
         profile = load_profile("employment")
@@ -161,15 +218,15 @@ async def submit_answer(
         spec.user,
         proof_block=proof_block,
         story_block=story_block,
-        question=pending["question"],
+        question=asked,
         answer=answer,
     )
     messages = [{"role": "system", "content": spec.system}, {"role": "user", "content": user}]
     # Through the Hosted mode plan (D-PRIV-1): on an online tier the confidential employer is
     # redacted before the send, or the send is refused when nothing is marked.
-    from kestrel.pipeline._shared import run_prompt_hosted
+    from kestrel.pipeline._shared import make_quarantine_hook, run_prompt_hosted
 
-    hook = _quarantine_hook(session)
+    hook = make_quarantine_hook(session, tier=9, opportunity_id=None, keep_kind=False)
 
     async def run(msgs: list[dict], reask: bool = False) -> Any:
         return await run_prompt_hosted(
@@ -189,6 +246,14 @@ async def submit_answer(
     )
     v = plain.value
     scores = v.scores.model_dump()
+    try:
+        ms, transcript, pending = _unanswered(await _locked(session, mock_session_id), turn)
+    except QuestionMoved:
+        await session.rollback()
+        raise
+    if pending.get("draft") == answer:  # text typed since then stays (D-UI-39964)
+        del pending["draft"]
+    pending.pop("skipped", None)
     pending["answer"] = answer
     pending["critique"] = {"worked_well": v.worked_well, "improvements": list(v.improvements)}
     pending["scores"] = scores
@@ -198,8 +263,9 @@ async def submit_answer(
     if ran_on:
         pending["ran_on"] = ran_on  # "computer" or "online", shown on the feedback
 
-    transcript.append(_pending_turn(v.next_question.strip()))
     ms.transcript = transcript
+    if ms.ended_at is None and waiting_turn(ms) is None:
+        ms.transcript = [*transcript, _pending_turn(v.next_question.strip())]
     ms.question_count = (ms.question_count or 0) + 1
     ms.mean_scores = _mean_scores(transcript)
     await session.commit()
@@ -216,41 +282,49 @@ def _mean_scores(transcript: list[dict]) -> dict:
 
 
 async def end_session(session: AsyncSession, mock_session_id: int) -> MockSession | None:
-    """Close the session: drop the trailing unanswered question and stamp ended_at."""
-    ms = await session.get(MockSession, mock_session_id)
+    """Close the session: drop the trailing unanswered question, unless it holds an answer that
+    got no feedback (the person's own words stay in the session), and stamp ended_at."""
+    ms = await _locked(session, mock_session_id)
     if ms is None:
         return None
-    transcript = [t for t in (ms.transcript or []) if t.get("answer") is not None]
+    transcript = [
+        t for t in (ms.transcript or []) if t.get("answer") is not None or t.get("draft")
+    ]
     ms.transcript = transcript
     ms.mean_scores = _mean_scores(transcript)
-    ms.ended_at = utcnow_iso()
+    ms.ended_at = ms.ended_at or utcnow_iso()
     await session.commit()
     await session.refresh(ms)
     return ms
 
 
 async def skip_question(
-    session: AsyncSession, mock_session_id: int, candidates: list[str]
+    session: AsyncSession, mock_session_id: int, candidates: list[str], *,
+    answer: str = "", turn: str | None = None,
 ) -> str | None:
     """Swap the pending question for another of the role's likely questions that this session has
     not asked. Returns the new question, or None when there is nothing else to ask (the pending
-    one stays). Skipping records nothing about the operator: no answer, no score."""
-    ms = await session.get(MockSession, mock_session_id)
-    if ms is None or ms.ended_at is not None:
+    one stays). `answer` is what was typed so far: a question with text stays in the session with
+    it, marked skipped, never counted or scored; one without leaves no trace (D-UI-39964). Raises
+    QuestionMoved when `turn` (see `_open_turn`) does not wait."""
+    ms = await _locked(session, mock_session_id)
+    if ms is None:
         return None
-    # copies: a JSON column is not change-tracked
-    transcript = [dict(t) for t in ms.transcript or []]
-    pending = next((t for t in transcript if t.get("answer") is None), None)
-    if pending is None:
-        return None
+    _, transcript, at = _open_turn(ms, turn)
+    pending = transcript[at]
+    if answer:
+        pending["draft"] = answer
     asked = {str(t.get("question") or "").strip().casefold() for t in transcript}
     pick = next((q for q in candidates if q.strip().casefold() not in asked), None)
-    if pick is None:
-        return None
-    pending["question"] = pick.strip()
+    if pick is not None:
+        if pending.get("draft"):
+            pending["skipped"] = True
+        else:
+            del transcript[at]
+        transcript.append(_pending_turn(pick.strip()))
     ms.transcript = transcript
     await session.commit()
-    return pending["question"]
+    return pick
 
 
 async def acknowledge_claim(
@@ -258,7 +332,7 @@ async def acknowledge_claim(
 ) -> bool:
     """"Got it" on a flagged claim: remember the operator has seen it, so it stays dismissed after
     a reload. The claim and the turn are left as they were (the flag is still on the record)."""
-    ms = await session.get(MockSession, mock_session_id)
+    ms = await _locked(session, mock_session_id)
     if ms is None:
         return False
     # copies: a JSON column is not change-tracked

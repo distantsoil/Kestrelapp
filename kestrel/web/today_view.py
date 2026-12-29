@@ -344,6 +344,12 @@ async def decisions_waiting(s, track: str, *, limit: int = PANEL_LIMIT,
     for bucket in (undecided, listed):
         bucket.sort(key=lambda r: (-(r["score"] if r["score"] is not None else -1), -r["id"]))
     rows = undecided + listed
+    from kestrel.web.pages.pursuits import _tailor_master
+    from kestrel.web.routes_pages import tailor_href
+
+    master = await _tailor_master(s, track)
+    for r in rows[:limit]:  # with no document yet, the role page says how to get one
+        r["tailor_href"] = tailor_href(master, r["id"]) or f"/opportunities/{r['id']}"
     return {"rows": rows[:limit], "n": len(rows)}
 
 

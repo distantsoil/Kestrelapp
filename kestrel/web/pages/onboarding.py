@@ -1133,13 +1133,13 @@ async def onboarding_restart(request: Request):
         return HTMLResponse("Choose keep or clear.", status_code=400)
     if str(form.get("confirm") or "").strip() != "RESET":
         return flash_redirect("/settings", "reset_confirm_needed", "system")
+    from kestrel.services.import_draft import new_epoch
     from kestrel.services.reset import (
         ResetBackupFailed,
         ResetBusy,
         SetupUnfinished,
         reset_in_app,
     )
-    from kestrel.web.import_draft import new_epoch
 
     keep_keys = "on" in form.getlist("keep_keys")
     try:

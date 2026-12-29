@@ -87,7 +87,6 @@ class _FakeClient:
         max_tokens=None,
         schema_name: str = "response",
         timeout: float = 180.0,
-        allow_external: bool = False,
     ) -> ChatResult:
         return ChatResult(
             content=self._content,

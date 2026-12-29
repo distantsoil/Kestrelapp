@@ -21,17 +21,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from kestrel import config as config_mod
 from kestrel import paths, startup_health
-from kestrel.config import HOSTED_TIER_SENDS, UI_SCHEMES, Settings
+from kestrel.config import HOSTED_TIER_SENDS, Settings
 from kestrel.db.base import utcnow_iso
 from kestrel.db.models import Calibration, Opportunity, Org, Setting, Source
-from kestrel.learning.calibration import accept_calibration, reject_calibration
 from kestrel.pipeline.profile import load_profile
 from kestrel.rules import helpers
 from kestrel.services.other_service import backend_label
 from kestrel.services.setting_overrides import MCP_TURNED_OFF_KEY, load_settings_with_db
 from kestrel.web.auth import LOCAL_DOWNLOAD, LOCAL_ONLY
 from kestrel.web.auth import SETTING_KEY as SHARED_SECRET_KEY
-from kestrel.web.deps import sessionmaker, set_ui_scheme_cache, templates
+from kestrel.web.deps import sessionmaker, templates
 from kestrel.web.errors import authored_error, code_html, fixed_reason, plain_error
 from kestrel.web.uploads import closing_upload
 
@@ -49,7 +48,6 @@ SCHEME_CARDS: tuple[dict, ...] = (
         "swatches": ("#FFFFFF", "#F4F6F7", "#0F8F7E", "#17191D", "#111316", "#2CC4AE"),
     },
 )
-UI_SCHEME_KEY = "ui.scheme"
 
 
 async def _filter_preview(session: AsyncSession, settings: Settings, sample: int = 200) -> dict:
@@ -145,16 +143,19 @@ async def _prefs_ctx(settings: Settings) -> dict:
         "scene": ui.scene, "daily": ui.scene_daily, "rotation": list(ui.scene_rotation),
         "order": list(u.SCENES), "animate": ui.scene_animate, "touches": ui.touches_enabled,
         "touchesOff": touches_off, "avatar": ui.avatar, "sound": notify.sound,
-        "soundName": notify.sound_name, "volume": int(round(notify.sound_volume * 100)),
+        "photo": f"/profile/photo?v={photo_v}" if photo_v else "",
+        "soundName": notify.sound_name, "volume": notify.sound_volume,
         "quiet": quiet, "textSize": ui.text_size, "reduceMotion": ui.reduce_motion,
         "tracks": list(tracks_svc.enabled_tracks_cached()),
-        "scheme": ui.scheme,
+        "scheme": ui.scheme, "classicNav": ui.classic_nav,
+        "dateFormat": region.date_format, "timeFormat": region.time_format,
+        "desktop": notify.toast, **{g: sv.notify_on(settings, g) for g in sv.NOTIFY_KINDS},
     }
     return {
         "tracks": tuple(tracks_svc.enabled_tracks_cached()),
         "schemes": sv.SCHEMES, "scheme": ui.scheme, "avatar": ui.avatar,
         "avatar_icons": sv.AVATAR_ICONS, "avatar_names": sv.AVATAR_NAMES, "initial": initial,
-        "photo": f"/profile/photo?v={photo_v}" if photo_v else "",
+        "photo": data["photo"],
         "scene_animate": ui.scene_animate, "touches_enabled": ui.touches_enabled,
         "text_sizes": sv.TEXT_SIZES, "text_size": ui.text_size, "reduce_motion": ui.reduce_motion,
         "classic_nav": ui.classic_nav,
@@ -266,16 +267,6 @@ async def settings_section(request: Request, pane: str):
     return templates().TemplateResponse(request, "partials/st_pane.html", ctx)
 
 
-@router.get("/settings/filters/preview", response_class=HTMLResponse)
-async def filters_preview(request: Request):
-    async with sessionmaker()() as s:
-        settings = await load_settings_with_db(s)
-        preview = await _filter_preview(s, settings)
-    return templates().TemplateResponse(
-        request, "partials/filter_preview.html", {"preview": preview}
-    )
-
-
 async def _set(session: AsyncSession, key: str, value) -> None:
     row = await session.get(Setting, key)
     if row is None:
@@ -358,54 +349,6 @@ async def save_desktop(request: Request):
     )
 
 
-@router.post("/settings/updates", response_class=HTMLResponse, dependencies=[LOCAL_ONLY])
-async def save_updates(request: Request):
-    """Store `updates.enabled`. The update loop re-reads it every pass, so no restart is needed."""
-    form = await request.form()
-    on = "on" in form.getlist("updates_enabled")
-    async with sessionmaker()() as s:
-        await _set(s, "updates.enabled", on)
-        await s.commit()
-    return HTMLResponse("Saved." if on else "Saved. Kestrel will not check for updates.")
-
-
-@router.post("/settings/appearance", response_class=HTMLResponse)
-async def save_appearance(request: Request):
-    """Store the color scheme as `ui.scheme` so the server renders it on <html> for the first
-    paint in every browser. The theme (light/dark/system) is not posted: it stays in the
-    browser. An unknown scheme is refused with a 400 and nothing is written, because a bad row
-    would fail every settings load (the field is a Literal)."""
-    form = await request.form()
-    scheme = str(form.get("scheme") or "").strip().lower()
-    if scheme not in UI_SCHEMES:
-        known = ", ".join(UI_SCHEMES)
-        return HTMLResponse(
-            f"Unknown scheme {html.escape(scheme or '(empty)')}; expected one of {known}.",
-            status_code=400,
-        )
-    async with sessionmaker()() as s:
-        await _set(s, UI_SCHEME_KEY, scheme)
-        await s.commit()
-    set_ui_scheme_cache(scheme)
-    return HTMLResponse(f"Saved. {scheme.capitalize()} is now the default scheme on every device.")
-
-
-@router.post("/settings/calibration/{calibration_id}/{action}", response_class=HTMLResponse)
-async def decide_calibration(calibration_id: int, action: str):
-    """Accept or reject a proposed weight recalibration. Never applied silently: only the operator's
-    click here changes the live weights."""
-    async with sessionmaker()() as s:
-        if action == "accept":
-            await accept_calibration(s, calibration_id)
-            msg = "Recalibration accepted. New weights take effect next cycle."
-        elif action == "reject":
-            await reject_calibration(s, calibration_id)
-            msg = "Recalibration rejected. Weights unchanged."
-        else:
-            return HTMLResponse("unknown action", status_code=400)
-    return HTMLResponse(msg)
-
-
 @router.post("/settings/restore", response_class=HTMLResponse, dependencies=[LOCAL_ONLY])
 async def restore_from_upload(request: Request):
     """The 'restore from the setup window' the spec asks for: accept an uploaded backup zip and
@@ -426,9 +369,9 @@ async def restore_from_upload(request: Request):
         RESTORE_FALLBACK,
         InvalidBackupError,
     )
+    from kestrel.services.import_draft import new_epoch  # a restore replaces the data (D-UI-998)
     from kestrel.services.reset import MAINTENANCE_WAIT_S
     from kestrel.web import app as app_mod
-    from kestrel.web.import_draft import new_epoch  # a restore replaces the data (D-UI-998)
 
     form = await request.form()
     upload = form.get("backup_file")
@@ -1069,8 +1012,13 @@ async def hosted_save_key(request: Request):
             ctx = await _hosted_ctx(s, settings, message=f"{shape}. Nothing was saved.", ok=False,
                                     return_to=back)
             return _hosted_partial(request, ctx)
+        from kestrel.services import hosted_models
+
         try:
-            consent.save_key(backend.api_key_env, value)
+            # A blank value removes the key: under the lock every writer of a service's
+            # entries takes (D-UI-37605, D-UI-39202).
+            async with hosted_models.STATE_LOCK:
+                consent.save_key(backend.api_key_env, value)
         except ValueError as exc:
             ctx = await _hosted_ctx(s, settings, message=plain_error(exc), ok=False, return_to=back)
             return _hosted_partial(request, ctx)
@@ -1505,6 +1453,11 @@ async def _unroute_legacy_external_tiers(
     return moved, sorted(still)
 
 
+# An older press that was still waiting for the service when a newer choice was saved.
+SAVED_SINCE = ("A newer choice was saved while this one was finishing. "
+               "This page shows what is saved.")
+
+
 @router.post("/settings/hosted/tiers", response_class=HTMLResponse, dependencies=[LOCAL_ONLY])
 async def hosted_save_tiers(request: Request):
     """Write each tier's HOSTED assignment (`llm.hosted_tiers.<tier>.backend` and `.model`,
@@ -1516,7 +1469,7 @@ async def hosted_save_tiers(request: Request):
     is a change: an untouched row (a "Set elsewhere" tier included) is neither rewritten nor
     turned into an override because another row was saved."""
     from kestrel.config import hosted_mode_problem
-    from kestrel.services.hosted_models import STATE_LOCK, note_manual_assignments
+    from kestrel.services.hosted_models import STATE_LOCK, learn_caps, note_manual_assignments
 
     form = await request.form()
     async with STATE_LOCK, sessionmaker()() as s:
@@ -1561,9 +1514,21 @@ async def hosted_save_tiers(request: Request):
         # again keeps it, exactly as one made on the Models page (D-UI-42).
         await note_manual_assignments(s, settings, manual)
         await s.commit()
+        saved = await load_settings_with_db(s)
+
+    def steps(of: Settings) -> list[tuple]:
+        return [(st.tier, st.backend, st.model)
+                for st in prov.assignment_status(of) if st.tier in manual]
+
+    # The choice is stored. Only now, with nothing held, may the service be asked (D-DB-39845).
+    async with sessionmaker()() as s:
+        await learn_caps(s, saved, manual)
         settings = await load_settings_with_db(s)
         parts = []
-        if changed:
+        newer = steps(settings) != steps(saved)
+        if newer:
+            parts.append(SAVED_SINCE)
+        elif changed:
             parts.append("Saved: " + "; ".join(changed) + ".")
             problem = hosted_mode_problem(settings)
             if settings.llm.mode == "hosted":
@@ -1578,7 +1543,8 @@ async def hosted_save_tiers(request: Request):
         if problems:
             parts.append("Not saved: " + "; ".join(problems) + ".")
         ctx = await _hosted_ctx(
-            s, settings, ok=not problems, message=" ".join(parts) or "Nothing to save."
+            s, settings, ok=not problems and not newer,
+            message=" ".join(parts) or "Nothing to save.",
         )
     return _hosted_partial(request, ctx)
 
@@ -1632,31 +1598,6 @@ async def _ledger_ctx(session: AsyncSession, settings: Settings, **extra) -> dic
 
 def _ledger_partial(request: Request, ctx: dict) -> HTMLResponse:
     return templates().TemplateResponse(request, "partials/learning_ledger.html", ctx)
-
-
-@router.get("/settings/models", response_class=HTMLResponse)
-async def models_panel(request: Request):
-    """Settings > Models (#36): the effective model per tier, the hardware profile select and a
-    loader for the hosted overrides panel. Read-only: every change posts to a route the Models or
-    System page already owns (/setup/profile, /models/hosted/overrides)."""
-    from kestrel.llm import profiles
-
-    async with sessionmaker()() as s:
-        settings = await load_settings_with_db(s)
-    effective = []
-    for tier, cfg in sorted(settings.llm.tiers.items()):
-        backend = settings.llm.backends.get(cfg.backend)
-        external = bool(backend and backend.external)
-        label = backend_label(cfg.backend)
-        effective.append(
-            {"tier": tier, "model": cfg.model, "external": external, "provider": label}
-        )
-    ctx = {
-        "effective": effective,
-        "profile_names": profiles.load_catalog().names(),
-        "active_profile": _active_profile_name(),
-    }
-    return templates().TemplateResponse(request, "partials/settings_models.html", ctx)
 
 
 @router.get("/settings/learning", response_class=HTMLResponse)
@@ -1784,7 +1725,10 @@ async def hosted_save_model(request: Request):
     form = await request.form()
     backend_name = str(form.get("backend") or "")
     model = str(form.get("model") or "").strip()
-    async with sessionmaker()() as s:
+    from kestrel.services.hosted_models import CAPS_KEY, STATE_LOCK, caps_for_picks, learn_caps
+
+    picks: dict[str, tuple[str, str] | None] = {prov.FRONTIER_TIER: (backend_name, model[:200])}
+    async with STATE_LOCK, sessionmaker()() as s:
         settings = await load_settings_with_db(s)
         backend = prov.external_backends(settings).get(backend_name)
         if backend is None or not model:
@@ -1793,14 +1737,9 @@ async def hosted_save_model(request: Request):
             )
             return _hosted_partial(request, ctx)
         await consent.assign_step(s, prov.FRONTIER_TIER, backend_name, model[:200], online=True)
-        from kestrel.services.hosted_models import CAPS_KEY, caps_for_picks
-
-        # How the model takes JSON, looked up now (or "unknown", the safe JSON mode) so the
-        # escalation never sends a strict schema to a model that cannot route one (D-UI-48).
-        await _set(
-            s, CAPS_KEY,
-            await caps_for_picks(s, settings, {"frontier": (backend_name, model[:200])}),
-        )
+        # How the model takes JSON (or "unknown", the safe JSON mode) so the escalation never
+        # sends a strict schema to a model that cannot route one (D-UI-48).
+        await _set(s, CAPS_KEY, await caps_for_picks(s, settings, picks))
         protocol = str(form.get("protocol") or "")
         if backend.provider == "openmodel" and protocol in ("messages", "responses"):
             await consent.set_backend_option(s, backend_name, "protocol", protocol)
@@ -1824,17 +1763,30 @@ async def hosted_save_model(request: Request):
                 s, name, "reasoning_effort", effort if effort in levels else None
             )
         await s.commit()
+        saved = await load_settings_with_db(s)
+
+    def choice(of: Settings) -> tuple:
+        step, on = of.llm.tiers[prov.FRONTIER_TIER], of.llm.backends.get(backend_name)
+        return step.backend, step.model, on and (on.protocol, on.hosted)
+
+    # The choice is stored. Only now, with nothing held, may the service be asked (D-DB-39845).
+    async with sessionmaker()() as s:
+        await learn_caps(s, saved, picks)
         settings = await load_settings_with_db(s)
+        newer = choice(settings) != choice(saved)
         # The service by its own name (its host), never the backend key ("frontier").
         from kestrel.llm.service_name import service_name
+        from kestrel.services.other_service import label as own_label
 
         chosen = settings.llm.backends.get(backend_name)
-        service = service_name(chosen.base_url) if chosen else "your online model service"
+        service = own_label(backend_name) or (
+            service_name(chosen.base_url) if chosen else "your online model service")
         ctx = await _hosted_ctx(
             s,
             settings,
-            ok=True,
-            message=f"Deeper reads now use {model} on {service}. No restart needed.",
+            ok=not newer,
+            message=SAVED_SINCE if newer
+            else f"Deeper reads now use {model} on {service}. No restart needed.",
         )
     return _hosted_partial(request, ctx)
 

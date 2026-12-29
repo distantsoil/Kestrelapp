@@ -23,15 +23,6 @@ def test_swap_error_answers_in_plain_text():
     assert PAYLOAD in r.text
 
 
-def test_wording_error_answers_in_plain_text():
-    render_id, _ = _seed_tailor()
-    c = _client()
-    r = c.post(f"/renders/{render_id}/wording", data={"slot_key": PAYLOAD, "text": "my words"})
-    assert r.status_code == 400
-    assert r.headers["content-type"].startswith("text/plain")  # text, so it never runs
-    assert PAYLOAD in r.text
-
-
 def test_pursuit_status_error_escapes_the_stage_on_a_plain_post():
     c = _fresh()
     _, pid = _seed()
@@ -91,8 +82,9 @@ def test_add_to_list_failure_shows_no_exception_text(monkeypatch):
     monkeypatch.setattr(oa, "add_to_list", _bad)
     c = _fresh()
     opp_id, _pid = _seed(track="employment", status="shortlisted")
-    r = c.post(f"/opportunities/{opp_id}/add")
-    assert "secret-dir" not in r.text
+    r = c.post(f"/opportunities/{opp_id}/role/shortlist")
+    assert "Could not add it" in r.headers["HX-Trigger"]
+    assert "secret-dir" not in r.text + r.headers["HX-Trigger"]
 
 
 def test_corrupt_backup_message_does_not_name_the_upload_path(tmp_path):

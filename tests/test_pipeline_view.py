@@ -7,6 +7,7 @@ file and the test client; no model, no browser, no network."""
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import sys
 from datetime import UTC, datetime, timedelta
@@ -657,7 +658,7 @@ def test_watch_names_the_legitimacy_flags_in_plain_words():
 
 def test_hidden_class_rule_stays_and_the_decision_actions_swap_the_panel():
     """`div.row { display:flex }` outranked `.hidden`; the global rule is !important. The panel's
-    three writes swap the panel itself (#decision), never just a note."""
+    writes swap the panel itself (#rl-side), never just a note."""
     from pathlib import Path
 
     from kestrel import paths as paths_mod
@@ -724,14 +725,19 @@ async def _labels(s):
     )
 
 
+def _said(r) -> str:
+    """The sentence the toast shows for an action."""
+    return json.loads(r.headers["HX-Trigger"])["k-toast"]["message"]
+
+
 def test_shortlist_route_still_works_and_records_the_add_label():
     ids = asyncio.run(_seed())
     with _client() as c:
-        r = c.post(f"/opportunities/{ids['b']}/shortlist")
-        assert r.status_code == 200 and "Added to your shortlist" in r.text
-        assert 'id="opp-actions"' in r.text and 'class="panel"' in r.text
-        again = c.post(f"/opportunities/{ids['b']}/shortlist")
-        assert "Already on your shortlist" in again.text
+        r = c.post(f"/opportunities/{ids['b']}/role/shortlist")
+        assert r.status_code == 200 and "Shortlisted." in _said(r)
+        assert 'id="rl-side"' in r.text and 'data-testid="on-my-list"' in r.text
+        again = c.post(f"/opportunities/{ids['b']}/role/shortlist")
+        assert "Already on your shortlist" in _said(again)
         rows = _get(c, "/opportunities?shortlisted=1")
     assert set(_row_ids(rows)) == {ids["a"], ids["b"]}
     labels = asyncio.run(_with_session(_labels))
@@ -746,21 +752,21 @@ def test_shortlist_route_still_works_and_records_the_add_label():
 def test_add_to_my_list_writes_the_pursuit_and_the_agree_label_once():
     ids = asyncio.run(_seed())
     with _client() as c:
-        r = c.post(f"/opportunities/{ids['c']}/add", headers={"HX-Request": "true"})
+        r = c.post(f"/opportunities/{ids['c']}/role/shortlist", headers={"HX-Request": "true"})
         assert r.status_code == 200
         # The panel re-renders in place, the list refreshes, the badges move out of band.
-        assert r.text.lstrip().startswith('<div id="decision"')
-        assert r.headers["HX-Trigger"] == "pipelineRefresh"
+        assert r.text.lstrip().startswith('<div id="rl-side"')
+        assert json.loads(r.headers["HX-Trigger"])["pipelineRefresh"] is True
         assert 'id="nav-count-shortlist" class="n" hx-swap-oob="true"' in r.text
         # Seed "c" is a consulting lead, so the panel speaks consulting (D-UI-54).
-        assert "Added to your leads" in r.text and "In my leads · " in r.text
-        assert "Once it is in your leads" in r.text and ">Add to my leads<" not in r.text
-        r2 = c.post(f"/opportunities/{ids['c']}/add", headers={"HX-Request": "true"})
-        assert r2.status_code == 200 and "Already in your leads" in r2.text
+        assert "Added to your leads" in _said(r) and "In my leads" in r.text
+        assert ">Add to leads<" not in r.text
+        r2 = c.post(f"/opportunities/{ids['c']}/role/shortlist", headers={"HX-Request": "true"})
+        assert r2.status_code == 200 and "Already in your leads" in _said(r2)
         row = _row(_get(c, "/opportunities?track=consulting"), ids["c"])
         assert 'data-testid="on-shortlist">In my leads</span>' in row
         assert "you said" not in row  # an agree is the same word as the fit
-        assert c.post("/opportunities/999999/add").status_code == 200
+        assert c.post("/opportunities/999999/role/shortlist").status_code == 200
 
     async def state(s):
         pursuits = (
@@ -780,8 +786,8 @@ def test_add_to_my_list_writes_the_pursuit_and_the_agree_label_once():
 def test_add_to_my_list_on_a_role_the_system_did_not_rate_records_good_fit():
     ids = asyncio.run(_seed())
     with _client() as c:
-        assert c.post(f"/opportunities/{ids['k']}/add").status_code == 200
-        assert c.post(f"/opportunities/{ids['d']}/add").status_code == 200
+        assert c.post(f"/opportunities/{ids['k']}/role/shortlist").status_code == 200
+        assert c.post(f"/opportunities/{ids['d']}/role/shortlist").status_code == 200
     labels = {lb.opportunity_id: lb for lb in asyncio.run(_with_session(_labels))}
     assert (labels[ids["k"]].operator_verdict, labels[ids["k"]].operator_score) == ("apply", 4.0)
     assert labels[ids["k"]].system_verdict == "kill"
@@ -791,24 +797,26 @@ def test_add_to_my_list_on_a_role_the_system_did_not_rate_records_good_fit():
 def test_not_for_me_hides_with_not_interested_and_records_a_pass_once():
     ids = asyncio.run(_seed())
     with _client() as c:
-        r = c.post(f"/opportunities/{ids['b']}/not-for-me", headers={"HX-Request": "true"})
-        assert r.status_code == 200 and r.headers["HX-Trigger"] == "pipelineRefresh"
-        assert r.text.lstrip().startswith('<div id="decision"')
-        assert "Hidden (not interested)." in r.text and 'data-testid="restore"' in r.text
+        r = c.post(f"/opportunities/{ids['b']}/role/not-for-me?reason=kind",
+                   headers={"HX-Request": "true"})
+        assert r.status_code == 200
+        assert json.loads(r.headers["HX-Trigger"])["pipelineRefresh"] is True
+        assert r.text.lstrip().startswith('<div id="rl-side"')
+        assert "Moved to Not a fit in Pipeline." in r.text and 'data-testid="restore"' in r.text
         assert 'hx-swap-oob="true"' in r.text
-        again = c.post(f"/opportunities/{ids['b']}/not-for-me")
-        assert "Already hidden" in again.text
+        again = c.post(f"/opportunities/{ids['b']}/role/not-for-me?reason=kind")
+        assert 'data-testid="hidden-note"' in again.text
         assert ids["b"] not in _row_ids(_get(c, "/opportunities"))
         hidden = _get(c, "/opportunities?hidden=1")
         assert "hidden: not interested" in _row(hidden, ids["b"])
-        back = c.post(f"/opportunities/{ids['b']}/restore")
-        assert back.status_code == 200 and "Back in the active pipeline" in back.text
+        back = c.post(f"/opportunities/{ids['b']}/role/put-back")
+        assert back.status_code == 200 and "Back in Pipeline." in _said(back)
         assert ids["b"] in _row_ids(_get(c, "/opportunities"))
 
     labels = asyncio.run(_with_session(_labels))
     assert len(labels) == 1
     assert (labels[0].operator_verdict, labels[0].operator_score) == ("pass", 1.5)
-    assert labels[0].opportunity_id == ids["b"] and labels[0].reason == "Not for me."
+    assert labels[0].opportunity_id == ids["b"] and labels[0].reason.startswith("Not for me: ")
 
 
 def test_add_after_not_for_me_and_unhide_records_the_new_judgment():
@@ -816,11 +824,12 @@ def test_add_after_not_for_me_and_unhide_records_the_new_judgment():
     Add with a yes already latest writes nothing more."""
     ids = asyncio.run(_seed())
     with _client() as c:
-        c.post(f"/opportunities/{ids['k']}/not-for-me")
-        c.post(f"/opportunities/{ids['k']}/restore")
-        c.post(f"/opportunities/{ids['k']}/add")
-        c.post(f"/opportunities/{ids['k']}/add")
-        c.post(f"/opportunities/{ids['k']}/not-for-me")  # and back to no: a new pass
+        c.post(f"/opportunities/{ids['k']}/role/not-for-me?reason=kind")
+        c.post(f"/opportunities/{ids['k']}/role/put-back")
+        c.post(f"/opportunities/{ids['k']}/role/shortlist")
+        c.post(f"/opportunities/{ids['k']}/role/shortlist")
+        # and back to no: a new pass
+        c.post(f"/opportunities/{ids['k']}/decide/not-for-me?reason=kind")
     labels = sorted(asyncio.run(_with_session(_labels)), key=lambda lb: lb.id)
     assert [lb.operator_verdict for lb in labels] == ["pass", "apply", "pass"]
 
@@ -830,7 +839,7 @@ def test_siding_with_the_model_never_stores_apply_with_a_consider_range_score():
     model's verdict at the good fit training score, not apply at 3.8."""
     ids = asyncio.run(_seed())
     with _client() as c:
-        c.post(f"/opportunities/{ids['b']}/add")
+        c.post(f"/opportunities/{ids['b']}/role/shortlist")
     (lb,) = asyncio.run(_with_session(_labels))
     assert (lb.operator_verdict, lb.operator_score) == ("apply", 4.0)
     assert lb.reason == "Added to my shortlist, siding with the model."
@@ -849,11 +858,11 @@ def test_add_is_one_transaction_and_says_where_the_role_sits(monkeypatch):
     real = oa.record_override
     monkeypatch.setattr(oa, "record_override", boom)
     with _client() as c:
-        r = c.post(f"/opportunities/{ids['d']}/add")
+        r = c.post(f"/opportunities/{ids['d']}/role/shortlist")
     # The failure is Kestrel's own sentence; the class name and its text stay in the log (D-SEC-4).
-    assert "Could not add it to your shortlist: an unexpected problem" in r.text
-    assert "RuntimeError" not in r.text
-    assert "disk full" not in r.text
+    assert "Could not add it: an unexpected problem" in _said(r)
+    assert "RuntimeError" not in r.text + _said(r)
+    assert "disk full" not in r.text + _said(r)
 
     async def pursuits(s):
         return (await s.execute(select(Pursuit).where(Pursuit.opportunity_id == ids["d"]))).all()
@@ -861,10 +870,10 @@ def test_add_is_one_transaction_and_says_where_the_role_sits(monkeypatch):
     assert asyncio.run(_with_session(pursuits)) == []
     monkeypatch.setattr(oa, "record_override", real)
     with _client() as c:
-        added = c.post(f"/opportunities/{ids['d']}/add").text
-        again = c.post(f"/opportunities/{ids['a']}/shortlist").text
+        added = _said(c.post(f"/opportunities/{ids['d']}/role/shortlist"))
+        again = _said(c.post(f"/opportunities/{ids['a']}/role/shortlist"))
         detail = c.get(f"/opportunities/{ids['a']}").text
-    assert "Added to your shortlist (To apply)." in added and "pursuit #" not in added
+    assert "Shortlisted." in added and "pursuit #" not in added
     assert "Already on your shortlist (To apply)." in again
     assert "On my shortlist" in detail and "pursuit #" not in detail
     assert f'opportunity_id={ids["a"]}&amp;from=/opportunities/{ids["a"]}' in detail
@@ -880,19 +889,22 @@ def test_remove_undoes_an_accidental_add_and_its_label():
     again. Removing a role that is not on the list says so and never 500s."""
     ids = asyncio.run(_seed())
     with _client() as c:
-        c.post(f"/opportunities/{ids['d']}/add")
+        c.post(f"/opportunities/{ids['d']}/role/shortlist")
         panel = c.get(f"/opportunities/{ids['d']}").text
         assert f'hx-post="/opportunities/{ids["d"]}/role/unshortlist"' in panel
-        r = c.post(f"/opportunities/{ids['d']}/remove", headers={"HX-Request": "true"})
-        assert r.status_code == 200 and r.headers["HX-Trigger"] == "pipelineRefresh"
-        assert r.text.lstrip().startswith('<div id="decision"')
-        assert "Removed from your shortlist." in r.text
+        r = c.post(f"/opportunities/{ids['d']}/role/remove", data={"confirmed": "1"},
+                   headers={"HX-Request": "true"})
+        assert r.status_code == 200
+        assert json.loads(r.headers["HX-Trigger"])["pipelineRefresh"] is True
+        assert r.text.lstrip().startswith('<div id="rl-side"')
+        assert "Removed from your shortlist." in _said(r)
         assert 'data-testid="add-to-list"' in r.text and 'data-testid="not-for-me"' in r.text
         assert 'hx-swap-oob="true"' in r.text
         assert ids["d"] not in _row_ids(_get(c, "/opportunities?shortlisted=1"))
-        again = c.post(f"/opportunities/{ids['d']}/remove")
-        assert again.status_code == 200 and "Not on your shortlist." in again.text
-        assert c.post("/opportunities/999999/remove").status_code == 200
+        again = c.post(f"/opportunities/{ids['d']}/role/remove", data={"confirmed": "1"})
+        assert again.status_code == 200 and "Not on your shortlist." in _said(again)
+        assert c.post("/opportunities/999999/role/remove",
+                      data={"confirmed": "1"}).status_code == 200
     assert asyncio.run(_with_session(lambda s: _pursuit_rows(s, ids["d"]))) == []
     assert asyncio.run(_with_session(_labels)) == []
 
@@ -903,13 +915,13 @@ def test_remove_keeps_the_judgments_that_came_before_the_add():
     goes too (the add on seed c agrees with the model's pursue)."""
     ids = asyncio.run(_seed())
     with _client() as c:
-        c.post(f"/opportunities/{ids['k']}/not-for-me")
-        c.post(f"/opportunities/{ids['k']}/restore")
-        c.post(f"/opportunities/{ids['k']}/add")
-        c.post(f"/opportunities/{ids['k']}/remove")
-        c.post(f"/opportunities/{ids['c']}/add")
-        r = c.post(f"/opportunities/{ids['c']}/remove")
-        assert "Removed from your leads." in r.text
+        c.post(f"/opportunities/{ids['k']}/role/not-for-me?reason=kind")
+        c.post(f"/opportunities/{ids['k']}/role/put-back")
+        c.post(f"/opportunities/{ids['k']}/role/shortlist")
+        c.post(f"/opportunities/{ids['k']}/role/remove", data={"confirmed": "1"})
+        c.post(f"/opportunities/{ids['c']}/role/shortlist")
+        r = c.post(f"/opportunities/{ids['c']}/role/remove", data={"confirmed": "1"})
+        assert "Removed from your leads." in _said(r)
     labels = asyncio.run(_with_session(_labels))
     assert [(lb.opportunity_id, lb.operator_verdict) for lb in labels] == [(ids["k"], "pass")]
 
@@ -943,8 +955,8 @@ def test_remove_after_applying_deletes_the_history_and_warns_first():
     with _client() as c:
         later = c.get(f"/opportunities/{ids['a']}").text
         assert "Its status history, notes, outcome and offers are deleted too." in later
-        r = c.post(f"/opportunities/{ids['a']}/remove")
-        assert "Removed from your shortlist." in r.text
+        r = c.post(f"/opportunities/{ids['a']}/role/remove", data={"confirmed": "1"})
+        assert "Removed from your shortlist." in _said(r)
 
     async def left(s):
         events = (await s.execute(select(StatusEvent).where(StatusEvent.pursuit_id == pid))).all()
@@ -1021,16 +1033,22 @@ def test_the_latest_evaluation_prefers_the_highest_tier_over_a_newer_tier1_row()
     assert r.json()["override"]["operator_verdict"] == "apply"
 
 
-@pytest.mark.parametrize("reason", ["applied", "not_interested", "later", "other"])
-def test_hide_records_the_reason_and_the_hidden_chip_shows_it(reason: str):
+@pytest.mark.parametrize(
+    ("press", "reason"),
+    [
+        ("role/not-for-me?reason=kind", "not_interested"),
+        ("role/not-for-me?reason=later", "later"),
+        ("role/archive", "other"),
+    ],
+)
+def test_hide_records_the_reason_and_the_hidden_chip_shows_it(press: str, reason: str):
     from kestrel.db.enums import ARCHIVE_REASONS
 
     ids = asyncio.run(_seed())
     with _client() as c:
-        r = c.post(f"/opportunities/{ids['k']}/archive", data={"reason": reason})
+        r = c.post(f"/opportunities/{ids['k']}/{press}")
         assert r.status_code == 200
-        assert "Hidden" in r.text and ARCHIVE_REASONS[reason].lower() in r.text
-        assert "Archived" not in r.text
+        assert 'data-testid="hidden-note"' in r.text
         assert ids["k"] not in _row_ids(_get(c, "/opportunities"))
         hidden = _get(c, "/opportunities?hidden=1")
         assert set(_row_ids(hidden)) == {ids["h"], ids["k"]}
@@ -1043,28 +1061,11 @@ def test_hide_records_the_reason_and_the_hidden_chip_shows_it(reason: str):
     assert asyncio.run(_with_session(_reason)) == reason
 
 
-def test_hide_without_a_reason_and_with_a_bad_reason():
-    ids = asyncio.run(_seed())
-    with _client() as c:
-        r = c.post(f"/opportunities/{ids['k']}/archive")
-        assert r.status_code == 200 and "Hidden." in r.text
-        bad = c.post(f"/opportunities/{ids['d']}/archive", data={"reason": "bored"})
-        assert bad.status_code == 200 and "Unknown reason" in bad.text
-        assert ids["d"] in _row_ids(_get(c, "/opportunities"))  # nothing written
-
-    async def _state(s):
-        k = await s.get(Opportunity, ids["k"])
-        d = await s.get(Opportunity, ids["d"])
-        return k.archived_at is not None, k.archive_reason, d.archived_at
-
-    assert asyncio.run(_with_session(_state)) == (True, None, None)
-
-
 def test_unhide_restores_the_row_and_clears_the_reason():
     ids = asyncio.run(_seed())
     with _client() as c:
-        r = c.post(f"/opportunities/{ids['h']}/unarchive")
-        assert r.status_code == 200 and "Unhidden" in r.text
+        r = c.post(f"/opportunities/{ids['h']}/role/put-back")
+        assert r.status_code == 200 and "Back in Pipeline." in _said(r)
         assert ids["h"] in _row_ids(_get(c, "/opportunities"))
         assert _row_ids(_get(c, "/opportunities?hidden=1")) == []
         assert ">hidden" not in _row(_get(c, "/opportunities"), ids["h"])
@@ -1407,12 +1408,13 @@ def test_remove_unhides_a_role_imported_as_applied_and_speaks_consulting():
 
     asyncio.run(_with_session(imported))
     with _client() as c:
-        r = c.post(f"/opportunities/{ids['d']}/remove")
-        assert "Removed from your shortlist." in r.text and 'data-testid="add-to-list"' in r.text
+        r = c.post(f"/opportunities/{ids['d']}/role/remove", data={"confirmed": "1"})
+        assert "Removed from your shortlist." in _said(r)
+        assert 'data-testid="add-to-list"' in r.text
         assert ids["d"] in _row_ids(_get(c, "/opportunities"))
-        lead = c.post(f"/opportunities/{ids['c']}/add").text
+        lead = c.post(f"/opportunities/{ids['c']}/role/applied").text
         assert ">Remove from my leads<" in lead
-        assert 'hx-confirm="Remove this from your leads?"' in lead
+        assert 'hx-confirm="Remove this from your leads?' in lead
 
     async def row(s):
         opp = await s.get(Opportunity, ids["d"])

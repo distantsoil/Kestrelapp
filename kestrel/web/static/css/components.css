@@ -34,10 +34,8 @@
 .k-ic--sm { width: 14px; height: 14px; }
 .k-ic--lg { width: 22px; height: 22px; }
 .k-muted { color: var(--muted); }
-.k-nowrap { white-space: nowrap; }
 .k-grow { flex: 1; min-width: 0; }
 .k-row { display: flex; align-items: center; gap: var(--sp-3); }
-.k-stack { display: flex; flex-direction: column; gap: var(--sp-4); }
 [hidden] { display: none !important; }
 
 /* ----------------------------------------------------------- focus rings (all k- controls) */
@@ -46,6 +44,7 @@
 .k-modal :focus-visible, .k-toasts :focus-visible {
   outline: 2px solid var(--brand);
   outline-offset: 2px;
+  scroll-margin: 4px;  /* a field scrolled into view keeps its ring */
   border-radius: var(--r-xs);
 }
 
@@ -86,19 +85,18 @@
 
 /* ---------------------------------------------------------- scrollbars (thin, tokenized) */
 .k-win, .k-win *, .k-flyout, .k-flyout *, .k-slideover, .k-slideover *,
-.k-modal, .k-modal *, .k-scroll {
+.k-modal, .k-modal * {
   scrollbar-width: thin;
   scrollbar-color: var(--line) transparent;
 }
 .k-win ::-webkit-scrollbar, .k-flyout ::-webkit-scrollbar, .k-slideover ::-webkit-scrollbar,
-.k-modal ::-webkit-scrollbar, .k-scroll::-webkit-scrollbar { width: 9px; height: 9px; }
+.k-modal ::-webkit-scrollbar { width: 9px; height: 9px; }
 .k-win ::-webkit-scrollbar-thumb, .k-flyout ::-webkit-scrollbar-thumb,
-.k-slideover ::-webkit-scrollbar-thumb, .k-modal ::-webkit-scrollbar-thumb,
-.k-scroll::-webkit-scrollbar-thumb {
+.k-slideover ::-webkit-scrollbar-thumb, .k-modal ::-webkit-scrollbar-thumb {
   background: var(--line); border-radius: 6px; border: 2px solid transparent;
   background-clip: padding-box;
 }
-.k-win ::-webkit-scrollbar-track, .k-scroll::-webkit-scrollbar-track { background: transparent; }
+.k-win ::-webkit-scrollbar-track { background: transparent; }
 
 /* ------------------------------------------------------------- window and scene shell
    The app shell every page shares (templates/base.html), from the locked mockups
@@ -232,10 +230,6 @@ html::-webkit-scrollbar-track { background: transparent; }
 .k-dot--bad { background: var(--bad); }
 .k-dot--idle { background: var(--muted); }
 .k-dot--warn { background: var(--warn); }
-.k-win--narrow .side { padding: 18px 10px 12px; align-items: center; }
-.k-win--narrow .k-sec, .k-win--narrow .mainnav > a .n,
-.k-win--narrow .k-brand__word, .k-win--narrow .k-sstat span:not(.k-dot) { display: none; }
-.k-win--narrow .mainnav > a { justify-content: center; padding: 9px; font-size: 0; }
 
 /* The page column: the shared sky gradient behind everything, scrolling with the page. */
 .k-main {
@@ -244,10 +238,6 @@ html::-webkit-scrollbar-track { background: transparent; }
   background-attachment: local;
   overflow-x: hidden;
   display: flex; flex-direction: column; min-height: 100vh;
-}
-.k-content {
-  padding: 18px var(--content-pad) 26px;
-  display: flex; flex-direction: column; gap: 14px;
 }
 /* The top row: search centered, then the bell, the theme toggle and the avatar. Transparent and
    in the page flow, so it scrolls away with the page and the scene band rises under it. */
@@ -287,10 +277,6 @@ html::-webkit-scrollbar-track { background: transparent; }
 .k-icon .k-icon__n.is-in { animation: k-badge-in .2s var(--ease); }
 .k-icon .k-icon__n.is-tick { animation: k-tick .3s var(--ease); }
 .k-bell .k-ic { color: var(--bell); }
-.k-bell.is-wiggle .k-ic { animation: k-wig .9s ease; }
-@keyframes k-wig { 0%, 100% { transform: rotate(0); } 15% { transform: rotate(16deg); }
-  30% { transform: rotate(-13deg); } 45% { transform: rotate(9deg); } 60% { transform: rotate(-6deg); }
-  75% { transform: rotate(3deg); } }
 @keyframes k-tick { 50% { transform: scale(1.3); } }
 @keyframes k-badge-in { from { opacity: 0; transform: scale(.6); } }
 .k-bellwrap { position: relative; }
@@ -593,18 +579,13 @@ html.k-leaving .k-win { transform: scale(.97); opacity: 0; transition: transform
 }
 .k-layout__main { display: flex; flex-direction: column; gap: var(--sp-4); min-width: 0; }
 .k-help-col { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
-.k-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-4);
-  align-items: stretch; }
-.k-grid-2 > .k-card { display: flex; flex-direction: column; }
 
 @container kwin (max-width: 1300px) {
   .k-layout { grid-template-columns: minmax(0, 1fr); }
   .k-help-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .k-grid-2--wide { grid-template-columns: minmax(0, 1fr); }
 }
 @container kwin (max-width: 1000px) {
   .k-help-col { grid-template-columns: minmax(0, 1fr); }
-  .k-grid-2 { grid-template-columns: minmax(0, 1fr); }
 }
 /* The one rule that dims the scene art: only when the WINDOW is 1100 px or less
    (today-mockup-locked.html :218-221). Above that the art is always at full strength. */
@@ -758,7 +739,7 @@ html.k-leaving .k-win { transform: scale(.97); opacity: 0; transition: transform
 .k-scrim.is-on { opacity: 1; pointer-events: auto; visibility: visible; transition-delay: 0s; }
 
 /* Flyout: right side, centered vertically in the window's visible area, slides in from the
-   right. kestrel-ui.js re-centers it when the window resizes; this CSS alone is correct. */
+   right. This CSS alone keeps it centered. */
 .k-flyout {
   position: fixed; right: calc(var(--k-ar, 0px) + 12px); top: var(--k-ay, 50%);
   width: min(var(--flyout-w), calc(100vw - 24px)); max-height: calc(100vh - 24px);
@@ -953,7 +934,6 @@ html.k-side-glide .k-toasts { transition: left var(--dur-2) var(--ease); }
 .k-table tr:last-child td { border-bottom: 0; }
 .k-table tr.is-bad td { background: var(--bad-bg); }
 .k-table tbody tr:hover td { background: var(--soft); }
-.k-table .k-act { white-space: nowrap; text-align: right; }
 
 /* Danger zone. */
 .k-dz { border: 2px solid var(--bad); border-radius: var(--r-xl); background: var(--paper);
@@ -1103,6 +1083,9 @@ html.k-going, html.k-going * { cursor: progress; }
   font-weight: 700; font-size: 12.5px; animation: k-inFade .25s ease backwards; }
 .k-saved-tick.is-leaving { opacity: 0; transition: opacity .4s; }
 @keyframes k-fold-in { from { opacity: 0; transform: translateY(-6px); } }
+/* A closed fold keeps the boxes of what it hides, and focus() on them does nothing, so Tab stopped
+   at the summary inside a dialog (KDialog.tab skips what is not visible). */
+:is(dialog, .k-modal, .k-slideover) details:not([open]) > :not(summary) { visibility: hidden; }
 details[open] > :not(summary) { animation: k-fold-in .28s var(--ease) backwards; }
 details.is-folding > :not(summary) { opacity: 0; transform: translateY(-6px);
   transition: opacity .2s, transform .2s; }
@@ -1125,7 +1108,7 @@ html[data-reduce-motion="1"] *::after { animation: none !important; transition: 
     transition: none !important;
   }
   .mainnav > a:hover { transform: none; }
-  .k-icon .k-icon__n.is-in, .k-icon .k-icon__n.is-tick, .k-bell.is-wiggle .k-ic {
+  .k-icon .k-icon__n.is-in, .k-icon .k-icon__n.is-tick {
     animation: none !important; transition: none !important; }
 }
 
@@ -1211,7 +1194,7 @@ html[data-reduce-motion="1"] *::after { animation: none !important; transition: 
 .co-marks { margin-top: 8px; }  /* the plain-writing marks under a company summary (#113) */
 .pp-sub { display: block; font-size: 12px; color: var(--muted); font-weight: 500; }
 
-/* Role page actions (opp_actions.html): layout and the "I applied" panel, theme tokens only. */
+/* Role page actions: layout and the "I applied" panel, theme tokens only. */
 #opp-actions > .panel, #opp-actions > .warnbox { margin-bottom: .6rem; }
 .oa-row { display: flex; flex-wrap: wrap; gap: 1.2rem; align-items: flex-start; }
 .oa-repost { margin: .2rem 0 0; }

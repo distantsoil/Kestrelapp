@@ -520,20 +520,26 @@ def test_back_while_a_page_is_loading_wins_and_the_highlight_follows(live):
     """A Back pressed while a click's page is still on its way cancels that page: the address,
     the content and the sidebar all stay with the entry Back chose."""
     ctx, page, errors = _open(live, "/")
+    held = []
     try:
         _go(page, "/profile", "profile")
-        # Slow the next page down, click it, and go Back before it arrives.
-        page.route("**/runs", lambda route: (page.wait_for_timeout(1500), route.continue_()))
-        page.click('#sidebar .mainnav > a[href="/runs"]')
+        # Hold the next page, click it, and go Back before it arrives.
+        page.route("**/runs", lambda route: held.append(route))
+        with page.expect_request("**/runs"):
+            page.click('#sidebar .mainnav > a[href="/runs"]')
         page.go_back()
         page.wait_for_function("() => window.KUI.page.current() === 'today'"
                                " && !document.documentElement.classList.contains('k-going')")
-        page.wait_for_timeout(2500)  # the slowed page would have landed by now
+        assert len(held) == 1, "the next page was never asked for"
+        held.pop().continue_()
+        page.wait_for_timeout(2500)  # the held page would have landed by now
         here = page.evaluate(_HERE)
         assert here["page"] == "today" and here["at"] == "/" and here["current"] == "/", here
         assert here["doc"] == "first"
         assert not errors, errors
     finally:
+        for route in held:
+            route.continue_()
         ctx.close()
 
 

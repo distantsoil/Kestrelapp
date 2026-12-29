@@ -24,6 +24,7 @@ from kestrel.llm.client import (
 from kestrel.llm.guard import degenerate_repeat, run_guarded
 from kestrel.llm.prompts import load_prompt
 from kestrel.llm.schemas import P1CTriage, P1Triage, P2Legitimacy
+from tests.approval_helper import approved_guard
 
 OR_URL = "https://openrouter.ai/api/v1/chat/completions"
 _MSGS = [{"role": "system", "content": "sys"}, {"role": "user", "content": "triage this"}]
@@ -84,8 +85,8 @@ def test_a_looping_reply_at_the_cap_gets_one_repair_then_succeeds(monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
     route = respx.post(OR_URL).mock(side_effect=[
         _reply(_LOOP, finish="length"), _reply(json.dumps(_VALID))])
-    res = asyncio.run(run_guarded(LLMClient(get_settings()), tier="frontier", messages=_MSGS,
-                                  model_cls=P1Triage, max_tokens=300, allow_external=True))
+    res = asyncio.run(run_guarded(LLMClient(get_settings()), tier="frontier",
+                                  model_cls=P1Triage, max_tokens=300, **approved_guard(_MSGS)))
     assert res.ok and res.repaired and route.call_count == 2
     repair = json.loads(route.calls[1].request.content)["messages"]
     # The repair names the loop, and quotes only the head of the looping reply back.
@@ -103,9 +104,9 @@ def test_a_loop_twice_quarantines_with_the_raw_reply_kept(monkeypatch):
     async def hook(messages, raw, error, model):
         seen.update(raw=raw, error=error)
 
-    res = asyncio.run(run_guarded(LLMClient(get_settings()), tier="frontier", messages=_MSGS,
-                                  model_cls=P1Triage, max_tokens=300, allow_external=True,
-                                  on_quarantine=hook))
+    res = asyncio.run(run_guarded(LLMClient(get_settings()), tier="frontier",
+                                  model_cls=P1Triage, max_tokens=300, on_quarantine=hook,
+                                  **approved_guard(_MSGS)))
     assert not res.ok and res.quarantined and route.call_count == 2  # one repair, never more
     # The looping first reply is the evidence: kept first, with the repair's reply appended.
     assert "generation loop" in seen["error"]
@@ -201,8 +202,8 @@ def test_the_client_reads_the_tiers_model_caps(monkeypatch):
     model = s.llm.tiers["frontier"].model
     s.llm.hosted_model_caps[model] = HostedModelCaps(json_mode="json_object")
     route = respx.post(OR_URL).mock(return_value=_reply(json.dumps(_VALID)))
-    res = asyncio.run(run_guarded(LLMClient(s), tier="frontier", messages=_MSGS,
-                                  model_cls=P1Triage, allow_external=True))
+    res = asyncio.run(run_guarded(LLMClient(s), tier="frontier",
+                                  model_cls=P1Triage, **approved_guard(_MSGS)))
     assert res.ok
     sent = json.loads(route.calls[0].request.content)
     assert sent["response_format"] == {"type": "json_object"}

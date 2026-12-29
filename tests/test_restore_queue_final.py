@@ -340,7 +340,7 @@ def test_no_queue_state_setting_row_comes_from_a_backup(tmp_path):
         ("scheduler.scan_hold_until", NOW),
         ("org_summary_hold.12", {"at": NOW}),
         ("org_summary_attempt.12", {"at": NOW}),
-        ("ui.scheme", "dark"),
+        ("ui.scheme", "teal"),
     ):
         _exec(
             "INSERT INTO setting (key, value, updated_at) VALUES (?, ?, ?)",
@@ -360,7 +360,7 @@ def test_no_queue_state_setting_row_comes_from_a_backup(tmp_path):
     ):
         assert gone not in rows, gone
     assert rows["org_summary_attempt.12"] == {"at": NOW}  # history, not queued work
-    assert rows["ui.scheme"] == "dark"
+    assert rows["ui.scheme"] == "teal"
 
 
 # ------------------------------------------------------ 5. a cancelled cycle lets go

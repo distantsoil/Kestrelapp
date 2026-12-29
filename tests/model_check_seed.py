@@ -56,6 +56,26 @@ def seed_evaluations(n: int) -> None:
     asyncio.run(go())
 
 
+def seed_quick_screen(n: int) -> None:
+    """`n` roles the Quick screen kept, each rated by the person, a third of them passed on."""
+    throwaway.require_throwaway_home("model_check_seed")
+
+    async def go() -> None:
+        async with get_sessionmaker()() as s:
+            for i in range(n):
+                o = Opportunity(track="employment", opp_type="posting", title=f"Screened {i}")
+                s.add(o)
+                await s.flush()
+                s.add(Evaluation(opportunity_id=o.id, tier=1, track="employment",
+                                 model="qwen3:4b-instruct-2507-q4_K_M", prompt_version="p1-v4",
+                                 verdict="keep"))
+                s.add(Label(opportunity_id=o.id, track="employment", score=4.0,
+                            verdict="pass" if i % 3 == 0 else "apply"))
+            await s.commit()
+
+    asyncio.run(go())
+
+
 def result(step: str, model: str, agree: float | None, *, n: int = 38, online: bool = False,
            ms: float = 1000.0, backend: str = "local") -> StepResult:
     return StepResult(step, model, online, n, agree, ms, 0.95, backend=backend)

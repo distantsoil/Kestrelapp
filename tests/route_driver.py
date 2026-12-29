@@ -22,7 +22,7 @@ PATH_VALUES = {
     "story_id": "1", "mock_session_id": "1", "section_id": "1", "slot_id": "1", "cid": "1",
     "label_id": "1", "entry_id": "1", "suggestion_id": "1", "override_id": "1",
     "prep_pack_id": "1", "run_id": "1", "view_id": "1", "note_id": "1", "variant_id": "1",
-    "calibration_id": "1", "announcement_id": "1", "task_id": "1", "draft_id": "1",
+    "announcement_id": "1", "task_id": "1", "draft_id": "1",
     "track": "employment", "key": "ui.theme", "action": "keep", "kind": "resume",
     "name": "invented", "token": "invented-token", "tier": "tier1", "group": "invented",
     "decision": "reject", "section": "data", "verb": "keep", "pane": "data", "do": "later",
@@ -40,7 +40,6 @@ ROUTE_VALUES: dict[str, dict[str, str]] = {
     "/settings/computer/action/{name}": {"name": "engine"},
     "/onboarding/edit/{key}": {"key": "tracks"},
     "/title-variants/{action}": {"action": "restore"},
-    "/settings/calibration/{calibration_id}/{action}": {"action": "reject"},
     "/profile/{track}/{section}": {"section": "about"},
     "/documents/{master_id}/sections/{kind}": {"kind": "education"},
     "/documents/{master_id}/sections/{kind}/{entry_id}": {"kind": "education"},
@@ -153,8 +152,6 @@ UNSERVED: dict[tuple[str, str], tuple[int, str, str]] = {
         (404, STATE, "No photo."),
     ("GET", "/pursuits/closed"):
         (404, STATE, "not found"),
-    ("POST", "/pursuits/{pursuit_id}/done"):
-        (404, STATE, "not found"),
     ("GET", "/pursuits/{pursuit_id}/panel"):
         (404, STATE, "That card is no longer on the board."),
     ("POST", "/pursuits/{pursuit_id}/status"):
@@ -163,8 +160,6 @@ UNSERVED: dict[tuple[str, str], tuple[int, str, str]] = {
         (400, BODY, "unknown slot key: 'skills:'"),
     ("POST", "/renders/{render_id}/swap"):
         (400, BODY, "slot_key and variant_key are required"),
-    ("POST", "/settings/appearance"):
-        (400, BODY, "Unknown scheme (empty); expected one of indi"),
     ("POST", "/settings/computer/mode"):
         (400, BODY, "Choose one of the three."),
     ("GET", "/settings/data/applied/copy/{token}"):
@@ -189,11 +184,7 @@ UNSERVED: dict[tuple[str, str], tuple[int, str, str]] = {
         (400, BODY, "the Sources panel with the field's error"),
     ("GET", "/sources/add/{kind}"):
         (404, STATE, "<div class='k-modal src-sheet' id='src-sheet"),
-    ("POST", "/sources/company-board"):
-        (400, BODY, "the Sources panel with the field's error"),
     ("POST", "/sources/pe-portfolio"):
-        (400, BODY, "the Sources panel with the field's error"),
-    ("POST", "/sources/rss"):
         (400, BODY, "the Sources panel with the field's error"),
     ("POST", "/sources/sam-gov/key"):
         (400, BODY, "the Sources panel with the field's error"),

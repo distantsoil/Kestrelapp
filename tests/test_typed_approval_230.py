@@ -7,9 +7,10 @@ The rules (D-ARCH-15):
   2. The client sends a deeper read online on that approval only; anything that is not an
      EscalationApproval raises TypeError before a request is built, and an approval names a
      stored row (a positive integer id).
-  3. An approval is constructed in one place under kestrel/ (transmit_escalation), and no module
-     under kestrel/ passes the old untyped `allow_external` keyword except the guard's own
-     threading of it to the client. Both are read from the syntax tree.
+  3. An approval is constructed in one place under kestrel/ (transmit_escalation), read from the
+     syntax tree.
+  4. The old untyped `allow_external` flag is gone (D-ARCH-38101): no module under kestrel/ takes
+     or passes it, and a caller that still does gets a TypeError with nothing sent.
 
 The send matrix (tests/contracts/send_matrix.json) and the request bytes are not edited by this
 step: every request sent before is sent the same way, only the approval's type changed.
@@ -32,10 +33,11 @@ from kestrel.config import get_settings
 from kestrel.db.models import FrontierTransmission
 from kestrel.llm.client import ChatResult, ExternalBackendError, LLMClient
 from kestrel.llm.consent import EscalationApproval, escalation_confirmed
-from kestrel.llm.guard import run_guarded
+from kestrel.llm.guard import GuardResult, run_guarded
 from kestrel.llm.seal import SealRefused
 from kestrel.pipeline import tier3
 from kestrel.pipeline._shared import SendPlan
+from tests.approval_helper import approved_call, approved_guard
 from tests.test_tier3 import _RecordingClient, _seed_opp
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,13 +45,13 @@ KESTREL = ROOT / "kestrel"
 
 # (file, enclosing function) -> count. The only construction of an approval.
 CONSTRUCTION_SITES = {("kestrel/pipeline/tier3.py", "transmit_escalation"): 1}
-# (file, enclosing function, the value passed) -> count: the exact set of calls under kestrel/
-# that pass the old untyped keyword. Only the guard forwards its own parameter to the client,
-# twice (the first attempt and the repair), until #230 step 9 deletes the name (D-ARCH-15).
-ALLOW_EXTERNAL_SITES = {("kestrel/llm/guard.py", "run_guarded", "allow_external"): 2}
+# (file, enclosing function, the value passed) -> count: the calls under kestrel/ that pass the
+# old untyped keyword. None since it was deleted (D-ARCH-38101).
+ALLOW_EXTERNAL_SITES: dict[tuple[str, str, str], int] = {}
 
 _SCHEMA = {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"]}
 _ASK = [{"role": "user", "content": "invented text for a deeper read"}]
+_NO_SUCH_ARGUMENT = "unexpected keyword argument 'allow_external'"
 
 
 # ------------------------------------------------------------------ the structural rules (3)
@@ -119,10 +121,44 @@ def test_an_approval_is_made_only_where_the_confirmation_is_reserved():
     assert renamed == [], f"EscalationApproval imported under another name: {renamed}"
 
 
-def test_no_module_passes_the_untyped_flag_except_the_guards_threading():
+def test_no_module_takes_or_passes_the_untyped_flag():
     _built, flagged, _renamed = scan_tree()
-    assert flagged == ALLOW_EXTERNAL_SITES, (
-        f"allow_external passed other than by the guard's forwarding: {flagged}")
+    assert flagged == ALLOW_EXTERNAL_SITES, f"allow_external is passed again: {flagged}"
+    named = [p.relative_to(ROOT).as_posix() for p in sorted(KESTREL.rglob("*.py"))
+             if "allow_external" in p.read_text(encoding="utf-8")]
+    assert named == [], f"allow_external is back in {named}"
+
+
+# The files under kestrel/ that call transmit_escalation, the one maker of an approval: the
+# command line and the two pages whose confirm form the person pressed. The worker, the bench
+# and the MCP server are not among them, so none of them can make a deeper read (D-ARCH-39203).
+ESCALATION_CALLERS = ["kestrel/cli.py", "kestrel/web/pages/escalate.py",
+                      "kestrel/web/pages/role.py"]
+
+
+def escalation_callers(sources: dict[str, str]) -> list[str]:
+    """The files in `sources` (path to text) that name transmit_escalation outside its own
+    definition: a call, an import or a reference."""
+    found = []
+    for rel, text in sorted(sources.items()):
+        names = {n.id if isinstance(n, ast.Name) else n.attr if isinstance(n, ast.Attribute)
+                 else n.name.rsplit(".", 1)[-1]
+                 for n in ast.walk(ast.parse(text))
+                 if isinstance(n, ast.Name | ast.Attribute | ast.alias)}
+        if "transmit_escalation" in names and rel != "kestrel/pipeline/tier3.py":
+            found.append(rel)
+    return found
+
+
+def test_only_the_confirmed_paths_can_make_a_deeper_read():
+    sources = {p.relative_to(ROOT).as_posix(): p.read_text(encoding="utf-8")
+               for p in KESTREL.rglob("*.py")}
+    assert escalation_callers(sources) == ESCALATION_CALLERS
+    worker = "kestrel/pipeline/worker.py"
+    planted = {**sources, worker: sources[worker] + (
+        "\nasync def _opt_in(*a):\n    from kestrel.pipeline import tier3\n"
+        "    return await tier3.transmit_escalation(*a)\n")}
+    assert escalation_callers(planted) == sorted([*ESCALATION_CALLERS, worker])
 
 
 def test_the_scanner_names_a_planted_construction_and_flag():
@@ -152,7 +188,8 @@ def test_an_approval_names_a_stored_row(bad):
 def test_only_a_typed_approval_confirms_a_deeper_read():
     assert escalation_confirmed(EscalationApproval(transmission_id=4)) is True
     assert escalation_confirmed(None) is False
-    assert escalation_confirmed(None, allow_external=True) is True  # the old name, until step 9
+    with pytest.raises(TypeError, match=_NO_SUCH_ARGUMENT):
+        escalation_confirmed(None, allow_external=True)  # the old name is gone (D-ARCH-38101)
     for stand_in in (True, 1, {"transmission_id": 4}, "approved"):
         with pytest.raises(TypeError, match="must be an EscalationApproval"):
             escalation_confirmed(stand_in)
@@ -232,6 +269,92 @@ def test_the_client_sends_nothing_for_a_subclass_or_a_mock(monkeypatch):
     assert all(isinstance(raised, TypeError) for _, raised in results)
 
 
+# ------------------------------------------------------------- the old untyped flag is gone (4)
+
+
+@pytest.mark.parametrize("value", [True, False])
+@pytest.mark.parametrize("approved", [False, True])
+def test_the_old_flag_is_an_error_at_the_client_and_sends_nothing(value, approved, monkeypatch):
+    """Refused by name, never ignored, whatever its value and beside a real approval too."""
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-invented")
+    kw = approved_call(_ASK) if approved else {}
+    sent, raised = _post_count(**kw, allow_external=value)
+    assert sent == 0
+    assert isinstance(raised, TypeError) and _NO_SUCH_ARGUMENT in str(raised)
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_the_old_flag_is_an_error_at_the_guard_and_calls_no_client(value):
+    client = _BadThenGood()
+    with pytest.raises(TypeError, match=_NO_SUCH_ARGUMENT):
+        asyncio.run(run_guarded(client, tier="frontier", model_cls=_Model, messages=_ASK,
+                                allow_external=value))
+    assert client.calls == []
+
+
+def _guarded_posts(replies: list[str], **kw) -> tuple[int, GuardResult]:
+    """Requests that reached the (mocked) online service for one guarded call on the real client,
+    with online models off, answered with `replies` in order."""
+
+    async def go() -> tuple[int, GuardResult]:
+        with respx.mock(assert_all_called=False) as router:
+            route = router.post(url__regex=r"https://openrouter\.ai/.*").mock(side_effect=[
+                Response(200, json={
+                    "choices": [{"message": {"content": text}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 1, "completion_tokens": 1}}) for text in replies])
+            async with httpx.AsyncClient() as http:
+                res = await run_guarded(LLMClient(get_settings(), http=http), tier="frontier",
+                                        model_cls=_Model, **kw)
+            return route.call_count, res
+
+    return asyncio.run(go())
+
+
+def test_a_guarded_call_goes_online_only_with_the_approval_its_repair_included(monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-invented")
+    assert get_settings().llm.hosted_mode.active is False  # online models off
+    replies = ['{"nope": 1}', '{"ok": true}']
+    sent, res = _guarded_posts(replies, **approved_guard(_ASK))
+    assert (sent, res.ok, res.repaired) == (2, True, True)
+    without = {k: v for k, v in approved_guard(_ASK).items() if k != "approval"}
+    for kw in ({"messages": _ASK}, without):  # no approval; sealed and reserved, still none
+        sent, res = _guarded_posts(replies, **kw)
+        assert (sent, res.ok, res.egressed) == (0, False, False)
+
+
+class _ForgetsTheApprovalAfterTheFirst(LLMClient):
+    """The real client behind a caller that loses the approval between attempts."""
+
+    calls = 0
+
+    async def complete(self, **kw):
+        self.calls += 1
+        if self.calls > 1:
+            kw.pop("approval")
+        return await super().complete(**kw)
+
+
+def test_a_repair_without_the_approval_is_refused(monkeypatch):
+    """An approved first attempt does not carry over: the repair is judged on its own approval."""
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-invented")
+
+    async def go() -> tuple[int, int, GuardResult]:
+        with respx.mock(assert_all_called=False) as router:
+            route = router.post(url__regex=r"https://openrouter\.ai/.*").mock(
+                return_value=Response(200, json={
+                    "choices": [{"message": {"content": '{"nope": 1}'},
+                                 "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 1, "completion_tokens": 1}}))
+            async with httpx.AsyncClient() as http:
+                client = _ForgetsTheApprovalAfterTheFirst(get_settings(), http=http)
+                res = await run_guarded(client, tier="frontier", model_cls=_Model,
+                                        **approved_guard(_ASK))
+            return route.call_count, client.calls, res
+
+    sent, tried, res = asyncio.run(go())
+    assert (sent, tried, res.ok) == (1, 2, False)
+
+
 # ------------------------------------------------------------------------ the threading (1)
 
 
@@ -261,7 +384,7 @@ def test_the_guard_passes_the_approval_on_the_first_attempt_and_the_repair():
     assert res.ok is True
     assert len(client.calls) == 2
     assert [c["approval"] for c in client.calls] == [approval, approval]
-    assert [c["allow_external"] for c in client.calls] == [False, False]
+    assert ["allow_external" in c for c in client.calls] == [False, False]
 
 
 def test_the_guard_passes_no_approval_keyword_when_none_was_given():
@@ -288,4 +411,4 @@ async def test_the_deeper_read_is_approved_by_its_reserved_row(sm, monkeypatch):
     assert len(client.calls) >= 1
     for call in client.calls:
         assert call["approval"] == EscalationApproval(transmission_id=rows[0].id)
-        assert call["allow_external"] is False
+        assert "allow_external" not in call

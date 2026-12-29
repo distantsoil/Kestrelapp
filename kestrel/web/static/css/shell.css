@@ -92,7 +92,6 @@ body.busy::before {
    container, only on running text, which stays readable on a wide monitor. */
 .container { padding: 6px 22px 28px; width: 100%; min-width: 0; }
 .container > p, .container > .panel > p { max-width: 110ch; }
-.runstrip { max-width: 22ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* phone bottom bar and the More sheet */
 .bottombar { display: none; }
@@ -146,20 +145,6 @@ button.danger { background: var(--bad-tint); border: 1px solid transparent; bord
 .quit-confirm-actions { display: flex; justify-content: flex-end; gap: .5rem; }
 .quit-confirm .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-
-/* The one-line notice strip (announcements). */
-.notice-strip {
-  display: flex; align-items: center; gap: 10px; margin: 0 0 12px; padding: 7px 12px;
-  border: 1px solid var(--line); border-left: 3px solid var(--accent);
-  border-radius: var(--radius); background: var(--bg-alt);
-  color: var(--text); font-size: var(--fs-sm);
-}
-.notice-strip .notice-text { flex: 1; min-width: 0; }
-.notice-strip .notice-x {
-  flex: none; background: none; border: 0; color: var(--muted); cursor: pointer;
-  padding: 0 4px; font-size: 16px; line-height: 1;
-}
-.notice-strip .notice-x:hover { color: var(--text); }
 
 /* The nav ring beside the Pipeline badge and on Being scored, only while a run is active (D-UI-61). */
 .ring { width: 11px; height: 11px; flex: none; border-radius: 50%; border: 2px solid var(--line);

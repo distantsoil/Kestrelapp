@@ -48,6 +48,7 @@ class Result:
 def stream(cmd: list[str], env_extra: dict[str, str] | None = None) -> tuple[int, list[str]]:
     """Run a command, show its output as it arrives, return (exit code, all output lines)."""
     env = dict(os.environ)
+    env.update({"PYTEST_ADDOPTS": "", "PYTEST_PLUGINS": ""})  # not the caller's (D-GATE-37702)
     env.update(env_extra or {})
     proc = subprocess.Popen(
         cmd,

@@ -15,10 +15,11 @@ import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse
 
-from kestrel.errors import refused_send_words
+from kestrel.errors import unsent_words
 from kestrel.llm import client as llm_client
 from kestrel.llm.service_name import service_name
 from kestrel.pipeline.tier3 import build_escalation_preview, transmit_escalation
+from kestrel.services.other_service import label as own_label
 from kestrel.services.setting_overrides import load_settings_with_db
 from kestrel.web.deps import sessionmaker
 from kestrel.web.fit import fit_word_for_verdict
@@ -42,7 +43,7 @@ async def escalate_preview(opp_id: int):
     from kestrel.web.routes_pages import _cost_line
 
     cost = _cost_line(preview.model, preview.prompt_tokens_estimate)
-    service = service_name(preview.base_url)
+    service = own_label(preview.provider) or service_name(preview.base_url)
 
     payload = "\n\n".join(f"[{m['role']}]\n{_esc(m['content'])}" for m in preview.messages)
     conf = (
@@ -123,7 +124,4 @@ async def escalate_confirm(opp_id: int, request: Request):
             f"answer came back: {_esc(res.error)}</div>"
         )
     # A refused send reads in the person's words, never the plan's internal refusal (#230).
-    refused = refused_send_words(res.error)
-    if refused is not None:
-        return HTMLResponse(f'<div class="warnbox">{_esc(refused)}</div>')
-    return HTMLResponse(f'<div class="warnbox">Nothing was sent: {_esc(res.error)}</div>')
+    return HTMLResponse(f'<div class="warnbox">{_esc(unsent_words(res))}</div>')

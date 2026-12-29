@@ -84,15 +84,19 @@ def parse_rescore_failure(error: str | None) -> tuple[bool, int | None, str]:
 
 
 def make_quarantine_hook(
-    session: AsyncSession, *, tier: int, opportunity_id: int | None, error_prefix: str = ""
+    session: AsyncSession, *, tier: int, opportunity_id: int | None, error_prefix: str = "",
+    keep_kind: bool = True,
 ) -> QuarantineHook:
     """A hook that records the failed call to the SAME session the handler commits, so the
     quarantine row and the stage change are atomic. Signature matches guard.QuarantineHook:
     (messages, raw_response, error, model). `error_prefix` marks a score-again failure
-    (rescore_failure_prefix)."""
+    (rescore_failure_prefix). `keep_kind` False stores the reason alone: research, stories,
+    practice interviews, negotiation, business signals and the analytics summary never stored a
+    kind, and one would change the words shown for their rows (D-ARCH-40084, D-ARCH-40141)."""
 
     async def hook(messages: list[dict], raw_response: str, error: str, model: str) -> None:
         prompt_text = "\n\n".join(f"[{m.get('role')}]\n{m.get('content')}" for m in messages)
+        reason = error_prefix + (error or "")
         session.add(
             Quarantine(
                 opportunity_id=opportunity_id,
@@ -102,7 +106,7 @@ def make_quarantine_hook(
                 raw_response=(raw_response or "")[:20000],
                 # The kind the guard chose with the reason is stored on its own last line, after
                 # the cut, so a long reason never loses it (D-UI-550).
-                error=tag((error_prefix + (error or ""))[:3900], kind_of(error)),
+                error=tag(reason[:3900], kind_of(error)) if keep_kind else reason[:4000],
                 attempts=2,
             )
         )
@@ -167,8 +171,7 @@ class SendPlan:
         return SendPlan(external=self.external, again=self.again)
 
 
-# The old name, kept for the construction sites tests/test_reason_words_contract.py reads and
-# for callers until #230 step 9.
+# The old name, kept for the construction sites tests/test_reason_words_contract.py reads.
 HostedPlan = SendPlan
 
 

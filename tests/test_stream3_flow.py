@@ -18,8 +18,6 @@ from kestrel.db.models import (
     DocMaster,
     DocRender,
     DocSlot,
-    DocVariant,
-    SelectionOverride,
     Setting,
     Story,
     Task,
@@ -164,57 +162,6 @@ def test_tailor_lists_summary_first_then_bullets_then_skills_each_with_its_wordi
     assert "Other wordings (1)" in summary and "Operator who ships." in summary
     skills = html.split(' id="tl-card-skills"')[1]
     assert "Identity" in skills and "Entra ID, Okta" in skills
-
-
-def test_edit_wording_saves_a_new_operator_variant_and_selects_it():
-    render_id, _ = _seed_tailor()
-    c = _client()
-    typed = "Cut run costs 37% and doubled uptime, 120 people, 4 sites."  # numbers not in original
-    r = c.post(f"/renders/{render_id}/wording", data={"slot_key": "s1", "text": typed})
-    assert r.status_code == 200 and "Saved as a new wording of your own" in r.text
-    assert typed in r.text and "Led the IT function." in r.text  # the original stays a choice
-
-    async def _state(s):
-        v = (await s.execute(select(DocVariant).where(DocVariant.text == typed))).scalar_one()
-        slot = await s.get(DocSlot, v.doc_slot_id)
-        cfg = (await s.get(DocRender, render_id)).config
-        ov = (await s.execute(select(SelectionOverride))).scalars().all()
-        n = len((await s.execute(
-            select(DocVariant).where(DocVariant.doc_slot_id == slot.id))).scalars().all())
-        return v, slot, cfg, ov, n
-
-    v, slot, cfg, ov, n = _read(_state)
-    assert v.derived is False and v.key == "mine1" and slot.key == "s1" and n == 3
-    assert cfg["slots"]["s1"] == "mine1"
-    assert [(o.slot_key, o.model_choice, o.operator_choice) for o in ov] == [
-        ("s1", "a", "mine1")]
-    again = c.post(f"/renders/{render_id}/wording", data={"slot_key": "s1", "text": "Second."})
-    assert again.status_code == 200 and _read(_second_key) == "mine2"
-
-
-async def _second_key(s):
-    row = (await s.execute(select(DocVariant).where(DocVariant.text == "Second."))).scalar_one()
-    return row.key
-
-
-def test_edit_wording_on_the_summary_adds_a_summary_wording_and_refuses_empty_text():
-    render_id, master_id = _seed_tailor()
-    c = _client()
-    empty = c.post(f"/renders/{render_id}/wording", data={"slot_key": "summary", "text": "  "})
-    assert "Not saved" in empty.text
-    r = c.post(f"/renders/{render_id}/wording",
-               data={"slot_key": "summary", "text": "I build teams."})
-    assert "new summary wording" in r.text and "I build teams." in r.text
-
-    async def _state(s):
-        m = await s.get(DocMaster, master_id)
-        return m.summary_variants, (await s.get(DocRender, render_id)).config
-
-    variants, cfg = _read(_state)
-    assert variants[-1] == {"key": "mine1", "text": "I build teams."} and len(variants) == 3
-    assert cfg["summary"] == "mine1"
-    assert c.post(f"/renders/{render_id}/wording",
-                  data={"slot_key": "ghost", "text": "x"}).status_code == 400
 
 
 def _preview_of(text: str):
@@ -570,9 +517,9 @@ def test_the_role_page_applied_panel_has_no_inline_styles_and_real_tokens():
     c = _fresh()
     opp_id, pid = _seed(title="Styled")
     with c:
-        html = c.get(f"/opportunities/{opp_id}/actions").text
+        html = c.get(f"/opportunities/{opp_id}/role/side").text
         css = c.get("/static/css/components.css").text
-    block = html[html.index('id="opp-actions"'):]
+    block = html[html.index('data-testid="applied-block"'):html.index("PREPARE YOUR APPLICATION")]
     assert "style=" not in block
     assert 'data-testid="mark-applied"' in block and "k-btn" in block
     assert 'id="applied-error"' in block and 'role="alert"' in block

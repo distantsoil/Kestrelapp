@@ -20,6 +20,7 @@ operator's file."""
 
 from __future__ import annotations
 
+import contextlib
 import math
 import os
 import shutil
@@ -182,7 +183,12 @@ _WRITE_LOCK = threading.RLock()
 
 
 def _temp_beside(target: Path) -> Path:
-    """A new, unique, empty file next to `target` for a write that ends in os.replace."""
+    """A new, unique, empty file next to `target` for a write that ends in os.replace. One left
+    by a save that was killed holds the person's profile, so it is removed first; the caller holds
+    _WRITE_LOCK, so none of them is in use."""
+    for left in target.parent.glob(_INCOMING + ".*"):
+        with contextlib.suppress(OSError):  # locked: the next save tries again
+            left.unlink()
     fd, name = tempfile.mkstemp(prefix=_INCOMING + ".", dir=target.parent)
     os.close(fd)
     return Path(name)
@@ -190,7 +196,7 @@ def _temp_beside(target: Path) -> Path:
 
 class ProfileEditError(UserFacingError, ValueError):
     """A save that must not happen: the form was unusable, or the written file failed the
-    loader (in which case the previous file is back in place)."""
+    loader (in which case the previous file is still in place)."""
 
     code = "DAT-006"
 
@@ -671,15 +677,15 @@ def save_section(track: str, section: str, values: dict, *, keep_undo: bool = Tr
     """Merge one section into the track's block and write profile.yml atomically. A first save
     creates the file with only this track block (the other track stays absent until it is
     saved, so Today keeps saying that track has no profile). The previous file is kept as
-    profile.yml.bak and restored if the loader refuses the result. `keep_undo=False` (the proof
-    point import) leaves profile.yml.bak alone, so the Profile tab's Undo still goes back to the
-    last save the operator made there and never rolls back an import."""
+    profile.yml.bak; a result the loader refuses never becomes the profile. `keep_undo=False`
+    (the proof point import) leaves profile.yml.bak alone, so the Profile tab's Undo still goes
+    back to the last save the operator made there and never rolls back an import."""
     with _WRITE_LOCK:
         return _save_section(track, section, values, keep_undo)
 
 
 def _save_section(track: str, section: str, values: dict, keep_undo: bool) -> Path:
-    from kestrel.pipeline.profile import load_profile
+    from kestrel.pipeline import profile as loader
 
     if track not in TRACKS:
         raise ProfileEditError(f"Unknown track {track!r}.")
@@ -710,28 +716,23 @@ def _save_section(track: str, section: str, values: dict, keep_undo: bool) -> Pa
 
     text = yaml.safe_dump(data, sort_keys=False, allow_unicode=True, width=100)
     bak = target.with_name(PROFILE_BAK)
-    previous = target.read_bytes() if target.is_file() else None
     incoming = _temp_beside(target)
     try:
         incoming.write_text(text, encoding="utf-8")
+        try:
+            ok = loader.track_profile(_read(incoming), track) is not None
+        except (TypeError, ValueError):  # a ProfileEditError is a ValueError
+            ok = False
+        if not ok:  # before anything is replaced, so nothing has to be put back
+            raise ProfileEditError(NOT_LOADED)
         if keep_undo:
-            if previous is not None:
+            if target.is_file():
                 shutil.copy2(target, bak)
             else:
                 bak.unlink(missing_ok=True)  # a first save has nothing to undo to; no stale backup
         os.replace(incoming, target)
     finally:
         incoming.unlink(missing_ok=True)
-    try:
-        ok = load_profile(track) is not None
-    except (TypeError, ValueError):
-        ok = False
-    if not ok:
-        if previous is not None:
-            _write_bytes_atomic(target, previous)
-        else:
-            target.unlink(missing_ok=True)
-        raise ProfileEditError(NOT_LOADED)
     log.info("profile_saved", track=track, section=section)
     return target
 
@@ -802,30 +803,26 @@ def restore_backup() -> Path:
 
 
 def _restore_backup() -> Path:
-    from kestrel.pipeline.profile import load_profile
+    from kestrel.pipeline import profile as loader
 
     target = profile_path()
     bak = target.with_name(PROFILE_BAK)
     if not bak.is_file():
         raise NoEarlierVersion(NO_EARLIER_VERSION)
-    current = target.read_bytes() if target.is_file() else None
     incoming = _temp_beside(target)
     try:
         shutil.copy2(bak, incoming)
+        try:
+            data = _read(incoming)
+            ok = all(loader.track_profile(data, t) is not None
+                     for t in TRACKS if isinstance(data.get(t), dict))
+        except (TypeError, ValueError):  # a ProfileEditError is a ValueError
+            ok = False
+        if not ok:  # before anything is replaced, so nothing has to be put back
+            raise EarlierVersionUnreadable(EARLIER_VERSION_UNREADABLE)
         os.replace(incoming, target)  # atomic, like a save: a failed copy never truncates the file
     finally:
         incoming.unlink(missing_ok=True)
-    try:
-        data = _read(target)
-        ok = all(load_profile(t) is not None for t in TRACKS if isinstance(data.get(t), dict))
-    except (TypeError, ValueError, ProfileEditError):
-        ok = False
-    if not ok:
-        if current is None:
-            target.unlink(missing_ok=True)
-        else:
-            target.write_bytes(current)
-        raise EarlierVersionUnreadable(EARLIER_VERSION_UNREADABLE)
     log.info("profile_restored")
     return target
 
