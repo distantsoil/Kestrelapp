@@ -43,6 +43,27 @@ TRACE_JS = """(sel) => {
   const el = document.querySelector(sel);
   window.__trace = [];
   window.__changeAt = null;
+  // A slow computer can paint no frame inside the .3 s fade. The moment the hint loses is-on, its
+  // fade is paused, read part way through, and let run.
+  window.__fade = [];
+  window.__faded = 0;  // seconds the fade had played when it reached its own end
+  el.addEventListener('transitionend', e => {
+    if (e.target === el && e.propertyName === 'opacity') window.__faded = e.elapsedTime; });
+  new MutationObserver((_, seen) => {
+    if (el.classList.contains('is-on')) return;
+    getComputedStyle(el).opacity;  // the style update that starts the transition
+    for (const a of el.getAnimations().filter(a => a.transitionProperty === 'opacity')) {
+      const t = a.effect.getComputedTiming();
+      a.pause();
+      for (const f of [0.1, 0.25, 0.5]) {
+        a.currentTime = t.duration * f;
+        window.__fade.push({o: parseFloat(getComputedStyle(el).opacity), ms: t.delay + t.duration});
+      }
+      a.currentTime = 0;
+      a.play();
+    }
+    seen.disconnect();
+  }).observe(el, {attributes: true, attributeFilter: ['class']});
   // D-TEST-810: stamp the moment the tick reaches the page, so a test counts frames after it
   // and never reads wall-clock time that a busy machine stretches.
   document.addEventListener('change', () => {
@@ -208,11 +229,28 @@ def _tick_and_trace(page, box, hint_selector):
     return page.evaluate("window.__trace")
 
 
-def _fades(trace) -> None:
-    """The hint left by fading: some frame between the ends, and it ended hidden."""
+_HIDDEN_JS = """sel => { const el = document.querySelector(sel);
+  return getComputedStyle(el).visibility === 'hidden' && !el.getAnimations().length
+    && {o: parseFloat(getComputedStyle(el).opacity), v: 'hidden'}; }"""
+
+
+def _tick_and_fade(page, box, hint_selector) -> None:
+    """The hint left by fading: part way through it is between the ends, and it ends hidden."""
+    trace = _tick_and_trace(page, box, hint_selector)
+    # The trace stops by the clock, so on a slow computer before the fade ends: read the end too.
+    trace.append(page.wait_for_function(_HIDDEN_JS, arg=hint_selector).json_value())
+    # Two frames, so an end event of the frame that hid the hint has been delivered.
+    faded = page.evaluate("""() => new Promise(done => requestAnimationFrame(
+        () => requestAnimationFrame(() => done(window.__faded))))""")
+    assert faded >= 0.1, f"the fade never played to its end, or lasted under .1 s: {faded}"
+    _fades(trace, page.evaluate("window.__fade"))
+
+
+def _fades(trace, fade) -> None:
     ops = [round(s["o"], 3) for s in trace]
     assert ops[-1] == 0 and trace[-1]["v"] == "hidden", ops[-5:]
-    assert any(0.05 < o < 0.95 for o in ops), f"the hint snapped away, opacities: {ops[:40]}"
+    assert any(0.05 < s["o"] < 0.95 for s in fade), f"the hint snapped away: {fade}, {ops[:40]}"
+    assert max(s["ms"] for s in fade) <= 1200, f"the fade takes too long: {fade}"
     assert ops == sorted(ops, reverse=True) or max(ops) > 0.5, ops[:40]
 
 
@@ -280,7 +318,7 @@ def test_score_again_dialog_asks_before_an_online_pick_and_fades_the_hint(live):
     try:
         hint = page.locator(hint_sel)
         _unticked_press(page, send, box, hint, posts)
-        _fades(_tick_and_trace(page, box, hint_sel))
+        _tick_and_fade(page, box, hint_sel)
         with page.expect_request(lambda r: r.method == "POST" and r.url.endswith("/rescore")):
             send.click()
         assert not errors, errors
@@ -346,7 +384,7 @@ def test_run_now_dialog_asks_before_an_online_pick_and_fades_the_hint(live):
     ctx, page, errors, posts, send, box, hint_sel = _run_now(live)
     try:
         _unticked_press(page, send, box, page.locator(hint_sel), posts)
-        _fades(_tick_and_trace(page, box, hint_sel))
+        _tick_and_fade(page, box, hint_sel)
         with page.expect_request(lambda r: r.method == "POST" and r.url.endswith("/run-now")):
             send.click()
         assert not errors, errors
@@ -669,7 +707,7 @@ def test_a_run_choice_dialog_asks_for_whichever_step_goes_online(live, local_pic
         if choice == "local":
             _choose_local(d)
         d.at("go").click()
-        d.at("confirm").wait_for(timeout=5000)
+        d.at("confirm").wait_for()
         wait_for_layout(d.page)
 
     try:
@@ -704,7 +742,7 @@ def test_a_step_switched_online_behind_the_open_dialog_is_refused_and_asked_agai
     try:
         d.open()
         d.at("go").click()
-        d.at("confirm").wait_for(timeout=5000)
+        d.at("confirm").wait_for()
         assert FULL not in d.at("confirm").inner_text()
         _steps_online("tier2")
         with d.page.expect_response(lambda r: urlsplit(r.url).path == d.action) as got:
@@ -800,7 +838,7 @@ def test_models_change_asks_before_an_online_pick_and_fades_the_hint(live):
         send = form.get_by_test_id("mo-change-save")
         box = form.get_by_test_id("mo-confirm-online")
         _unticked_press(page, send, box, page.locator("#mo-confirm-online-hint"), posts)
-        _fades(_tick_and_trace(page, box, "#mo-confirm-online-hint"))
+        _tick_and_fade(page, box, "#mo-confirm-online-hint")
         with page.expect_request(lambda r: r.method == "POST" and "/models/change/" in r.url):
             send.click()
         assert not errors, errors
@@ -839,7 +877,7 @@ def test_bench_advanced_asks_before_an_online_pick_and_fades_the_hint(live):
         send = form.get_by_test_id("bench-run-btn")
         box = form.get_by_test_id("ck-adv-confirm")
         _unticked_press(page, send, box, page.locator("#ck-adv-confirm-hint"), posts)
-        _fades(_tick_and_trace(page, box, "#ck-adv-confirm-hint"))
+        _tick_and_fade(page, box, "#ck-adv-confirm-hint")
         with page.expect_request(lambda r: r.method == "POST" and r.url.endswith("/bench/run")):
             send.click()
         assert not errors, errors

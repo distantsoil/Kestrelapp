@@ -16,6 +16,7 @@ import pytest
 
 from tests.browser import default_timeout_ms, launch_sync, wait_for_layout
 from tests.browser_plugin import browser_artifacts  # noqa: F401
+from tests.test_help_about_browser import lasted, watch_lasts
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("KESTREL_LIVE_BROWSER") != "1",
@@ -67,6 +68,28 @@ def _open(live, path, prefix, *, theme="light", width=1440, height=900, motion="
     return ctx, page, errors
 
 
+# The confirmation lasts 1.4 s, so it is read at the moment the class is added, by a watcher put
+# there before the press, not by a later look that a slow computer can make too late.
+_WATCH_COPY = """(el, prefix) => { window.__copied = null;
+  new MutationObserver(() => {
+    if (window.__copied || !el.classList.contains('is-copied')) return;
+    const said = document.querySelector(`[data-testid="${prefix}-install-id"] [data-iid-said]`);
+    window.__copied = {name: getComputedStyle(el).animationName, running: el.getAnimations().length,
+                       text: el.innerText, said: said && said.textContent};
+  }).observe(el, {attributes: true, attributeFilter: ['class']}); }"""
+
+
+def _copy(page, btn, prefix) -> dict:
+    """Press the button; what it showed as it confirmed."""
+    btn.evaluate(_WATCH_COPY, prefix)
+    watch_lasts(page, f"""document.querySelector('[data-testid="{prefix}-iid-copy"]')
+        .classList.contains('is-copied')""")
+    btn.click()
+    shown = page.wait_for_function("window.__copied").json_value()
+    lasted(page)
+    return shown
+
+
 def _shot(page, name: str) -> None:
     out = os.environ.get("KESTREL_SHOTS_DIR")
     if out:
@@ -81,16 +104,12 @@ def test_copy_puts_the_short_id_on_the_clipboard_with_a_short_confirmation(live,
         short = page.inner_text(f'[data-testid="{prefix}-iid-short"]')
         assert short.startswith("K-") and len(short) == 11
         btn = page.locator(f'[data-testid="{prefix}-iid-copy"]')
-        btn.click()
-        page.wait_for_function(
-            "el => el.classList.contains('is-copied')", arg=btn.element_handle())
-        # The animation the class starts, read from its computed style (stable for as long as the
-        # class is on, unlike a running-animation list that a slow machine may see end).
-        assert btn.evaluate("el => getComputedStyle(el).animationName") == "k-iid-copied"
-        assert btn.inner_text() == "Copied"
+        shown = _copy(page, btn, prefix)
+        # The animation the class starts, read from its computed style.
+        assert shown["name"] == "k-iid-copied"
+        assert shown["text"] == "Copied"
         assert page.evaluate("navigator.clipboard.readText()") == short
-        said = page.locator(f'[data-testid="{prefix}-install-id"] [data-iid-said]')
-        assert said.text_content() == "Copied"
+        assert shown["said"] == "Copied"
         # The label comes back.
         page.wait_for_function("el => el.textContent === 'Copy'", arg=btn.element_handle())
         assert errors == []
@@ -120,11 +139,9 @@ def test_reduced_motion_turns_the_confirmation_off(live, path, prefix):
     ctx, page, _ = _open(live, path, prefix, motion="reduce")
     try:
         btn = page.locator(f'[data-testid="{prefix}-iid-copy"]')
-        btn.click()
-        page.wait_for_function(
-            "el => el.classList.contains('is-copied')", arg=btn.element_handle())
-        assert btn.evaluate("el => getComputedStyle(el).animationName") == "none"
-        assert btn.evaluate("el => el.getAnimations().length") == 0
+        shown = _copy(page, btn, prefix)
+        assert shown["name"] == "none"
+        assert shown["running"] == 0
     finally:
         ctx.close()
 
@@ -159,12 +176,10 @@ def test_the_apps_reduce_motion_switch_turns_the_confirmation_off(live, path, pr
         assert page.evaluate(
             "document.documentElement.getAttribute('data-reduce-motion')") == "1"
         btn = page.locator(f'[data-testid="{prefix}-iid-copy"]')
-        btn.click()
-        page.wait_for_function(
-            "el => el.classList.contains('is-copied')", arg=btn.element_handle())
-        assert btn.evaluate("el => getComputedStyle(el).animationName") == "none"
-        assert btn.evaluate("el => el.getAnimations().length") == 0
-        assert btn.inner_text() == "Copied"  # the words stay; only the pulse is off
+        shown = _copy(page, btn, prefix)
+        assert shown["name"] == "none"
+        assert shown["running"] == 0
+        assert shown["text"] == "Copied"  # the words stay; only the pulse is off
         assert errors == []
     finally:
         ctx.close()
@@ -198,10 +213,7 @@ def test_the_real_reduce_motion_switch_survives_the_status_rail_poll(live):
         page.evaluate("location.hash = '#data'")
         page.wait_for_selector('[data-testid="st-iid-copy"]', state="visible")
         btn = page.locator('[data-testid="st-iid-copy"]')
-        btn.click()
-        page.wait_for_function(
-            "el => el.classList.contains('is-copied')", arg=btn.element_handle())
-        assert btn.evaluate("el => getComputedStyle(el).animationName") == "none"
+        assert _copy(page, btn, "st")["name"] == "none"
         assert errors == []
     finally:
         ctx.close()

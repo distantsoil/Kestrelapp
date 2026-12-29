@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 import sqlite3
 import sys
+import time
 from urllib.parse import parse_qs
 
 import httpx
@@ -27,7 +28,7 @@ from tests import test_prep_browser as prep
 from tests import test_role_browser as role
 from tests import test_settings_browser as settings
 from tests import test_sources_browser as sources
-from tests.browser import wait_for_layout
+from tests.browser import default_timeout_ms, wait_for_layout
 from tests.browser_plugin import browser_artifacts  # noqa: F401
 from tests.test_dialog_late_answer_browser import VIEW, Held, _until
 from tests.test_press_after_swap_browser import _live, launch  # noqa: F401
@@ -60,7 +61,8 @@ def _posts(page, end):
 
 
 def _wait_for(page, done, what):
-    for _ in range(200):
+    end = time.monotonic() + default_timeout_ms() / 1000
+    while time.monotonic() < end:
         if done():
             return
         page.wait_for_timeout(50)
@@ -177,13 +179,22 @@ PRODUCT, ANALYST, SENIOR = ("Product Operations Manager", "Senior Data Analyst",
                             "Senior Operations Analyst")
 
 
+# Opens a card's menu and picks from it in one step. A scroll closes an open menu, and with two real
+# clicks the first one's own scroll could arrive in between (D-TEST-40506). This menu itself is
+# pressed with real clicks in test_applications_browser.py.
+_PICK = """(opener, [menu, pick]) => { opener.click();
+  const m = document.querySelector(menu), open = !m.hidden;
+  m.querySelector(pick).click(); return open; }"""
+
+
 def _move(page, card, status):
-    page.locator(f'.ap-card[data-id="{card}"] [data-stage-menu]').click()
-    page.locator(f'#ap-menu-stage [data-stage-pick="{status}"]').click()
+    opener = page.locator(f'.ap-card[data-id="{card}"] [data-stage-menu]')
+    assert opener.evaluate(_PICK, ["#ap-menu-stage", f'[data-stage-pick="{status}"]']), status
 
 
 def _more(page, card, what):
-    page.locator(f'.ap-card[data-id="{card}"] [data-more]').click(force=True)
+    # Opened without the browser tool's own scroll, for the same reason; the item gets a real click.
+    page.locator(f'.ap-card[data-id="{card}"] [data-more]').evaluate("b => b.click()")
     page.locator(f'#ap-menu-more [data-more-pick="{what}"]').click()
 
 
@@ -464,7 +475,10 @@ def test_leaving_all_the_same_sends_the_last_stage_of_each_card(board):
     finally:
         busy.rollback()
         busy.close()
-    page.wait_for_timeout(4000)
+    _wait_for(page, lambda: len(_stages(first)) >= was[first] + 2
+              and len(_stages(other)) >= was[other] + 1,
+              lambda: f"{_stages(first)} {_stages(other)}")
+    page.wait_for_timeout(1000)  # and no stage that was passed over is sent after them
     assert sorted(_stages(first)[was[first]:]) == ["applied", "preparing"]
     assert _stages(other)[was[other]:] == ["screening"]
 

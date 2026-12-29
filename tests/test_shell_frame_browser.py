@@ -17,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from tests import today_seed
-from tests.browser import launch_sync
+from tests.browser import default_timeout_ms, launch_sync
 from tests.browser_plugin import browser_artifacts  # noqa: F401
 
 pytestmark = pytest.mark.skipif(
@@ -70,6 +70,19 @@ def live(monkeypatch):
         browser = launch_sync(p)
         yield base, browser, desktop_bridge
         browser.close()
+
+
+def _until(page, done):
+    """Wait for something the page's requests change in this process (no page predicate sees it)."""
+    deadline = time.monotonic() + default_timeout_ms() / 1000
+    while not done() and time.monotonic() < deadline:
+        page.wait_for_timeout(50)
+
+
+def _called(page, calls, name):
+    """Wait for the click's POST to reach the stand-in, then stay quiet so a second would show."""
+    _until(page, lambda: name in calls)
+    page.wait_for_timeout(300)
 
 
 def _page(browser, base, path="/help", init="", **ctx_kw):
@@ -335,7 +348,7 @@ def test_loading_page_states_and_one_try_again_at_a_time(live, splash):
         page.click("#retry")
         assert page.locator("#retry").is_disabled()
         page.locator("#retry").dispatch_event("click")  # a second click while it runs
-        page.wait_for_timeout(300)
+        _called(page, shell.calls, "splash_retry")
         assert shell.calls.count("splash_retry") == 1
         _post(page, srv, "fail", "Again.", "")
         assert page.locator("#retry").is_enabled()
@@ -360,15 +373,15 @@ def test_the_startup_card_under_the_production_policy_retries_and_quits(live, sp
         assert page.locator("#prob").is_visible()
         assert page.locator("#ecode").inner_text() == "Code STA-004"
         page.click("#retry")
-        page.wait_for_timeout(300)
+        _called(page, shell.calls, "splash_retry")
         assert shell.calls.count("splash_retry") == 1
         _post(page, srv, "fail", "Kestrel could not open your data.", "", "migrations_failed",
               "STA-004")
         page.click("#quit")
-        page.wait_for_timeout(300)
+        _called(page, shell.calls, "splash_quit")
         assert shell.calls.count("splash_quit") == 1
         page.click("#logs")
-        page.wait_for_timeout(300)
+        _called(page, shell.calls, "splash_open_logs")
         assert shell.calls.count("splash_open_logs") == 1
         # A page that reloads replays every update it missed and lands on the same card.
         page.reload()
@@ -445,7 +458,7 @@ def test_loading_page_offers_safe_mode_after_two_failed_starts(live, splash, mon
         assert "last two times" in page.locator("#reason").inner_text()
         page.click("#safe")
         page.locator("#safe").dispatch_event("click")  # a second click while it runs
-        page.wait_for_timeout(300)
+        _called(page, double.calls, "splash_safe_start")
         assert double.calls.count("splash_safe_start") == 1
         _post(page, srv, "fail", "Something stopped it.", "", "migrations_failed")
         assert page.locator("#safe").is_hidden()
@@ -487,7 +500,7 @@ def test_loading_page_for_a_newer_database_offers_download_and_no_retry(live, sp
         assert page.locator("#retry").is_hidden()
         assert page.evaluate("document.activeElement.id") == "download"
         page.click("#download")
-        page.wait_for_timeout(300)
+        _called(page, double.calls, "splash_download")
         assert double.calls.count("splash_download") == 1
         _post(page, srv, "fail", "Something stopped it.", "", "migrations_failed")
         assert page.locator("#retry").is_visible() and page.locator("#download").is_hidden()
@@ -515,7 +528,7 @@ def test_controls_appear_whichever_comes_first_the_api_or_the_page(live, init):
     bridge.set_window_frame(True)
     ctx, page, errors = _page(browser, base, init=init)
     try:
-        page.wait_for_selector("#k-wctl:not([hidden])", timeout=5000)
+        page.wait_for_selector("#k-wctl:not([hidden])")
         names = [c[0] for c in page.evaluate("window.__calls")]
         assert names.count("info") == 1  # wired once, not once per path
         assert not errors, errors
@@ -555,10 +568,10 @@ def test_scroll_cue_and_an_edge_to_edge_scene_without_sideways_scroll(live):
         assert art and abs(art["x"] + art["width"] - 1280) <= 1, art
         assert page.evaluate("""(() => { const m = document.querySelector('.pl-wrap');
           return m.scrollWidth <= m.clientWidth + 1; })()""")
-        page.wait_for_selector(".k-cue--fixed.k-cue--down.is-show", timeout=3000)
+        page.wait_for_selector(".k-cue--fixed.k-cue--down.is-show")
         assert page.locator(".k-cue--fixed.k-cue--up.is-show").count() == 0
         page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
-        page.wait_for_selector(".k-cue--fixed.k-cue--up.is-show", timeout=3000)
+        page.wait_for_selector(".k-cue--fixed.k-cue--up.is-show")
         assert page.locator(".k-cue--fixed.k-cue--down.is-show").count() == 0
     finally:
         ctx.close()
@@ -574,17 +587,17 @@ def test_the_sidebar_cue_follows_the_menu_when_the_readout_below_it_grows(live):
     try:
         page.goto(base + "/opportunities")
         page.wait_for_load_state("networkidle")
-        page.wait_for_selector(".side .k-cue--down.is-show", timeout=3000)
+        page.wait_for_selector(".side .k-cue--down.is-show")
         gap = """(() => { const n = document.querySelector('.side .mainnav');
           const c = n.parentElement.querySelector(':scope > .k-cue--down');
           return n.getBoundingClientRect().bottom - c.getBoundingClientRect().bottom; })()"""
-        page.wait_for_function(f"Math.abs({gap} - 8) <= 1", timeout=5000)
+        page.wait_for_function(f"Math.abs({gap} - 8) <= 1")
         before = page.evaluate("document.querySelector('.side .mainnav').clientHeight")
         page.evaluate("""(() => { const d = document.createElement('div');
           d.style.height = '60px'; d.style.flex = 'none';
           document.querySelector('#rail').appendChild(d); })()""")
         assert page.evaluate("document.querySelector('.side .mainnav').clientHeight") < before
-        page.wait_for_function(f"Math.abs({gap} - 8) <= 1", timeout=5000)
+        page.wait_for_function(f"Math.abs({gap} - 8) <= 1")
     finally:
         ctx.close()
 
@@ -938,8 +951,14 @@ def test_bell_badge_contrast_and_geometry(live, theme, width, unread, label):
 
 _POLL = "htmx.ajax('GET', '/notifications/bell', {target: '#bellcount', swap: 'innerHTML'})"
 _STYLE = "getComputedStyle(document.getElementById('bellcount')).{}"
-_ANIMS = """() => { const b = document.getElementById('bellcount');
-  return b.classList.contains('CLS') && b.getAnimations().map(a => a.animationName) }"""
+# The badge's motion lasts .2 s or .3 s: a read after the poll can miss it, its start event cannot.
+# A 0 s motion also starts, so the end counts too: one that played for at least .1 s.
+_BADGE_STARTS = """() => { window.__badge = []; window.__ran = [];
+  document.addEventListener('animationstart', e => {
+    if (e.target.id === 'bellcount') window.__badge.push(e.animationName); });
+  document.addEventListener('animationend', e => {
+    if (e.target.id === 'bellcount' && e.elapsedTime >= 0.1) window.__ran.push(e.animationName);
+  }); }"""
 _NO_ANIM = """() => { const b = document.getElementById('bellcount');
   return !b.classList.contains('is-in') && !b.classList.contains('is-tick')
     && b.getAnimations().length === 0 }"""
@@ -969,21 +988,24 @@ def test_bell_badge_is_hidden_at_zero_and_ticks_when_the_count_changes(live):
         page.wait_for_load_state("networkidle")
         assert page.evaluate(_STYLE.format("display")) == "none"
         assert page.get_attribute('[data-testid="bell"]', "aria-label") == "Notifications"
+        page.evaluate(_BADGE_STARTS)
         # Hidden to shown replays the entry animation, not the tick.
         _set_unread(2)
         page.evaluate(_POLL)
-        names = page.wait_for_function(_ANIMS.replace("CLS", "is-in")).json_value()
-        assert names == ["k-badge-in"], names
+        page.wait_for_function("window.__badge.length > 0")
         page.wait_for_function(
             "document.querySelector('[data-testid=\"bell\"]').getAttribute('aria-label')"
             " === 'Notifications, 2 unread'")
         # Both classes clear on animationend, so the next change is a real, observable tick.
         page.wait_for_function(_NO_ANIM)
+        assert page.evaluate("window.__badge.splice(0)") == ["k-badge-in"]
+        assert page.evaluate("window.__ran.splice(0)") == ["k-badge-in"]
         _set_unread(3)
         page.evaluate(_POLL)
-        names = page.wait_for_function(_ANIMS.replace("CLS", "is-tick")).json_value()
-        assert names == ["k-tick"], names
+        page.wait_for_function("window.__badge.length > 0")
         page.wait_for_function(_NO_ANIM)
+        assert page.evaluate("window.__badge.splice(0)") == ["k-tick"]
+        assert page.evaluate("window.__ran.splice(0)") == ["k-tick"]
         # Gone again at zero, and back with the entry animation.
         _set_unread(0)
         page.evaluate(_POLL)
@@ -991,8 +1013,10 @@ def test_bell_badge_is_hidden_at_zero_and_ticks_when_the_count_changes(live):
         assert page.evaluate(_STYLE.format("display")) == "none"
         _set_unread(1)
         page.evaluate(_POLL)
-        names = page.wait_for_function(_ANIMS.replace("CLS", "is-in")).json_value()
-        assert names == ["k-badge-in"], names
+        page.wait_for_function("window.__badge.length > 0")
+        page.wait_for_function(_NO_ANIM)
+        assert page.evaluate("window.__badge.splice(0)") == ["k-badge-in"]
+        assert page.evaluate("window.__ran.splice(0)") == ["k-badge-in"]
     finally:
         ctx.close()
 
@@ -1049,6 +1073,29 @@ _SIDE_FRAMES = """() => new Promise(resolve => {
 })"""
 
 
+# The glide lasts .3 s, so a slow computer paints too few frames of it to count. The running
+# transition is paused and stepped through instead (as _SLIDE in test_profile_browser.py), then
+# played again from the start to its own end.
+_SIDE_GLIDE = """async () => {
+  const side = document.querySelector('#sidebar');
+  const width = () => Math.round(side.getBoundingClientRect().width * 10) / 10;
+  const widths = [width()];
+  document.querySelector('.k-side-toggle').click();
+  const anims = document.querySelector('#kwin').getAnimations()
+    .filter(a => a.transitionProperty === 'grid-template-columns');
+  const glide = anims.map(a => a.effect.getComputedTiming().duration);
+  const total = anims.map(a => a.effect.getComputedTiming().endTime);
+  anims.forEach(a => a.pause());
+  for (const f of [0, 0.1, 0.2, 0.35, 0.5, 0.7, 0.9]) {
+    anims.forEach(a => { a.currentTime = a.effect.getComputedTiming().duration * f; });
+    widths.push(width());
+  }
+  anims.forEach(a => { a.currentTime = 0; a.play(); });
+  const ended = await Promise.all(anims.map(a => a.finished)).then(() => true, () => false);
+  widths.push(width());
+  return {widths, glide, total, ended}; }"""
+
+
 def test_the_sidebar_collapse_glides_keeps_names_and_survives_blocked_storage(live):
     """#142: the toggle works with localStorage blocked, the width moves over several frames
     (no jump), and a collapsed rail link still has its name."""
@@ -1061,15 +1108,16 @@ def test_the_sidebar_collapse_glides_keeps_names_and_survives_blocked_storage(li
         is_collapsed = "document.querySelector('#kwin').classList.contains('is-side-collapsed')"
         assert page.evaluate(is_collapsed) is False
         full = page.evaluate("document.querySelector('#sidebar').getBoundingClientRect().width")
-        sampled = page.evaluate(_SIDE_FRAMES)
+        sampled = page.evaluate(_SIDE_GLIDE)
         widths, glide = sampled["widths"], sampled["glide"]
         assert page.evaluate(is_collapsed)
         end = widths[-1]
         assert end < full - 100, (full, end)
         # A glide, not a snap: a width transition of at least 0.25 s is running after the click,
-        # and the sampled width passes through in-between values. The frame count is not pinned,
-        # because a loaded machine paints fewer frames of the same 0.3 s glide.
+        # and the width passes through in-between values along it.
         assert glide and min(glide) >= 250, glide
+        # Its declared length, so an endless glide fails; and it played to its own end.
+        assert max(sampled["total"]) <= 1000 and sampled["ended"], sampled
         between = [w for w in widths if end + 2 < w < full - 2]
         assert len(between) >= 2, widths
         assert all(a >= b - 0.5 for a, b in zip(widths, widths[1:], strict=False)), widths
@@ -1719,17 +1767,18 @@ def test_window_events_reach_the_page_through_the_real_routes(live):
     page.add_init_script("window.pywebview = {};")
     errors: list[str] = []
     page.on("pageerror", lambda e: errors.append(str(e)))
-    page.goto(base + "/help")
+    # The long poll is open once the page asks "after" the number its first answer gave; an
+    # event posted before that first answer is one the page never gets.
+    with page.expect_request(lambda r: "/api/window/events?after=" in r.url
+                             and not r.url.endswith("after=-1")):
+        page.goto(base + "/help")
     try:
         page.wait_for_selector("#k-wctl:not([hidden])")
         page.click('[data-wc="min"]')
-        deadline = time.monotonic() + 5
-        while "window_minimize" not in api.calls and time.monotonic() < deadline:
-            page.wait_for_timeout(100)
+        _until(page, lambda: "window_minimize" in api.calls)
         # window_info answers first; the calls after it are concurrent requests in any order.
         assert api.calls[0] == "window_info"
         assert {"bridge_check", "window_minimize"} <= set(api.calls)
-        page.wait_for_timeout(300)  # the page's long poll is open
         channel.post("state", True)
         page.wait_for_function("document.getElementById('k-wctl').classList.contains('is-max')")
         channel.post("closing")
@@ -1780,7 +1829,7 @@ def test_the_page_stops_polling_when_the_answer_says_shutdown(live):
     page.on("pageerror", lambda e: errors.append(str(e)))
     try:
         page.goto(base + "/help")
-        page.wait_for_function("window.__polls >= 1", timeout=2000)
+        page.wait_for_function("window.__polls >= 1")
         assert page.locator("#k-closing").count() == 1  # the closing screen still shows
         page.wait_for_timeout(600)
         assert page.evaluate("window.__polls") == 1  # the page stopped asking

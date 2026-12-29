@@ -103,15 +103,17 @@ def test_the_panel_has_no_inline_style_and_a_failure_stays_in_place(live):
 
 def test_pressing_shows_busy_then_the_saved_date(live):
     ctx, page, errors = _open(live, "Senior Data Analyst", theme="dark")
+    held: list = []
     try:
-        # Hold the answer for a moment so the busy state can be seen.
-        page.route("**/role/applied", lambda route: (
-            page.wait_for_timeout(500), route.continue_()))
+        # Hold the answer until the busy state has been read.
+        page.route("**/role/applied", lambda route: held.append(route))
         page.click('[data-testid="mark-applied"]')
         page.wait_for_function(
             "document.querySelector('[data-testid=mark-applied]')?.disabled === true")
         assert page.evaluate(
             "document.querySelector('[data-testid=applied-form]').classList.contains('htmx-request')")
+        assert len(held) == 1
+        held.pop().continue_()
         page.wait_for_selector('[data-testid="applied-on"]')
         done = page.locator('[data-testid="applied-on"]')
         assert "oa-applied-on" in (done.get_attribute("class") or "")
@@ -119,4 +121,6 @@ def test_pressing_shows_busy_then_the_saved_date(live):
         _shot(page, "applied-panel-saved")
         assert errors == []
     finally:
+        while held:
+            held.pop().continue_()
         ctx.close()

@@ -153,10 +153,13 @@ def _fallback_whole(live_pair, mode, size):
         # Opening twice never stacks two; a scrim click closes it.
         _open(page)
         # The second answer must be in before the close, or it opens a dialog after it.
-        with page.expect_response(lambda r: "/scan/choose" in r.url) as second:
-            page.evaluate("document.querySelector('[data-testid=scan-now]').click()")
-        second.value.finished()
-        page.wait_for_timeout(300)
+        page.evaluate("""() => { window.__chosen = 0;
+          document.addEventListener('htmx:afterSettle', e => {
+            const path = e.detail.pathInfo && e.detail.pathInfo.requestPath;
+            if (path && path.includes('/scan/choose')) window.__chosen++; }); }""")
+        page.evaluate("document.querySelector('[data-testid=scan-now]').click()")
+        page.wait_for_function("window.__chosen > 0")
+        page.wait_for_timeout(300)  # and no second dialog follows
         assert page.locator(DLG).count() == 1
         page.mouse.click(2, 2)
         page.wait_for_function("!document.querySelector('[data-testid=run-now-dialog]')")

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 from types import SimpleNamespace
 from urllib.parse import parse_qs
 
@@ -26,7 +27,7 @@ from tests import test_prep_browser as prep
 from tests import test_profile_browser as profile
 from tests import test_settings_browser as settings
 from tests import test_sources_browser as sources
-from tests.browser import wait_for_layout
+from tests.browser import default_timeout_ms, wait_for_layout
 from tests.browser_plugin import browser_artifacts  # noqa: F401
 from tests.test_dialog_late_answer_browser import OPEN, VIEW, Held, _until
 from tests.test_dialog_late_answer_browser import live as late_live  # noqa: F401
@@ -39,8 +40,9 @@ pytestmark = pytest.mark.skipif(
 
 TOLD = ".k-toast"
 NOT_SENT = "The page changed while you were pressing, so nothing was sent."
-# Long enough to type and press by hand between the new content and htmx binding it.
-SLOW_SETTLE = "() => { htmx.config.defaultSettleDelay = 1500; }"
+# Long enough, on a slow computer too, to type and press before htmx binds the new content.
+SLOW_SETTLE_MS = 10_000
+SLOW_SETTLE = f"() => {{ htmx.config.defaultSettleDelay = {SLOW_SETTLE_MS}; }}"
 MOTION = pytest.mark.parametrize("motion", ["no-preference", "reduce"])
 
 
@@ -59,6 +61,19 @@ def _new(browser, url, wait, **kw):
     wait_for_layout(page)
     page.evaluate("window.kSame = 1")
     return page
+
+
+def _poll(page, done):
+    """Until `done()` or the default timeout; the caller's own assert says what was wrong."""
+    end = time.monotonic() + default_timeout_ms() / 1000
+    while not done() and time.monotonic() < end:
+        page.wait_for_timeout(50)
+
+
+def _settled(page, added):
+    """Until htmx has bound what `added` names. Named, because the sidebar's own polls settle
+    just as slowly under SLOW_SETTLE, so something is always being added."""
+    page.wait_for_selector(added, state="detached")
 
 
 # ---------------------------------------------------------------- typing around a redraw
@@ -93,10 +108,13 @@ def test_a_note_typed_as_its_box_arrives_is_saved_once(prep_live, motion):
     page.locator(".pp-notes").focus()
     page.keyboard.type("Quiet lantern")
     assert page.locator(".htmx-added .pp-notes").count() == 1, "settled before the typing ended"
-    page.wait_for_timeout(3000)  # settled, and well past the 700 ms the box waits
+    _poll(page, lambda: sent)
+    _settled(page, ".htmx-added .pp-notes")
+    page.wait_for_timeout(1000)  # nothing more once htmx has bound it
     assert sent == [{"notes": ["Quiet lantern"]}]
     page.locator(".pp-notes").press_sequentially(" two")
-    page.wait_for_timeout(1500)
+    _poll(page, lambda: len(sent) >= 2)
+    page.wait_for_timeout(1000)
     assert sent[1:] == [{"notes": ["Quiet lantern two"]}]
 
 
@@ -112,7 +130,9 @@ def test_a_note_composed_by_an_input_method_as_its_box_arrives_is_saved(prep_liv
                  {"text": text, "selectionStart": len(text), "selectionEnd": len(text)})
     ime.send("Input.insertText", {"text": "日本"})
     assert page.locator(".htmx-added .pp-notes").count() == 1
-    page.wait_for_timeout(3000)
+    _poll(page, lambda: sent)
+    _settled(page, ".htmx-added .pp-notes")
+    page.wait_for_timeout(1000)
     assert page.locator(".pp-notes").input_value() == "日本"
     assert sent == [{"notes": ["日本"]}]
 
@@ -120,10 +140,11 @@ def test_a_note_composed_by_an_input_method_as_its_box_arrives_is_saved(prep_liv
 def test_a_note_is_saved_when_its_box_goes_before_the_wait_ends(prep_live):
     """The box waits 700 ms after the last letter; another tab takes it away before that."""
     page, sent = _pack(prep_live)
-    page.locator(".pp-notes").press_sequentially("Quick lantern")
-    page.get_by_test_id("pp-tab-practice").click()
+    with page.expect_response(lambda r: r.url.endswith("/notes") and r.request.method == "POST"):
+        page.locator(".pp-notes").press_sequentially("Quick lantern")
+        page.get_by_test_id("pp-tab-practice").click()
     page.wait_for_selector(".pp-notes", state="detached")
-    page.wait_for_timeout(1500)
+    page.wait_for_timeout(1500)  # past the box's own 700 ms: sent once
     assert sent == [{"notes": ["Quick lantern"]}]
     page.get_by_test_id("pp-tab-pack").click()
     page.wait_for_selector(".pp-notes")
@@ -132,8 +153,9 @@ def test_a_note_is_saved_when_its_box_goes_before_the_wait_ends(prep_live):
 
 def test_a_saved_note_is_not_sent_again_when_its_box_is_left(prep_live):
     page, sent = _pack(prep_live)
-    page.locator(".pp-notes").press_sequentially("Calm lantern")
-    page.wait_for_timeout(1500)
+    with page.expect_response(lambda r: r.url.endswith("/notes") and r.request.method == "POST"):
+        page.locator(".pp-notes").press_sequentially("Calm lantern")
+    page.wait_for_function("() => !document.querySelector('.htmx-request')")
     page.locator(".pp-notes").blur()
     page.wait_for_timeout(1200)
     assert sent == [{"notes": ["Calm lantern"]}]
@@ -169,7 +191,9 @@ def test_a_weight_moved_as_the_comparison_arrives_is_saved_once(offers_live):
     now = slider.input_value()
     assert now != was
     assert page.locator(".of-matrix.htmx-added").count() == 1
-    page.wait_for_timeout(2500)
+    _poll(page, lambda: sent)
+    _settled(page, ".of-matrix.htmx-added")
+    page.wait_for_timeout(1000)
     assert [s[name] for s in sent] == [[now]]
 
 
@@ -185,6 +209,7 @@ def test_a_weight_moved_just_before_a_star_is_saved(offers_live):
       w.dispatchEvent(new Event('input', {bubbles: true}));
       const star = document.querySelector('#of-matrix .of-stars button');
       star.focus(); star.click(); return w.value; }""")
+    _poll(page, lambda: sent)
     page.wait_for_timeout(1500)
     assert [s[name] for s in sent] == [[now]]
 
@@ -206,6 +231,7 @@ ENTER = [
 ]
 
 
+@pytest.mark.timeout(240)  # four cards, each drawn again with the slow settle
 @pytest.mark.parametrize("gap", [False, True], ids=["settled", "as it arrives"])
 def test_enter_in_a_field_that_saves_on_its_own_saves_and_stays(settings_live, gap):
     base, browser = settings_live
@@ -224,14 +250,20 @@ def test_enter_in_a_field_that_saves_on_its_own_saves_and_stays(settings_live, g
               if (p.nodeName === 'DETAILS') p.open = true; } }""")
             field.wait_for(state="visible")
             if gap:  # draw the card again as it stands
-                field.evaluate("""n => { const c = n.closest('section, .k-card');
-                  htmx.swap(c, c.outerHTML, {swapStyle: 'outerHTML', settleDelay: 1500}); }""")
+                field.evaluate("""(n, ms) => { const c = n.closest('section, .k-card');
+                  htmx.swap(c, c.outerHTML, {swapStyle: 'outerHTML', settleDelay: ms}); }""",
+                               SLOW_SETTLE_MS)
+            # So the wait for htmx to bind it below waits for something.
+            arriving = page.locator(f'.htmx-added form[hx-post="{path}"]').count()
+            assert bool(arriving) is gap
             sent = _sends(page, path)
             urls = []
             page.on("framenavigated", lambda f, u=urls: u.append(f.url))
             field.fill(typed)
             field.press("Enter")
-            page.wait_for_timeout(2600 if gap else 1000)
+            _poll(page, lambda s=sent: s)
+            _settled(page, f'.htmx-added form[hx-post="{path}"]')
+            page.wait_for_timeout(1000)  # sent once, and the page stayed
             seen[testid] = ([s.get("value", s.get("port")) for s in sent],
                             page.evaluate("window.kSame"), urls)
         finally:
@@ -247,15 +279,18 @@ def test_a_look_chosen_as_the_document_arrives_is_drawn_and_saved(launch, monkey
         page.wait_for_selector("#preview [data-pf-page] iframe")
         look = _sends(page, f"/documents/{master}/look")
         drawn = _sends(page, f"/documents/{master}/preview")
-        page.evaluate("""async () => { const r = await fetch(location.href);
+        page.evaluate("""async (ms) => { const r = await fetch(location.href);
           const d = new DOMParser().parseFromString(await r.text(), 'text/html');
           const p = '#main main.container';
           htmx.swap(p, d.querySelector(p).innerHTML,
-                    {swapStyle: 'innerHTML', settleDelay: 1500}); }""")
+                    {swapStyle: 'innerHTML', settleDelay: ms}); }""", SLOW_SETTLE_MS)
+        assert page.locator("#main main.container > .htmx-added").count() > 0
         page.evaluate("""() => { document.getElementById('pf-look').open = true;
           document.querySelector('[aria-labelledby=look-align-l] button[value=center]').click();
         }""")
-        page.wait_for_timeout(4000)
+        _poll(page, lambda: look and drawn and drawn[-1].get("header_align") == ["center"])
+        _settled(page, "#main main.container > .htmx-added")
+        page.wait_for_timeout(1000)  # saved once
         assert [s["header_align"] for s in look] == [["center"]]
         assert drawn, "the preview was never drawn"
         assert drawn[-1]["header_align"] == ["center"]
@@ -304,16 +339,24 @@ def _hold(page, how="mouse", sel="#lost button"):
         page.keyboard.down("Space")
 
 
-def _release(page, how="mouse"):
+def _release(page, how="mouse", until=None):
+    """Lets go, waits for `until` where something should happen, then long enough for anything
+    that should not."""
     if how == "mouse":
         page.mouse.up()
     else:
         page.keyboard.up("Space")
+    if until:
+        _poll(page, until)
     page.wait_for_timeout(700)
 
 
 def _told(page):
     return [NOT_SENT in t for t in page.locator(TOLD).all_inner_texts()]
+
+
+def _not_sent_shown(page):
+    return lambda: True in _told(page)
 
 
 @MOTION
@@ -324,7 +367,7 @@ def test_a_press_held_over_a_redraw_is_told(pressing, how, wait, motion):
     _hold(page, how)
     _redraw(page, _form())
     page.wait_for_timeout(wait)
-    _release(page, how)
+    _release(page, how, _not_sent_shown(page))
     assert sent == []
     assert _told(page) == [True]
     assert page.evaluate("window.kSame") == 1
@@ -336,7 +379,7 @@ def test_a_press_on_a_button_that_sends_a_form_elsewhere_is_told(pressing):
     page, sent = pressing(html)
     _hold(page)
     _redraw(page, html)
-    _release(page)
+    _release(page, until=_not_sent_shown(page))
     assert sent == []
     assert _told(page) == [True]
 
@@ -345,7 +388,7 @@ def test_only_the_words_in_the_button_are_redrawn(pressing):
     page, sent = pressing(_form())
     _hold(page)
     page.evaluate("document.querySelector('#lost button').innerHTML = '<i>Send it</i>'")
-    _release(page)
+    _release(page, until=_not_sent_shown(page))
     assert sent == []
     assert _told(page) == [True]
 
@@ -366,7 +409,7 @@ def test_a_press_on_something_that_changed_is_not_sent_and_told(pressing, what, 
     _hold(page, how)
     _redraw(page, CHANGED[what])
     page.wait_for_timeout(100)
-    _release(page, how)
+    _release(page, how, _not_sent_shown(page))
     assert sent == []
     assert _told(page) == [True]
 
@@ -378,7 +421,7 @@ def test_a_held_press_that_asks_first_is_told_and_asks_nothing(pressing):
     page.on("dialog", lambda d: (asked.append(d.message), d.accept()))
     _hold(page)
     _redraw(page, html)
-    _release(page)
+    _release(page, until=_not_sent_shown(page))
     assert asked == []
     assert sent == []
     assert _told(page) == [True]
@@ -415,9 +458,10 @@ def test_a_press_never_acts_on_what_took_its_place(pressing, what, how):
     page.wait_for_timeout(100)
     if finger:
         finger("touchEnd", [])
+        _poll(page, _not_sent_shown(page))
         page.wait_for_timeout(900)
     else:
-        _release(page)
+        _release(page, until=_not_sent_shown(page))
     assert sent == []
     assert page.url == url
     assert page.locator("#lost input:checked").count() == 0
@@ -435,6 +479,7 @@ def _finger(page):
 def test_a_tap_acts_once_and_says_nothing(pressing):
     page, sent = pressing(_form(), has_touch=True)
     page.locator("#lost button").tap()
+    _poll(page, lambda: sent)
     page.wait_for_timeout(900)
     assert sent == [{"n": ["1"], "ok": ["on"]}]
     assert _told(page) == []
@@ -452,6 +497,7 @@ def test_a_tap_on_a_row_drawn_again_still_opens_it(pressing):
     page.wait_for_function("() => document.querySelector('#lost .row') !== window.kRow")
     page.wait_for_timeout(100)
     finger("touchEnd", [])
+    _poll(page, lambda: sent)
     page.wait_for_timeout(900)
     assert (len(sent), _told(page)) == (1, [])
 
@@ -465,7 +511,7 @@ def test_a_label_that_stays_acts_or_is_told(pressing, left):
     page.evaluate("html => htmx.swap('#there', html, {swapStyle: 'innerHTML', settleDelay: 20})",
                   box if left == "box" else "")
     page.wait_for_timeout(100)
-    _release(page)
+    _release(page, until=lambda: sent or True in _told(page))
     assert (len(sent), _told(page)) == ((1, []) if left == "box" else (0, [True]))
 
 
@@ -510,7 +556,7 @@ def test_undo_never_undoes_another_toast(pressing):
     _hold(page, sel=".k-toast__undo >> nth=0")
     page.evaluate("KUI.toast('Removed E', {undo: () => kUndone.push('E')})")
     page.wait_for_function("() => !kFirst.isConnected")
-    _release(page)
+    _release(page, until=_not_sent_shown(page))
     assert page.evaluate("kUndone") == []
     assert _told(page).count(True) == 1
 
@@ -543,7 +589,7 @@ def test_a_source_switch_never_works_another_source(launch, monkeypatch, request
         _hold(page, sel=f"#src-row-{last} .k-switch__track")
         page.wait_for_function("() => !kHeld.isConnected")
         page.wait_for_timeout(200)
-        _release(page)
+        _release(page, until=lambda: posts and True in _told(page))
         page.wait_for_timeout(800)
         assert posts == [f"{first}/toggle"]
         assert _told(page).count(True) == 1
@@ -565,7 +611,7 @@ def test_a_press_is_not_sent_through_a_dialog_that_opened_meanwhile(pressing):
     _redraw(page, _form())
     page.evaluate("""() => { const d = document.createElement('dialog'); d.textContent = 'Invented';
       document.body.append(d); d.showModal(); }""")
-    _release(page)
+    _release(page, until=_not_sent_shown(page))
     assert sent == []
     assert _told(page) == [True]
 
@@ -589,6 +635,7 @@ def test_a_double_press_is_not_sent_twice(pressing):
     page.mouse.down(click_count=2)
     _redraw(page, _form())
     page.mouse.up(click_count=2)
+    _poll(page, lambda: sent)
     page.wait_for_timeout(700)
     assert len(sent) == 1
     assert _told(page) == []
@@ -633,6 +680,7 @@ def test_a_press_while_its_form_is_being_sent_is_told_when_the_form_goes(pressin
     page.wait_for_function("() => !kOld.isConnected")
     if how == "held":
         page.mouse.up()
+    _poll(page, lambda: not other or True in _told(page))
     page.wait_for_timeout(900)
     assert [s["op"] for s in sent] == [["test"]]
     # The same button again: its first press is the press.
@@ -646,6 +694,7 @@ def test_a_press_while_its_form_is_being_sent_is_sent_when_the_form_stays(pressi
     _until(page, held, 1)
     page.locator("#lost button").nth(1).click()
     held.held[0].fulfill(status=200, body="")
+    _poll(page, lambda: len(sent) >= 2)
     page.wait_for_timeout(900)
     assert [s["op"] for s in sent] == [["test"], ["save"]]
     assert True not in _told(page)  # the second one's own answer is a 404, which is told
@@ -660,6 +709,7 @@ def test_a_second_field_changed_while_the_first_is_saved_is_told_when_the_form_g
         page.locator(f"#lost [name={name}]").press("Tab")
         _until(page, held, 1)
     held.held[0].fulfill(status=200, body=html, content_type="text/html")
+    _poll(page, _not_sent_shown(page))
     page.wait_for_timeout(900)
     assert [(s["a"], s["b"]) for s in sent] == [(["Invented"], [""])]
     assert _told(page) == [True]
@@ -683,7 +733,7 @@ def test_a_button_held_as_the_field_beside_it_is_saved_is_told(settings_live):
     held.release()
     page.wait_for_function("() => document.getElementById('st-cut') !== window.kCard")
     page.wait_for_timeout(200)
-    _release(page)
+    _release(page, until=_not_sent_shown(page))
     assert [s.get("delta") for s in sent] == [None]
     assert _told(page).count(True) == 1
 
@@ -700,7 +750,7 @@ def test_a_control_that_acts_on_space_going_down_acts_once(pressing):
     page.locator("#lost [role=button]").focus()
     page.keyboard.down("Space")
     page.wait_for_timeout(300)
-    _release(page, "space")
+    _release(page, "space", lambda: sent)
     assert len(sent) == 1
     assert _told(page) == []
 
@@ -711,6 +761,7 @@ def test_enter_held_over_a_redraw_is_sent_once(pressing):
     page.keyboard.down("Enter")
     _redraw(page, _form())
     page.keyboard.up("Enter")
+    _poll(page, lambda: sent)
     page.wait_for_timeout(500)
     assert len(sent) == 1
     assert _told(page) == []
@@ -732,10 +783,11 @@ def test_a_button_pressed_out_of_a_changed_field_is_told(settings_live):
     _hold(page, sel='[data-testid="st-cut-restore"]')
     page.wait_for_function("() => document.getElementById('st-cut') !== window.kCard")
     page.wait_for_timeout(200)
-    _release(page)
+    _release(page, until=_not_sent_shown(page))
     assert [s.get("restore") for s in sent] == [None]
     assert _told(page).count(True) == 1
     page.locator('[data-testid="st-cut-restore"]').click()  # pressed again, it is sent
+    _poll(page, lambda: len(sent) >= 2 and field.input_value() == was)
     page.wait_for_timeout(700)
     assert [s.get("restore") for s in sent] == [None, ["1"]]
     assert field.input_value() == was
@@ -889,7 +941,11 @@ def test_a_swap_that_takes_an_open_dialog_away_leaves_the_page_usable(pressing, 
     assert page.evaluate(LEFT)["inert"] > 0
     page.evaluate("html => htmx.swap('#inv', html, {swapStyle: 'outerHTML', settleDelay: 20})",
                   modal if after.startswith("the same") else "<p>Invented</p>")
-    page.wait_for_timeout(1000)
+    _poll(page, lambda: page.evaluate(LEFT) == FREE
+          and page.evaluate("document.activeElement.id") == "op")
+    assert page.evaluate(LEFT) == FREE
+    assert page.evaluate("document.activeElement.id") == "op"
+    page.wait_for_timeout(1000)  # and nothing takes it away afterwards
     assert page.evaluate(LEFT) == FREE
     assert page.evaluate("document.activeElement.id") == "op"
 
@@ -920,6 +976,7 @@ def test_the_online_try_gives_focus_back_to_its_role(retry_live, how):
     page.wait_for_selector("#rt-online-dialog.is-open")
     _press(page, "#rt-online-dialog [data-k-close]", how)
     page.wait_for_selector("#rt-online-dialog.is-open", state="detached")
+    _poll(page, lambda: page.evaluate("document.activeElement.dataset.testid") == "rt-model")
     page.wait_for_timeout(600)
     assert page.evaluate("document.activeElement.dataset.testid") == "rt-model"
 
@@ -934,9 +991,11 @@ def test_deciding_not_to_delete_a_story_gives_focus_back_to_it(prep_live, how):
     page.wait_for_selector("#pp-delete.is-open")
     _press(page, "#pp-delete [data-k-close]", how)
     page.wait_for_selector("#pp-delete.is-open", state="detached")
+    at = """() => [...document.querySelectorAll('.pp-scard__open')]
+      .indexOf(document.activeElement)"""
+    _poll(page, lambda: page.evaluate(at) == 1)
     page.wait_for_timeout(600)
-    assert page.evaluate("""() => [...document.querySelectorAll('.pp-scard__open')]
-      .indexOf(document.activeElement)""") == 1
+    assert page.evaluate(at) == 1
 
 
 def test_a_flyout_taken_away_leaves_the_field_being_typed_in(pressing):
@@ -960,6 +1019,7 @@ def test_a_tab_opened_by_keys_keeps_focus_when_the_help_goes_with_the_old_one(pr
     page.wait_for_selector("#pp-how-fly.is-open")
     _press(page, "[data-testid=pp-tab-practice]", "keys")
     page.wait_for_selector(".pp-notes", state="detached")
+    _poll(page, lambda: page.evaluate("document.activeElement.dataset.testid") == "pp-tab-practice")
     page.wait_for_timeout(1000)
     assert page.evaluate("document.activeElement.dataset.testid") == "pp-tab-practice"
 
@@ -987,6 +1047,8 @@ def test_calibrate_keys_still_rate_after_its_details_went_with_the_card(calibrat
     page.wait_for_selector('[data-testid="cal-reveal"]')
     page.wait_for_timeout(300)
     page.keyboard.press("Enter")
+    _poll(page, lambda: page.locator("#cal-post-fly.is-open").count() == 0
+          and page.get_attribute(card, "data-testid") != second)
     page.wait_for_timeout(1500)
     assert page.locator("#cal-post-fly.is-open").count() == 0
     assert page.get_attribute(card, "data-testid") != second

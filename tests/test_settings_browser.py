@@ -323,11 +323,11 @@ def test_switching_to_online_updates_the_setup_checklist_without_leaving_setting
         page.wait_for_selector('#st-chk [data-testid="st-chk-tally"]')
         assert page.locator("#st-chk.is-offline").count() == 0
         page.locator('[data-testid="st-mode-online"]').click()
-        page.wait_for_selector("#st-chk.is-offline", timeout=5000)
+        page.wait_for_selector("#st-chk.is-offline")
         said = page.locator("#st-chk").inner_text()
         assert "Not needed while you use only an online model" in said
         page.locator('[data-testid="st-mode-local"]').click()
-        page.wait_for_function("!document.querySelector('#st-chk.is-offline')", timeout=5000)
+        page.wait_for_function("!document.querySelector('#st-chk.is-offline')")
         assert not errors
     finally:
         ctx.close()

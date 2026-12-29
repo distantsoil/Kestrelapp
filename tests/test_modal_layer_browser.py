@@ -10,12 +10,19 @@ Gated like the other live-browser tests: set KESTREL_LIVE_BROWSER=1."""
 from __future__ import annotations
 
 import os
+import time
 from unittest.mock import AsyncMock
 
 import pytest
 
 from tests import prep_seed, profile_seed, tailor_seed
-from tests.browser import TIMER_PROBE_JS, assert_page_remounts_clean, launch_sync, wait_for_layout
+from tests.browser import (
+    TIMER_PROBE_JS,
+    assert_page_remounts_clean,
+    default_timeout_ms,
+    launch_sync,
+    wait_for_layout,
+)
 from tests.browser_plugin import browser_artifacts  # noqa: F401
 
 pytestmark = pytest.mark.skipif(
@@ -119,9 +126,8 @@ def test_the_online_consent_dialog_is_on_top_and_clickable(profile_live, monkeyp
         assert _bad_frames(frames) == [], _bad_frames(frames)[:3]
 
         page.click(send)  # a real mouse click
-        for _ in range(50):
-            if held:
-                break
+        deadline = time.monotonic() + default_timeout_ms() / 1000
+        while not held and time.monotonic() < deadline:
             page.wait_for_timeout(50)
         assert held, "Send did not post"
         # Progress, in the dialog, until the result arrives: both buttons off, a status line.
@@ -134,7 +140,7 @@ def test_the_online_consent_dialog_is_on_top_and_clickable(profile_live, monkeyp
         held[0].fulfill(status=200, content_type="text/html",
                         body='<p data-testid="done">Assessment result</p>')
         page.wait_for_selector('[data-testid="done"]')
-        page.wait_for_selector(dlg, state="detached", timeout=3000)
+        page.wait_for_selector(dlg, state="detached")
         assert page.evaluate("document.getElementById('k-scrim').classList.contains('is-on')") \
             is False
         assert page.evaluate("document.getElementById('k-layer').children.length") == 0
@@ -178,7 +184,7 @@ def test_the_story_sheet_opens_visible_and_clickable_every_time(prep_live, schem
         for n in range(3):
             page.evaluate(_SAMPLER, "#pp-story-sheet")
             page.click('[data-testid="pp-have-story"]')
-            page.wait_for_selector("#pp-story-sheet.is-open", timeout=3000)
+            page.wait_for_selector("#pp-story-sheet.is-open")
             wait_for_layout(page)
             assert page.evaluate("document.querySelector('#pp-story-sheet').parentElement.id") \
                 == "k-layer", n
@@ -186,7 +192,7 @@ def test_the_story_sheet_opens_visible_and_clickable_every_time(prep_live, schem
             assert top["onTop"] and top["h"] > 100, (n, top)
             assert page.evaluate(_TOP_AT_CENTER, '[data-testid="pp-sheet-save"]')["onTop"], n
             page.click('[data-testid="pp-sheet-cancel"]')
-            page.wait_for_selector("#pp-story-sheet", state="hidden", timeout=3000)
+            page.wait_for_selector("#pp-story-sheet", state="hidden")
             wait_for_layout(page)  # settled, not slept
             frames = page.evaluate("window.__stopFrames()")
             assert _bad_frames(frames) == [], (n, _bad_frames(frames)[:3])
@@ -215,7 +221,7 @@ def test_saving_a_story_does_not_move_the_page(prep_live):
         wait_for_layout(page)
         page.fill('textarea[name="situation"]', "A short situation.")
         page.click('[data-testid="pp-sheet-save"]')
-        page.wait_for_selector("#pp-story-sheet", state="hidden", timeout=5000)
+        page.wait_for_selector("#pp-story-sheet", state="hidden")
         wait_for_layout(page)  # settled, not slept
         assert abs(page.evaluate("window.scrollY") - before) <= 2
     finally:

@@ -1010,7 +1010,10 @@ def test_arrows_keep_their_round_meaning_except_up_and_down_inside_the_open_text
         before = full.evaluate("f => f.scrollTop")
         page.keyboard.press("ArrowDown")
         page.keyboard.press("ArrowDown")
-        page.wait_for_timeout(300)
+        page.wait_for_function(
+            "b => document.querySelector('.qr-card.is-front .qr-desc__full').scrollTop > b",
+            arg=before)
+        page.wait_for_timeout(300)  # and neither press answered the card
         assert full.evaluate("f => f.scrollTop") > before
         assert len(_answers()) == 3
         page.keyboard.press("ArrowUp")
@@ -1051,7 +1054,8 @@ def test_scrolling_or_dragging_inside_the_open_text_never_swipes_the_card(live):
         cx, cy = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
         page.mouse.move(cx, cy)
         page.mouse.wheel(0, 240)
-        page.wait_for_timeout(250)
+        page.wait_for_function(
+            "() => document.querySelector('.qr-card.is-front .qr-desc__full').scrollTop > 0")
         assert page.locator(".qr-card.is-front .qr-desc__full").evaluate("f => f.scrollTop") > 0
         # A press and a long sideways move inside the text selects; it does not move the card.
         page.mouse.down()

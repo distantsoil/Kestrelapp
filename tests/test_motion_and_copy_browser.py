@@ -21,6 +21,7 @@ from tests import test_surfaces_browser as surfaces
 from tests import test_today_browser as today
 from tests.browser import wait_for_layout
 from tests.browser_plugin import browser_artifacts  # noqa: F401
+from tests.test_help_about_browser import lasted, watch_lasts
 from tests.test_press_after_swap_browser import _live, launch  # noqa: F401
 
 pytestmark = pytest.mark.skipif(
@@ -66,8 +67,17 @@ def _note(page):
 
 
 def _find(page):
+    # The glow lasts 1.9 s: watch for it from before the change that starts it.
+    page.evaluate("""() => { window.__glowed = false;
+      new MutationObserver(() => {
+        const n = document.querySelector('#st-access.st-glow');
+        if (n && n.getClientRects().length) window.__glowed = true;
+      }).observe(document.body, {subtree: true, childList: true,
+                                 attributes: true, attributeFilter: ['class']}); }""")
+    watch_lasts(page, "document.querySelector('#st-access.st-glow')")
     page.evaluate("location.hash = '#privacy/st-access'")
-    page.wait_for_selector("#st-access.st-glow")
+    page.wait_for_function("window.__glowed")
+    lasted(page)
 
 
 MOVES = {
@@ -166,7 +176,8 @@ def test_copy_says_it_copied_only_when_it_did(launch, monkeypatch, name, clipboa
         if ready:
             ready(page)
         page.click(button)
-        page.wait_for_timeout(500)
+        page.wait_for_selector(".k-toast")
+        page.wait_for_timeout(500)  # and nothing else is said
         said = "".join(page.locator(".k-toast").all_inner_texts())
         assert (copied in said) is (clipboard == "works"), said
         assert (refused in said) is (clipboard != "works"), said

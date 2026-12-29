@@ -415,11 +415,18 @@ def test_rows_glide_to_their_new_place_and_reduced_motion_snaps(live):
         page.goto(url)
         page.wait_for_selector(".ap-table tbody tr")
         wait_for_layout(page)
+        # A row's glide lasts .32 s, too short to read after the click: count each one that played
+        # to its end on a row still in the page.
+        page.evaluate("""() => { window.__glides = 0; const animate = Element.prototype.animate;
+            Element.prototype.animate = function (frames, timing) {
+              const a = animate.call(this, frames, timing);
+              const ms = a.effect.getComputedTiming().duration;
+              if (this.matches('.ap-table tbody tr') && ms >= 100)
+                a.finished.then(() => { if (this.isConnected) window.__glides++; }, () => {});
+              return a; }; }""")
         page.evaluate("document.querySelector('th[data-sort=role] button').click()")
         # The server's table is swapped in, then the moved rows animate from their old places.
-        page.wait_for_function("""() => Array.from(document.querySelectorAll('.ap-table tbody tr'))
-            .reduce((k, r) => k + r.getAnimations().length, 0) >= 2""",
-            timeout=default_timeout_ms())
+        page.wait_for_function("window.__glides >= 2")
     finally:
         ctx.close()
     ctx, page, errors, url = _open_table(live, reduced_motion="reduce")

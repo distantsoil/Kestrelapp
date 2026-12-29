@@ -8,7 +8,9 @@ already on the machine, else a Playwright Chromium (tests/browser.py)."""
 
 from __future__ import annotations
 
+import json
 import os
+from datetime import datetime, timedelta
 
 import pytest
 from playwright.sync_api import expect
@@ -259,6 +261,46 @@ def test_a_link_to_help_lan_opens_the_block_it_names(live):
         ctx.close()
 
 
+# A Copy button says "Copied" for 1.4 s only: watch it from before the press.
+_WATCH_TEXT = """sel => { const el = document.querySelector(sel); window.__said = [];
+  new MutationObserver(() => window.__said.push(el.textContent.trim()))
+    .observe(el, {childList: true, characterData: true, subtree: true}); }"""
+
+# The mark's taps are counted only while they come within 1.5 s of each other, so they are made,
+# and what they did is read, in one script turn.
+_TAP = """n => { const mark = document.getElementById('ab-mark');
+  for (let i = 0; i < n; i++) mark.click();
+  return {released: !!document.querySelector('#ab-glider.is-go'),
+          toasts: window.__calls ? window.__calls.toast : null,
+          timers: KUI.page._stats().timers}; }"""
+
+
+def watch_lasts(page, on: str) -> None:
+    """Before the press: note the delay the page asks setTimeout for, for the timer that ends the
+    state `on` (a JavaScript expression), so how long it lasts is read without a clock."""
+    page.evaluate("() => { const on = () => !!(" + on + """); window.__lasted = [];
+      const real = window.setTimeout;
+      window.setTimeout = (f, ms, ...a) => real(function () { const was = on();
+        f.apply(this, arguments);
+        if (was && !on()) window.__lasted.push(ms); }, ms, ...a); }""")
+
+
+def lasted(page) -> None:
+    """The short state ended, and its own timer let it be seen: one to four seconds."""
+    page.wait_for_function("window.__lasted.length")
+    ms = page.evaluate("window.__lasted[0]")
+    assert 1000 <= ms <= 4000, ms
+
+
+def _copied(page, selector):
+    page.evaluate(_WATCH_TEXT, selector)
+    said = f"document.querySelector({json.dumps(selector)}).textContent.trim()"
+    watch_lasts(page, said + " === 'Copied'")
+    page.click(selector)
+    page.wait_for_function("window.__said.includes('Copied')")
+    lasted(page)
+
+
 def test_about_promises_flyouts_copy_and_toggles_work(live):
     ctx, page, errors = _open(live, "/about", "light", 1680)
     try:
@@ -274,14 +316,12 @@ def test_about_promises_flyouts_copy_and_toggles_work(live):
         page.wait_for_function("document.querySelector('#ab-notes-text').textContent.length > 200")
         assert "Loading" not in page.inner_text("#ab-notes-text")
         # Copy versions puts the page's own version on the clipboard.
-        page.click('[data-testid="copy-versions"]')
-        expect(page.get_by_test_id("copy-versions")).to_have_text("Copied")
+        _copied(page, '[data-testid="copy-versions"]')
         clip = page.evaluate("navigator.clipboard.readText()")
         shown = page.inner_text("#about-version").replace("Version ", "")
         assert clip.splitlines()[0] == f"Kestrel {shown}" and "Python" in clip
         # The data folder's Copy button copies the path shown.
-        page.click('[data-copy-target="ab-path-data"]')
-        expect(page.locator('[data-copy-target="ab-path-data"]')).to_have_text("Copied")
+        _copied(page, '[data-copy-target="ab-path-data"]')
         assert page.evaluate("navigator.clipboard.readText()") == page.inner_text(
             '[data-testid="path-data"]').strip()
         # Check for updates swaps its answer into the card (the route is faked: no network).
@@ -296,8 +336,8 @@ def test_about_promises_flyouts_copy_and_toggles_work(live):
         assert "latest version" in page.inner_text("#update-result")
         assert "just now" in page.inner_text("#update-last-checked")
         # Five taps on the mark: the kestrel glides and the toast speaks.
-        for _ in range(5):
-            page.click("#ab-mark")
+        page.click("#ab-mark", trial=True)  # the mark can be pressed
+        page.evaluate(_TAP, 5)
         page.wait_for_selector("#ab-glider.is-go", state="attached")
         assert not errors, errors
     finally:
@@ -373,6 +413,30 @@ def test_help_mounts_unmounts_and_mounts_again_with_one_set_of_listeners(live):
         ctx.close()
 
 
+def test_the_marks_taps_count_only_within_a_second_and_a_half(live):
+    base, browser = live
+    ctx = browser.new_context(viewport={"width": 1680, "height": 900})
+    page = ctx.new_page()
+    try:
+        start = datetime(2026, 1, 1)
+        page.clock.install(time=start)
+        page.goto(f"{base}/about")
+        page.wait_for_selector("h1")
+        wait_for_layout(page)
+        page.clock.pause_at(start + timedelta(hours=1))  # from here the test moves the time
+
+        def tap(after_ms):
+            page.clock.run_for(after_ms)
+            return page.evaluate(_TAP, 1)["released"]
+
+        assert [tap(0), tap(1000), tap(1000), tap(1000)] == [False] * 4
+        assert tap(1600) is False  # too late: the four before it are forgotten
+        assert [tap(1000), tap(1000), tap(1000)] == [False] * 3
+        assert tap(1000) is True  # the fifth, each a second after the one before
+    finally:
+        ctx.close()
+
+
 def test_about_mounts_unmounts_and_mounts_again_with_one_set_of_listeners(live):
     """The page lifecycle (D-UI-210): About unmounted and mounted again in place leaves no
     listener, timer or fetch behind; afterwards three taps on the mark do not release the kestrel
@@ -392,19 +456,18 @@ def test_about_mounts_unmounts_and_mounts_again_with_one_set_of_listeners(live):
         first = assert_page_remounts_clean(page, "about", "about.js", settle_ms=400, quiet_ms=600)
         assert first["timers"] == 0 and first["observers"] == 0
         page.evaluate(_COUNT_CALLS_JS, ["toast"])
-        for _ in range(3):
-            page.click("#ab-mark")
-        assert not page.query_selector("#ab-glider.is-go")
-        assert page.evaluate("window.__calls.toast") == 0
+        page.click("#ab-mark", trial=True)
+        three = page.evaluate(_TAP, 3)
+        assert not three["released"]
+        assert three["toasts"] == 0
         # The pending tap timer (the count resets after 1.5 s) goes with the page.
-        assert page.evaluate("KUI.page._stats().timers") == 1
+        assert three["timers"] == 1
         page.evaluate("KUI.page.unmount()")
         assert page.evaluate("window.__kTimers.pending('/static/js/about.js')") == 0
         page.click("#ab-mark")  # unmounted: nothing answers
         assert page.evaluate("KUI.page._stats()")["listeners"] == 0
         assert page.evaluate("KUI.page.mount()") is True
-        for _ in range(5):
-            page.click("#ab-mark")
+        page.evaluate(_TAP, 5)
         page.wait_for_selector("#ab-glider.is-go", state="attached")
         assert page.evaluate("window.__calls.toast") == 1
         # Leaving while the notices load drops the answer; the next mount loads them.

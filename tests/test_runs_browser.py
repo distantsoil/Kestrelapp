@@ -382,7 +382,7 @@ def test_dropped_titles_disclosure_opens_at_once_with_reduced_motion(running):
         details.locator("summary").click()
         page.wait_for_function(
             "document.querySelector('[data-testid=rn-dropped-titles]').open === false",
-            timeout=1000,
+            timeout=20000,
         )
         assert not errors, errors
     finally:
@@ -695,28 +695,88 @@ _FRAMES_JS = """() => {
 }"""
 
 
-def _eased(frames, key="top", what="the card"):
-    """Whenever a value changes by more than 2 px it travels: several in-between values, and no
-    single frame carries more than 60% of the whole move (a jump would carry all of it). Frames
-    drawn over 60 ms apart, by a busy machine, say nothing about the way between (D-TEST-40275)."""
-    vals = [(f[key], f["at"]) for f in frames if f[key] is not None]
-    moves, run = [], [vals[0]]
-    for v in vals[1:]:
-        if abs(v[0] - run[-1][0]) > 0.05:
-            run.append(v)
-            continue
-        if len(run) > 1:
-            moves.append(run)
-        run = [v]
-    if len(run) > 1:
-        moves.append(run)
-    for mv in moves:
-        span = abs(mv[-1][0] - mv[0][0])
-        if span <= 2:
-            continue
-        biggest = max((abs(b[0] - a[0]) for a, b in zip(mv, mv[1:], strict=False)
-                       if b[1] - a[1] <= 60), default=0)
-        assert len(mv) >= 4 and biggest <= 0.6 * span, (what, mv)
+# Every height ease inside the live card is caught in the animate() call that starts it: the
+# animation is paused and the card and the one below it are measured at fixed fractions of the
+# way, so what is read does not depend on how many frames this machine draws.
+_EASE_PROBE_JS = """() => {
+  window.__readCard = () => {
+    const region = document.querySelector('[data-region="live"]');
+    const latest = document.querySelector('[data-testid="latest-run"]');
+    return {h: region.offsetHeight,
+            top: latest.getBoundingClientRect().top + window.scrollY};
+  };
+  window.__rebase = () => {
+    window.__easeStart = window.__readCard(); window.__eases = [];
+    window.__rest = window.__easeStart.h; window.__jumps = [];
+  };
+  window.__rebase();
+  // Every frame: the card is at rest, or between the ends of the eases seen since the last one.
+  const watch = () => {
+    const h = window.__readCard().h;
+    const live = window.__eases.filter(e => !e.retired);
+    const path = live.flatMap(e => e.samples.map(s => s.h));
+    const lo = path.length ? Math.min(...path) : window.__rest;
+    const hi = path.length ? Math.max(...path) : window.__rest;
+    if (h < lo - 2 || h > hi + 2) window.__jumps.push([lo, h, hi]);
+    else if (!path.length) window.__rest = h;
+    for (const e of live) if (e.played !== null) {
+      e.retired = true; window.__rest = e.samples[e.samples.length - 1].h; }
+    requestAnimationFrame(watch);
+  };
+  requestAnimationFrame(watch);
+  const real = Element.prototype.animate;
+  Element.prototype.animate = function (frames, timing) {
+    const a = real.call(this, frames, timing);
+    const region = document.querySelector('[data-region="live"]');
+    if (region && region.contains(this) && frames[0] && 'height' in frames[0]) {
+      const samples = [];
+      a.pause();
+      for (const f of [0, 0.05, 0.1, 0.2, 0.3, 0.5, 0.7, 0.9, 1]) {
+        a.currentTime = timing.duration * f; samples.push(window.__readCard()); }
+      a.currentTime = 0; a.play();
+      const ease = {duration: a.effect.getComputedTiming().duration, samples, played: null};
+      window.__eases.push(ease);
+      // It really ran: frames passed between its first and its natural end (a finish() forced
+      // right away ends it before its first frame, or within one).
+      let first = null;
+      requestAnimationFrame(t => { first = t; });
+      a.addEventListener('finish', e => {
+        ease.played = first !== null && e.timelineTime - first >= 100
+          && e.currentTime >= ease.duration - 1
+          && this.checkVisibility({visibilityProperty: true}); });
+      a.addEventListener('cancel', () => { ease.played = false; });
+    }
+    return a;
+  };
+}"""
+
+
+def _eased(page, key="top", what="the card"):
+    """Whenever a value changes by more than 2 px it travels: each ease has several in-between
+    values and no step of it carries more than 60% of the move, and the eases join end to end
+    from the value at the probe's start to the value now (a jump anywhere breaks the chain).
+    Every such ease lasts 0.2 to 1 s by its own timing and plays to its natural end on a shown
+    card. Read after the animations are done."""
+    page.wait_for_function("window.__eases.every(e => e.played !== null)")
+    assert page.locator('[data-region="live"]').is_visible()
+    log = page.evaluate(
+        "({start: window.__easeStart, end: window.__readCard(), eases: window.__eases,"
+        " jumps: window.__jumps})")
+    assert log["jumps"] == [], (what, "jumped on the way", log["jumps"][:6])
+    at, moves = log["start"][key], []
+    for ease in log["eases"]:
+        vals = [s[key] for s in ease["samples"]]
+        assert abs(vals[0] - at) <= 2, (what, "jumped before an ease", at, vals)
+        at = vals[-1]
+        if abs(vals[-1] - vals[0]) > 2:
+            moves.append((ease["duration"], ease["played"], vals))
+    assert abs(log["end"][key] - at) <= 2, (what, "jumped", at, log)
+    for duration, played, vals in moves:
+        span = abs(vals[-1] - vals[0])
+        biggest = max(abs(b - a) for a, b in zip(vals, vals[1:], strict=False))
+        assert 200 <= duration <= 1000 and played is True, (what, duration, played)
+        assert len({round(v, 1) for v in vals}) >= 4, (what, vals)
+        assert biggest <= 0.6 * span, (what, vals)
     return moves
 
 
@@ -781,8 +841,15 @@ def test_stop_says_stopping_at_once_even_when_the_server_is_slow_and_a_second_pr
     try:
         page.on("request", lambda r: sent.append(r.url) if r.url.endswith("/runs/stop") else None)
         held = _hold(page, "**/runs/stop")
+        page.evaluate(_EASE_PROBE_JS)
         page.get_by_test_id("run-stop").click()
         page.evaluate(_FRAMES_JS)
+        page.wait_for_function(_ANIMATIONS_DONE)
+        # The question's opening is judged on its own, and the chain starts again from the open
+        # card: a growth and an equal shrink cannot cancel out unseen.
+        _eased(page, "h", "the live card, opening")
+        _eased(page, "top", "the card below it, opening")
+        page.evaluate("window.__rebase()")
         # Two clicks reach the handler before the first response; one request leaves the page.
         page.evaluate("""() => { const b = document.querySelector('[data-testid="run-stop-yes"]');
                                   b.click(); b.click(); }""")
@@ -804,8 +871,8 @@ def test_stop_says_stopping_at_once_even_when_the_server_is_slow_and_a_second_pr
         page.evaluate("window.__go = false")
         frames = page.evaluate("window.__frames")
         assert frames and all(f["shown"] >= 1 for f in frames), frames
-        _eased(frames, "h", "the live card")
-        _eased(frames, "top", "the card below it")
+        _eased(page, "h", "the live card")
+        _eased(page, "top", "the card below it")
         assert not errors, errors
     finally:
         _unpause()
@@ -818,11 +885,10 @@ def test_the_live_card_height_travels_when_the_confirm_question_folds_away(runni
     try:
         page.get_by_test_id("run-stop").click()  # the long question opens: the card grows
         wait_for_layout(page)
-        page.evaluate(_FRAMES_JS)
+        page.evaluate(_EASE_PROBE_JS)
         page.get_by_role("button", name="Keep running").click()
         page.wait_for_function(_ANIMATIONS_DONE)
-        page.evaluate("window.__go = false")
-        moves = _eased(page.evaluate("window.__frames"), "h", "the live card")
+        moves = _eased(page, "h", "the live card")
         assert moves, "the card changed height at 390px and the test saw no move"
     finally:
         ctx.close()
@@ -1028,8 +1094,9 @@ def test_aborting_one_of_two_presses_keeps_the_bar_for_the_other(running):
         page.evaluate(_TWO_FRAMES)
         assert page.evaluate("document.body.classList.contains('busy')") is True  # b is waiting
         next(r for r in held if r.request.url.endswith("x=b")).continue_()
-        # a was released by its abort: when b answers nothing is left, long before any timer.
-        page.wait_for_function("!document.body.classList.contains('busy')", timeout=3000)
+        # a was released by its abort: when b answers nothing is left, long before any timer (the
+        # busy safety limit is 30 s, so the wait stays under it).
+        page.wait_for_function("!document.body.classList.contains('busy')", timeout=20000)
         assert not errors, errors
     finally:
         ctx.close()
@@ -1088,6 +1155,7 @@ def test_a_poll_updates_the_work_in_flight_without_moving_the_card(running, widt
         assert minutes is not None and int(minutes.group(1)) >= 9, before
         assert "retrying" not in before, before
         page.evaluate(_FRAMES_JS)
+        page.evaluate(_EASE_PROBE_JS)
         for change, want in ((retry_nine_thirty, "retrying"), (ten_thirty, "min so far")):
             _db(change)
             with page.expect_response(
@@ -1107,8 +1175,8 @@ def test_a_poll_updates_the_work_in_flight_without_moving_the_card(running, widt
         page.evaluate("window.__go = false")
         frames = page.evaluate("window.__frames")
         assert any("retrying" in f["step"] for f in frames)
-        _eased(frames, "top", "the card below the live card")
-        _eased(frames, "h", "the live card")
+        _eased(page, "top", "the card below the live card")
+        _eased(page, "h", "the live card")
         assert not errors, errors
     finally:
         ctx.close()

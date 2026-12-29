@@ -228,7 +228,7 @@ def test_a_failed_proposal_ends_the_spinner_and_says_so_with_try_again(live, pat
     try:
         page.route(_PROPOSE, _answer(kind))
         _start(page, path)
-        page.wait_for_selector('[data-testid="import-error"]', timeout=5000)
+        page.wait_for_selector('[data-testid="import-error"]')
         assert page.is_visible('[data-testid="import-error"]')
         assert "Nothing was saved" in page.inner_text('[data-testid="import-error"]')
         assert page.is_visible('[data-testid="import-retry"]')
@@ -256,13 +256,13 @@ def test_try_again_sends_the_same_import_once_more(live, path):
 
         page.route(_PROPOSE, handler)
         _start(page, path)
-        page.wait_for_selector('[data-testid="import-retry"]', timeout=5000)
+        page.wait_for_selector('[data-testid="import-retry"]')
         page.click('[data-testid="import-retry"]')
         if path == "online":  # D-SEC-7: starting over shows the consent dialog; Send confirms
-            page.wait_for_selector("#doc-import-online.is-open", state="visible", timeout=5000)
+            page.wait_for_selector("#doc-import-online.is-open", state="visible")
             assert len(calls) == 1
             page.click('[data-testid="doc-online-send"]')
-        page.wait_for_selector('[data-testid="import-second"]', timeout=5000)
+        page.wait_for_selector('[data-testid="import-second"]')
         assert len(calls) == 2 and page.query_selector('[data-testid="import-error"]') is None
         assert not errors, errors
     finally:
@@ -293,7 +293,7 @@ def test_a_hang_shows_the_long_wait_line_then_ends_with_a_message(live, path):
         if path == "local":
             page.wait_for_selector('[data-testid="import-processing"]', state="attached")
             page.clock.run_for(50)  # the 20 ms settle pass; the counter starts inside this window
-        page.wait_for_selector('[data-testid="import-working"]', timeout=5000)
+        page.wait_for_selector('[data-testid="import-working"]')
         assert not page.is_visible('[data-testid="import-long"]')
         page.clock.run_for(61_000)  # a minute of the page's own time
         assert page.is_visible('[data-testid="import-long"]')
@@ -319,7 +319,7 @@ def test_a_second_send_while_one_runs_is_ignored(live, path):
         held: list = []
         page.route(_PROPOSE, lambda route: held.append(route))
         _start(page, path)
-        page.wait_for_selector('[data-testid="import-working"]', timeout=5000)
+        page.wait_for_selector('[data-testid="import-working"]')
         # A second send, however it is made, never reaches the server.
         if path == "online":
             page.evaluate("document.querySelector('[data-testid=\"doc-online-send\"]').click()")
@@ -331,7 +331,7 @@ def test_a_second_send_while_one_runs_is_ignored(live, path):
         assert len(held) == 1
         assert len(page.query_selector_all('[data-testid="import-working"]')) == 1
         held[0].fulfill(status=500, body="boom")
-        page.wait_for_selector('[data-testid="import-error"]', timeout=5000)
+        page.wait_for_selector('[data-testid="import-error"]')
         assert not errors, errors
     finally:
         ctx.close()
@@ -367,7 +367,7 @@ def test_the_online_path_shows_the_processing_panel_in_the_click(live):
           });
         }""")
         page.click('[data-testid="doc-online-send"]')
-        page.wait_for_selector('[data-testid="import-working"]', state="visible", timeout=5000)
+        page.wait_for_selector('[data-testid="import-working"]', state="visible")
         shown_in_click = page.evaluate("() => window.__kt.sync")
         assert shown_in_click is True
         assert not errors, errors
@@ -391,16 +391,16 @@ def test_try_again_on_the_online_path_asks_for_consent_again_and_never_posts_alo
 
         page.route(_PROPOSE, handler)
         _start(page, "online")
-        page.wait_for_selector('[data-testid="import-error"]', timeout=5000)
-        page.wait_for_selector("#doc-import-online.is-open", state="detached", timeout=3000)
+        page.wait_for_selector('[data-testid="import-error"]')
+        page.wait_for_selector("#doc-import-online.is-open", state="detached")
         assert len(posts) == 1 and "confirmed=1" in posts[0]
         page.click('[data-testid="import-retry"]')
-        page.wait_for_selector("#doc-import-online.is-open", state="visible", timeout=5000)
+        page.wait_for_selector("#doc-import-online.is-open", state="visible")
         page.wait_for_timeout(1000)  # no timer, request or script may close the second dialog
         assert page.is_visible("#doc-import-online.is-open")
         assert len(posts) == 1, "Try again posted without the consent dialog being confirmed"
         page.click('[data-testid="doc-online-send"]')
-        page.wait_for_selector('[data-testid="import-error"]', timeout=5000)
+        page.wait_for_selector('[data-testid="import-error"]')
         assert len(posts) == 2
         assert not errors, errors
     finally:

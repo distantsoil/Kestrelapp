@@ -193,7 +193,7 @@ def test_the_sheet_the_swap_menu_and_the_preview_open_centered(live):
     _shot(page, "sheet")
     page.fill('textarea[name="situation"]', "A short situation.")
     page.click('[data-testid="pp-sheet-save"]')
-    page.wait_for_selector("#pp-story-sheet", state="hidden", timeout=5000)
+    page.wait_for_selector("#pp-story-sheet", state="hidden")
     assert "4/5" in page.inner_text("#pp-ready")
     page.click('[data-testid="pp-pdf"]')
     page.wait_for_selector("#pp-preview.is-open")
@@ -483,7 +483,7 @@ def test_the_page_mounts_unmounts_and_mounts_again_with_one_set_of_everything(li
         # The swap handler's last rescale (one-shot, 420 ms after the sheet settled) can still be
         # due when a fast close settles first; wait for the page's own timers to run out, bounded,
         # so a timer that never ends (an interval, a re-arming chain) still fails here.
-        page.wait_for_function("KUI.page._stats().timers === 0", timeout=3000)
+        page.wait_for_function("KUI.page._stats().timers === 0")
         assert page.evaluate("KUI.page._stats().timers") == 0
         page.evaluate("KUI.page.unmount()")
         page.click("[data-pp-open]")
