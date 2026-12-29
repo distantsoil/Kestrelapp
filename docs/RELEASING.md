@@ -40,7 +40,7 @@ signing secrets exist.
    |---|---|---|---|
    | Windows installer | `windows-latest` | `packaging/build_windows.ps1` | `Kestrel-Setup-<version>.exe` |
    | macOS dmg | `macos-latest` (Apple silicon) | `packaging/build_dmg.sh` | `Kestrel-<version>.dmg` |
-   | Linux AppImage | `ubuntu-latest` | `packaging/build_appimage.sh` | `Kestrel-<version>-x86_64.AppImage` |
+   | Linux AppImage | `ubuntu-22.04` (oldest supported LTS, so the bundled libstdc++ needs no newer glibc) | `packaging/build_appimage.sh` | `Kestrel-<version>-x86_64.AppImage` |
 
    Each job smoke-tests the frozen CLI (`version`, `doctor --quick`) before uploading. The release
    job attaches the three files plus `SHA256SUMS.txt` to a GitHub Release named after the tag, with
