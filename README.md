@@ -64,12 +64,12 @@ Setup takes six short steps and starts no search until you press **Start searchi
 
 Kestrel is tested on Windows 11 with an NVIDIA graphics card and on Macs with Apple silicon. The Linux build has had less testing. To run the AI on your computer, setup helps you install Ollama, a free app. A smaller computer can use a free online model instead; see [computer requirements](https://kestrelapp.co/docs/requirements).
 
-### Unsigned Release Candidate
+### Release Candidate: the first time you open it
 
-The Release Candidate installers are not signed yet; signing comes later. Your computer warns you the first time you open Kestrel. You only do this once.
+The Windows and Mac installers are signed. The Linux build is not; you can check it against `SHA256SUMS.txt` on the Releases page.
 
-- **Windows:** when SmartScreen warns, choose **More info**, then **Run anyway**.
-- **macOS:** right-click Kestrel in Applications, choose **Open**, then choose **Open** again. If macOS only offers Done or Move to Trash, choose Done, open System Settings, then Privacy & Security, and click **Open Anyway** next to the message about Kestrel.
+- **Windows:** SmartScreen may still warn while a version is new. Choose **More info**, then **Run anyway**.
+- **macOS:** drag Kestrel to Applications and open it. macOS asks once whether to open an app from the internet; choose **Open**.
 
 This is a release candidate, so expect a few rough edges and keep your own copy of your resume.
 

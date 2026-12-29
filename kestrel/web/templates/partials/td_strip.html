@@ -101,8 +101,8 @@
       </a>
     </div>
     {# ------------------------------------------------------------------------ 3. the model #}
-    <div class="td-seg" data-seg="model">
-      <a class="td-seg__main" href="/models" data-testid="seg-model">
+    <div class="td-seg" data-seg="model"{% if st.model.href %} data-paused{% endif %}>
+      <a class="td-seg__main" href="{{ st.model.href or '/models' }}" data-testid="seg-model">
         <span class="k-badge">{{ icon('gpu') }}</span>
         <span class="k-grow">
           <span class="td-k" data-testid="model-title">{{ st.model.title }}</span>

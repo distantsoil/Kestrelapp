@@ -2,14 +2,31 @@
 
 All notable changes to Kestrel are listed here, newest first. The format follows Keep a Changelog.
 
-## [Unreleased]
+## [0.7.9] - 2026-12-30
+
+### In short
+
+- **New:** The Mac download is signed and checked by Apple, so it opens without a security warning.
+- **New:** Settings keeps several online services of your own, each with its own name, address and key.
+- **Better:** Kestrel now names everything the Quick screen and Full review send online, and asks you to accept that again.
+- **Better:** Jobs with the same title in different places are now listed separately, and a careers page keeps all its jobs.
+- **Fixed:** What you type or press is no longer lost while Kestrel saves or redraws a page.
+- **Fixed:** A restore or Clear everything that is cut off part way is finished the next time Kestrel opens.
+- **Fixed:** Queued work no longer goes online until you accept the new disclosure; it runs on this computer or waits.
+- **Fixed:** Kestrel no longer holds up a Windows shutdown, and a settings mistake no longer leaves it on Starting up.
 
 ### Added
 
+- **The Mac app is signed and checked by Apple.** The disk image and the app inside it carry the developer's Apple signature, and Apple scanned both before the release. macOS opens Kestrel without the warning earlier versions showed, and the steps in Privacy & Security are no longer needed.
 - **Several online services of your own.** Settings > This computer keeps more than one service that uses the OpenAI format, each with your name for it, its address and a Remove button; the one you already have stays "Other service". A key is only ever sent to the address you entered it for, so changing an address asks for the key again, and Kestrel sends nothing to a service until you connect it on Models, where the form names the service and its address. Removing a service removes its key and your approval of it. If you already use Other service, it keeps its address and key, and Kestrel asks you to connect it once on Models before it sends to it again. Work that needs it waits until then, and nothing is lost.
 
 ### Fixed
 
+- **The online models disclosure now names everything the Quick screen and Full review send, so Kestrel asks you to accept it again.** Earlier versions sent this without naming it. The Quick screen sent a short form of your profile (your headline and level, target and excluded titles, work modes, where you will work, remote and relocation, work authorization, must haves and must avoids, and your pay floor and target when a job's pay could be compared with them; for consulting, your practice details), along with the job's employment type, posted pay and posted date and, for consulting, the organization's sector, size, ownership and signals and the trigger event. The Full review and the Deeper read sent the job's source and link, how often and when Kestrel had seen it, its ghost score, the pay Kestrel had recorded on similar jobs and, for consulting, the trigger event. A Deeper read also sent lines from your current resume (your skills groups and up to 20 of your bullets), which its disclosure line did not name. A follow-up draft sent the application's stage, dates and next-action note, and the ask before a title suggestion run sent your resume text, target titles and the titles of roles you pursued but did not name the titles you dismissed or the stage of each role you pursued; both now do. What is sent has not changed, and your name and contact details are not part of these steps. If you use online models, they pause after this update until you read and accept the new wording in Settings > Online models.
+- **Today says plainly when online models are paused.** While the new disclosure waits for your approval, the card about your model now reads "Online models are paused", says what to do in two lines, and opens the page where you approve it. Approving while a run is going changes the card at once.
+- **Queued work no longer goes online until you accept the new disclosure.** It runs on this computer or waits. A Deeper read you confirm yourself is unaffected.
+- **Today tells you once what earlier versions sent online without naming it.** If you ever accepted online models, a notice on Today reads: "Before 0.7.9, Kestrel didn't say it sends your profile summary, job history and recorded pay to online models. It does now." Nothing new is sent. If online models are switched on, the notice also asks you to approve the new wording to turn them back on. Got it hides the notice for good.
+- **The cover letter and negotiation confirmation dialogs now name everything they send.** The cover letter dialog also names what Kestrel worked out about the role and any company research you saved. The negotiation dialog also names your other open offers. Nothing new is sent; the dialogs now say it.
 - **Notifications and small windows no longer flash without their styling.** Opening the bell, Run now, Score again or an update note on some pages showed it unstyled for a moment.
 - **Run now and Score again ask first whichever step goes online.** With only the Quick screen or the signals check on an online model, or with a model on this computer picked for the Full review, the dialog closed without asking and Kestrel then refused with "Confirm the online send first". It now asks, and names each step that goes online, its service and what is sent. If a setting changes while the dialog is open, Kestrel asks again.
 - **A restore or Clear everything that is cut off part way is finished the next time Kestrel opens.** If Kestrel or the computer stopped in the middle of a restore, the database could be the backup's while the settings, profile and documents were still this computer's, and Kestrel could fail to open its settings. Now the next start finishes it, or leaves everything as it was when nothing had changed yet, and Today says which. A file that is in use waits for the start after that, and what you changed in the meantime is saved beside it as a .bak file. Clear everything is finished the same way.
@@ -145,21 +162,6 @@ All notable changes to Kestrel are listed here, newest first. The format follows
 ### Security
 
 - **PDF reading library updated** to pypdf 7.4.2, which closes a reported problem where a crafted PDF could use a lot of memory when it is read.
-
-## [0.7.9] - 2026-12-20
-
-### In short
-
-- **Better:** Kestrel now names everything the Quick screen and Full review send online, and asks you to accept that again.
-- **Fixed:** Queued work no longer goes online until you accept the new disclosure; it runs on this computer or waits.
-- **Fixed:** Today now tells you once, if you accepted online models, what earlier versions sent without naming it.
-
-### Fixed
-
-- **The online models disclosure now names everything the Quick screen and Full review send, so Kestrel asks you to accept it again.** Earlier versions sent this without naming it. The Quick screen sent a short form of your profile (your headline and level, target and excluded titles, work modes, where you will work, remote and relocation, work authorization, must haves and must avoids, and your pay floor and target when a job's pay could be compared with them; for consulting, your practice details), along with the job's employment type, posted pay and posted date and, for consulting, the organization's sector, size, ownership and signals and the trigger event. The Full review and the Deeper read sent the job's source and link, how often and when Kestrel had seen it, its ghost score, the pay Kestrel had recorded on similar jobs and, for consulting, the trigger event. A Deeper read also sent lines from your current resume (your skills groups and up to 20 of your bullets), which its disclosure line did not name. A follow-up draft sent the application's stage, dates and next-action note, and the ask before a title suggestion run sent your resume text, target titles and the titles of roles you pursued but did not name the titles you dismissed or the stage of each role you pursued; both now do. What is sent has not changed, and your name and contact details are not part of these steps. If you use online models, they pause after this update until you read and accept the new wording in Settings > Online models.
-- **Queued work no longer goes online until you accept the new disclosure.** It runs on this computer or waits. A Deeper read you confirm yourself is unaffected.
-- **Today tells you once what earlier versions sent online without naming it.** If you ever accepted online models, a notice on Today reads: "Before 0.7.9, Kestrel didn't say it sends your profile summary, job history and recorded pay to online models. It does now." Nothing new is sent. If online models are switched on, the notice also asks you to approve the new wording to turn them back on. Got it hides the notice for good.
-- **The cover letter and negotiation confirmation dialogs now name everything they send.** The cover letter dialog also names what Kestrel worked out about the role and any company research you saved. The negotiation dialog also names your other open offers. Nothing new is sent; the dialogs now say it.
 
 ## [0.7.8] - 2026-12-13
 

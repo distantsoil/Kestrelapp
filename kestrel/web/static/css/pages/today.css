@@ -476,6 +476,7 @@
 /* issue 195 cause 12: the model segment's detail (model name and where it runs) wraps rather than
    losing its end when the three segments share a wide row. It is not in a fader. */
 .td-seg[data-seg="model"] .td-v { white-space: normal; overflow-wrap: anywhere; }
+.td-seg[data-paused] .td-seg__main { padding-block: 10px; }
 
 /* issue 195 (S7): a list row's role and company wrap at every width instead of ending in an
    ellipsis (a long title was cut in the side lists from 701 px up); the row's cap is the taller

@@ -267,12 +267,13 @@ path, it makes the plain image instead.
 ### Homebrew tap
 
 After a stable release with a notarized disk image, the `homebrew-tap` job updates
-`Casks/kestrel.rb` and `LICENSE` in `distantsoil/homebrew-kestrel` from the release's own
+`Casks/kestrel.rb` and `LICENSE` in `distantsoil/homebrew-tap` from the release's own
 `latest.json` (`scripts/homebrew_cask.py` checks the version, URL and SHA-256 first). It needs a
 fine-grained token limited to that repository with Contents read and write, stored as the
 `HOMEBREW_TAP_TOKEN` secret of the `release` environment. Without a notarized build it prints
-"skipped: macOS build not notarized" and changes nothing. Users install
-the `kestrel` cask from that tap.
+"skipped: macOS build not notarized" and changes nothing. The repository needs at least one commit
+on `main` first, or the job cannot check it out. Users install the cask with
+`brew install --cask distantsoil/tap/kestrel`.
 
 ### Linux
 

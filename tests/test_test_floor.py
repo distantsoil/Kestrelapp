@@ -1272,6 +1272,25 @@ def test_no_bump_and_a_fix_without_an_unreleased_note_is_flagged(release_repo):
     assert len(problems) == 1 and "[Unreleased] section" in problems[0]
 
 
+LATE_NOTE = {LOG: "## [1.0.0] - 2026-01-01\n\n- A late fix\n- Old note\n"}
+
+
+def test_a_late_fix_noted_under_the_version_not_yet_tagged_passes(release_repo):
+    base = _head(release_repo)
+    _git(release_repo, "tag", "v0.9.0")
+    _git(release_repo, "tag", "v1.0.0-rc.1")  # a release candidate is not the release
+    _commit(release_repo, "fix: late", {APP: "x = 2\n", **LATE_NOTE})
+    assert tf.changelog_problems(base, repo=release_repo) == []
+
+
+def test_a_fix_noted_under_a_version_already_tagged_is_flagged(release_repo):
+    base = _head(release_repo)
+    _git(release_repo, "tag", "v1.0.0")
+    _commit(release_repo, "fix: late", {APP: "x = 2\n", **LATE_NOTE})
+    problems = tf.changelog_problems(base, repo=release_repo)
+    assert len(problems) == 1 and "[Unreleased] section" in problems[0]
+
+
 def test_no_bump_with_an_unreleased_note_passes(release_repo):
     base = _head(release_repo)
     _commit(release_repo, "feat: new page", {APP: "x = 2\n", **NOTES_UNRELEASED})

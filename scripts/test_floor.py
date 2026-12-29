@@ -3073,7 +3073,8 @@ def changelog_problems(base: str, *, repo: Path | None = None) -> list[str]:
     On a branch that bumps `__version__`: the new version's CHANGELOG section must gain a bullet
     somewhere in base..HEAD, and no such commit may come after the last CHANGELOG.md change (a
     commit that edits CHANGELOG.md itself counts as its own follow-up). Without a bump: the
-    `## [Unreleased]` section must gain a bullet (INSTRUCTIONS.md section 9 step 9). 0.7.5 shipped
+    `## [Unreleased]` section must gain a bullet (INSTRUCTIONS.md section 9 step 9), or the
+    current version's section while other versions have release tags and it has none. 0.7.5 shipped
     without the notes for the Score again work. Skipped on the public export, which carries no
     branch history."""
     repo = repo or ROOT
@@ -3104,7 +3105,13 @@ def changelog_problems(base: str, *, repo: Path | None = None) -> list[str]:
     bumped = head_version is not None and head_version != _version_at(base, repo)
     section = head_version if bumped else "Unreleased"
     old_text, new_text = _changelog_at(base, repo), _changelog_at("HEAD", repo)
-    added = _bullets(_section(new_text, section or "")) - _bullets(old_text)
+    notes = _bullets(_section(new_text, section or ""))
+    tags = _git("tag", "--list", "v*", cwd=repo).stdout.split()
+    if head_version and not bumped and tags and f"v{head_version}" not in tags:
+        # The version was set before its release: a late fix's note goes under it (D-GATE-40515).
+        # With no release tags at all nothing shows it is unreleased, so the strict rule holds.
+        notes |= _bullets(_section(new_text, head_version))
+    added = notes - _bullets(old_text)
     problems: list[str] = []
     if not added:
         problems.append(
