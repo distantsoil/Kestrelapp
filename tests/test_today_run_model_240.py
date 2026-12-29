@@ -15,7 +15,7 @@ import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from kestrel import paths
-from kestrel.config import HOSTED_DISCLOSURE_CHANGED, HostedMode
+from kestrel.config import HostedMode
 from kestrel.db.engine import make_async_engine
 from kestrel.db.models import Setting
 from kestrel.services import run_notice
@@ -26,6 +26,10 @@ from tests import today_seed
 pytestmark = pytest.mark.usefixtures("_isolate_data_home")
 
 _MODEL = "vendor/invented-online-model"
+ONLINE_PAUSED = (
+    "Kestrel now names more of what it sends. Review and approve it to go back online. Until "
+    "then, runs score on this computer."
+)
 
 
 def _db(fn):
@@ -113,13 +117,89 @@ def test_a_run_switched_to_online_mid_run_shows_online(clean, monkeypatch):
 def test_a_stored_online_choice_that_fell_back_says_why_on_today(clean):
     _store(_online_rows(terms={"invented": "older terms"}))
     seg = _strip()
-    assert seg["title"] == "Model on this computer"
+    assert seg["title"] == "Online models are paused"
     assert seg["tone"] == "warn"
-    assert seg["detail"] == (
-        "Online models could not be used, so this run scores on this computer: "
-        f"{HOSTED_DISCLOSURE_CHANGED}."
-    )
+    assert seg["detail"] == ONLINE_PAUSED
+    assert seg["href"] == "/settings/hosted/review"
     assert "local and private" not in seg["detail"]
+
+
+def test_approving_during_a_run_clears_the_paused_card_at_once(clean):
+    """The run began before the approval and takes online up at its next role (D-UI-40514)."""
+    _store(_online_rows(terms={"invented": "older terms"}))
+    app_mod._hold_run(_db(load_settings_with_db), None, True)
+    assert _strip()["title"] == "Online models are paused"
+    _store(_online_rows())
+    seg = _strip()
+    assert seg["title"] == "Online model, your key"
+    assert _MODEL in seg["detail"]
+
+
+def _approve_then(change=None, *, follows: bool = True) -> dict[str, str]:
+    """The card after an approval, and then `change`, during a run that began paused."""
+    _store(_online_rows(terms={"invented": "older terms"}))
+    app_mod._hold_run(_db(load_settings_with_db), None, follows)
+    assert _strip()["title"] == "Online models are paused"
+    _store(_online_rows() | (change or {}))
+    return _strip()
+
+
+@pytest.mark.parametrize("change", [
+    {"llm.mode": "local", "setup.run_choice": "local"},
+    {"llm.hosted_mode.enabled": False},
+])
+def test_online_turned_down_after_the_approval_reads_as_local(clean, change):
+    seg = _approve_then(change)
+    assert seg["title"] == "Model on this computer"
+    assert seg["tone"] == ""
+    assert "local and private" in seg["detail"]
+
+
+def test_a_missing_model_after_the_approval_says_that_instead(clean):
+    async def unassign(s):
+        for key in ("llm.hosted_tiers.tier2.backend", "llm.hosted_tiers.tier2.model"):
+            await s.delete(await s.get(Setting, key))
+
+    _approve_then()
+    _db(unassign)
+    seg = _strip()
+    assert seg["title"] == "Model on this computer"
+    assert "no online model is assigned for tier2" in seg["detail"]
+
+
+def test_choosing_both_after_the_approval_never_asks_to_approve_again(clean):
+    # What the Both choice stores: the mode stays local (setup_state.set_run_mode).
+    seg = _approve_then({"llm.mode": "local", "setup.run_choice": "both"})
+    assert seg["title"] == "Model on this computer"
+    assert "href" not in seg
+
+
+def test_a_run_that_stays_local_says_so_after_the_approval(clean):
+    seg = _approve_then(follows=False)
+    assert seg["title"] == "Model on this computer"
+    assert "local and private" in seg["detail"]
+    assert _MODEL not in seg["detail"]
+
+
+def test_online_turned_off_after_the_run_switched_reads_as_local(clean):
+    assert _approve_then()["title"] == "Online model, your key"
+    app_mod._note_switch(_db(load_settings_with_db))
+    _store({"llm.hosted_mode.enabled": False})
+    app_mod._note_switch(None)
+    assert _strip()["title"] == "Model on this computer"
+    assert _strip()["tone"] == ""
+
+
+def test_another_reason_for_falling_back_keeps_its_own_words(clean):
+    rows = _online_rows()
+    for key in ("llm.hosted_tiers.tier2.backend", "llm.hosted_tiers.tier2.model"):
+        del rows[key]
+    _store(rows)
+    seg = _strip()
+    assert seg["title"] == "Model on this computer"
+    assert seg["detail"].startswith("Online models could not be used, so this run scores on")
+    assert "no online model is assigned for tier2" in seg["detail"]
+    assert "href" not in seg
 
 
 def test_the_strip_renders_the_fallback_with_its_full_text_on_hover(clean):
@@ -136,7 +216,9 @@ def test_the_strip_renders_the_fallback_with_its_full_text_on_hover(clean):
 
     html = templates().get_template("partials/td_strip.html").render(**_db(go))
     detail = html.split('data-testid="model-detail"')[1].split("</span>")[0]
-    assert 'title="Online models could not be used' in detail
+    assert f'title="{ONLINE_PAUSED}"' in detail
+    segment = html.split('data-seg="model"')[1].split("</div>")[0]
+    assert 'href="/settings/hosted/review"' in segment
     assert "td-bad" in html.split('data-testid="model-detail"')[0].rsplit("<span", 1)[1]
 
 

@@ -1352,3 +1352,30 @@ def test_the_sleep_note_sits_under_the_strip_whole_and_clear(live, theme, width)
     finally:
         ctx.close()
         app_activity.clear_sleeps()
+
+
+@pytest.mark.parametrize(("theme", "width"), [("light", 1280), ("dark", 1280), ("dark", 390)])
+def test_paused_online_models_say_so_and_open_the_approval(live, theme, width):
+    """D-UI-40513: online models are on, and what they send must be approved again."""
+    from tests.test_today_run_model_240 import _online_rows, _store
+
+    with ThreadPoolExecutor(1) as pool:  # the browser holds this thread's event loop
+        pool.submit(_store, _online_rows(terms={"invented": "older terms"})).result()
+    ctx, page, errors = _page(live, theme, width)
+    try:
+        card = page.locator('[data-testid="seg-model"]')
+        card.scroll_into_view_if_needed()
+        _shot(page, f"today-paused-{theme}-{width}")
+        assert card.locator('[data-testid="model-title"]').inner_text() == (
+            "Online models are paused")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth") is True
+        over = page.evaluate("""() => { const d = document.querySelector(
+            '[data-testid="model-detail"]'), s = d.closest('.td-seg');
+          const a = d.getBoundingClientRect(), b = s.getBoundingClientRect();
+          return a.top >= b.top && a.bottom <= b.bottom && a.right <= b.right; }""")
+        assert over is True
+        card.click()
+        page.wait_for_url("**/settings/hosted/review", timeout=SETTLE_MS)
+        assert errors == []
+    finally:
+        ctx.close()

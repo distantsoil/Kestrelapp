@@ -26,6 +26,7 @@ from kestrel.analytics.today import (
     switched_off_work,
     worth_a_look,
 )
+from kestrel.config import disclosure_reaccept_needed
 from kestrel.services import onboarding as ob_svc
 from kestrel.services import setting_overrides
 from kestrel.services.run_model import fell_back_note
@@ -224,11 +225,24 @@ def found_line(matches: dict, consulting: bool, panel: dict) -> str:
     return f"No new {noun} today yet"
 
 
+def _settings_in_use(settings):
+    """What the run in flight uses, else the stored choice. A run that fell back to this computer
+    shows the stored choice as soon as online models are approved: it takes them up at its next
+    role, which a long search can put many minutes away (D-UI-40514)."""
+    from kestrel.services.run_notice import picks_up_online
+    from kestrel.web.app import run_follows_stored, shown_run_settings
+
+    run = shown_run_settings()
+    if run is None or (fell_back_note(run)
+                       and picks_up_online(run, settings, run_follows_stored())):
+        return settings
+    return run
+
+
 async def strip_context(s, track: str, settings, panel: dict | None = None, *,
                         first_run: bool = False) -> dict:
     """The three segments of the status strip (D-UI-92). The run is global, one figure for every
     track. Last run cross-fades to Next run and holds on Last run while a problem exists."""
-    from kestrel.web.app import shown_run_settings
     from kestrel.web.pages.runs_page import _model_card
 
     panel = panel or await run_panel(s, track, settings)
@@ -237,7 +251,7 @@ async def strip_context(s, track: str, settings, panel: dict | None = None, *,
     # The run card shows what the run in flight is really using (#103), a mid-run switch to
     # online included, else the stored choice. The heading, the model name and any fallback
     # notice all come from this one object, so they cannot disagree (#240).
-    using = shown_run_settings() or settings
+    using = _settings_in_use(settings)
     mode = using.llm.mode
     card = await _model_card(s, using, None, mode in ("hosted", "both"))
     problem = bool(not first_run and (run["problem_count"] or run["failed"]))
@@ -259,7 +273,11 @@ async def strip_context(s, track: str, settings, panel: dict | None = None, *,
         "pending": pending,
         "eta": panel.get("eta_minutes"),
         "scanning_label": run["headline"],
-        "model": tv.model_segment(card, mode, fell_back=fell_back_note(using)),
+        # The reason is today's, not the one the run began with: an approval given since, or a
+        # choice changed since, must not leave a request to approve on the card (D-UI-40514).
+        "model": tv.model_segment(card, mode,
+                                  fell_back=fell_back_note(using) and fell_back_note(settings),
+                                  paused=disclosure_reaccept_needed(settings)),
         "busy": state == "active",
         "pct": _bar_pct(run),
     }
@@ -312,11 +330,10 @@ async def schedule_card(s, settings) -> dict:
     one went. The status bar's tooltip is the run panel's step words (run_summary.step_words)."""
     from kestrel.analytics.run_summary import local_when
     from kestrel.services import run_schedule as rs
-    from kestrel.web.app import shown_run_settings
 
     # The run in flight, until it ends (#103), a mid-run switch included (#240); one object for
     # the mode and its model.
-    settings = shown_run_settings() or settings
+    settings = _settings_in_use(settings)
     sched, last = await rs.load(s)
     now_local = rs.local_now()
     nxt = rs.next_fire(sched, now_local, last)

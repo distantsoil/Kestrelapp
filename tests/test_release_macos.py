@@ -539,7 +539,7 @@ def test_the_existence_checks_read_booleans_and_the_real_values_reach_only_step_
         s for s in jobs["homebrew-tap"]["steps"] if "secrets.HOMEBREW_TAP_TOKEN }}" in str(s)
     )
     assert token_step["uses"].startswith("actions/checkout@")
-    assert token_step["with"]["repository"] == "distantsoil/homebrew-kestrel"
+    assert token_step["with"]["repository"] == "distantsoil/homebrew-tap"
     assert "env" not in token_step
 
 

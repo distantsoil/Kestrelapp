@@ -19,6 +19,7 @@ from sqlalchemy import select
 from kestrel.analytics.today import actions_due
 from kestrel.db.models import DocMaster, Evaluation, Opportunity, Org, Pursuit, VerdictOverride
 from kestrel.web import pipeline_view as pv
+from kestrel.web.announcements import REVIEW_HREF
 from kestrel.web.fit import GROUP_FAILED, GROUP_NEW
 from kestrel.web.queries import (
     OppFilters,
@@ -418,13 +419,21 @@ async def new_signals(s, *, limit: int = 3) -> dict[str, Any]:
 
 
 # -------------------------------------------------------------------------------- the strip
+ONLINE_PAUSED = (
+    "Kestrel now names more of what it sends. Review and approve it to go back online. Until "
+    "then, runs score on this computer."
+)
+
+
 def model_segment(
-    card: dict[str, Any], mode: str, *, fell_back: str | None = None
+    card: dict[str, Any], mode: str, *, fell_back: str | None = None, paused: bool = False
 ) -> dict[str, str]:
     """Segment 3: where the AI runs, in the three phrasings the spec gives. `card` is
     runs_page._model_card for the same settings `mode` (local, hosted or both) was read from, so
     the heading and the model name never disagree (#240). `fell_back`: a stored online choice
-    that could not be used (run_model.fell_back_note), shown in place of "local and private"."""
+    that could not be used (run_model.fell_back_note), shown in place of "local and private".
+    `paused`: it fell back because the disclosure must be accepted again, so the card says that
+    and opens the page where it is done (D-UI-40513)."""
     model = card.get("model") or ""
     provider = card.get("provider") or ""
     credit = card.get("left") or ""
@@ -437,6 +446,9 @@ def model_segment(
         bits = [provider, model, "BYOK", credit_short.replace("left", "credit left")]
         return {"title": "Online model, your key",
                 "detail": " · ".join(b for b in bits if b), "tone": ""}
+    if fell_back and paused:
+        return {"title": "Online models are paused", "detail": ONLINE_PAUSED, "tone": "warn",
+                "href": REVIEW_HREF}
     if fell_back:
         return {"title": "Model on this computer", "detail": fell_back, "tone": "warn"}
     return {"title": "Model on this computer",
