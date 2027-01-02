@@ -14,6 +14,7 @@ from html import unescape
 import httpx
 import pytest
 import respx
+from bs4 import BeautifulSoup
 
 from kestrel import config, paths
 from kestrel.llm import consent
@@ -150,7 +151,11 @@ def test_a_name_holding_markup_is_stored_encoded_and_shown_escaped():
 @pytest.mark.parametrize("name", ["x" * 41, "two\nlines", "tab\there", "nul\x00"])
 def test_a_name_too_long_or_with_control_characters_is_refused(name):
     with _client() as c:
-        assert "saved" not in _post(c, name=name).text
+        response = _post(c, name=name)
+        result = BeautifulSoup(response.text, "html.parser").select_one(
+            '[data-testid="st-key-result"]',
+        )
+        assert "st-res__t--bad" in result["class"] and "saved" not in result.get_text()
     assert not svc.services()
 
 
@@ -423,7 +428,11 @@ def test_a_backup_carries_no_service_and_a_restored_step_reaches_none(tmp_path):
 def test_http_and_an_address_with_a_login_are_refused(url):
     with _client() as c, respx.mock(assert_all_called=False) as router:
         for op in ("test", "save"):
-            assert "saved" not in _post(c, op, base_url=url).text
+            response = _post(c, op, base_url=url)
+            result = BeautifulSoup(response.text, "html.parser").select_one(
+                '[data-testid="st-key-result"]',
+            )
+            assert "st-res__t--bad" in result["class"] and "saved" not in result.get_text()
         assert not router.calls
     assert not svc.services() and not _env()
 

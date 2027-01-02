@@ -130,7 +130,6 @@
   "Use this hardware profile instead of the detected one.",
   "With --hosted: accept the online models disclosure without the prompt (what each tier sends is still printed). --yes never accepts it for you.",
   "With --hosted: offer only models priced at zero (OpenRouter).",
-  "With --hosted: openrouter (default), openmodel, anthropic or openai.",
   "With --hosted: the document selection model id.",
   "With --hosted: the tier1 (and trigger) model id.",
   "With --hosted: the tier2 (and tier3, frontier) model id.",
@@ -355,7 +354,6 @@
   "Drain the pipeline queue (Tier 1 then Tier 2) without a new Tier 0 sweep. Ctrl+C stops\n    gracefully.",
   "Dump the pipeline (opportunities with their latest evaluation) to json or csv.",
   "External backend name (default: the frontier's).",
-  "External backend name: frontier (OpenRouter), openmodel, anthropic or openai.",
   "FAILED",
   "Filter to a track.",
   "Force a single opportunity through Tier 1 then Tier 2, regardless of its current stage.",
@@ -565,6 +563,9 @@
 "kestrel/llm/egress.py" = [
   "",
   ", ",
+  # The Go inference guard compares the internal HTTP header with the saved key.
+  "Authorization",
+  "Bearer {}",
   "GET",
   "POST",
   "a blocking request is never an online inference request",

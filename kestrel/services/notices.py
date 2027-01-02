@@ -30,10 +30,15 @@ _RULE = "=" * 78
 
 def runtime_closure(root: str = "kestrel") -> list[md.Distribution]:
     """The installed distributions `root` needs at run time, extras followed where requested."""
+    return [dist for dist, _ in _runtime_metadata(root)]
+
+
+def _runtime_metadata(root: str) -> list[tuple[md.Distribution, md.PackageMetadata]]:
+    """Keep the metadata already parsed while walking the installed dependencies."""
     from packaging.requirements import InvalidRequirement, Requirement
     from packaging.utils import canonicalize_name
 
-    seen: dict[str, md.Distribution] = {}
+    seen: dict[str, tuple[md.Distribution, md.PackageMetadata]] = {}
     queue: list[tuple[str, frozenset[str]]] = [(root, frozenset())]
     done: set[tuple[str, frozenset[str]]] = set()
     while queue:
@@ -46,7 +51,8 @@ def runtime_closure(root: str = "kestrel") -> list[md.Distribution]:
             dist = md.distribution(name)
         except md.PackageNotFoundError:
             continue  # a marker-gated or optional dependency not installed here is not bundled
-        seen[canonicalize_name(dist.metadata["Name"])] = dist
+        meta = dist.metadata
+        seen[canonicalize_name(meta["Name"])] = (dist, meta)
         for raw in dist.requires or []:
             try:
                 req = Requirement(raw)
@@ -56,11 +62,10 @@ def runtime_closure(root: str = "kestrel") -> list[md.Distribution]:
             if req.marker is None or any(req.marker.evaluate(env) for env in envs):
                 queue.append((req.name, frozenset(req.extras)))
     seen.pop(canonicalize_name(root), None)  # Kestrel's own license is not a third-party notice
-    return sorted(seen.values(), key=lambda d: d.metadata["Name"].lower())
+    return sorted(seen.values(), key=lambda entry: entry[1]["Name"].lower())
 
 
-def _license_label(dist: md.Distribution) -> str:
-    meta = dist.metadata
+def _license_label(meta: md.PackageMetadata, texts: list[tuple[str, str]]) -> str:
     expr = meta.get("License-Expression")
     if expr:
         return expr
@@ -75,7 +80,7 @@ def _license_label(dist: md.Distribution) -> str:
     if first:
         return first[0][:80]
     # No metadata (python-jobspy): name it from the license file's title line, e.g. "MIT License".
-    for _fname, body in _license_texts(dist):
+    for _fname, body in texts:
         title = body.strip().splitlines()[0].strip()
         if 0 < len(title) <= 60 and "licen" in title.lower():
             return f"{title} (from the license file)"
@@ -150,11 +155,12 @@ def build_notices(model_notice: Path | None = None, runtime_notice: Path | None 
             "https://docs.python.org/3/license.html",
             "",
         ]
-    for dist in runtime_closure():
-        name, version = dist.metadata["Name"], dist.version
-        parts += [_RULE, f"{name} {version}", f"License: {_license_label(dist)}"]
-        home = dist.metadata.get("Home-page") or next(
-            (u.split(",", 1)[-1].strip() for u in dist.metadata.get_all("Project-URL") or []),
+    for dist, meta in _runtime_metadata("kestrel"):
+        name, version = meta["Name"], meta["Version"]
+        texts = _license_texts(dist)
+        parts += [_RULE, f"{name} {version}", f"License: {_license_label(meta, texts)}"]
+        home = meta.get("Home-page") or next(
+            (u.split(",", 1)[-1].strip() for u in meta.get_all("Project-URL") or []),
             None,
         )
         if home:
@@ -175,7 +181,6 @@ def build_notices(model_notice: Path | None = None, runtime_notice: Path | None 
             else None
         )
         parts.append(_RULE)
-        texts = _license_texts(dist)
         if texts:
             for fname, body in texts:
                 parts += [f"--- {fname} ---", body, ""]

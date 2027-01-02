@@ -316,6 +316,7 @@ files = [
     "kestrel/web/pages/runs_detail.py",
     "kestrel/web/pages/runs_page.py",
     "kestrel/web/pages/settings.py",
+    "kestrel/web/pages/settings_computer.py",  # BEGIN IMMEDIATE for subscription selection.
     "kestrel/web/pages/settings_data.py",
     "kestrel/web/pages/settings_extension.py",
     "kestrel/web/pages/settings_learn.py",

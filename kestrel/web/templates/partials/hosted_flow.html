@@ -18,7 +18,7 @@
    now (a credit hold, or the gate closed with their rows online), so scoring runs nowhere. #}
 {% set scoring_on_hold = 'Scoring is on hold until online models can be used again.' %}
 {% macro named(tiers) %}{% set n = [] %}{% for t in tiers %}{% set _ = n.append(step_names[t]) %}{% endfor %}{{ (n[:-1]|join(', ') ~ ' and ' ~ n[-1]) if n|length > 1 else n[0] }}{% endmacro %}
-{% macro figure(runs_online, held, sending, paused, has_provider, steps_sending, steps_blocked) %}
+{% macro figure(runs_online, held, sending, paused, has_provider, steps_sending, steps_blocked, using_plan=false, mixed=false) %}
 <figure class="ho-flow{{ ' is-on' if runs_online else '' }}" data-testid="hosted-flow">
   {# Lit only where scoring runs online. On, a send allowed and scoring on this computer: unlit
      with no note on it; the label's sentence says why (owner, 2026-11-25, D-PRIV-888). #}
@@ -26,6 +26,8 @@
   {# What scoring does when nothing is sent: stays here, or (both scoring steps held) on hold. #}
   {% set here_says = (scoring_on_hold ~ ' ' ~ deeper_confirm) if ('tier1' in steps_blocked and 'tier2' in steps_blocked) else local_says %}
   {% set flow_label = 'Your computer sends text over HTTPS, under your own key, to the provider you choose. ' ~ ('Sending now.' if runs_online else (here_says if sending else ('Held: ' ~ held_lead ~ ' ' ~ here_says if held else flow_note ~ '.'))) %}
+  {% set billing = 'Online' if mixed else 'Your plan' if using_plan else 'Your key' %}
+  {% if using_plan %}{% set flow_label = flow_label|replace(', under your own key,', '') %}{% endif %}
   <svg class="ho-flow__wide" viewBox="0 0 640 116" role="img" aria-label="{{ flow_label }}">
     <rect class="ho-f-box" x="1" y="14" width="170" height="88" rx="12"></rect>
     <g class="ho-f-ic" transform="translate(66 28)"><rect x="4" y="2" width="32" height="22" rx="3"></rect><path d="M0 30h40"></path></g>
@@ -40,7 +42,7 @@
     {% endif %}
     <rect class="ho-f-pill" x="258" y="40" width="116" height="36" rx="18"></rect>
     <g class="ho-f-lock" transform="translate(272 49)"><rect x="1" y="7" width="14" height="10" rx="2"></rect><path d="M4 7V4a4 4 0 0 1 8 0v3"></path></g>
-    <text class="ho-f-k" x="296" y="63">Your key</text>
+    <text class="ho-f-k" x="296" y="63">{{ billing }}</text>
     <rect class="ho-f-box" x="468" y="14" width="170" height="88" rx="12"></rect>
     <g class="ho-f-ic" transform="translate(531 30)"><path d="M12 26h22a9 9 0 0 0 0-18 13 13 0 0 0-25 3A8 8 0 0 0 12 26z"></path></g>
     <text class="ho-f-t" x="553" y="76" text-anchor="middle">Provider you choose</text>
@@ -61,7 +63,7 @@
     {% endif %}
     <rect class="ho-f-pill" x="92" y="129" width="116" height="36" rx="18"></rect>
     <g class="ho-f-lock" transform="translate(106 138)"><rect x="1" y="7" width="14" height="10" rx="2"></rect><path d="M4 7V4a4 4 0 0 1 8 0v3"></path></g>
-    <text class="ho-f-k" x="130" y="152">Your key</text>
+    <text class="ho-f-k" x="130" y="152">{{ billing }}</text>
     <rect class="ho-f-box" x="40" y="211" width="220" height="88" rx="12"></rect>
     <g class="ho-f-ic" transform="translate(126 216)"><path d="M12 26h22a9 9 0 0 0 0-18 13 13 0 0 0-25 3A8 8 0 0 0 12 26z"></path></g>
     <text class="ho-f-t" x="150" y="272" text-anchor="middle">Provider you choose</text>

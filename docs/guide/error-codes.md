@@ -55,10 +55,13 @@ This page is generated from Kestrel's list of codes by `scripts/error_codes_tabl
 | <a id="onl-003"></a>ONL-003 | **Nothing was sent: the send was not confirmed.** Kestrel sent nothing online because the dialog that says what will be sent was not confirmed. | Open the dialog again, read what would be sent, tick the box and confirm. |
 | <a id="onl-004"></a>ONL-004 | **Nothing was sent: the destination changed.** Kestrel sent nothing online because the model or online service changed after the dialog opened. | Press the button again to see what would be sent now, then confirm. |
 | <a id="onl-005"></a>ONL-005 | **Nothing was sent: confidential mode held it.** Kestrel sent nothing online because confidential mode is on and no current employer is chosen. | Choose your current employer in Settings, then try again. |
-| <a id="onl-006"></a>ONL-006 | **Nothing was sent: online models are off.** Kestrel sent nothing online because online models are off. | Turn on online models under Settings, Online models, or pick a model on this computer. |
+| <a id="onl-006"></a>ONL-006 | **Nothing was sent: online models are off.** Kestrel sent nothing online because online models are off. | Choose Accept and turn on online models under Settings, Online models, or pick a model on this computer. |
 | <a id="onl-007"></a>ONL-007 | **Online models cannot run yet.** You asked for a run on an online model, but online models are not ready to run, so Kestrel sent nothing. | Read the reason beside the code, finish that step under Settings, Online models, then try again. |
 | <a id="onl-008"></a>ONL-008 | **The online model list could not be shown.** Kestrel could not show the list of models for this online service. | Check that a key is saved for the service under Settings, This computer, and that this computer is online. Then try again. |
 | <a id="onl-009"></a>ONL-009 | **The key was not saved.** Kestrel refused to save what you entered as a key, so nothing was stored. | Paste the key again on one line, with no extra characters, and save it again. |
+| <a id="onl-010"></a>ONL-010 | **The subscription action could not be used.** Kestrel could not read the action for the online subscription, so nothing changed. | Open the subscription controls again and retry. |
+| <a id="onl-011"></a>ONL-011 | **Your ChatGPT plan has reached a usage limit.** The ChatGPT plan said its usage limit had been reached. | Check Usage in ChatGPT. When usage is available again, use Score again. |
+| <a id="onl-012"></a>ONL-012 | **Your Claude plan has reached a usage limit.** Claude Code said the plan had reached its usage limit. | Check usage in Claude. When usage is available again, use Score again. |
 
 ## Job sources and searches (SRC)
 

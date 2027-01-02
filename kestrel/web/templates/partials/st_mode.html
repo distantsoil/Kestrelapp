@@ -29,11 +29,48 @@
 
   {# What leaves this machine, for the choice made above (#274): the same picture as Settings >
      Online models, from the same rules, in every choice. #}
-  <div class="st-flow" data-testid="st-flow">{{ figure(flow.runs_online, flow.held, flow.sending, flow.paused, flow.has_provider, flow.steps_sending, flow.steps_blocked) }}</div>
+  <div class="st-flow" data-testid="st-flow">{{ figure(flow.runs_online, flow.held, flow.sending, flow.paused, flow.has_provider, flow.steps_sending, flow.steps_blocked, flow.using_plan, flow.mixed) }}</div>
 
   <div class="st-fold{% if choice != 'local' %} is-on{% endif %}" id="st-online"{% if choice == 'local' %} inert aria-hidden="true"{% endif %}>
-    <div class="st-pan">
-      <div class="st-kind">Online model</div>
+    <div>
+    {% if is_local(request) %}
+    <div class="st-pan" data-testid="st-subscriptions">
+      <div class="st-kind">Use an existing subscription</div>
+      {% if subscription_choice.stamp %}
+      <form class="st-plan-choice" hx-post="/settings/computer/subscription" hx-target="#st-mode"
+            hx-swap="outerHTML" hx-sync="#st-mode:drop" hx-disabled-elt="find button">
+        <input type="hidden" name="stamp" value="{{ subscription_choice.stamp }}">
+        <div class="k-field">
+          <label for="st-subscription-choice">Online subscription</label>
+          <span class="k-select"><select id="st-subscription-choice" name="plan" required>
+            <option value="" disabled{% if subscription_choice.selected not in ('claude', 'chatgpt') %} selected{% endif %}>{{ 'Using both subscriptions' if subscription_choice.selected == 'both' else 'Choose a subscription' }}</option>
+            <option value="claude"{% if subscription_choice.selected == 'claude' %} selected{% endif %}>Claude</option>
+            <option value="chatgpt"{% if subscription_choice.selected == 'chatgpt' %} selected{% endif %}>ChatGPT</option>
+          </select></span>
+        </div>
+        <button type="submit" class="k-btn k-btn--sm k-btn--primary">Apply</button>
+      </form>
+      <p class="st-note">To use both subscriptions, customize which model runs each step on the <a class="k-link" href="/models#mo-plan-choice">Models page</a>.</p>
+      {% endif %}
+      <div class="st-tiles">
+        {% for plan, label in [('claude', 'Claude'), ('chatgpt', 'ChatGPT')] %}
+          {% set connected = subscription_choice.connections[plan] %}
+          {% if connected %}
+          <button type="button" class="st-tile" aria-controls="st-plan-body" aria-pressed="false" data-st-plan-view="{{ plan }}"
+                  hx-get="/models/{{ plan }}" hx-target="#st-plan-body" hx-sync="#st-plan-body:replace"
+                  data-testid="st-plan-{{ plan }}-open"><span>{{ label }}</span><span class="st-dsm">Signed in</span></button>
+          {% else %}
+          <a class="st-tile" href="/models#mo-{{ plan }}-card" data-testid="st-plan-{{ plan }}-sign-in"><span>{{ label }}</span><span class="st-dsm">Signed out</span></a>
+          {% endif %}
+        {% endfor %}
+      </div>
+      <div id="st-plan-body" aria-live="polite"></div>
+      <div hidden hx-get="/settings/computer/mode" hx-trigger="chatgpt-models-saved from:body"
+           hx-target="#st-mode" hx-sync="#st-mode:replace" hx-swap="outerHTML"></div>
+    </div>
+    {% endif %}
+    <details class="st-pan st-det st-byok" data-testid="st-byok"{% if byok_open %} open{% endif %}>
+      <summary class="st-kind">Online model (BYOK) {{ st.sic('chevd', 'k-ic--sm') }}</summary>
       <div class="st-tiles" role="radiogroup" aria-label="Online service">
         {% for p in providers %}
         <button type="button" class="st-tile{% if p.id == selected %} is-on{% endif %}" role="radio" aria-checked="{{ 'true' if p.id == selected else 'false' }}" data-st-svc="{{ p.id }}" data-prefix="{{ p.prefix }}" data-testid="st-svc-{{ p.id }}"><span class="st-mono" aria-hidden="true">{{ p.mono }}</span><span class="st-svc-label">{{ p.label }}</span>{% if p.saved %}<span class="st-tilesaved" title="A key is saved">{{ st.sic('check', 'k-ic--sm') }}</span>{% endif %}</button>
@@ -94,7 +131,9 @@
       <p class="st-dsm" data-testid="speed-note">Free models, online or on your own computer, are often much slower than paid ones. A first scan can take an hour or more; Today shows the progress.</p>
       <details class="st-det"><summary>Show details</summary><pre>Other uses the OpenAI chat completions format. The service address and key live only in .env.
 Saved keys: {{ provider_names|join(', ') or 'none yet' }}</pre></details>
-      <div class="st-kind st-kind--gap">Where each step runs</div>
+    </details>
+    <div class="st-pan">
+      <div class="st-kind">Where each step runs</div>
       <div class="st-strip">
         {% for tier, name, what in steps %}
         {# A refused online call (credit hold, closed gate) reads Held (owner, item 79). #}
@@ -106,7 +145,8 @@ Saved keys: {{ provider_names|join(', ') or 'none yet' }}</pre></details>
         </div>
         {% endfor %}
       </div>
-      <p class="st-note" id="st-online-note" data-testid="st-online-note">{% if online_problem %}Online starts once this is done: {{ online_problem }}. Add a key above.{% endif %}</p>
+      <p class="st-note" id="st-online-note" data-testid="st-online-note">{% if online_problem %}Online starts once this is done: {{ online_problem }}.{% endif %}</p>
+    </div>
     </div>
   </div>
   {% endcall %}

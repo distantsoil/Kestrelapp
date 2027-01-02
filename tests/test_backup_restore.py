@@ -109,6 +109,15 @@ def test_backup_zip_contains_db_config_documents_never_env(tmp_path):
 
     dotenv = paths.dotenv_path()
     dotenv.write_text("KESTREL_SECRET=do-not-leak\n", encoding="utf-8")
+    private_files = {
+        "chatgpt_plan.json": b"fictional-chatgpt-credential",
+        ".chatgpt_plan-unfinished": b"fictional-interrupted-credential",
+        "claude_plan": b"a1b2c3d4e5f60123456789ab",
+    }
+    secrets = paths.secrets_dir()
+    secrets.mkdir(parents=True, exist_ok=True)
+    for filename, content in private_files.items():
+        (secrets / filename).write_bytes(content)
 
     docs_dir = paths.data_dir() / "documents"
     docs_dir.mkdir(parents=True, exist_ok=True)
@@ -128,8 +137,11 @@ def test_backup_zip_contains_db_config_documents_never_env(tmp_path):
             assert "documents/documents/resume.pdf" in names
             assert "documents/prep_packs/1_prep_pack.pdf" in names
             assert not any(".env" in n for n in names)  # secrets never leave the machine
+            assert not any(n.rsplit("/", 1)[-1] in private_files for n in names)
             for n in names:
-                assert b"do-not-leak" not in zf.read(n)
+                data = zf.read(n)
+                assert b"do-not-leak" not in data
+                assert not any(secret in data for secret in private_files.values())
     finally:
         dotenv.unlink(missing_ok=True)  # never leave a stray .env for other tests
 

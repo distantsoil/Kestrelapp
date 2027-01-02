@@ -327,7 +327,7 @@
 /* Health check and downloads action row (mockup .hact), stacked online setup button. */
 .mo-hact { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: -4px 0 4px; }
 .mo-line { margin: 0; }
-.mo-setup { display: flex; }
+.mo-setup { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 
 /* Not needed while Kestrel runs online (D-115): a greyed card with one plain line. Colors come
    from theme tokens only; the change eases in and reduced motion turns it off. */
@@ -376,3 +376,13 @@
 }
 /* A stable error code under a health check sentence. */
 .mo-code { display: block; margin-top: 2px; font-size: 12.5px; font-weight: 700; color: var(--muted); }
+
+#mo-online-form form:not(:has(option[value="opencode-go"]:checked)) .mo-go-notice { display: none; }
+
+.mo-claude, .mo-plan-connected { display: grid; gap: 10px; }
+.mo-claude > p, .mo-plan-connected > p { margin: 0; }
+.mo-plan-model label { display: flex; flex-flow: row wrap; align-items: center; gap: 8px; }
+.mo-plan-model .k-select, .mo-plan-model select { max-width: 100%; }
+.mo-plan-model label .k-select { min-width: 0; }
+.mo-plan-details > summary { cursor: pointer; font-size: 13px; color: var(--link-ink); }
+.mo-plan-details > :not(summary) { margin-block: 8px 0; }

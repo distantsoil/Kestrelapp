@@ -10,6 +10,7 @@ already on the machine, else a Playwright Chromium (tests/browser.py)."""
 from __future__ import annotations
 
 import os
+from datetime import date
 
 import pytest
 
@@ -61,7 +62,7 @@ def live(request, monkeypatch):
     does not depend on the machine."""
     from playwright.sync_api import Error, sync_playwright
 
-    from kestrel import paths
+    from kestrel import date_display, paths
     from kestrel.db import migrate
     from kestrel.llm.profiles import Hardware
     from kestrel.services import setup_state as ss
@@ -71,6 +72,8 @@ def live(request, monkeypatch):
         os="windows", gpu_vendor="nvidia", vram_gb=12.0, ram_gb=32.0))
     monkeypatch.setattr(ss, "probe_ollama", lambda settings, fresh=False: (
         "0.5.0", ["nomic-embed-text:latest"]))
+    # Keep the recommendation's date display in the same year as the seeded check.
+    monkeypatch.setattr(date_display, "pinned_day", lambda: date(2026, 10, 25))
     migrate.run_migrations(paths.db_path())
     seed_labels(9)
     seed_check(changes=1)

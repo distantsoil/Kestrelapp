@@ -4,12 +4,23 @@
    echoed; the route shows only its last four characters. #}
 <div id="mo-online-form" data-testid="mo-online-form">
   {% if on_message %}<p class="mo-msg {{ 'is-good' if on_ok else 'is-bad' }}" role="status"{% if not on_ok %} data-k-refused{% endif %} data-testid="mo-online-message">{{ on_message }}</p>{% endif %}
+  {% from "partials/plan_notices.html" import privacy %}{{ privacy() }}
+  <div class="mo-note"><b>Claude plan</b>
+    {% include "partials/models_claude.html" %}
+  </div>
+  <div class="mo-note"><b>ChatGPT plan</b>
+    <p>{% include "partials/models_plan_notice.html" %}</p>
+    {% include "partials/models_chatgpt_entry.html" %}
+  </div>
   {% call lo.fence(request) %}
   <form hx-post="/models/online/key" hx-target="#mo-online-body" hx-swap="innerHTML" autocomplete="off">
     <div class="k-field"><label for="mo-provider">Provider</label>
       <div class="k-select"><select id="mo-provider" name="provider" data-testid="mo-provider">
         {% for p in on_providers %}<option value="{{ p.id }}"{% if p.id == on_selected %} selected{% endif %}>{{ p.label }}{% if p.saved %} (key saved){% endif %}</option>{% endfor %}
       </select></div></div>
+    {% for p in on_providers if p.notice %}
+    <p class="mo-note mo-go-notice" role="status"><b>{{ p.label }}</b> {{ p.notice }}</p>
+    {% endfor %}
     {# A typed key is for the address shown on this page (issue 321). #}
     {% for sv in on_services %}<input type="hidden" name="address.{{ sv.id }}" value="{{ sv.address }}">{% endfor %}
     <div class="k-field"><label for="mo-key">Key</label>

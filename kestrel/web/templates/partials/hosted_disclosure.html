@@ -1,7 +1,7 @@
 {# The hosted-mode disclosure, shared by Settings > Hosted and the onboarding model step.
    Import it with context: it reads tier_sends. #}
-{% macro disclosure_text(modern=false) %}
-    <p class="warnbox u-m-04-0"{% if not modern %}{% endif %}><b>Read before turning this on. Online models send opportunity and profile text to a provider you choose, under your own key, automatically.</b>
+{% macro disclosure_text(modern=false, chatgpt=false, claude=false, mixed=false) %}
+    <p class="warnbox u-m-04-0"{% if not modern %}{% endif %}><b>{% if chatgpt or claude %}Read before turning this on. Online models send opportunity and profile text to a provider you choose automatically. {% if claude %}Claude plan. {% endif %}{% if chatgpt %}ChatGPT plan. {% endif %}{% from "partials/plan_notices.html" import allowance %}{{ allowance() }}{% else %}Read before turning this on. Online models send opportunity and profile text to a provider you choose, under your own key, automatically.{% endif %}</b>
     What leaves the machine, per online step:
     Tier 1 sends {{ tier_sends.tier1 }}.
     Tier 2 sends {{ tier_sends.tier2 }}.
@@ -12,26 +12,49 @@
     The provider's own retention rules apply to everything sent; Kestrel cannot recall it.
     OpenRouter free models may train on your inputs unless the data collection option below is set to deny, and with deny on there may be no free model left to route to.
     Your current employer is redacted only when confidential mode is on and you have chosen it (Settings > Privacy and access: Confidential mode). With confidential mode on and no employer chosen, the send is refused and the item is held in quarantine, not rejected.
-    {{ provider_reads }}
-    Keys stay on this machine and are never sent anywhere but the provider.</p>
+    {% if chatgpt or claude %}{{ provider_reads|replace(' Nothing else is sent.', '') }}{% else %}{{ provider_reads }}{% endif %}
+    {% if mixed or (not chatgpt and not claude) %}Keys stay on this machine and are never sent anywhere but the provider.{% endif %}</p>
 {% endmacro %}
 
 {# The short form (#273), from config.disclosure_summary (the step lines keyed like the record).
    Separate blocks, never one wall of text (owner, 2026-11-24). Reads disclosure_summary_data
    and the step names of hosted_flow.html. #}
-{% macro disclosure_summary() %}
+{% macro disclosure_steps(include_resume=true) %}
 {% from "partials/hosted_flow.html" import step_names %}
+<ul class="ho-summary__list">
+  {% for key, what in disclosure_summary_data.steps %}<li><b>{{ step_names[key] }}:</b> {{ what }}</li>
+  {% endfor %}{% if include_resume %}<li><b>{{ disclosure_summary_data.resume_text[0] }}:</b> {{ disclosure_summary_data.resume_text[1] }}</li>{% endif %}
+</ul>
+{% endmacro %}
+
+{% macro disclosure_summary(using_plan=false) %}
 <div class="ho-summary" data-testid="hosted-summary">
-  <p class="ho-summary__lead">{{ disclosure_summary_data.lead }}</p>
+  <p class="ho-summary__lead">{{ disclosure_summary_data.lead|replace(', under your own key', '') if using_plan else disclosure_summary_data.lead }}</p>
   <h3 class="ho-summary__h">What each step sends:</h3>
-  <ul class="ho-summary__list">
-    {% for key, what in disclosure_summary_data.steps %}<li><b>{{ step_names[key] }}:</b> {{ what }}</li>
-    {% endfor %}<li><b>{{ disclosure_summary_data.resume_text[0] }}:</b> {{ disclosure_summary_data.resume_text[1] }}</li>
-  </ul>
+  {{ disclosure_steps() }}
   <h3 class="ho-summary__h">Good to know:</h3>
   <ul class="ho-summary__list">
-    {% for line in disclosure_summary_data.good %}<li>{{ line }}</li>
+    {% for line in disclosure_summary_data.good %}<li>{{ line|replace(' Nothing else is sent.', '') if using_plan else line }}</li>
     {% endfor %}
   </ul>
 </div>
+{% endmacro %}
+
+{% macro subscription_disclosure(chatgpt=false, claude=false) %}
+<details class="mo-note mo-details" data-testid="subscription-disclosure">
+  <summary>What leaves this computer</summary>
+  <div class="ho-summary" data-testid="hosted-summary">
+    <p class="mo-note">{{ disclosure_summary_data.lead|replace(', under your own key', '') }}</p>
+    <p class="mo-note"><b>{{ disclosure_summary_data.resume_text[0] }}:</b> {{ disclosure_summary_data.resume_text[1] }}</p>
+    <p class="mo-note">{{ disclosure_summary_data.good[0] }}</p>
+  </div>
+  <details class="mo-note" data-testid="subscription-step-disclosure">
+    <summary>What each step sends:</summary>
+    {{ disclosure_steps(include_resume=false) }}
+  </details>
+  <details class="mo-note" data-testid="subscription-full-disclosure">
+    <summary>Full disclosure</summary>
+    {{ disclosure_text(modern=true, chatgpt=chatgpt, claude=claude) }}
+  </details>
+</details>
 {% endmacro %}

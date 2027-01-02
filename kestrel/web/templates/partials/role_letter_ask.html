@@ -8,7 +8,7 @@
   <div class="cl-ask__body">
     <h3>Send to an online model to draft your {{ noun }}?</h3>
     {% if held %}<p class="rl-quiet" role="status" data-testid="cover-letter-held"><b>On hold. Nothing was sent.</b> {% if held_why %}{{ held_why }}{% else %}The model or online service changed since you confirmed, so Kestrel stopped before sending. Check the details below and confirm again.{% endif %}</p>{% endif %}
-    <p class="rl-quiet">{{ route.provider }}, using your own credit. Kestrel would use <b>{{ route.model }}</b> to draft a {{ noun }} for {{ opp.title or 'this role' }}{% if opp.org_name %} at {{ opp.org_name }}{% endif %}. Nothing is sent until you press the button.</p>
+    <p class="rl-quiet">{% from "partials/plan_notices.html" import provider as billed_provider %}{{ billed_provider(route) }} Kestrel would use <b>{{ route.model }}</b> to draft a {{ noun }} for {{ opp.title or 'this role' }}{% if opp.org_name %} at {{ opp.org_name }}{% endif %}. Nothing is sent until you press the button.</p>
     <div class="cl-panel rl-send">
       <b>What will be sent</b>
       <ul>

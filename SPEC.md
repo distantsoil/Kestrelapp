@@ -1370,6 +1370,76 @@ pay directly; Kestrel ships no key and no proxy. The shipped external backends a
 | `openmodel` | openmodel.ai, `https://api.openmodel.ai/v1` | Responses (`/v1/responses`; its chat-completions endpoint was removed) | `OPENMODEL_API_KEY` |
 | `anthropic` | Anthropic (Claude API direct), `https://api.anthropic.com/v1` | Messages (`/v1/messages`, `x-api-key` + `anthropic-version`); structured output is `output_config.format` json_schema, never a forced tool call (current Claude models reject one); no sampling parameter is sent (the Claude 5 family rejects `temperature`); `max_tokens` has a floor of 8192 because default thinking counts against it; `stop_reason: refusal` or `max_tokens` quarantines at once with the reason, no repair, no retry | `ANTHROPIC_API_KEY` |
 | `openai` | OpenAI (API direct), `https://api.openai.com/v1` | chat completions with `max_completion_tokens` and a strict `response_format` json_schema; reasoning families (o-series, gpt-5) get no `temperature` and take `reasoning_effort`; the model list is filtered to chat families by id because it carries no capability or price data | `OPENAI_API_KEY` |
+| `opencode-go` | OpenCode Go, `https://opencode.ai/inference/go` (local review) | OpenAI-compatible chat at `/openai/v1/chat/completions`, JSON mode and local validation | `OPENCODE_GO_API_KEY` |
+
+**OpenCode Go (local review, D-HOSTED-40520).** Verify membership using the authenticated
+usage endpoint. Check the workspace catalog at setup and again before each send. Require
+text chat, explicit no training and a stated retention policy. Keep approval and the
+online switch separate from the key. A confirmed deeper read also needs an allowed
+catalog read. Use a fresh random session ID for each conversation. Only a retry or
+repair of that conversation reuses it. Recheck the saved destination and key across
+discovery before sending text. Never change provider on failure (D-HOSTED-40534).
+When API-key Connect finishes discovery, check that the key and the saved
+online routing, run choice and approval it would replace are still current.
+Keep a newer choice, pause or key rotation when an older Connect finishes
+late. Protect the OpenRouter free and training options and the OpenModel
+protocol that Connect can write even when assignments match (D-HOSTED-40538).
+
+**Subscription sign-in (local review, D-HOSTED-40517, -40521, -40522, -40526).**
+The goal for Claude and ChatGPT is one sign-in to select a subscription for all online
+steps. A supported subscription must work without a key or an assistant connection.
+A sign-in alone cannot grant permission to send work. Keep local work local in Both mode.
+Keep embeddings local. For the online-only profile use its built-in embedding route in
+place of the unconfigured default Ollama route. Respect explicit choices.
+
+Continue with ChatGPT sends account permissions and a device identifier. Finishing
+sign-in requests the account's available models. Neither operation sends job or resume
+content. Reuse the first assigned model still listed for this account, then its last
+saved plan model if still listed, otherwise the first visible model in service order.
+With current enabled online approval and available usage,
+save that choice for all five regular online steps and the separately confirmed deeper
+read. Never turn on a paused switch or approve the disclosure on return. Never replace
+a newer provider choice from an older login. A different account or billing route cannot
+inherit a pending confirmation. Respect existing usage holds. Use the person's Codex
+allowance, which may use credits. No fallback to API keys. Clear everything removes
+the local account and cancels sign-in even when the person keeps API keys. Explicit
+sign-out also attempts revocation. With a verified OpenID identity but no direct
+plan permission, keep only the registration for an explicit later sign-in.
+Keep the plan disconnected. A model-list permission refusal without evidence
+of revocation must not erase a working session (D-HOSTED-40533). Withhold model
+selection while discovery is pending or after access is refused. A verified grant
+without plan permission sets a local flag so the next deliberate reconnect can
+request consent again. Never request that prompt on routine sign-in (D-HOSTED-40534).
+The browser deadline limits arrival of a valid callback. After it arrives, bound
+the token exchange, identity check and storage separately. Cancel and sign-out
+still invalidate a late result. A browser launch failure must not consume or
+extend a retained registration from an expired code (D-HOSTED-40535).
+Accept the OAuth bearer token type case-insensitively on sign-in and refresh
+(RFC 6749 §5.1, D-HOSTED-40536).
+
+In the private review build (D-HOSTED-40532), Continue with Claude always
+starts the installed Claude Code client's browser login. An existing session
+alone cannot connect a new account to Kestrel. Check the subscription only
+after successful login. Keep the user's independent CLI session on disconnect.
+On Windows, look for the user-profile native install first, then the user
+and machine WinGet links. Use fixed install locations (D-HOSTED-40539).
+Use the active personal account for the same online assignments as ChatGPT, only
+with current online approval. Keep the previous supported Claude model for that
+account or default to Sonnet. Opus and Haiku are alternatives. For either plan the
+last choice belongs to that account's backend. It can preselect a supported option after
+switching providers. It cannot authorize a send, create a connection or resume a pause.
+Bind to the account and organization reported by the client and recheck before each prompt.
+A local client still sends work online. Require the same redaction, approval,
+sealing and deeper-read confirmation as any other online model. Keep the CLI's
+credentials outside Kestrel. Hold work on an account mismatch or usage limit.
+No key fallback or MCP. Disconnecting removes Kestrel's binding only.
+Use a fresh private system temporary directory for login, status and inference.
+If unavailable, stop before starting the client. Assume the client may include
+that directory path and the operating system version in provider requests
+(D-HOSTED-40531 and D-HOSTED-40532, local review). Include cache reads and
+cache writes once in Claude input totals. Only a confirmed refusal before
+output is eligible for the existing bounded retry policy.
+Provider terms, plan eligibility and billing remain open for release review.
 
 Any OpenAI-compatible chat-completions server can be added as `provider: generic`. Rules:
 

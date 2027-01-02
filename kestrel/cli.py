@@ -209,6 +209,9 @@ def doctor(
 
 # OWNER-ONLY DRAFT WORDING: the owner signs these off at the merge card (D-VRAM-3 round 11).
 # The help `kestrel models build --help` shows.
+PLAN_USAGE_LINE = "  usage       : {usage}"
+_BACKEND_HELP = ("External backend name: frontier (OpenRouter), openmodel, anthropic, openai or "
+                 "opencode-go.")
 MODELS_BUILD_HELP = ("Create the derived num_ctx models from each Modelfile, sent to Ollama "
                      "directly.")
 
@@ -522,7 +525,9 @@ async def _escalate(opportunity_id: int, *, confirm: bool, show_payload: bool) -
         raise typer.Exit(code=2)
 
     typer.echo("Deeper read PREVIEW (nothing has been transmitted):")
-    typer.echo(f"  destination : {preview.provider}  {preview.base_url}")
+    typer.echo(f"  destination : {preview.plan_label or preview.provider}  {preview.base_url}")
+    if preview.plan_cost:
+        typer.echo(PLAN_USAGE_LINE.format(usage=preview.plan_cost))
     typer.echo(f"  model       : {preview.model}")
     typer.echo(f"  confidential: {'ON (employer redacted)' if preview.confidential else 'off'}")
     typer.echo(f"  est. tokens : ~{preview.prompt_tokens_estimate} in")
@@ -625,9 +630,6 @@ def provider_test(
         return 0
 
     raise typer.Exit(asyncio.run(_go()))
-
-
-_BACKEND_HELP = "External backend name: frontier (OpenRouter), openmodel, anthropic or openai."
 
 
 @provider_app.command("set-key")

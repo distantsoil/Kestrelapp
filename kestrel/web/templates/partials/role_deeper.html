@@ -10,12 +10,13 @@
   {% set send_attrs = {'data-testid': 'deeper-send', 'data-rl-confirm': '', 'hx-post': '/opportunities/' ~ opp.id ~ '/role/deeper/send', 'hx-include': '#rl-deeper-form', 'hx-swap': 'none'} %}
   {% set actions = [{'label': 'Cancel', 'close': True}] %}
   {% if not preview.unavailable %}{% set actions = [{'label': 'Cancel', 'close': True}, {'label': 'Send for a deeper read', 'kind': 'primary', 'close': True, 'attrs': send_attrs}] %}{% endif %}
-  {% call modal('rl-deeper', 'Deeper read with a stronger model?', actions, static=True) %}
-    <p class="rl-quiet" data-testid="deeper-where">A one-off read by a bigger model on <b>{{ service }}</b>, using <b>{{ preview.model }}</b> and your own credit. Nothing is sent until you press Send.</p>
+  {% call modal('rl-deeper', 'Deeper read?' if preview.plan_label else 'Deeper read with a stronger model?', actions, static=True) %}
+    <p class="rl-quiet" data-testid="deeper-where">{% if preview.plan_label %}A one-off read on <b>{{ service }}</b>, using <b>{{ preview.model }}</b>.{% else %}A one-off read by a bigger model on <b>{{ service }}</b>, using <b>{{ preview.model }}</b> and your own credit.{% endif %} Nothing is sent until you press Send.</p>
     {% if preview.unavailable %}<p class="rl-warn" data-testid="deeper-unavailable">Preview only: {{ preview.unavailable }}</p>{% endif %}
     <div class="rl-send">
       <b>What will be sent</b>
       <ul>
+        {% if preview.plan_label == 'Claude plan' %}<li>{% include "partials/claude_metadata.html" %}</li>{% endif %}
         <li data-testid="deeper-sends">{{ sends[:1]|upper }}{{ sends[1:] }}.</li>
         {% if correction_lines %}<li data-testid="deeper-corrections">Your own corrections, because you stated them:
           <ul data-testid="deeper-correction-lines">{% for line in correction_lines %}<li>{{ line[2:] if line.startswith('- ') else line }}</li>{% endfor %}</ul></li>{% endif %}

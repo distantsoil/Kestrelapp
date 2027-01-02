@@ -1314,6 +1314,10 @@ SWEEP_REFUSES = {
     "/mock/session/{mock_session_id}/claim": REFUSES_FORM,
     "/mock/session/{mock_session_id}/end": REFUSES_NO_ROW,
     "/mock/session/{mock_session_id}/skip": REFUSES_NO_ROW,
+    # Their strict, stamped account forms reject the generic scoring fields before dispatch.
+    # test_plan_configuration_never_scores drives their supported writes from the real panels.
+    "/models/online/chatgpt": "400: needs a ChatGPT action stamp and only account form fields",
+    "/models/online/claude": "400: needs a Claude action stamp and only account form fields",
     "/onboarding/edit/{key}": REFUSES_NO_ROW,
     "/onboarding/models/action/{name}": REFUSES_NO_ROW,
     "/onboarding/models/mode": REFUSES_FORM,
@@ -1337,6 +1341,9 @@ SWEEP_REFUSES = {
     "/runs/start": REFUSES_STATE,
     "/settings/computer/action/{name}": REFUSES_NO_ROW,
     "/settings/computer/mode": REFUSES_FORM,
+    # The generic sweep selects no plan. test_plan_configuration_never_scores submits
+    # the real signed-in selector and verifies both providers without sending work.
+    "/settings/computer/subscription": "400: needs a subscription choice before dispatch",
     "/settings/roles/cutoffs": REFUSES_FORM,
     "/settings/roles/number": REFUSES_NOT_FOUND,
     "/settings/roles/rule": REFUSES_NOT_FOUND,
@@ -1542,6 +1549,127 @@ def test_no_route_queues_an_online_score_without_the_confirmed_lines(recorder, s
     assert not stale, f"LINES_PANELS entries no route reached when posted: {stale}"
     # `recorder` only keeps the network closed here: the sweep also posts `confirmed=1` to
     # consented actions that are not scoring (research, summaries), which may try a model.
+
+
+async def _plan_write_snapshot():
+    async with get_sessionmaker()() as s:
+        settings = (await s.execute(select(Setting.__table__).order_by(Setting.key))).all()
+        tasks = (await s.execute(select(Task.__table__).order_by(Task.id))).all()
+        return settings, tasks
+
+
+def _plan_form(page, action):
+    field = _soup(page.text).select_one(f'form input[name="op"][value="{action}"]')
+    return _hidden(field.find_parent("form")) if field else {}
+
+
+@pytest.mark.parametrize(("provider", "model"), [("chatgpt", "contract-plan"), ("claude", "opus")])
+def test_plan_configuration_never_scores(provider, model, recorder, sweep, monkeypatch):
+    """The closed forms refuse scoring fields, yet real model saves and disconnects are reached."""
+    import json
+    from unittest.mock import AsyncMock, Mock
+
+    from kestrel.llm import chatgpt_auth, chatgpt_plan, claude_cli, claude_plan, providers
+    from kestrel.services import claude_login
+    from kestrel.services.setting_overrides import load_settings_with_db
+    from kestrel.web.pages import models_ui
+
+    async def assignments():
+        async with get_sessionmaker()() as s:
+            return providers.online_assignments(await load_settings_with_db(s))
+
+    ids = _lines_world(monkeypatch)
+    account_id = "3" * 24
+    state = types.SimpleNamespace(connected=True)
+    account = types.SimpleNamespace(id=account_id, label="Invented account")
+
+    def disconnect():
+        state.connected = False
+
+    async def sign_out():
+        disconnect()
+
+    unexpected = Mock(side_effect=AssertionError("test: a native account command was started"))
+    unexpected_async = AsyncMock(side_effect=AssertionError("test: a plan request was made"))
+    catalog = AsyncMock(return_value={"contract-plan": "Invented plan model"})
+    monkeypatch.setattr(claude_login.session, "act", unexpected)
+    monkeypatch.setattr(claude_cli, "account_id", unexpected)
+    monkeypatch.setattr(claude_plan, "current", unexpected)
+    monkeypatch.setattr(claude_plan, "connect", unexpected)
+    monkeypatch.setattr(claude_cli, "complete", unexpected_async)
+    monkeypatch.setattr(chatgpt_auth, "start", unexpected_async)
+    monkeypatch.setattr(chatgpt_auth, "access_token", unexpected_async)
+    monkeypatch.setattr(chatgpt_auth, "current", lambda: account if state.connected else None)
+    monkeypatch.setattr(chatgpt_auth, "pending", lambda: False)
+    monkeypatch.setattr(chatgpt_auth, "generation", lambda: "contract-account")
+    monkeypatch.setattr(chatgpt_auth, "sign_out", sign_out)
+    monkeypatch.setattr(chatgpt_plan, "list_models", catalog)
+    monkeypatch.setattr(claude_plan, "binding", lambda: account_id if state.connected else None)
+    monkeypatch.setattr(claude_plan, "disconnect", disconnect)
+    monkeypatch.setattr(models_ui, "_chatgpt_catalog", None)
+
+    path = f"/models/online/{provider}"
+    sweep.route = path
+    backend = chatgpt_plan if provider == "chatgpt" else claude_plan
+    with TestClient(_build_app(), raise_server_exceptions=False) as c:
+        _correct(c, ids["strong"], LINE_A)
+        assert asyncio.run(_world_intact(ids))
+        approval = json.dumps(asyncio.run(_approval_json()))
+        assert approval != "{}"
+        before = asyncio.run(_plan_write_snapshot())
+        page = c.get(f"/models/{provider}")
+        if provider == "chatgpt":
+            page = c.post(path, data=_plan_form(page, "load"))
+        assert page.status_code == 200
+        assert catalog.await_count == int(provider == "chatgpt")
+        save = _plan_form(page, "save")
+        assert save.get("stamp") and save.get("op") == "save"
+        for extra in ({"online_approval": approval}, {"confirmed": "1"},
+                      {"corrections_digest": STALE_DIGEST}):
+            response = c.post(path, data={**save, "model": model, **extra})
+            assert (response.status_code, response.text) == (
+                400, f"Invalid {'ChatGPT' if provider == 'chatgpt' else 'Claude'} action.",
+            )
+        assert asyncio.run(_plan_write_snapshot()) == before
+        assert state.connected is True
+
+        saved = c.post(path, data={**save, "model": model})
+        assert saved.status_code == 200
+        assert saved.headers.get("HX-Trigger-After-Swap") == "chatgpt-models-saved"
+        assert asyncio.run(assignments()) == [
+            (backend.backend_name(account_id), model),
+        ] * len(providers.HOSTED_TIERS)
+        after_save = asyncio.run(_plan_write_snapshot())
+        assert after_save[1] == before[1]
+
+        selector_path = "/settings/computer/subscription"
+        sweep.route = selector_path
+        selector = _soup(c.get("/settings").text).select_one(f'form[hx-post="{selector_path}"]')
+        assert selector is not None
+        if provider == "chatgpt":
+            target, adapter, target_model = "claude", claude_plan, claude_plan.DEFAULT_MODEL
+        else:
+            target, adapter, target_model = "chatgpt", chatgpt_plan, "contract-plan"
+        switched = c.post(selector_path, data={**_hidden(selector), "plan": target})
+        assert switched.status_code == 200
+        message = _soup(switched.text).select_one('[data-testid="st-mode-message"]')
+        assert message.get_text(strip=True) == "Model saved for all online steps."
+        assert asyncio.run(assignments()) == [
+            (adapter.backend_name(account_id), target_model),
+        ] * len(providers.HOSTED_TIERS)
+        after_switch = asyncio.run(_plan_write_snapshot())
+        assert after_switch[1] == before[1]
+
+        sweep.route = path
+        disconnected = c.post(path, data=_plan_form(c.get(f"/models/{provider}"), "disconnect"))
+        assert disconnected.status_code == 200
+        assert disconnected.headers.get("HX-Trigger-After-Swap") == "chatgpt-models-saved"
+        assert state.connected is False
+        assert asyncio.run(_plan_write_snapshot()) == after_switch
+
+    assert sweep.confirms == [] and sweep.violations == []
+    assert recorder.llm == [] and recorder.http == []
+    assert unexpected.call_count == unexpected_async.call_count == 0
 
 
 def _rogue_app(ids, body):

@@ -4,10 +4,12 @@
    only under Show details. Polls every 2 seconds while work runs, then stops. #}
 {% import "partials/local_only.html" as lo with context %}
 {% import "partials/st_macros.html" as st with context %}
-<section class="k-card st-card{% if ck_choice == 'hosted' %} is-offline{% endif %}" id="st-chk" data-testid="st-chk"
-  hx-get="/settings/computer/checklist" hx-trigger="kestrel-setup-changed from:body{% if ck_live %}, every 2s{% endif %}" hx-swap="outerHTML">
+{% if ck_choice == 'hosted' %}
+<div id="st-chk" hidden hx-get="/settings/computer/checklist" hx-trigger="kestrel-setup-changed from:body" hx-swap="outerHTML" hx-sync="this:replace"></div>
+{% else %}
+<section class="k-card st-card" id="st-chk" data-testid="st-chk"
+  hx-get="/settings/computer/checklist" hx-trigger="kestrel-setup-changed from:body{% if ck_live %}, every 2s{% endif %}" hx-swap="outerHTML" hx-sync="this:replace">
   {% call st.head('Setup checklist', 'check') %}<span class="k-pill" data-testid="st-chk-tally">{{ ck_done }} of {{ ck_total }} steps ready</span>{% endcall %}
-  {% if ck_choice == 'hosted' %}<p class="st-dim">{{ st.sic('info', 'k-ic--sm') }}Not needed while you use only an online model.</p>{% endif %}
   <p class="st-dsm st-hw" data-testid="st-hardware">{{ hardware_line }}.{% if recommended_online %} An online model is the better fit for this computer: {{ recommended_reason }}.{% endif %}</p>
   {% if ck_low_spec %}<p class="st-note st-note--bad" role="alert" data-testid="st-lowspec">{{ ck_low_spec }}</p>{% endif %}
   {% if ck_message %}<p class="st-note st-note--{{ 'good' if ck_ok else 'bad' }}" role="status" data-testid="st-chk-message">{{ ck_message }}</p>{% endif %}
@@ -42,3 +44,4 @@
   <span id="st-rec-local" hx-swap-oob="true" class="k-pill k-pill--info st-rec" {% if recommended_online %}hidden{% endif %}>Recommended</span>
   <span id="st-rec-online" hx-swap-oob="true" class="k-pill k-pill--info st-rec" {% if not recommended_online %}hidden{% endif %}>Recommended</span>
 </section>
+{% endif %}

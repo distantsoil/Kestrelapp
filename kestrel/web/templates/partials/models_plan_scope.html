@@ -1,0 +1,30 @@
+{% from "partials/hosted_flow.html" import step_names %}
+{% macro model_picker(models, model, scoped, input_id='') %}
+<div class="k-field mo-note mo-plan-model">
+  <label{% if input_id %} for="{{ input_id }}"{% endif %}>{{ 'Model' if scoped else 'Model for all online steps' }}
+    <span class="k-select"><select{% if input_id %} id="{{ input_id }}"{% endif %} name="model" required>
+      {% for value, label in models.items() %}<option value="{{ value }}"{% if value == model %} selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select></span>
+  </label>
+</div>
+{% endmacro %}
+{% macro account_details() %}
+<details class="mo-plan-details" data-mo-plan-details>
+  <summary>Show details</summary>
+  {{ caller() }}
+</details>
+{% endmacro %}
+{% macro scope_picker(step) %}
+<details class="mo-note" data-mo-plan-scope{% if step %} open{% endif %}>
+  <summary>Online steps</summary>
+  <div class="k-field mo-note">
+    <label>Step
+      <span class="k-select"><select name="tier" required>
+        <option value="" disabled>Choose a step</option>
+        <option value="all"{% if not step %} selected{% endif %}>All online steps</option>
+        {% for value, label in step_names.items() %}<option value="{{ value }}"{% if step == value %} selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select></span>
+    </label>
+  </div>
+</details>
+{% endmacro %}

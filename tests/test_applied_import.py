@@ -808,9 +808,11 @@ def test_round_trip_export_add_a_row_by_hand_import_creates_only_the_new_row(mon
     first = ("Company,Role,Date,Status,Source\nAcme Corp,Planner,2026-09-30,applied,Board\n"
              "Birch Co,Analyst,2026-10-02,screening,Board\n")
     _import_file(client, first, **{"1": 1, "2": 1})
-    exported = client.get("/analytics/export/applications.csv").text.lstrip("﻿")
-    assert client.get("/analytics/export/applications.csv").text.lstrip("﻿") == exported
+    export_url = "/analytics/export/applications.csv?range=all"
+    exported = client.get(export_url).text.lstrip("﻿")
+    assert client.get(export_url).text.lstrip("﻿") == exported
     rows = list(csv.reader(io.StringIO(exported)))
+    assert len(rows) == 3
     assert rows[0][-1] == "Kestrel ID" and all(r[-1] for r in rows[1:])
     # Edit one title by hand, remove another row's ID, and add a brand new row.
     rows[1][0] = "Planner (senior)"

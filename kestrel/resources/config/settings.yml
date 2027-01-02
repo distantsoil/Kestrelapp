@@ -56,6 +56,14 @@ llm:
       json_mode: json_schema
       thinking_control: none
       external: true
+    opencode-go:
+      base_url: "https://opencode.ai/inference/go/openai/v1"
+      api_key_env: OPENCODE_GO_API_KEY
+      provider: opencode-go
+      protocol: chat_completions
+      json_mode: json_object
+      thinking_control: none
+      external: true
   tiers:
     # embed runs on Ollama (`local`) or in-process (`backend: inprocess, model: "all-MiniLM-L6-v2"`,
     # which the hosted_only profile selects). Vectors are keyed by model; a switch re-embeds.

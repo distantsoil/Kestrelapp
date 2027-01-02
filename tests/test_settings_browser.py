@@ -315,20 +315,186 @@ def test_the_page_mounts_unmounts_and_mounts_again_with_one_set_of_everything(li
         ctx.close()
 
 
-def test_switching_to_online_updates_the_setup_checklist_without_leaving_settings(live):
-    """D-UI-241: the checklist follows the Models choice on the same page, no reload."""
+def test_the_setup_checklist_is_only_visible_for_modes_that_use_local_models(live):
+    """D-UI-241: the checklist follows the run mode without leaving Settings."""
     ctx, page, errors = _page(live, "light", 1280, "#computer")
     try:
         page.wait_for_selector('#st-sec-computer:not([hidden]) .st-modes')
         page.wait_for_selector('#st-chk [data-testid="st-chk-tally"]')
-        assert page.locator("#st-chk.is-offline").count() == 0
-        page.locator('[data-testid="st-mode-online"]').click()
-        page.wait_for_selector("#st-chk.is-offline")
-        said = page.locator("#st-chk").inner_text()
-        assert "Not needed while you use only an online model" in said
-        page.locator('[data-testid="st-mode-local"]').click()
-        page.wait_for_function("!document.querySelector('#st-chk.is-offline')")
+        page.get_by_test_id("st-mode-online").click()
+        page.wait_for_selector("#st-chk[hidden]", state="attached")
+        assert not page.get_by_test_id("st-chk-tally").count()
+        page.get_by_test_id("st-mode-both").click()
+        page.get_by_test_id("st-chk-tally").wait_for()
+        page.get_by_test_id("st-mode-local").click()
+        page.get_by_test_id("st-chk-tally").wait_for()
         assert not errors
+    finally:
+        ctx.close()
+
+
+def test_one_button_accepts_the_online_disclosure(live):
+    from playwright.sync_api import expect
+
+    base, browser = live
+    ctx = browser.new_context()
+    try:
+        page = ctx.new_page()
+        page.goto(f"{base}/settings/hosted/review")
+        expect(page.get_by_test_id("hosted-disclosure-fold")).to_have_attribute("open", "")
+        form = page.get_by_test_id("hosted-turn-on")
+        expect(form.locator('input[name="ack"]')).to_have_count(0)
+        form.get_by_role("button", name="Accept and turn on online models").click()
+        expect(page.get_by_test_id("hosted-turn-off")).to_be_visible()
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize(("width", "theme"), [(390, "light"), (1280, "dark")])
+def test_settings_switches_between_signed_in_subscriptions(live, monkeypatch, width, theme):
+    import asyncio
+    from unittest.mock import AsyncMock, Mock
+
+    from playwright.sync_api import expect
+
+    from kestrel.config import HostedMode
+    from kestrel.llm import chatgpt_auth, chatgpt_plan, claude_plan, consent, providers
+    from kestrel.services import claude_login
+    from kestrel.web.pages import models_ui
+    from tests.test_hosted_mode import _db_settings
+    from tests.test_models_chatgpt import ACK, CATALOG, _seed
+    from tests.test_onboarding_browser import _in_thread
+
+    chatgpt = chatgpt_auth.Account("3" * 24, "Fictional account")
+    claude = "4" * 24
+    start_chatgpt, sign_out = AsyncMock(), AsyncMock()
+    start_claude, disconnect = Mock(), Mock()
+    monkeypatch.setattr(chatgpt_auth, "current", lambda: chatgpt)
+    monkeypatch.setattr(chatgpt_auth, "generation", lambda: chatgpt.id)
+    monkeypatch.setattr(chatgpt_auth, "start", start_chatgpt)
+    monkeypatch.setattr(chatgpt_auth, "sign_out", sign_out)
+    monkeypatch.setattr(claude_plan, "binding", lambda: claude)
+    monkeypatch.setattr(claude_plan, "disconnect", disconnect)
+    monkeypatch.setattr(claude_login, "_spawn", start_claude)
+    monkeypatch.setattr(chatgpt_plan, "list_models", AsyncMock(return_value=CATALOG))
+    monkeypatch.setattr(models_ui, "_chatgpt_lock", asyncio.Lock())
+    monkeypatch.setattr(models_ui, "_chatgpt_catalog_lock", asyncio.Lock())
+    monkeypatch.setattr(models_ui, "_chatgpt_catalog", None)
+    terms = HostedMode().disclosure_terms()
+    _in_thread(_seed, {
+        consent.CHOICE_KEY: "hosted",
+        consent.ENABLED_KEY: True,
+        consent.ACKED_AT_KEY: ACK,
+        consent.ACKED_TERMS_KEY: terms,
+    })
+
+    def confirm_assignment(backend, model):
+        settings = _db_settings()
+        assert providers.online_assignments(settings) == [
+            (backend, model),
+        ] * len(providers.HOSTED_TIERS)
+        assert settings.llm.hosted_mode.current_receipt() == (ACK, terms)
+
+    ctx, page, errors = _page(live, theme, width, "#computer")
+    try:
+        plans = page.get_by_test_id("st-subscriptions")
+        byok = page.get_by_test_id("st-byok")
+        selector = page.get_by_label("Online subscription")
+        expect(byok).to_have_attribute("open", "")
+        expect(byok.locator("summary").first).to_have_text("Online model (BYOK)")
+
+        def open_plan(name):
+            tile = page.get_by_test_id(f"st-plan-{name}-open")
+            expect(tile).to_contain_text("Signed in")
+            tile.click()
+            return tile
+
+        def save_model():
+            with page.expect_response(lambda response: response.url.endswith(
+                "/settings/computer/mode",
+            ) and response.request.method == "GET"):
+                plans.get_by_role("button", name="Save model choice").click()
+            expect(selector).to_have_value("claude")
+            expect(byok).not_to_have_attribute("open", "")
+
+        claude_tile = open_plan("claude")
+        expect(claude_tile).to_have_attribute("aria-pressed", "true")
+        plans.get_by_label("Model for all online steps").select_option("opus")
+        save_model()
+        _in_thread(confirm_assignment, claude_plan.backend_name(claude), "opus")
+        chatgpt_tile = open_plan("chatgpt")
+        expect(chatgpt_tile).to_have_attribute("aria-pressed", "true")
+        open_plan("claude")
+        expect(claude_tile).to_have_attribute("aria-pressed", "true")
+        expect(chatgpt_tile).to_have_attribute("aria-pressed", "false")
+        expect(selector).to_have_value("claude")
+        expect(plans.get_by_label("Model for all online steps")).to_have_value("opus")
+
+        def apply_subscription(name):
+            selector.select_option(name)
+            with page.expect_response(lambda response: response.url.endswith(
+                "/settings/computer/subscription",
+            ) and response.request.method == "POST"):
+                plans.get_by_role("button", name="Apply", exact=True).click()
+            expect(page.get_by_test_id("st-mode-message")).to_have_text(
+                "Model saved for all online steps.",
+            )
+            expect(selector).to_have_value(name)
+
+        apply_subscription("chatgpt")
+        _in_thread(confirm_assignment, chatgpt_plan.backend_name(chatgpt.id), next(iter(CATALOG)))
+        apply_subscription("claude")
+        _in_thread(confirm_assignment, claude_plan.backend_name(claude), "opus")
+        expect(chatgpt_tile).to_contain_text("Signed in")
+        byok.locator("summary").first.click()
+        expect(page.get_by_test_id("st-key")).to_be_visible()
+        expect(plans).to_be_visible()
+        assert plans.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+
+        page.goto(f"{live[0]}/models")
+        chatgpt_panel = page.locator("#models-chatgpt-inline")
+        claude_panel = page.get_by_test_id("models-claude")
+        chatgpt_panel.get_by_role("button", name="Load models").click()
+        chatgpt_model = chatgpt_panel.get_by_role("combobox", name="Model", exact=True)
+        claude_model = claude_panel.get_by_role("combobox", name="Model", exact=True)
+        for panel, model in ((claude_panel, claude_model), (chatgpt_panel, chatgpt_model)):
+            expect(panel.get_by_text("Signed in", exact=True)).to_be_visible()
+            expect(panel.get_by_text("Uses your plan allowance and may use credits.",
+                                     exact=True)).to_be_visible()
+            expect(model).to_be_visible()
+            expect(panel.locator("[data-mo-plan-details]")).not_to_have_attribute("open", "")
+        aligned = abs(claude_model.bounding_box()["y"] - chatgpt_model.bounding_box()["y"]) < 2
+        assert aligned == (width >= 1280)
+        assert chatgpt_model.evaluate("""el => Math.abs(
+            el.parentElement.getBoundingClientRect().width - el.getBoundingClientRect().width
+        ) < 1""")
+        page.get_by_test_id("mo-use-both").click()
+        expect(claude_panel.locator("[data-mo-plan-scope]")).to_have_attribute("open", "")
+        step = chatgpt_panel.get_by_role("combobox", name="Step", exact=True)
+        expect(step).to_have_value("")
+        step.select_option("tier1")
+        chatgpt_model.select_option("synthetic-a")
+        chatgpt_panel.get_by_role("button", name="Save model choice").click()
+        expect(page.get_by_test_id("mo-use-both")).to_have_attribute("aria-current", "true")
+
+        def confirm_mixed_assignment():
+            settings = _db_settings()
+            assert providers.online_assignments(settings) == [
+                (chatgpt_plan.backend_name(chatgpt.id), "synthetic-a"),
+                *[(claude_plan.backend_name(claude), "opus")] * (len(providers.HOSTED_TIERS) - 1),
+            ]
+            assert settings.llm.hosted_mode.current_receipt() == (ACK, terms)
+
+        _in_thread(confirm_mixed_assignment)
+        page.get_by_test_id("mo-use-chatgpt").click()
+        expect(page.get_by_test_id("mo-use-chatgpt")).to_have_attribute("aria-current", "true")
+        _in_thread(confirm_assignment, chatgpt_plan.backend_name(chatgpt.id), "synthetic-a")
+        page.get_by_test_id("mo-use-claude").click()
+        expect(page.get_by_test_id("mo-use-claude")).to_have_attribute("aria-current", "true")
+        _in_thread(confirm_assignment, claude_plan.backend_name(claude), "opus")
+        for action in (start_chatgpt, sign_out, start_claude, disconnect):
+            action.assert_not_called()
+        assert not errors, errors
     finally:
         ctx.close()
 

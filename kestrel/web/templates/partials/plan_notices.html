@@ -1,0 +1,19 @@
+{# Only for subscription sign-in. The per-step disclosure and approval remain separate. #}
+{% macro privacy() -%}
+<p class="k-muted" data-testid="subscription-privacy">For the most privacy, run the model on your computer. If that isn’t practical, you can use Claude or ChatGPT to match jobs, suggest job titles, tailor your resume and draft cover letters. Depending on the task, Kestrel may send Anthropic or OpenAI your full resume text, profile details, job history, job descriptions and research. Your provider’s privacy policies and your account settings apply.</p>
+{%- endmacro %}
+{% macro selection() -%}
+If online models are on and your approval is current, signing in selects this plan for all online steps. Deeper reads still ask first.
+{%- endmacro %}
+{% macro allowance() -%}Uses your plan allowance and may use credits.{%- endmacro %}
+{% macro cost(routes, credit=none, each=false) -%}
+  {%- for name in routes|selectattr('plan')|map(attribute='plan')|unique -%}
+    {{ name }}. {{ allowance() }}{{ ' ' }}
+  {%- endfor -%}
+  {%- if routes|rejectattr('plan')|list -%}
+    Cost: charged to your own key{% if credit %}. {{ credit }}{% endif %}{% if each %}, for each role it scores{% endif %}.
+  {%- endif -%}
+{%- endmacro %}
+{% macro provider(route) -%}
+{{ route.provider }}{% if route.plan %}. {{ allowance() }}{% else %}, using your own credit.{% endif %}
+{%- endmacro %}

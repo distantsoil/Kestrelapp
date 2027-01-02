@@ -77,6 +77,14 @@ _EXC_NAMES = {"exc", "e", "err", "ex"}
 # error). Anything NOT here that formats an exception into a response fails this test, so a new
 # site has to go through plain_error / fixed_reason / task_failure_text or be argued for here.
 _AUTHORED_SITES = (  # (file, the start of the source line)
+    # Authentication and catalog decisions select fixed copy. The adapter uses structured
+    # error fields to choose an existing sentence, never the provider's diagnostic message.
+    ("pages/models_ui.py",
+     "ok, message = False, str(exc)  # Authored PlanError from sign-in catalog discovery."),
+    ("pages/models_ui.py",
+     "ok, message = False, str(exc)  # Authored PlanError from Models account actions."),
+    ("pages/settings_computer.py",
+     "return False, str(exc)  # Authored PlanError from the subscription catalog."),
     ("app.py", 'if "locked" not in str(exc)'),
     ("deps.py", 'if "locked" in str(exc)'),
     ("errors.py", "return str(exc)"),

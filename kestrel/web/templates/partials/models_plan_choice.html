@@ -1,0 +1,21 @@
+<div id="mo-plan-choice"{% if not subscription_choice.stamp or not is_local(request) %} hidden{% endif %}>
+  {% if subscription_choice.stamp and is_local(request) %}
+  <section class="k-card mo-card" aria-label="Online subscription">
+    <form class="mo-actions" hx-post="/settings/computer/subscription" hx-target="#mo-plan-choice"
+          hx-swap="outerHTML" hx-sync="this:drop" hx-disabled-elt="find button">
+      <input type="hidden" name="stamp" value="{{ subscription_choice.stamp }}">
+      <input type="hidden" name="surface" value="models">
+      {% for plan, label in [('claude', 'Claude'), ('chatgpt', 'ChatGPT')] %}
+      <button class="k-btn{% if subscription_choice.selected == plan %} k-btn--primary{% endif %}"
+              type="submit" name="plan" value="{{ plan }}"
+              {% if subscription_choice.selected == plan %}aria-current="true"{% endif %}
+              data-testid="mo-use-{{ plan }}">Use {{ label }} for all online steps</button>
+      {% endfor %}
+      <a class="k-btn{% if subscription_choice.selected == 'both' %} k-btn--primary{% endif %}"
+         href="#mo-plan-controls" data-mo-use-both data-testid="mo-use-both"
+         {% if subscription_choice.selected == 'both' %}aria-current="true"{% endif %}>Use both</a>
+    </form>
+    {% if plan_message %}<p class="mo-msg {{ 'is-good' if plan_ok else 'is-bad' }}" role="status">{{ plan_message }}</p>{% endif %}
+  </section>
+  {% endif %}
+</div>

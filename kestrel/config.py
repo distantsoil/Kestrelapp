@@ -104,6 +104,10 @@ class HostedModelCaps(BaseModel):
 
 
 INPROCESS_ENGINE = "inprocess"
+OPENCODE_GO_BASE = "https://opencode.ai/inference/go"
+OPENCODE_GO_ENV = "OPENCODE_GO_API_KEY"
+CHATGPT_PLAN_URL = "https://api.openai.com/v1"
+CHATGPT_ACCOUNT_ID = re.compile(r"[a-f0-9]{24}")
 
 
 def one_address(value: Any) -> Any:
@@ -116,7 +120,7 @@ def one_address(value: Any) -> Any:
 
 class BackendConfig(BaseModel):
     # `external` is read as a property (below): the declared flag OR an address on the internet.
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, hide_input_in_errors=True)
 
     # Empty for the in-process engine, which has no endpoint.
     base_url: str = ""
@@ -126,7 +130,7 @@ class BackendConfig(BaseModel):
     # "inprocess" is the bundled CPU embedding model (kestrel.llm.inprocess_embed, SPEC.md 8.1.1):
     # it serves the embed tier only, never sends anything anywhere, and needs no Ollama. The
     # shipped settings.yml defines it as the backend named `inprocess`.
-    engine: Literal["http", "inprocess"] = "http"
+    engine: Literal["http", "inprocess", "claude-code"] = "http"
     api_key: str | None = None
     api_key_env: str | None = None
     json_mode: Literal["json_schema", "json_object"] = "json_schema"
@@ -154,7 +158,16 @@ class BackendConfig(BaseModel):
     # the Claude API direct (Messages protocol, x-api-key, output_config structured output, no
     # sampling parameters); "openai" is the OpenAI API direct (chat completions with
     # max_completion_tokens and a strict json_schema response_format).
-    provider: Literal["generic", "openrouter", "openmodel", "anthropic", "openai"] = "generic"
+    provider: Literal[
+        "generic", "openrouter", "openmodel", "anthropic", "openai", "chatgpt", "opencode-go",
+        "claude-code"
+    ] = "generic"
+    # A local account binding only. Authentication material lives in the plan credential store.
+    chatgpt_account_id: str | None = None
+    claude_account_id: str | None = None
+    # A picker preference only. Never a route, grant or substitute for a live model list.
+    last_plan_model: str | None = Field(default=None, max_length=128, repr=False,
+                                        exclude_if=lambda value: value is None)
     hosted: HostedOptions = HostedOptions()
     # The kind of model server at a home-network address the person added on the Models page
     # (kestrel.services.lan_servers): it sets the JSON and thinking presets above and decides
@@ -167,7 +180,7 @@ class BackendConfig(BaseModel):
         """True when a call here can leave the local network: the declared flag, or a base URL
         whose ADDRESS is on the internet (kestrel.netloc). The flag can no longer make an internet
         address look local (D-LLM-15); a loopback or home-network server is not external."""
-        if self.external_flag:
+        if self.external_flag or self.provider in ("chatgpt", "opencode-go", "claude-code"):
             return True
         if self.engine != "http" or not (self.base_url or "").strip():
             return False
@@ -178,6 +191,65 @@ class BackendConfig(BaseModel):
     @external.setter
     def external(self, value: bool) -> None:
         self.external_flag = bool(value)
+
+    def plan_account(self) -> str | None:
+        """The plan binding only when the backend still has its fixed transport shape."""
+        account_id = self.chatgpt_account_id
+        if (
+            self.provider == "chatgpt"
+            and isinstance(account_id, str) and CHATGPT_ACCOUNT_ID.fullmatch(account_id)
+            and self.base_url == CHATGPT_PLAN_URL
+            and self.engine == "http" and self.protocol == "responses" and self.external_flag
+            and self.api_key is None and self.api_key_env is None
+            and not self.extra_headers and self.server_kind is None
+            and not self.requires_num_ctx_modelfile
+        ):
+            return account_id
+        return None
+
+    def claude_account(self) -> str | None:
+        """The native Claude Code route cannot be redirected or supplied an API key."""
+        account = self.claude_account_id
+        if (
+            self.provider == self.engine == "claude-code"
+            and isinstance(account, str) and re.fullmatch(r"[a-f0-9]{24}", account)
+            and self.base_url == "" and self.protocol == "messages" and self.external_flag
+            and self.api_key is None and self.api_key_env is None
+            and not self.extra_headers and self.server_kind is None
+            and not self.requires_num_ctx_modelfile and self.chatgpt_account_id is None
+        ):
+            return account
+        return None
+
+    @model_validator(mode="after")
+    def _validate_claude_backend(self) -> BackendConfig:
+        if self.claude_account_id is not None or "claude-code" in (self.engine, self.provider):
+            if self.claude_account() is None:
+                raise ValueError("invalid Claude plan backend")
+        return self
+
+    def valid_go_backend(self) -> bool:
+        """The Go key stays on the fixed Go route, including after a settings edit."""
+        return (
+            self.provider == "opencode-go" and self.base_url == OPENCODE_GO_BASE + "/openai/v1"
+            and self.api_key_env == OPENCODE_GO_ENV and self.external_flag
+            and self.engine == "http" and self.protocol == "chat_completions"
+            and not self.extra_headers and self.server_kind is None
+        )
+
+    @model_validator(mode="after")
+    def _validate_go_backend(self) -> BackendConfig:
+        if self.provider == "opencode-go" or self.api_key_env == OPENCODE_GO_ENV:
+            if not self.valid_go_backend():
+                raise ValueError("invalid OpenCode Go backend")
+        return self
+
+    @model_validator(mode="after")
+    def _validate_chatgpt_backend(self) -> BackendConfig:
+        if ((self.provider == "chatgpt" and self.plan_account() is None)
+                or (self.provider != "chatgpt" and self.chatgpt_account_id is not None)):
+            raise ValueError("invalid ChatGPT plan backend")
+        return self
 
     @model_validator(mode="after")
     def _no_online_key_on_a_local_backend(self) -> BackendConfig:
@@ -212,6 +284,8 @@ class BackendConfig(BaseModel):
         """netloc.THIS_COMPUTER, LOCAL_NETWORK or INTERNET for this backend's address."""
         from kestrel import netloc
 
+        if self.engine == "claude-code" or self.provider == "claude-code":
+            return netloc.INTERNET
         if self.engine != "http":
             return netloc.THIS_COMPUTER
         loc = netloc.classify_url(self.base_url)
@@ -454,6 +528,12 @@ class HostedMode(BaseModel):
             "sends": {k: v.format(t1=t1, t2=t2) for k, v in sends.items()},
             "provider_reads": HOSTED_PROVIDER_READS,
         }
+
+    def current_receipt(self) -> tuple[str, dict[str, Any]] | None:
+        """The original receipt for resuming an explicitly paused, still-current approval."""
+        if self.acknowledgement_current and self.acknowledged_at and self.acknowledged_terms:
+            return self.acknowledged_at, self.acknowledged_terms
+        return None
 
     @property
     def acknowledgement_current(self) -> bool:
@@ -1205,9 +1285,8 @@ HOSTED_MAX_TOKENS: dict[str, int] = {
 # paused, and the provider-reads notice. Its controls carry these names.
 ONLINE_CONSENT_HOW = (
     "under Settings > Online models (linked from Settings > This computer), read what is sent, "
-    "tick I understand what each online step sends and press Turn on online models, or Connect "
-    "if "
-    "no provider is set up yet"
+    "then press Accept and turn on online models. To connect with an API key, tick "
+    "I understand what each online step sends and press Connect"
 )
 
 HOSTED_DISCLOSURE_CHANGED = (

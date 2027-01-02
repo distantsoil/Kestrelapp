@@ -98,11 +98,14 @@ async def _summary_ctx(
 async def _ask_dialog(session: AsyncSession, org: Org, settings: Any) -> dict[str, Any]:
     """What an online refresh sends, in the operator's words. The Tier 2 line is the text they
     acknowledged for online use (`disclosure_terms`), shown under Show details."""
+    from kestrel.services.online_consent import plan_label
+
     record = await osum.load_record(session, org.id)
     terms = settings.llm.hosted_mode.disclosure_terms()["sends"]
     return {
         "model": _online_model(settings, True),
         "service": backend_label(settings.llm.tiers["tier2"].backend, address=True),
+        "plan": plan_label(settings, "tier2"),
         "dest": destination_id(settings, "tier2"),
         "pages": int((record or {}).get("source_count") or 0),
         "tier2_line": terms.get("tier2", ""),

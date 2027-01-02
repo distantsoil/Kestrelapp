@@ -162,6 +162,9 @@ UNSERVED: dict[tuple[str, str], tuple[int, str, str]] = {
         (400, BODY, "slot_key and variant_key are required"),
     ("POST", "/settings/computer/mode"):
         (400, BODY, "Choose one of the three."),
+    ("POST", "/settings/computer/subscription"):
+        (400, BODY, "the generic form selects no plan. The signed-in selector uses a stamp "
+                    "for the two current account bindings and the online model assignments"),
     ("GET", "/settings/data/applied/copy/{token}"):
         (404, STATE, "That copy is no longer kept. Import the file"),
     ("POST", "/settings/roles/cutoffs"):

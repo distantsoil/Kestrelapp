@@ -54,7 +54,13 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "kestrel"
 
 # ------------------------------------------------------------------------------ 1. inventory
-SEND_CALLS = ("run_prompt_hosted", "run_prompt", "run_guarded", "run_doc_select")
+SEND_CALLS = ("run_prompt_hosted", "run_prompt", "run_guarded", "run_doc_select",
+              "client.complete", "send_claude", "claude_cli.complete")
+
+CLAUDE_BOUNDARIES = {
+    "kestrel/llm/client.py::_complete_claude": {"send_claude"},
+    "kestrel/llm/egress.py::send_claude": {"claude_cli.complete"},
+}
 
 # The plumbing every send passes through; not send sites themselves.
 INTERNAL = {
@@ -62,7 +68,7 @@ INTERNAL = {
     "kestrel/llm/guard.py::run_prompt",
     "kestrel/llm/guard.py::run_doc_select",
     "kestrel/pipeline/_shared.py::run_prompt_hosted",  # the shared wrapper itself
-}
+} | set(CLAUDE_BOUNDARIES)
 
 # Sites that hand their client to the shared wrapper, which plans from that client and encodes
 # the messages before the send. Covered by `test_the_wrapper_*` on every tier.
@@ -130,7 +136,11 @@ class _Visit(ast.NodeVisitor):
                 else fn.attr if isinstance(fn, ast.Attribute) else "")
         if name == "complete" and isinstance(fn, ast.Attribute):
             # A task queue's `complete(task_id)` marks a task done; it sends nothing.
-            name = "" if "queue" in ast.unparse(fn.value).lower() else "client.complete"
+            receiver = ast.unparse(fn.value)
+            if receiver == "claude_cli":
+                name = "claude_cli.complete"
+            else:
+                name = "" if "queue" in receiver.lower() else "client.complete"
         self.out.append((f"{self.rel}::{'.'.join(self.stack) or '<module>'}", name, node))
         self.generic_visit(node)
 
@@ -147,7 +157,7 @@ def _calls() -> list[tuple[str, str, ast.Call]]:
 def _send_sites() -> dict[str, set[str]]:
     sites: dict[str, set[str]] = {}
     for site, callee, _call in _calls():
-        if callee in SEND_CALLS or callee == "client.complete":
+        if callee in SEND_CALLS:
             sites.setdefault(site, set()).add(callee)
     return sites
 
@@ -177,6 +187,12 @@ def test_a_wrapped_site_sends_only_through_the_wrapper_with_its_own_client():
 def test_the_only_client_boundary_is_the_guard():
     boundary = {s for s, callees in _send_sites().items() if "client.complete" in callees}
     assert boundary == {"kestrel/llm/guard.py::run_guarded"}, boundary
+
+
+def test_claude_dispatch_and_native_submission_have_one_owner_each():
+    names = {"send_claude", "claude_cli.complete"}
+    found = {site: callees & names for site, callees in _send_sites().items() if callees & names}
+    assert found == CLAUDE_BOUNDARIES
 
 
 def test_every_plan_names_the_sending_client():
@@ -211,6 +227,72 @@ def test_every_direct_site_plans_from_its_client():
 
 
 # -------------------------------------------------------------------------------- 3. behavior
+@pytest.mark.parametrize(("change", "attempt"), [
+    ("none", 0), ("approval", 1), ("approval", 2), ("destination", 1), ("destination", 2),
+    ("privacy", 1), ("privacy", 2),
+])
+@pytest.mark.asyncio
+async def test_claude_checks_at_native_handoff_on_the_first_send_and_repair(
+    monkeypatch, change, attempt,
+):
+    import httpx
+    from pydantic import BaseModel
+
+    from kestrel.llm import claude_cli, claude_plan, consent
+    from kestrel.llm.guard import run_guarded
+    from kestrel.pipeline._shared import SendPlan
+    from kestrel.privacy import Employer
+    from tests.test_claude_inference import ACCOUNT, MODEL
+    from tests.test_claude_inference import _settings as claude_settings
+
+    class Answer(BaseModel):
+        eligible: bool
+
+    settings = claude_settings()
+    boundary = Boundary()
+    reached = []
+    state = {"approved": True, "privacy": True}
+
+    async def approval(_settings):
+        if state["approved"]:
+            return consent.ALLOWED
+        return consent.Decision(False, "switched_off", "Paused in the test.")
+
+    def privacy():
+        return None if state["privacy"] else "Privacy changed in the test."
+
+    async def native(account, model, messages, _schema, _timeout, before_send):
+        reached.append((account, model))
+        if len(reached) == attempt:
+            if change == "approval":
+                state["approved"] = False
+            elif change == "destination":
+                settings.llm.tiers["tier1"].model = "opus"
+            elif change == "privacy":
+                state["privacy"] = False
+        await before_send()
+        boundary.sent.append("\n".join(m["content"] for m in messages))
+        return ("{}" if len(reached) == 1 else '{"eligible":true}', 9, 4)
+
+    async def no_http(_client, _request):
+        pytest.fail("Claude work reached an HTTP transport")
+
+    monkeypatch.setattr(claude_plan, "connected", lambda account: account == ACCOUNT)
+    monkeypatch.setattr(claude_cli, "complete", native)
+    monkeypatch.setattr(consent, "inference_now", approval)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", no_http)
+    plan = SendPlan(external=True, mapping=EmployerMap([Employer(EMPLOYER, "Invented employer")]),
+                    again=privacy)
+    messages, seal = plan.seal([{"role": "user", "content": f"Review a role at {EMPLOYER}."}])
+    result = await run_guarded(LLMClient(settings), tier="tier1", messages=messages,
+                               model_cls=Answer, seal=seal)
+    assert result.ok is (change == "none")
+    assert reached == [(ACCOUNT, MODEL)] * (2 if change == "none" else attempt)
+    assert len(boundary.sent) == (2 if change == "none" else attempt - 1)
+    assert boundary.named() == []
+    assert boundary.coded() is bool(boundary.sent)
+
+
 ALL_TIERS = (*TIERS, "frontier")
 RESUME = f"""# Jordan Vale
 

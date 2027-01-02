@@ -18,6 +18,7 @@ import json
 import re
 import socket
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
@@ -27,7 +28,7 @@ import httpx
 from kestrel import netloc
 from kestrel.config import BackendConfig, HostedModelCaps, JsonMode, Settings
 from kestrel.errors import PROVIDER_DECLINED_PREFIX
-from kestrel.llm import credit, egress, engine_cycle
+from kestrel.llm import chatgpt_plan, claude_plan, credit, egress, engine_cycle, opencode_go
 from kestrel.llm.credit import OutOfCredit
 
 if TYPE_CHECKING:
@@ -783,6 +784,10 @@ def _never_left(exc: BaseException) -> bool:
     egressed: re-sending operator data off-machine is the one error that cannot be undone."""
     import httpx
 
+    # Another request may have put the plan on hold while this request checked consent.
+    # The door reports whether it stopped this send before handing it to the transport.
+    if isinstance(exc, (ChatGPTPlanLimit, ClaudePlanLimit)):
+        return exc.sent is False
     # A transport failure that is NOT a connect-phase failure.
     if isinstance(exc, ProviderError):
         return False
@@ -1272,6 +1277,18 @@ class OnlineSendHeld(ExternalBackendError):
         self.repair_refusal = repair_refusal
 
 
+class ChatGPTPlanLimit(OutOfCredit):
+    """The app-specific plan limit follows the worker's existing non-retrying hold path."""
+
+    code = "ONL-011"
+
+
+class ClaudePlanLimit(OutOfCredit):
+    """Claude Code reported a usage limit for the assigned subscription."""
+
+    code = "ONL-012"
+
+
 # (backend, model, tier) triples already announced, so the hosted-mode notice is logged once per
 # process per routing, never once per call. Never carries the key.
 _HOSTED_ANNOUNCED: set[tuple[str, str, str]] = set()
@@ -1297,14 +1314,29 @@ def _resolve_api_key(backend: BackendConfig) -> str:
     return "x"
 
 
-def tier_credit_hold(settings: Settings, tier: str) -> str | None:
+def tier_credit_hold(settings: Settings, tier: str, *, read_only: bool = False) -> str | None:
     """The provider name when the backend `tier` routes to is on hold as out of credit for its
-    current key (D-LLM-8), else None. Reads settings and process memory only; sends nothing."""
+    current key (D-LLM-8), else None. Use read_only for status derived from a settings snapshot.
+    A lookup never sends anything."""
     try:
         backend, tcfg = LLMClient(settings)._backend_and_tier(tier)
     except (KeyError, ValueError):
         return None
-    return credit.held_provider(tcfg.backend, _resolve_api_key(backend))
+    if backend.provider == "chatgpt":
+        account_id = backend.plan_account()
+        if (account_id is not None and tcfg.backend == chatgpt_plan.backend_name(account_id)
+                and chatgpt_plan.connected(account_id)
+                and chatgpt_plan.plan_hold(account_id, read_only=read_only)):
+            return "chatgpt"
+        return None
+    if backend.provider == claude_plan.PROVIDER:
+        account_id = backend.claude_account()
+        if (account_id is not None and tcfg.backend == claude_plan.backend_name(account_id)
+                and claude_plan.connected(account_id)
+                and claude_plan.plan_hold(account_id, read_only=read_only)):
+            return claude_plan.PROVIDER
+        return None
+    return credit.held_provider(tcfg.backend, _resolve_api_key(backend), read_only=read_only)
 
 
 class LLMClient:
@@ -1329,7 +1361,8 @@ class LLMClient:
         return self._http
 
     def _new_client(self, backend: BackendConfig) -> httpx.AsyncClient:
-        return httpx.AsyncClient(trust_env=bool(backend.external))
+        direct = backend.provider in ("chatgpt", opencode_go.PROVIDER)
+        return httpx.AsyncClient(trust_env=backend.external and not direct)
 
     def _backend_and_tier(self, tier: str) -> tuple[BackendConfig, Any]:
         tcfg = self.settings.llm.tiers[tier]
@@ -1440,6 +1473,44 @@ class LLMClient:
         )
         return request_json_mode(backend, caps)
 
+    async def _complete_claude(
+        self, tier: str, backend: BackendConfig, tcfg: Any, messages: list[dict],
+        schema: dict | None, timeout_s: float | None, approval: EscalationApproval | None,
+        *, repair: bool,
+    ) -> ChatResult:
+        from kestrel.llm import claude_cli
+
+        if timeout_s is None:
+            timeout_s = float(tcfg.timeout_s) if tcfg.timeout_s is not None else 180.0
+        timeout_s = chatgpt_plan.bounded_timeout(timeout_s, 180.0)
+        model = tcfg.model
+        earlier_output = any(isinstance(message, dict) and message.get("role") == "assistant"
+                             for message in messages)
+        can_retry = approval is None and not repair and not earlier_output
+        start = time.perf_counter()
+        enter_flight(model)
+        try:
+            content, prompt_tokens, completion_tokens = await egress.send_claude(
+                purpose="inference", settings=self.settings, backend=backend, tier=tier,
+                covered=messages, schema=schema, timeout_s=timeout_s, approval=approval,
+            )
+        except claude_cli.ClaudeFailed as exc:
+            if isinstance(exc, claude_cli.ClaudeTemporaryError) and can_retry:
+                # The CLI received a complete provider rejection. Ordinary work can use queue
+                # backoff, but do not replay an earlier generation or a confirmed deeper read.
+                raise ProviderError(exc.status, str(exc), "https://api.anthropic.com") from None
+            raise ModelDeclined(
+                "Claude Code did not return a completed response.", "", external=True,
+                latency_ms=int((time.perf_counter() - start) * 1000),
+            ) from None
+        finally:
+            leave_flight(model)
+        return ChatResult(
+            content=content, prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
+            latency_ms=int((time.perf_counter() - start) * 1000), model=model,
+            request_body={"model": model, "messages": [dict(m) for m in messages]},
+        )
+
     async def complete(
         self,
         *,
@@ -1466,7 +1537,34 @@ class LLMClient:
         data off the machine by accident (hard rule 1).
         """
         backend, tcfg = self._backend_and_tier(tier)
-        if backend.engine != "http":
+        claude = (backend.provider == claude_plan.PROVIDER
+                  or tcfg.backend.startswith(claude_plan.BACKEND_PREFIX))
+        plan = backend.provider == "chatgpt" or tcfg.backend.startswith(chatgpt_plan.BACKEND_PREFIX)
+        go = backend.provider == opencode_go.PROVIDER
+        if (
+            go or tcfg.backend == opencode_go.PROVIDER or backend.api_key_env == opencode_go.KEY_ENV
+        ) and not backend.valid_go_backend():
+            raise OnlineSendHeld(opencode_go.HELD, opencode_go.HELD)
+        account_id = backend.plan_account() if plan else None
+        what = f"backend '{tcfg.backend}' for tier '{tier}'"
+        if plan:
+            what = "ChatGPT plan"
+        if claude:
+            what = "Claude plan"
+        if plan:
+            from kestrel.llm import providers
+            from kestrel.llm.seal import seal_of
+
+            if (
+                account_id is None or tcfg.backend != chatgpt_plan.backend_name(account_id)
+                or not chatgpt_plan.valid_model(tcfg.model)
+                or seal_of(messages) is None
+                or not providers.plan_step_assigned(
+                    self.settings, tier, confirmed=approval is not None,
+                )
+            ):
+                raise OnlineSendHeld(chatgpt_plan.ROUTE_HELD, chatgpt_plan.ROUTE_HELD)
+        if backend.engine != "http" and not claude:
             raise ValueError(
                 f"backend '{tcfg.backend}' for tier '{tier}' is the in-process embedding engine; "
                 "it serves llm.tiers.embed only and cannot complete a prompt"
@@ -1490,37 +1588,43 @@ class LLMClient:
                 from kestrel.config import HOSTED_DISCLOSURE_CHANGED
 
                 raise OnlineSendHeld(
-                    f"backend '{tcfg.backend}' for tier '{tier}' is external and "
+                    f"{what} is external and "
                     f"{HOSTED_DISCLOSURE_CHANGED}; nothing was sent",
                     SWITCHED_OFF_REFUSAL, REPAIR_OFF_REFUSAL,
                 )
             why_not = online_send_held(self.settings)
+            if (plan or claude) and why_not is not None:
+                raise OnlineSendHeld(why_not, SWITCHED_OFF_REFUSAL, REPAIR_OFF_REFUSAL)
             if why_not is not None and switched_on(self.settings) and tick_current(self.settings):
                 # On this computer is chosen (D-PRIV-798): the switch is on and the tick is
                 # current, and still nothing goes, including work confirmed before the choice.
                 raise ExternalBackendError(
-                    f"backend '{tcfg.backend}' for tier '{tier}' is external and online models "
+                    f"{what} is external and online models "
                     "are not in use (On this computer is chosen under Settings > This "
                     "computer); nothing was sent"
                 )
             if why_not is not None:
                 raise OnlineSendHeld(
-                    f"backend '{tcfg.backend}' for tier '{tier}' is external; it may be reached "
+                    f"{what} is external; it may be reached "
                     "only through operator-confirmed Tier 3 escalation or after online models are "
                     "turned on with what they send confirmed, never automatically",
                     SWITCHED_OFF_REFUSAL, REPAIR_OFF_REFUSAL,
                 )
+        if claude:
+            return await self._complete_claude(tier, backend, tcfg, messages, schema, timeout,
+                                               approval, repair=repair)
         if backend.external:
             # A service of the person's own (issue 321): its saved address must be this one,
             # and accepted unless this send was confirmed item by item. Read now, not from
             # this client's settings.
             from kestrel.llm.consent import own_service_refusal
 
-            refused = own_service_refusal(
-                backend, f"backend '{tcfg.backend}' for tier '{tier}'", confirmed=confirmed)
+            refused = own_service_refusal(backend, what, confirmed=confirmed)
             if refused is not None:
+                if plan:
+                    raise OnlineSendHeld(chatgpt_plan.SIGN_IN, chatgpt_plan.SIGN_IN)
                 raise ExternalBackendError(refused)
-        if backend.external and not confirmed:
+        if backend.external and not confirmed and not plan:
             _announce_hosted(tcfg.backend, tcfg.model, tier)
         temp = temperature if temperature is not None else tcfg.temperature
         max_out = max_tokens if max_tokens is not None else tcfg.max_tokens
@@ -1564,7 +1668,27 @@ class LLMClient:
                 "only as chat completions so that its privacy options go with every request; "
                 "nothing was sent"
             )
-        if backend.protocol == "responses":
+        if account_id is not None:
+            # The plan's allowed Responses fields differ from API-key Responses requests.
+            # Rebuild input turns from the sealed role and content only.
+            if any(
+                not isinstance(msg, dict) or msg.get("role") not in ("system", "user", "assistant")
+                or not isinstance(msg.get("content"), str) for msg in messages
+            ):
+                raise OnlineSendHeld(chatgpt_plan.ROUTE_HELD, chatgpt_plan.ROUTE_HELD)
+            if schema is not None and (
+                not isinstance(schema_name, str)
+                or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", schema_name)
+            ):
+                raise OnlineSendHeld(chatgpt_plan.ROUTE_HELD, chatgpt_plan.ROUTE_HELD)
+            body = build_responses_body(
+                model=tcfg.model, messages=[{"role": m["role"], "content": m["content"]}
+                                            for m in messages],
+                temperature=None, max_tokens=None, schema=schema, schema_name=schema_name,
+            )
+            body["stream"] = True
+            url = f"{backend.base_url}/responses"
+        elif backend.protocol == "responses":
             body = build_responses_body(
                 model=tcfg.model,
                 messages=messages,
@@ -1601,8 +1725,20 @@ class LLMClient:
                 repair=repair,
             )
             url = f"{backend.base_url.rstrip('/')}/chat/completions"
-        key = _resolve_api_key(backend)
-        headers = {"Authorization": f"Bearer {key}", **backend.extra_headers}
+        if account_id is not None:
+            from kestrel.llm.chatgpt_auth import PlanError
+
+            if chatgpt_plan.plan_hold(account_id):
+                raise ChatGPTPlanLimit("chatgpt", sent=False)
+            try:
+                headers = await chatgpt_plan.request_headers(account_id, accept="text/event-stream")
+            except PlanError:
+                raise OnlineSendHeld(chatgpt_plan.SIGN_IN, chatgpt_plan.SIGN_IN) from None
+            key = account_id  # non-secret hold identity, stable across access-token refreshes
+            timeout = chatgpt_plan.bounded_timeout(timeout, chatgpt_plan.INFERENCE_TIMEOUT)
+        else:
+            key = _resolve_api_key(backend)
+            headers = {"Authorization": f"Bearer {key}", **backend.extra_headers}
         if backend.protocol == "messages":
             # The Messages protocol authenticates with x-api-key and needs a version header; the
             # bearer header is kept because openmodel.ai accepts either. The Claude API itself
@@ -1615,9 +1751,10 @@ class LLMClient:
         if held is not None:
             # This backend already answered "out of credit" for this key: send nothing more to
             # it, and choose no other provider in its place (D-LLM-8).
-            raise OutOfCredit(backend.provider, sent=False)
+            error = ChatGPTPlanLimit if plan else OutOfCredit
+            raise error(backend.provider, sent=False)
         t0 = time.perf_counter()
-        shared = self._shared(backend)
+        shared = None if plan else self._shared(backend)
         client = shared or self._new_client(backend)
         if not backend.external and backend.engine == "http":
             note_used(tcfg.model, backend.base_url)  # local dispatch only (D-VRAM-3)
@@ -1638,17 +1775,53 @@ class LLMClient:
         # client still carries after the person chose On this computer (D-PRIV-798 round 2).
         # Inside the try, so a held send releases its flight and closes its client (D-ARCH-13).
         online = backend.external and not confirmed
-        what = f"backend '{tcfg.backend}' for tier '{tier}'"
         # The seal (#230 step 7): a request to an external backend hands the door the messages
         # its body was built from; the seal they carry must cover them. The load-crash retry
         # below is local only, so it has nothing to hand over.
         covered = messages if backend.external else None
         try:
-            r = await egress.send(client, url, purpose="inference", json=body, headers=headers,
-                                  request_timeout=timeout, settings=self.settings,
-                                  online=online, what=what, covered=covered,
-                                  approval=approval,
-                                  backend=backend if backend.external else None)
+            if go:
+                # A stored pick can outlive its privacy policy. Bind this metadata-only
+                # read to the key and exact model of this request. The doorway checks the
+                # seal and live consent again after the read, just before sending text.
+                from kestrel.llm import consent, providers, seal
+
+                await seal.check_at_the_door(messages, approval=approval)
+                access = await consent.inference_now(self.settings, require_provider_read=True)
+                if not access.allowed:
+                    raise OnlineSendHeld(access.sentence or opencode_go.HELD,
+                                         consent.SWITCHED_OFF_REFUSAL, consent.REPAIR_OFF_REFUSAL)
+                proof = seal.seal_of(messages)
+                if (proof is None or _resolve_api_key(backend) != key
+                        or not consent.plan_route_current(
+                            self.settings, tier, tcfg.backend, body["model"],
+                        )):
+                    raise OnlineSendHeld(opencode_go.HELD, opencode_go.HELD)
+                try:
+                    session = opencode_go.new_session(proof.conversation_id)
+                    headers = opencode_go.headers(key, session)
+                    eligible = await providers.list_models(
+                        backend.model_copy(update={"api_key": key}), http=client,
+                        purpose="provider_read",
+                    )
+                except (httpx.HTTPError, RuntimeError, ValueError, AttributeError, TypeError):
+                    raise OnlineSendHeld(opencode_go.HELD, opencode_go.HELD) from None
+                if not any(m.id == body.get("model") for m in eligible):
+                    raise OnlineSendHeld(opencode_go.HELD, opencode_go.HELD)
+            async with asyncio.timeout(timeout) if plan else nullcontext():
+                r = await egress.send(client, url, purpose="inference", json=body, headers=headers,
+                                      request_timeout=timeout, settings=self.settings,
+                                      online=online, what=what, covered=covered,
+                                      approval=approval, plan_tier=tier if plan or go else None,
+                                      backend=backend if backend.external else None)
+            if account_id is not None:
+                content, prompt_tokens, completion_tokens = chatgpt_plan.completed(r)
+                return ChatResult(
+                    content=content, prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    latency_ms=int((time.perf_counter() - t0) * 1000), model=tcfg.model,
+                    request_body=body,
+                )
             if not backend.external and is_load_crash(r.status_code, r.text or ""):
                 # Ollama's model server died loading this model, usually with another model
                 # still loaded (#112). Free the memory, when it is this computer's (D-VRAM-11),
@@ -1691,7 +1864,29 @@ class LLMClient:
                     ) from exc
                 raise
             data = r.json()
-        except (httpx.TransportError, ConnectionRefusedError) as exc:
+        except chatgpt_plan.PlanLimitError:
+            credit.mark_out_of_credit(tcfg.backend, backend.provider, key)
+            raise ChatGPTPlanLimit("chatgpt") from None
+        except chatgpt_plan.PlanAuthenticationError:
+            if account_id is not None:
+                await chatgpt_plan.forget_rejected_access(account_id, headers["Authorization"])
+            raise
+        except chatgpt_plan.PlanTemporaryError as exc:
+            # The provider answered with an admission/availability failure. The queue applies
+            # the usual backoff, while the deeper-read reservation still records an egress.
+            raise ProviderError(exc.status, chatgpt_plan.UNAVAILABLE, url) from None
+        except chatgpt_plan.PlanResponseError as exc:
+            raise ModelDeclined(str(exc), "", latency_ms=int((time.perf_counter() - t0) * 1000),
+                                external=True) from None
+        except (httpx.HTTPError, ConnectionRefusedError, TimeoutError) as exc:
+            if plan:
+                if _never_left(exc):
+                    raise httpx.ConnectError(chatgpt_plan.UNAVAILABLE) from None
+                # Once the request may have reached OpenAI, an interrupted response is terminal.
+                raise ModelDeclined(chatgpt_plan.REPLY_ERROR, "", external=True,
+                                    latency_ms=int((time.perf_counter() - t0) * 1000)) from None
+            if not isinstance(exc, (httpx.TransportError, ConnectionRefusedError)):
+                raise
             # Ollama could not be reached, or dropped the connection: the same failure, marked
             # EngineUnreachable, so the task waits instead of spending its try and the rest of
             # the cycle leases nothing on Ollama (llm.engine_cycle, D-WORKER-6 round 11).
@@ -1813,7 +2008,9 @@ class LLMClient:
         embeddings have no hosted path (no provider endpoint is wired, no disclosure covers them),
         so neither Hosted mode nor a Tier 3 confirmation can send the operator's text this way."""
         backend, tcfg = self._backend_and_tier(tier)
-        if backend.external:
+        if backend.external or tcfg.backend.startswith((
+            chatgpt_plan.BACKEND_PREFIX, claude_plan.BACKEND_PREFIX,
+        )):
             raise ExternalBackendError(
                 f"backend '{tcfg.backend}' for tier '{tier}' is external; embeddings have no "
                 "online path. Point llm.tiers.embed.backend at `local` or `inprocess`."

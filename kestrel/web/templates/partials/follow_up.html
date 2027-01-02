@@ -24,7 +24,7 @@
     <input type="hidden" name="facts_stamp" value="{{ facts_stamp }}">
     {% if route.online %}
     <b>This draft is written by an online model</b>
-    <p>{{ route.provider }}, using your own credit. Model: {{ route.model }}.</p>
+    <p>{% from "partials/plan_notices.html" import provider as billed_provider %}{{ billed_provider(route) }} Model: {{ route.model }}.</p>
     <p data-testid="follow-up-sends">{{ route.sends[:1]|upper }}{{ route.sends[1:] }}.</p>
     {% import "partials/online_ask.html" as online_ask %}{{ online_ask.reask_note(route.reask, 'follow-up') }}
     {% if route.problem %}<p role="alert">{{ route.problem }}</p>

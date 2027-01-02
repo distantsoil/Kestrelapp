@@ -668,7 +668,7 @@ def test_shipped_settings_carry_both_direct_backends_as_external():
     assert b["openai"].provider == "openai" and b["openai"].protocol == "chat_completions"
     for name in ("anthropic", "openai"):
         assert b[name].external and b[name].api_key_env and b[name].api_key is None
-    assert set(prov.PRESETS) == {"openrouter", "openmodel", "anthropic", "openai"}
+    assert set(prov.PRESETS) == {"openrouter", "openmodel", "anthropic", "openai", "opencode-go"}
     assert {p["backend"] for p in prov.PRESETS.values()} <= set(b)
 
 

@@ -59,7 +59,7 @@
 <div class="k-card" data-testid="{{ tid }}-ask">
   <b>An online model does this</b>
   {%- if route.steps %}
-  <p class="k-muted">Using your own credit.</p>
+  <p class="k-muted">{% if route.steps|selectattr('plan')|list %}{% from "partials/plan_notices.html" import cost %}{{ cost(route.steps) }}{% else %}Using your own credit.{% endif %}</p>
   <ul>
     {%- for st in route.steps %}
     <li data-testid="{{ tid }}-sends-{{ st.tier }}"><b>{{ st.label }}:</b> {{ st.provider }}, model {{ st.model }}. {{ st.sends }}.</li>
@@ -67,7 +67,7 @@
     {%- if route.this_send %}<li>For this request that means {{ route.this_send }}.</li>{% endif %}
   </ul>
   {%- else %}
-  <p class="k-muted">{{ route.provider }}, using your own credit. Model: {{ route.model }}.</p>
+  <p class="k-muted">{% from "partials/plan_notices.html" import provider as billed_provider %}{{ billed_provider(route) }} Model: {{ route.model }}.</p>
   <ul>
     <li data-testid="{{ tid }}-sends">{{ route.sends }}.</li>
     {%- if route.this_send %}<li>For this request that means {{ route.this_send }}.</li>{% endif %}

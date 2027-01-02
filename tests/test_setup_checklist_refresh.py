@@ -66,5 +66,8 @@ def test_the_checklist_reads_the_new_choice_on_the_next_fetch():
         c.post("/settings/computer/mode", data={"mode": "local"})
         back = c.get("/settings/computer/checklist").text
     assert "Not needed while you use only an online model" not in first
-    assert "Not needed while you use only an online model" in after
+    assert 'data-testid="st-chk-tally"' in first
+    assert '<div id="st-chk" hidden hx-get="/settings/computer/checklist"' in after
+    assert 'data-testid="st-chk-tally"' not in after
+    assert 'data-testid="st-chk-tally"' in back
     assert "Not needed while you use only an online model" not in back

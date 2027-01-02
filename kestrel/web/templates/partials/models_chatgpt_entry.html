@@ -1,0 +1,7 @@
+{# A first click starts login after the notice. Returning users open their account controls. #}
+{% set stamp = chatgpt_entry() if is_local(request) else '' %}
+{% set plan_suffix = '?steps=1' if show_drawer else '' %}
+<button type="button" class="k-btn k-btn--sm" hx-target="#mo-online-body" hx-swap="innerHTML" hx-disabled-elt="this"
+        {% if show_drawer %}data-k-slideover="#mo-online-so" data-testid="mo-chatgpt-open"{% endif %}
+        {% if stamp %}hx-post="/models/online/chatgpt{{ plan_suffix }}" hx-vals='{"op":"start","stamp":"{{ stamp }}"}'
+        {% else %}hx-get="/models/chatgpt{{ plan_suffix }}"{% endif %}{{ lo.dis(request) }}>{{ 'Continue with ChatGPT' if stamp else 'Manage ChatGPT' }}</button>

@@ -3,6 +3,7 @@
    The comparison from stored evaluations stays, behind Show details at the foot. #}
 {% extends "base.html" %}
 {% import "ui/macros.html" as ui %}
+{% import "partials/local_only.html" as lo with context %}
 {% block title %}Models · Kestrel{% endblock %}
 {% block legacy_css %}<link rel="stylesheet" href="{{ static_url('css/shell.css') }}">{% endblock %}
 {% block head_extra %}
@@ -22,6 +23,12 @@
   <div class="mo-banner" data-testid="mo-suggestion">{{ ui.icon('analytics') }}<span><b>{{ last_check.summary }}</b> From your check on {{ last_check_when }}.</span><a class="k-link" href="/bench">See Model check</a></div>
   {% endif %}
 
+  {# Refresh only the routing surfaces. Keep the active drawer, history and downloads intact. #}
+  <div hidden hx-get="/models?track={{ track }}&amp;since={{ since or '' }}"
+       hx-trigger="chatgpt-models-saved from:body, mo-plan-closed from:body"
+       hx-headers='{"X-Kestrel-Background":"1"}' hx-sync="this:replace" hx-swap="none"
+       hx-select-oob="#mo-mode,#mo-computer,#mo-online-card,#mo-plan-choice,#mo-claude-card,#mo-chatgpt-card,#mo-network-card,#mo-steps"></div>
+  <div id="mo-mode" class="mo-main">
   <p class="mo-uses" data-testid="mo-uses"><span class="k-muted">Kestrel uses</span>
     <span class="k-pill {{ 'k-pill--good' if choice == 'local' else ('k-pill--warn' if choice == 'hosted' else 'k-pill--info') }}">{{ ui.icon('laptop' if choice == 'local' else 'cloud') }}{{ choice_label }}</span>
     <a class="k-link" href="/settings#system" data-testid="mo-change-mode">Change in Settings</a></p>
@@ -31,6 +38,8 @@
   {% if service_held %}
   <div class="mo-banner" role="status" data-testid="mo-service-held">{{ ui.icon('cloud') }}<span>{{ service_held.text }}</span><button type="button" class="k-btn k-btn--sm" data-k-slideover="#mo-online-so" hx-get="/models/online?open=1" hx-target="#mo-online-body" hx-swap="innerHTML" data-testid="mo-service-connect">{{ 'Manage keys' if service_held.link.label == 'Open Models' else 'Connect' }}</button></div>
   {% endif %}
+
+  </div>
 
   <div class="k-layout">
     <div class="k-layout__main mo-main">
@@ -62,6 +71,29 @@
         {% include "partials/models_online_card.html" %}
       </div>
 
+  {% from "partials/plan_notices.html" import privacy %}{{ privacy() }}
+      {% include "partials/models_plan_choice.html" %}
+      <div class="mo-two" id="mo-plan-controls">
+      <section class="k-card mo-card" id="mo-claude-card" data-testid="models-claude">
+        <header class="mo-head"><span class="k-badge k-badge--lg">{{ ui.icon('cloud') }}</span>
+          <div class="k-grow"><h3>Claude plan</h3></div></header>
+        {% with allow_plan_steps=true %}{% include "partials/models_claude.html" %}{% endwith %}
+      </section>
+      <section class="k-card mo-card" id="mo-chatgpt-card" data-testid="models-plan">
+        <header class="mo-head"><span class="k-badge k-badge--lg">{{ ui.icon('cloud') }}</span>
+          <div class="k-grow"><h3 id="models-chatgpt-inline-title">ChatGPT plan</h3>
+            {% if not cg_account %}<p class="k-muted">{% include "partials/models_plan_notice.html" %}</p>{% endif %}</div></header>
+        {% if cg_account and is_local(request) %}
+        {% with allow_plan_steps=true, chatgpt_panel_inline=true %}{% include "partials/models_chatgpt.html" %}{% endwith %}
+        {% else %}
+        <div class="mo-setup">
+          {% with show_drawer=true %}{% include "partials/models_chatgpt_entry.html" %}{% endwith %}
+          <a class="k-link" href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">Manage usage</a>
+        </div>
+        {% endif %}
+      </section>
+
+      </div>
       {% include "partials/models_network_card.html" %}
 
       {% include "partials/models_steps.html" %}
@@ -80,7 +112,7 @@
     </div>
     {% call ui.help_column() %}
       {{ ui.help_card('What each step does', ['Rules and Quick screen: fast filters.', 'Rating: reads the whole posting.', 'Deeper read: only when you ask.'], 'info', 'cpu', 'mo-steps-fly') }}
-      {{ ui.help_card('On this computer or online', ['This computer: free, and private when Ollama is set up as shipped.', 'Online: faster than this computer, paid per use.', 'Kestrel asks before anything goes online.'], 'warn', 'cloud', 'mo-where-fly') }}
+      {{ ui.help_card('On this computer or online', ['This computer: free, and private when Ollama is set up as shipped.', 'Use a subscription or a provider key', 'Deeper reads still ask first.'], 'warn', 'cloud', 'mo-where-fly') }}
       {{ ui.help_card('Checks and fixes', ['Model check: after a new model or 30 ratings.', 'Can read: pages a model takes in at once.', 'Health check tests it with a hidden word.'], 'good', 'shield', 'mo-checks-fly') }}
     {% endcall %}
   </div>
@@ -110,7 +142,7 @@
   {% endcall %}
   {% call ui.flyout('mo-where-fly', 'On this computer or online', help_href='/help') %}
     <h4>On this computer</h4><p>Private and free. Nothing leaves your computer.</p>
-    <h4>Online</h4><p>Faster and paid per use, with your own key. The role text and the profile lines a step needs go to the provider, and Kestrel asks first. The model that finds similar roles always stays on this computer.</p>
+    <h4>Online</h4><p>Use a subscription or a provider key. The role text and the profile lines a step needs go to the provider. Deeper reads still ask first. The model that finds similar roles always stays on this computer.</p>
     <h4>Both</h4><p>Everything runs here except Deeper read, which runs online when you ask.</p>
   {% endcall %}
   {% call ui.flyout('mo-checks-fly', 'Checks and fixes', help_href='/help') %}

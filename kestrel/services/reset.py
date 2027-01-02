@@ -24,6 +24,7 @@ and hosted assignments are setting rows, so they go, and the onboarding asks aga
 from __future__ import annotations
 
 import asyncio
+import os
 import shutil
 import sqlite3
 from dataclasses import dataclass, field
@@ -139,6 +140,7 @@ def _clear_files(keep_keys: bool) -> tuple[list[str], list[str], list[str]]:
     """Remove the operator's files. Never raises for one file: a PDF open in a viewer on Windows
     cannot be deleted, and one locked file must not leave the app half reset (review finding
     5). Returns removed, kept, and the ones that could not be removed."""
+    from kestrel.llm import chatgpt_auth
     from kestrel.services import unfinished
 
     removed: list[str] = []
@@ -152,6 +154,19 @@ def _clear_files(keep_keys: bool) -> tuple[list[str], list[str], list[str]]:
         except OSError as exc:
             log.warning("reset_file_kept", path=label, error=str(exc))
             failed.append(label)
+
+    # Clear everything keeps API keys only by request. A personal account is never an API key.
+    from kestrel.llm import claude_plan
+
+    if os.path.lexists(paths.secrets_dir() / "claude_plan"):
+        _gone("data/secrets/claude_plan", claude_plan.disconnect)
+    plan = "data/secrets/chatgpt_plan.json"
+    try:
+        if chatgpt_auth.forget_for_reset():
+            removed.append(plan)
+    except OSError:
+        log.warning("reset_file_kept", path=plan)
+        failed.append(plan)
 
     cfg = paths.config_dir()
     if cfg.exists():
@@ -363,6 +378,11 @@ async def reset_in_app(sessionmaker, *, keep_keys: bool = True) -> ResetResult:
                     n_tables = left.tables
                     failed.append("data/kestrel.db")
                 removed.append(f"{n_tables} tables emptied")
+                from kestrel.llm import chatgpt_auth
+                from kestrel.services import claude_login
+
+                claude_login.session.reset()
+                await chatgpt_auth.cancel()
                 r, k, f = await asyncio.to_thread(_clear_files, keep_keys)
                 cleared = True
                 removed += r

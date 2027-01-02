@@ -79,6 +79,7 @@ ISSUED: tuple[str, ...] = (
     "ONL-007",
     "ONL-008",
     "ONL-009",
+    "ONL-010", "ONL-011", "ONL-012",
     # ---- SRC
     "SRC-001",
     "SRC-002",
@@ -234,6 +235,9 @@ FROZEN_TITLES: dict[str, str] = {
     "ONL-007": "Online models cannot run yet",
     "ONL-008": "The online model list could not be shown",
     "ONL-009": "The key was not saved",
+    "ONL-010": "The subscription action could not be used",
+    "ONL-011": "Your ChatGPT plan has reached a usage limit",
+    "ONL-012": "Your Claude plan has reached a usage limit",
     # ---- SRC
     "SRC-001": "This source's setup is not valid",
     "SRC-002": "The site asked Kestrel to slow down",

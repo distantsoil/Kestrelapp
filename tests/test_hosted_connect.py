@@ -53,7 +53,9 @@ def test_stale_seeded_settings_still_lists_every_shipped_backend():
         encoding="utf-8",
     )
     s = load_settings()
-    assert set(prov.external_backends(s)) == {"frontier", "openmodel", "anthropic", "openai"}
+    assert set(prov.external_backends(s)) == {
+        "frontier", "openmodel", "anthropic", "openai", "opencode-go",
+    }
     assert s.llm.backends["local"].base_url == "http://10.0.0.5:11434/v1"  # seeded copy wins
 
 

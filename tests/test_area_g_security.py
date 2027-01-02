@@ -81,6 +81,8 @@ def test_online_dialog_model_ids_are_inert(dialog: str) -> None:
             models=route["models"],
             usual=MODEL,
             sends_both=[],
+            routes=[{"provider": MODEL, "model": MODEL, "tier": "tier1", "plan": False}],
+            both_routes=[{"provider": MODEL, "model": MODEL, "tier": "tier2", "plan": False}],
         )
     )
     parsed = _Elements()

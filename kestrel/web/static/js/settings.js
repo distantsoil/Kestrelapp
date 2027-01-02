@@ -858,6 +858,12 @@
     if (jobs.length) restate();   // what came in was drawn without the waiting presses
     var t = e.detail && e.detail.target;
     if (!t) return;
+    if (t.id === 'st-plan-body') {
+      var viewing = $('[data-testid="claude-login"]', t) ? 'claude' : 'chatgpt';
+      $$('[data-st-plan-view]').forEach(function (button) {
+        button.setAttribute('aria-pressed', String(button.dataset.stPlanView === viewing));
+      });
+    }
     if (t.id === 'st-dialog') {
       var dlg = $('.k-modal', t);
       if (dlg && root.KUI) root.KUI.openModal('#' + dlg.id);

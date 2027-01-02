@@ -30,14 +30,17 @@
 {% set here_says = (scoring_on_hold ~ ' ' ~ deeper_confirm) if ('tier1' in steps_blocked and 'tier2' in steps_blocked) else local_says %}
 {% set ack_date = date_display(hosted_mode.acknowledged_at) if hosted_mode.acknowledged_at else '' %}
 {% set names = step_names %}
+{% set using_plan = billing.using_plan %}
+{% set mixed = billing.mixed %}
+{% set claude = billing.claude %}
+{% set chatgpt = billing.chatgpt %}
 {% set shorts = {'tier1': 'Screen', 'tier2': 'Review', 'tier3': 'Research', 'docsel': 'Documents', 'trigger': 'Signals', 'frontier': 'Deeper'} %}
 {# The Turn-on form, in every state where online is off (D-UI-825). #}
 {% macro turn_on_form(primary) %}
 <form hx-post="/settings/hosted/mode" hx-target="#hosted-panel" hx-swap="outerHTML" class="ho-foot{{ '' if primary else ' ho-foot--minor' }}" data-testid="hosted-turn-on">
   {% if not primary %}<p class="k-muted ho-small ho-full">Or accept the disclosure now and connect a provider later.</p>{% endif %}
   <input type="hidden" name="action" value="on">
-  <label class="ho-check"><input type="hidden" name="ack" value="off"><input type="checkbox" name="ack" value="on"> I understand what each online step sends and that the provider's retention rules apply.</label>
-  <span class="ho-actions"><button class="k-btn{{ ' k-btn--primary' if primary else '' }}" type="submit">Turn on online models</button></span>
+  <span class="ho-actions"><button class="k-btn{{ ' k-btn--primary' if primary else '' }}" type="submit" name="ack" value="on">Accept and turn on online models</button></span>
 </form>
 {% endmacro %}
 <div id="hosted-panel" class="ho-panel">
@@ -73,21 +76,22 @@
     <details class="ho-fold" data-k-fold data-testid="hosted-disclosure-fold"{% if not hosted_mode.acknowledgement_current %} open{% endif %}>
       <summary class="ho-head">
         <span class="ho-grow"><h2 class="ho-h2" id="ho-disc-title">What leaves this machine</h2></span>
-        <span class="ho-sum">{% if online_on %}Accepted {{ ack_date }}{% elif paused %}Changed, tick again{% elif hosted_mode.acknowledgement_current %}Accepted {{ ack_date }}{% else %}Not accepted yet{% endif %}</span>
+        <span class="ho-sum">{% if online_on %}Accepted {{ ack_date }}{% elif paused %}Changed, review again{% elif hosted_mode.acknowledgement_current %}Accepted {{ ack_date }}{% else %}Not accepted yet{% endif %}</span>
         {{ ui.icon('chevd', 'ho-chev') }}
       </summary>
       <div class="ho-body">
         {# Owner, item 84 (#228 N1): the full disclosure keeps "in hosted mode" in its accepted record. #}
         <p class="k-muted ho-small">In the full disclosure, <b>"hosted mode"</b> means online models: a provider's servers on the internet, not a server you run yourself.</p>
-        {{ disclosure_summary() }}
+        {{ disclosure_summary(using_plan) }}
+        {% if claude %}<p class="k-muted">{% include "partials/claude_metadata.html" %}</p>{% endif %}
         <details class="ho-fold ho-fold--full" data-k-fold data-testid="hosted-full-disclosure"{% if not hosted_mode.acknowledgement_current %} open{% endif %}>
           <summary class="ho-head ho-head--sub"><span class="ho-grow">Full disclosure</span>{{ ui.icon('chevd', 'ho-chev') }}</summary>
-          <div class="ho-disc" data-testid="hosted-disclosure-text">{{ disclosure_text() }}</div>
+          <div class="ho-disc" data-testid="hosted-disclosure-text">{{ disclosure_text(chatgpt=chatgpt, claude=claude, mixed=mixed) }}</div>
         </details>
       </div>
     </details>
     {# Always shown, in every state (#274): the text folds, the picture never does. #}
-    <div class="ho-flowbox">{{ figure(runs_online, held, sending, paused, has_provider, steps_sending, steps_blocked) }}</div>
+    <div class="ho-flowbox">{{ figure(runs_online, held, sending, paused, has_provider, steps_sending, steps_blocked, using_plan, mixed) }}</div>
 
     <p class="ho-status" data-testid="hosted-ack-status"><b>Status: {% if online_on %}acknowledged {{ ack_date }}{% elif hosted_mode.acknowledged_at and not hosted_mode.acknowledgement_current %}the disclosure above changed since you accepted it on {{ ack_date }}, so online sends are paused until you read it and accept it again here{% elif hosted_mode.enabled %}set on but not acknowledged, so off{% elif hosted_mode.acknowledgement_current %}accepted {{ ack_date }}, online models are off{% else %}not acknowledged{% endif %}.</b>
       {% if held %}{{ held_lead }} {{ here_says }} Choose Online model or Both there to use online models for scoring.{% elif online_on %}{% if not old_rows_sending %}Online sends happen only on an online run: the choice on Settings &gt; This computer, a Run now choice, or the CLI flag. {% endif %}{{ deeper_confirm }}{% else %}Every step runs on this machine. {{ deeper_confirm }}{% endif %}</p>
@@ -111,7 +115,7 @@
     <details id="hosted-connect" data-testid="hosted-connect" data-k-fold class="ho-fold ho-connect"{% if not has_provider %} open{% endif %}>
       <summary class="ho-head ho-head--sub"><span class="ho-grow"><h3 class="ho-h3">{% if has_provider %}Change provider{% else %}Connect a provider{% endif %}</h3></span>{{ ui.icon('chevd', 'ho-chev') }}</summary>
       <div class="ho-body">
-      <p class="k-muted ho-small">One step: pick a provider, paste your key, tick the box, connect. Kestrel checks the key, picks a model for each step, and switches over. The models Connect picks are defaults. Connecting again replaces them on every step, including any set to stay local below, but keeps every step you overrode on the <a href="/models#hosted-overrides">Models page</a>.</p>
+      <p class="k-muted ho-small">One step: pick a provider, paste your key, check the disclosure if asked, then connect. Kestrel checks the key, picks a model for each step, and switches over. The models Connect picks are defaults. Connecting again replaces them on every step, including any set to stay local below, but keeps every step you overrode on the <a href="/models#hosted-overrides">Models page</a>.</p>
       <form hx-post="/settings/hosted/connect" hx-target="#hosted-panel" hx-swap="outerHTML show:#hosted-panel:top" hx-indicator="#connect-busy" autocomplete="off" class="ho-form">
         {% if return_to %}<input type="hidden" name="return_to" value="{{ return_to }}">{% endif %}
         {% set chosen = connect_provider or connect_default %}
@@ -127,11 +131,16 @@
           </label>
           {% endfor %}
         </div>
+        {% for pid in preset_order if presets[pid].notice %}
+        <p class="ho-note ho-go-notice" role="status"><b>{{ presets[pid].label }}</b> {{ presets[pid].notice }}{% if go_current %} <b>Online approval is current.</b>{% endif %}</p>
+        {% endfor %}
         <label class="ho-field">API key
           <input type="password" name="api_key" placeholder="paste the key; leave blank to use the saved one"></label>
         <p class="k-muted ho-small">Saved on this computer, in Kestrel's own data folder. Never shown again, never logged, never in a backup. A key saved here is used only by Kestrel: it is not added to your system settings or passed to any program Kestrel opens.</p>
+        <div{% if go_current %} class="ho-ack-unless-go"{% endif %}>
         <p class="k-muted ho-small">The disclosure you tick here is the text above, under What leaves this machine.</p>
         <label class="ho-check"><input type="checkbox" name="ack" value="on"> I understand what each online step sends and that the provider's retention rules apply.</label>
+        </div>
         <label class="ho-check"><input type="checkbox" name="switch" value="on" checked> Switch Kestrel to online models now</label>
         <label class="ho-check" title="Only models OpenRouter prices at zero for input and output. Your standing choice; connect again with it changed to re-pick every step."><input type="checkbox" name="free_only" value="on" {% if free_only %}checked{% endif %}> Free models only (OpenRouter){% if free_only %} <span class="k-muted">(current)</span>{% endif %}</label>
         <label class="ho-check" data-testid="allow-training"><input type="checkbox" name="allow_training" value="on"> <span>Allow providers that may train on what Kestrel sends <span class="k-muted">(needed with free models; Kestrel blocks those providers unless you tick this)</span></span></label>
@@ -180,12 +189,12 @@
           <div class="ho-tier__name"><b>{{ names.get(r.tier, r.tier) }}</b> <span class="mono k-muted">{{ r.tier }}</span>
             <span class="k-muted ho-small ho-block">Sends {{ tier_sends.get(r.tier, '') }}</span>
             {% set step_sends = r.tier != 'frontier' and r.tier in steps_sending %}<span class="ho-where{{ ' ho-where--on' if set_online[r.tier] else '' }}">{{ ui.icon('cloud' if set_online[r.tier] else ('network' if lanes[r.tier] == 'net' else 'laptop')) }}{% if step_sends %}online, sending{% elif not set_online[r.tier] %}no online assignment; stays local{% if local_hints.get(r.tier) %} · profile model <span class="mono">{{ local_hints.get(r.tier) }}</span>{% endif %}{% elif r.tier == 'frontier' %}online, asks first for each one{% else %}assigned, used on an online run{% endif %}</span>
-            {% if r.external and not r.key_present %}<span class="ho-note ho-note--warn ho-block">No key saved: <a href="#hosted-keys">add it above</a></span>{% endif %}
+            {% if r.provider in ('chatgpt', 'claude-code') %}<a class="k-link" href="/models">Manage {{ "Claude" if r.provider == "claude-code" else "ChatGPT" }} plan in Models</a>{% elif r.external and not r.key_present %}<span class="ho-note ho-note--warn ho-block">No key saved: <a href="#hosted-keys">add it above</a></span>{% endif %}
           </div>
           <label class="ho-field ho-tier__be"><span class="sr-only">{{ names.get(r.tier, r.tier) }} runs on</span>
             <select name="backend.{{ r.tier }}">
               {% if r.tier != 'frontier' %}<option value="local" {% if not r.external %}selected{% endif %}>Stay local</option>{% endif %}
-              {% for name, b in hosted_backends.items() %}<option value="{{ name }}" {% if r.external and r.backend == name %}selected{% endif %}>{{ b.label }}</option>{% endfor %}
+              {% for name, b in hosted_backends.items() if b.provider not in ('chatgpt', 'claude-code') or r.backend == name %}<option value="{{ name }}" {% if r.external and r.backend == name %}selected{% endif %}>{{ b.label }}</option>{% endfor %}
             </select></label>
           <label class="ho-field ho-tier__m"><span class="sr-only">{{ names.get(r.tier, r.tier) }} model id</span>
             <input name="model.{{ r.tier }}" list="hosted-models" value="{{ r.model }}" class="mono"></label>
@@ -212,7 +221,7 @@
       {% if return_to %}<input type="hidden" name="return_to" value="{{ return_to }}">{% endif %}
       <label class="ho-field">Backend
         <select name="backend">
-          {% for name, b in hosted_backends.items() %}<option value="{{ name }}" {% if (tested_backend or hosted.backend_name) == name %}selected{% endif %}>{{ b.label }}</option>{% endfor %}
+          {% for name, b in hosted_backends.items() if b.provider not in ('chatgpt', 'claude-code') %}<option value="{{ name }}" {% if (tested_backend or hosted.backend_name) == name %}selected{% endif %}>{{ b.label }}</option>{% endfor %}
         </select></label>
       <label class="ho-check"><input type="hidden" name="free_only" value="off"><input type="checkbox" name="free_only" value="on" {% if free_only %}checked{% endif %}> Free models only</label>
       <button class="k-btn" type="submit">Test</button>
@@ -239,7 +248,7 @@
       <div class="ho-row">
       <label class="ho-field">Backend
         <select name="backend">
-          {% for name, b in hosted_backends.items() %}<option value="{{ name }}" {% if (tested_backend or hosted.backend_name) == name %}selected{% endif %}>{{ b.label }}</option>{% endfor %}
+          {% for name, b in hosted_backends.items() if b.provider not in ('chatgpt', 'claude-code') %}<option value="{{ name }}" {% if (tested_backend or hosted.backend_name) == name %}selected{% endif %}>{{ b.label }}</option>{% endfor %}
         </select></label>
       <label class="ho-field ho-grow">Model id
         <input name="model" list="hosted-models" value="{{ hosted.model }}" class="mono"></label>
@@ -294,7 +303,7 @@
           <td class="mono">{{ name|backend_label }}</td>
           <td>{{ b.label }} <span class="k-muted mono ho-url">{{ b.base_url }}</span></td>
           <td class="mono">{{ b.protocol }}</td>
-          <td>{% if b.key_present %}saved{% if b.key_tail and is_local(request) %}, ends in <span class="mono">{{ b.key_tail }}</span>{% endif %}{% else %}<span class="k-muted">no key saved</span>{% endif %}</td>
+          <td>{% if b.provider in ('chatgpt', 'claude-code') %}{{ 'Signed in' if b.key_present else 'Signed out' }}{% elif b.key_present %}saved{% if b.key_tail and is_local(request) %}, ends in <span class="mono">{{ b.key_tail }}</span>{% endif %}{% else %}<span class="k-muted">no key saved</span>{% endif %}</td>
           <td>{% if hosted.backend_name == name %}<b>yes</b> · {{ hosted.model }}{% else %}<span class="k-muted">no</span>{% endif %}</td>
         </tr>
       {% endfor %}
@@ -305,7 +314,7 @@
     <details class="ho-fold ho-sub key-details" data-k-fold data-testid="key-details">
       <summary class="ho-head ho-head--sub"><span class="ho-grow">Show details: where keys are kept</span>{{ ui.icon('chevd', 'ho-chev') }}</summary>
       <p class="k-muted ho-small">For power users. Kestrel keeps each key in the <span class="mono">.env</span> file in its data folder, under these names:
-        {% for name, b in hosted_backends.items() %}{{ b.label }} <span class="mono">{{ b.env }}</span>{% if not loop.last %}, {% endif %}{% endfor %}.
+        {% for name, b in hosted_backends.items() if b.provider not in ('chatgpt', 'claude-code') %}{{ b.label }} <span class="mono">{{ b.env }}</span>{% if not loop.last %}, {% endif %}{% endfor %}.
         {% if use_system_keys %}<b>KESTREL_USE_SYSTEM_KEYS is set</b>, so a system environment variable with one of these names is used when no key is saved here; a key saved here always wins.{% else %}Kestrel ignores these variables in your system environment unless KESTREL_USE_SYSTEM_KEYS is set.{% endif %}
         {% if system_keys_ignored %}Present in your system environment and ignored: {% for e in system_keys_ignored %}<span class="mono">{{ e }}</span>{% if not loop.last %}, {% endif %}{% endfor %}.{% endif %}</p>
     </details>

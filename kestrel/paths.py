@@ -2,7 +2,7 @@
 no Kestrel dependencies of its own (config.py depends on it, never the reverse).
 
 Rules it enforces (CLAUDE.md, SPEC.md 2, SPEC-INTERFACES.md 1.4):
-  - Nothing writable lives beside the executable. All writes go under the per-OS data home:
+  - Nothing writable lives beside the executable. Persistent writes go under the per-OS data home:
       Windows  %LOCALAPPDATA%\\Kestrel (the packaged desktop app's home, unchanged)
       macOS    ~/Library/Application Support/Kestrel
       Linux    $XDG_DATA_HOME/kestrel, else ~/.local/share/kestrel
@@ -17,13 +17,14 @@ import json
 import os
 import stat
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from importlib.resources import as_file, files
 from importlib.resources.abc import Traversable
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 APP_NAME = "Kestrel"
 
@@ -158,6 +159,34 @@ def own_folder(folder: Path) -> Path | None:
         return resolved
     except (OSError, RuntimeError):
         return None
+
+
+def _windows_scratch(system_root: str) -> PureWindowsPath:
+    root = PureWindowsPath(system_root)
+    if (not root.is_absolute() or len(root.drive) != 2 or not root.drive[0].isascii()
+            or not root.drive[0].isalpha() or root != PureWindowsPath(root.anchor, "Windows")):
+        raise OSError("No system temporary folder")
+    return root / "Temp"
+
+
+def claude_scratch() -> tempfile.TemporaryDirectory[str]:
+    """The native client may include its cwd in online requests. Never use the profile temp
+    directory, even as a fallback. Only the random child is writable scratch space for the CLI."""
+    if sys.platform == "win32":
+        # TemporaryDirectory uses mkdir(0o700). Require a runtime that applies its private ACL.
+        if sys.version_info < (3, 12, 4):
+            raise OSError("Private temporary folders required")
+        parent = Path(_windows_scratch(os.environ.get("SystemRoot", "")))
+    elif sys.platform == "darwin":
+        parent = Path("/private/tmp")  # noqa: S108 - private child, canonical system path
+    elif sys.platform.startswith("linux"):
+        parent = Path("/tmp")  # noqa: S108 - private child, canonical system path
+    else:
+        raise OSError("No system temporary folder")
+    if (own_folder(parent) != parent
+            or (os.name != "nt" and not parent.stat().st_mode & stat.S_ISVTX)):
+        raise OSError("Unsafe system temporary folder")
+    return tempfile.TemporaryDirectory(dir=parent)
 
 
 # The only files Kestrel writes in the ml folder (learning/reranker._save_model). Reset removes,

@@ -65,7 +65,7 @@ MOVED_FILES: tuple[str, ...] = (
 # a request. A decorator (@router.post) is not a call made by the function.
 WIRE_METHODS = frozenset({"post", "put", "patch", "request", "stream"})
 CLIENT_ONLY_METHODS = frozenset({"get", "delete", "head", "options"})
-DOORWAY = frozenset({"send", "stream", "send_sync"})
+DOORWAY = frozenset({"send", "send_claude", "stream", "send_sync"})
 
 # Every wire call that is not made through the doorway, by (file, function), with its exact
 # count and why it stays: only the doorway itself. Step 5a also listed five local-engine POST
@@ -82,6 +82,8 @@ LISTED: dict[tuple[str, str], tuple[int, str]] = {
 # function that passes its own `purpose` argument on (providers.verify_key and list_models,
 # whose callers are pinned in CALLERS). A wrong purpose, a missing one or a new site fails.
 THROUGH_SEND: dict[tuple[str, str], dict[str, int]] = {
+    ("kestrel/llm/chatgpt_auth.py", "_http"): {"key_check": 2},
+    ("kestrel/llm/client.py", "LLMClient._complete_claude"): {"inference": 1},
     ("kestrel/llm/client.py", "LLMClient.complete"): {"inference": 2},  # request, load-crash retry
     ("kestrel/llm/client.py", "LLMClient.embed"): {"inference": 1},
     ("kestrel/llm/client.py", "OllamaClient.version"): {"local": 1},
@@ -114,6 +116,8 @@ THROUGH_SEND: dict[tuple[str, str], dict[str, int]] = {
 # key_check; the Online models Test (it stays gated by its own check) and the model list are
 # provider_read. The balance reads through the doorway itself (THROUGH_SEND).
 CALLERS: dict[tuple[str, str], dict[str, int]] = {
+    ("kestrel/llm/chatgpt_plan.py", "list_models"): {"key_check": 1},
+    ("kestrel/llm/client.py", "LLMClient.complete"): {"provider_read": 1},
     ("kestrel/setup.py", "step_hosted"): {"key_check": 2},
     ("kestrel/cli.py", "provider_test._go"): {"key_check": 2},
     ("kestrel/web/pages/settings.py", "_keybox_op"): {"key_check": 1},
@@ -248,6 +252,17 @@ def test_complete_and_embed_go_through_send():
     site, not only complete and embed)."""
     _, sends = _all_sites()
     assert sends == THROUGH_SEND
+
+
+def test_claude_cli_inference_is_called_only_from_the_doorway():
+    calls = []
+    for path in sorted((ROOT / "kestrel").rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        calls.extend(path.relative_to(ROOT).as_posix() for node in ast.walk(tree)
+                     if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                     and node.func.attr == "complete" and isinstance(node.func.value, ast.Name)
+                     and node.func.value.id == "claude_cli")
+    assert calls == ["kestrel/llm/egress.py"]
 
 
 def test_each_caller_of_the_key_check_and_the_model_list_names_its_purpose():

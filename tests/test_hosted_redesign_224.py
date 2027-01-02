@@ -164,13 +164,12 @@ def test_every_form_posts_the_same_fields_to_the_same_routes(state: str) -> None
         connect = [f for f in page.forms if f["route"] == "/settings/hosted/connect"]
         assert len(connect) == 1 and connect[0]["fields"] == CONNECT_FIELDS, (state, url)
         modes = [f for f in page.forms if f["route"] == "/settings/hosted/mode"]
-        # Online on: one Turn-off form. Online off: one Turn-on form, the hidden "off" before the
-        # checkbox, as before.
+        # Online on: one Turn-off form. Online off: only the clicked submit button carries ack.
         on = state == "active"
         want_action, want_fields = (["off"], MODE_OFF_FIELDS) if on else (["on"], MODE_ON_FIELDS)
         assert [f["values"].get("action") for f in modes] == [want_action], (state, url)
         assert modes[0]["fields"] == want_fields, (state, url)
-        assert modes[0]["values"].get("ack") == (None if on else ["off"]), (state, url)
+        assert "ack" not in modes[0]["values"], (state, url)
         by_route: dict[str, list[set[str]]] = {}
         for f in page.forms:
             by_route.setdefault(f["route"], []).append(f["fields"])

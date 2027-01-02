@@ -1,7 +1,6 @@
 """The doorway (#230 step 5, D-ARCH-13, D-ARCH-14): every request Kestrel makes to a model
-server or a model provider leaves through `send`, `stream` or `send_sync`, each naming why it is
-made, and `send` is the one place that asks the stored consent state immediately before a model
-request to an online provider.
+server or a model provider leaves through `send`, `send_claude`, `stream` or `send_sync`, each
+naming why it is made. The inference paths share the same sealed, live approval check.
 
 The purpose is one of `PURPOSES`:
 - inference: a model request (`LLMClient.complete` and `embed`). When it goes to an online
@@ -9,7 +8,8 @@ The purpose is one of `PURPOSES`:
   and a held request raises `client.OnlineSendHeld` with nothing sent (D-PRIV-798 round 2).
 - provider_read: a read of the provider's own data with the saved key (the model list, the
   balance, the Online models Test). The caller has already asked the rule; nothing is read here.
-- key_check: a Test or Connect key check; the request carries only the key (D-PRIV-820).
+- key_check: a Test or Connect key check, or an explicit ChatGPT plan authentication operation.
+  It carries credentials or protocol fields only (D-PRIV-820).
 - local: the model server on this computer or the local network (Ollama, a LAN server). A local
   request to an address kestrel.netloc classifies as the internet is refused here, before the
   wire, whatever the consent state (`NotLocal`, D-VRAM-3 round 5): this is the one door every
@@ -36,13 +36,23 @@ import httpcore
 import httpx
 
 if TYPE_CHECKING:
-    from kestrel.config import Settings
+    from kestrel.config import BackendConfig, Settings
 
 PURPOSES: tuple[str, ...] = ("inference", "provider_read", "key_check", "local")
+
+CHATGPT_TOKEN_URL = "https://auth.openai.com/api/accounts/oauth/token"  # noqa: S105 - public URL
+CHATGPT_REVOKE_URL = "https://auth.openai.com/api/accounts/oauth/revoke"
+CHATGPT_JWKS_URL = "https://auth.openai.com/.well-known/jwks.json"
+_CHATGPT_FORM_URLS = (CHATGPT_TOKEN_URL, CHATGPT_REVOKE_URL)
 
 
 # OWNER-ONLY DRAFT WORDING: the owner signs these off at the merge card (D-VRAM-3 round 10).
 # They reach the terminal as the reason a setup pull or build, or `kestrel models build`, failed.
+CHATGPT_DIRECT_ONLY = "ChatGPT authentication requires a direct connection"
+CLAUDE_NATIVE_ONLY = "Claude Code inference uses the installed client"
+CLAUDE_INFERENCE_ONLY = "Claude Code submits prompts only for inference"
+CLAUDE_DESTINATION = "Claude plan"
+CHATGPT_AUTH_REFUSED = "the request is not an allowed ChatGPT authentication operation"
 NOT_SENT_INTERNET = "not sent: a request for the local engine to an address on the internet"
 NOT_SENT_NO_ADDRESS = ("not sent: a request to this computer or the local network has no "
                        "usable address")
@@ -212,6 +222,97 @@ def _kwargs(json: Any, headers: Any, timeout: Any) -> dict[str, Any]:
             if v is not UNSET}
 
 
+async def _approval_at_door(covered: list[dict] | None, *, approval: Any,
+                            online: bool, settings: Settings | None, what: str) -> None:
+    from kestrel.llm import seal
+
+    if covered is not None:
+        await seal.check_at_the_door(covered, approval=approval)
+    if online:
+        from kestrel.llm import consent
+        from kestrel.llm.client import OnlineSendHeld
+
+        held = await consent.inference_now(settings)  # type: ignore[arg-type]
+        if not held.allowed:
+            raise OnlineSendHeld(
+                f"{what} is external and online models are not in use now ({held.sentence}); "
+                "nothing was sent",
+                consent.SWITCHED_OFF_REFUSAL if held.reason in consent.OFF_REASONS else None,
+                consent.REPAIR_OFF_REFUSAL if held.reason in consent.OFF_REASONS else None,
+            )
+
+
+async def send_claude(
+    *, purpose: str, settings: Settings, backend: BackendConfig, tier: str,
+    covered: list[dict], schema: dict | None, timeout_s: float, approval: Any,
+) -> tuple[str, int, int]:
+    """Authorize the single prompt submitted to the installed Claude Code client."""
+    from kestrel.llm import claude_cli, claude_plan, consent, providers, seal
+    from kestrel.llm.client import ClaudePlanLimit, OnlineSendHeld
+
+    confirmed = consent.escalation_confirmed(approval)
+    if check_purpose(purpose, online=not confirmed) != "inference":
+        raise NoPurpose(CLAUDE_INFERENCE_ONLY)
+    account = backend.claude_account()
+    step = settings.llm.tiers.get(tier)
+    if account is None or step is None or not claude_plan.valid_model(step.model):
+        raise OnlineSendHeld(claude_plan.ROUTE_HELD, claude_plan.ROUTE_HELD)
+    model = step.model
+    name = claude_plan.backend_name(account)
+
+    def require_route() -> None:
+        active = settings.llm.tiers.get(tier)
+        if (active is None or (active.backend, active.model) != (name, model)
+                or settings.llm.backends.get(name) is not backend
+                or backend.claude_account() != account or seal.seal_of(covered) is None
+                or (approval is not None and not confirmed)
+                or not providers.plan_step_assigned(settings, tier, confirmed=confirmed)):
+            raise OnlineSendHeld(claude_plan.ROUTE_HELD, claude_plan.ROUTE_HELD)
+        if not claude_plan.connected(account):
+            raise OnlineSendHeld(claude_plan.SIGN_IN, claude_plan.SIGN_IN)
+        if claude_plan.plan_hold(account):
+            raise ClaudePlanLimit(claude_plan.PROVIDER, sent=False)
+
+    require_route()
+    submitted = False
+    async with contextlib.AsyncExitStack() as stack:
+        async def before_send() -> None:
+            nonlocal submitted
+            if submitted:
+                raise claude_cli.ClaudeFailed()
+            await stack.enter_async_context(seal.marked(covered))
+            await _approval_at_door(covered, approval=approval, online=not confirmed,
+                                    settings=settings, what=CLAUDE_DESTINATION)
+            require_route()
+            if not consent.plan_route_current(settings, tier, name, model):
+                raise OnlineSendHeld(claude_plan.ROUTE_HELD, claude_plan.ROUTE_HELD)
+            seal.last_look(covered)
+            submitted = True
+
+        try:
+            result = await claude_cli.complete(
+                account, model, covered, schema, timeout_s, before_send,
+            )
+        except claude_cli.ClaudeUnavailable:
+            if submitted:
+                raise claude_cli.ClaudeFailed() from None
+            raise OnlineSendHeld(claude_plan.SIGN_IN, claude_plan.SIGN_IN) from None
+        except claude_cli.ClaudeLimit:
+            claude_plan.mark_limit(account)
+            raise ClaudePlanLimit(claude_plan.PROVIDER, sent=submitted) from None
+        except claude_cli.ClaudeTemporaryError as exc:
+            # A complete refusal before output answered the request. Close the send
+            # mark normally before handing it to the queue's bounded retry policy.
+            if not submitted:
+                raise OnlineSendHeld(claude_plan.ROUTE_HELD, claude_plan.ROUTE_HELD) from None
+            refusal = exc
+        else:
+            if not submitted:
+                raise OnlineSendHeld(claude_plan.ROUTE_HELD, claude_plan.ROUTE_HELD)
+            return result
+    raise refusal
+
+
 async def send(
     client: httpx.AsyncClient,
     url: str,
@@ -219,6 +320,7 @@ async def send(
     purpose: str | None = None,
     method: str = "POST",
     json: Any = UNSET,
+    form: Any = UNSET,
     headers: dict[str, str] | Any = UNSET,
     request_timeout: float | httpx.Timeout | None | Any = UNSET,
     settings: Settings | None = None,
@@ -227,13 +329,15 @@ async def send(
     covered: list[dict] | None = None,
     approval: Any = None,
     backend: Any = None,
+    plan_tier: str | None = None,
 ) -> httpx.Response:
     """Make one request (POST or GET) on `client`. `online` is true only for an inference
     request to an external backend that the operator did not confirm as a Tier 3 escalation:
     the stored state is read first, and a held request raises `client.OnlineSendHeld` with
     nothing sent. `what` names the backend and tier in the refusal ("backend 'x' for tier 'y'").
     `json`, `headers` and `request_timeout` (the request's httpx timeout) are passed through
-    unchanged, and one that is not given is not passed.
+    unchanged, and one that is not given is not passed. Only the fixed ChatGPT OAuth endpoints
+    accept a form, through a direct connection and with redirects disabled.
 
     `covered` is given for an inference request to an external backend (online, or a confirmed
     deeper read with its `approval`): the messages the body was built from. When they carry a
@@ -243,9 +347,20 @@ async def send(
     step before the request, with nothing awaited in between (`seal.last_look`). The leased
     task is marked as sending around all of it (`seal.marked`)."""
     _local_only(check_purpose(purpose, online=online), url)
+    if (getattr(backend, "provider", None) == "claude-code"
+            or getattr(backend, "engine", None) == "claude-code"):
+        raise NoPurpose(CLAUDE_NATIVE_ONLY)
     _straight(client, url, headers)
     if method not in ("POST", "GET"):
         raise NoPurpose(f"the doorway makes POST and GET requests, not {method!r}")
+    auth_endpoint = url in _CHATGPT_FORM_URLS or url == CHATGPT_JWKS_URL
+    if auth_endpoint or form is not UNSET:
+        form_allowed = url in _CHATGPT_FORM_URLS and method == "POST" and form is not UNSET
+        jwks_allowed = url == CHATGPT_JWKS_URL and method == "GET" and form is UNSET
+        if purpose != "key_check" or json is not UNSET or not (form_allowed or jwks_allowed):
+            raise NoPurpose(CHATGPT_AUTH_REFUSED)
+        if _sets_host(headers) or not _sends_direct(client, httpx.URL(url)):
+            raise NotLocal(CHATGPT_DIRECT_ONLY)
     if covered is not None:
         if purpose != "inference":
             raise NoPurpose(f"only an inference request carries sealed messages, not {purpose!r}; "
@@ -253,21 +368,8 @@ async def send(
     from kestrel.llm import seal as _seal
 
     async with _seal.marked(covered):
-        if covered is not None:
-            await _seal.check_at_the_door(covered, approval=approval)
-        if online:
-            # Looked up on the module at call time, so a patch of consent.<name> reaches it.
-            from kestrel.llm import consent as _consent
-            from kestrel.llm.client import OnlineSendHeld
-
-            held = await _consent.inference_now(settings)  # type: ignore[arg-type]
-            if not held.allowed:
-                raise OnlineSendHeld(
-                    f"{what} is external and online models are not in use now ({held.sentence}); "
-                    "nothing was sent",
-                    _consent.SWITCHED_OFF_REFUSAL if held.reason in _consent.OFF_REASONS else None,
-                    _consent.REPAIR_OFF_REFUSAL if held.reason in _consent.OFF_REASONS else None,
-                )
+        await _approval_at_door(covered, approval=approval, online=online,
+                                settings=settings, what=what)
         if backend is not None:
             # The backend this request is for (issue 321). A service of the person's own is asked
             # of the private store before every request, so one made after a remove or an edit is
@@ -281,16 +383,76 @@ async def send(
                 backend, what, confirmed=not online and purpose != "provider_read")
             if refused is not None:
                 raise OnlineSendHeld(refused)
+        from kestrel.llm import opencode_go
+
+        go = (getattr(backend, "provider", None) == opencode_go.PROVIDER
+              or getattr(backend, "api_key_env", None) == opencode_go.KEY_ENV)
+        if go and backend is not None:
+            from kestrel.llm.client import OnlineSendHeld
+
+            read = (purpose in ("key_check", "provider_read") and method == "GET"
+                    and json is UNSET and url in (opencode_go.USAGE, opencode_go.MODELS))
+            chat = (purpose == "inference" and method == "POST" and covered is not None
+                    and url == opencode_go.CHAT and (online or approval is not None))
+            if (not backend.valid_go_backend() or not (read or chat)
+                    or _sets_host(headers) or not _sends_direct(client, httpx.URL(url))):
+                raise OnlineSendHeld(opencode_go.HELD, opencode_go.HELD)
+            if chat:
+                from kestrel.llm.client import _resolve_api_key
+
+                if (not settings or not plan_tier or not isinstance(json, dict)
+                        or not isinstance(json.get("model"), str)
+                        or not isinstance(headers, dict)
+                        or headers.get("Authorization") != f"Bearer {_resolve_api_key(backend)}"
+                        or not _consent.plan_route_current(
+                            settings, plan_tier, opencode_go.PROVIDER, json["model"],
+                        )):
+                    raise OnlineSendHeld(opencode_go.HELD, opencode_go.HELD)
+        plan = getattr(backend, "provider", None) == "chatgpt"
+        if plan and backend is not None:
+            # Check the fixed wire contract again after every await. Only the account
+            # bound to this backend may supply a bearer credential for this request.
+            from kestrel.config import CHATGPT_PLAN_URL
+            from kestrel.llm import chatgpt_plan
+            from kestrel.llm.client import ChatGPTPlanLimit, OnlineSendHeld
+
+            account_id = backend.plan_account()
+            catalog = (purpose == "key_check" and method == "GET" and json is UNSET
+                       and url == f"{CHATGPT_PLAN_URL}/models")
+            # The same seal and stored reservation checks above cover a one-off
+            # deeper read. Its approval is never a substitute for ordinary consent.
+            inference = (purpose == "inference" and method == "POST"
+                         and _seal.seal_of(covered) is not None
+                         and ((online and approval is None) or
+                              (not online and _consent.escalation_confirmed(approval)))
+                         and url == f"{CHATGPT_PLAN_URL}/responses")
+            if (not account_id or not (catalog or inference) or _sets_host(headers)
+                    or not _sends_direct(client, httpx.URL(url))):
+                raise OnlineSendHeld(chatgpt_plan.ROUTE_HELD, chatgpt_plan.ROUTE_HELD)
+            if inference and chatgpt_plan.plan_hold(account_id):
+                raise ChatGPTPlanLimit("chatgpt", sent=False)
+            if inference and (
+                not settings or not plan_tier or not isinstance(json, dict)
+                or not isinstance(json.get("model"), str)
+                or not _consent.plan_route_current(
+                    settings, plan_tier, chatgpt_plan.backend_name(account_id), json["model"],
+                )
+            ):
+                raise OnlineSendHeld(chatgpt_plan.ROUTE_HELD, chatgpt_plan.ROUTE_HELD)
         kw = _kwargs(json, headers, request_timeout)
-        local = local_address(url) or local_address(_where(client, url))
+        if form is not UNSET:
+            kw["data"] = form
+        reject_redirect = (
+            auth_endpoint or plan or go or local_address(url) or local_address(_where(client, url))
+        )
         if covered is not None:
             # The last step before handing the request to the HTTP client, after every check that
             # waits: is the plan's privacy decision still the stored one? A change made after this,
             # even while the client is still connecting, applies from the next request (#295).
             _seal.last_look(covered)
         if method == "GET":
-            return _answered(await client.get(url, **kw), local)
-        return _answered(await client.post(url, **kw), local)
+            return _answered(await client.get(url, **kw), reject_redirect)
+        return _answered(await client.post(url, **kw), reject_redirect)
 
 
 def stream(

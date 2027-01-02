@@ -72,6 +72,9 @@ MARKER = "OWNER-ONLY DRAFT WORDING"
 # Every OWNER-ONLY DRAFT, by file and constant: the owner signs these off at the merge card.
 DRAFTS: dict[str, dict[str, str]] = {
     "kestrel/cli.py": {
+        "PLAN_USAGE_LINE": "  usage       : {usage}",
+        "_BACKEND_HELP": ("External backend name: frontier (OpenRouter), openmodel, anthropic, "
+                          "openai or opencode-go."),
         "MODELS_BUILD_HELP": "Create the derived num_ctx models from each Modelfile, sent to "
                              "Ollama directly.",
         "KESTREL_IS_RUNNING": "Kestrel is running. Quit it from the tray first, then run "
@@ -81,6 +84,11 @@ DRAFTS: dict[str, dict[str, str]] = {
                          "changed. Keep Kestrel's data folder on a disk inside this computer.",
     },
     "kestrel/llm/egress.py": {
+        "CHATGPT_DIRECT_ONLY": "ChatGPT authentication requires a direct connection",
+        "CLAUDE_NATIVE_ONLY": "Claude Code inference uses the installed client",
+        "CLAUDE_INFERENCE_ONLY": "Claude Code submits prompts only for inference",
+        "CLAUDE_DESTINATION": "Claude plan",
+        "CHATGPT_AUTH_REFUSED": "the request is not an allowed ChatGPT authentication operation",
         "NOT_SENT_INTERNET": "not sent: a request for the local engine to an address on the "
                              "internet",
         "NOT_SENT_NO_ADDRESS": "not sent: a request to this computer or the local network has "
@@ -91,6 +99,10 @@ DRAFTS: dict[str, dict[str, str]] = {
                         "answered with a redirect ({status})",
     },
     "kestrel/setup.py": {
+        "GO_MODEL_LIST": "GET {url} (list the eligible Go models, print the table)",
+        "GO_JSON_MODE": "JSON mode",
+        "HOSTED_HELP": ("With --hosted: openrouter (default), openmodel, anthropic, openai or "
+                        "opencode-go."),
         "PULLING_FROM": "       pulling {tag} from {address}",
         "STEP_LINE": "         {step}",
         "OLLAMA_CLIENT_NOT_RUN": "{command}: not run; Kestrel asks Ollama directly",
@@ -129,15 +141,24 @@ _KEY = "a dict key, header or JSON field name"
 _ID = "an identifier, path, flag, scheme or encoding, never shown as wording"
 NOT_SHOWN: dict[str, dict[str, str]] = {
     "kestrel/setup.py": {" ": "the separator joining a command's words", "/api/create": _ID,
-                         "/api/pull": _ID, "build": "the kind of a model task", "model": _KEY,
+                         "notice": _KEY, "/api/pull": _ID,
+                         "build": "the kind of a model task", "model": _KEY,
                          "stream": _KEY, "utf-8": _ID},
     "kestrel/cli.py": {"/api/create": _ID, "pid": _KEY,
                        "run": "the command's own name, put into KESTREL_IS_RUNNING",
                        "serve": "the command's own name, put into KESTREL_IS_RUNNING",
                        "worker": "the command's own name, put into KESTREL_IS_RUNNING"},
-    "kestrel/llm/egress.py": {"_pool": _ID, "_uds": _ID, "base_url": _ID,
-                              "follow_redirects": _KEY, "host": _KEY, "http": _ID, "https": _ID,
-                              "request": _KEY, "response": _KEY, "trust_env": _KEY},
+    "kestrel/llm/egress.py": {
+        "api_key_env": _KEY, "engine": _KEY, "provider": _KEY, "data": _KEY,
+        "chatgpt": _ID, "claude-code": _ID, "model": _KEY,
+        "https://auth.openai.com/.well-known/jwks.json": _ID,
+        "https://auth.openai.com/api/accounts/oauth/revoke": _ID,
+        "https://auth.openai.com/api/accounts/oauth/token": _ID,
+        "{}/models": _ID, "{}/responses": _ID,
+        "_pool": _ID, "_uds": _ID, "base_url": _ID,
+        "follow_redirects": _KEY, "host": _KEY, "http": _ID, "https": _ID,
+        "request": _KEY, "response": _KEY, "trust_env": _KEY,
+    },
     "kestrel/services/model_tasks.py": {"{}{}": "the address joined to an API path"},
     "scripts/vram_live_check.py": {
         "": "an empty value for a missing reading", ",": "the CSV separator nvidia-smi writes",
@@ -152,6 +173,7 @@ NOT_SHOWN: dict[str, dict[str, str]] = {
 # Shown to a person, but syntax or data rather than authored wording: listed so the owner sees
 # them at the merge card, and allowed without a draft (round 11, Codex).
 VISIBLE_SYNTAX: dict[str, dict[str, str]] = {
+    "kestrel/setup.py": {"opencode-go": "provider name accepted by --hosted"},
     "scripts/vram_live_check.py": {
         "--url": "a command-line option name, shown in --help: syntax",
         "--timeout": "a command-line option name, shown in --help: syntax",

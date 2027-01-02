@@ -272,9 +272,9 @@ def test_disclosure_text_appears_exactly_once(state: str, page: str) -> None:
 
 @pytest.mark.parametrize("page", PAGES)
 @pytest.mark.parametrize("state", STATE_IDS)
-def test_tick_label_is_inside_each_ack_form_and_nowhere_else(state: str, page: str) -> None:
+def test_ack_controls_are_inside_their_own_forms(state: str, page: str) -> None:
     _c, _html, root = _get(state, page)
-    ack_forms = [f for f in _forms(root) if "ack" in f.names]
+    ack_forms = [f for f in _forms(root) if "ack" in f.names and f.route != f"{H}/mode"]
     for f in ack_forms:
         assert TICK in _norm(f.el.text()), f.route
     assert _page_text(root).count(TICK) == len(ack_forms)
@@ -347,25 +347,26 @@ def test_turn_on_and_turn_off_forms_follow_the_state(state: str, page: str) -> N
     assert len(off) == (1 if active else 0)
     assert len(modes) == len(on) + len(off)
     for f in on:
-        entries = f.fields["ack"]
-        assert any(t == "checkbox" for (t, _v, _c) in entries)
-        assert any(t == "hidden" and v == "off" for (t, v, _c) in entries)
-        assert not any(c for (t, _v, c) in entries if t == "checkbox")  # never pre-ticked
+        assert f.fields["ack"] == [("submit", "on", False)]
+        acknowledgements = [e for e in f.el.walk() if e.attrs.get("name") == "ack"]
+        assert [e.tag for e in acknowledgements] == ["button"]
+        assert _norm(acknowledgements[0].text()) == "Accept and turn on online models"
     page_text = _page_text(root)
-    assert ("Turn on online models" in page_text) == bool(on)
+    assert ("Accept and turn on online models" in page_text) == bool(on)
     assert ("Turn off online models" in page_text) == bool(off)
 
 
 @pytest.mark.parametrize("page", PAGES)
 @pytest.mark.parametrize("state", STATE_IDS)
 def test_hosted_mode_wording_is_gone(state: str, page: str) -> None:
-    _c, html, root = _get(state, page)
+    _c, _html, root = _get(state, page)
     # Labels the page controls say "online". Messages built in Python (config.ONLINE_CONSENT_HOW)
     # keep "Turn on online models" until #228, so the check is on controls, not on all page text.
     controls = [e for e in root.walk() if e.tag in ("button", "summary", "label", "h2", "h3")]
     for el in controls:
         assert "hosted mode" not in _norm(el.text()).lower(), _norm(el.text())
-    assert "Turn on online models" in _page_text(root) or "Turn off online models" in html
+    labels = {_norm(el.text()) for el in controls if el.tag == "button"}
+    assert labels & {"Accept and turn on online models", "Turn off online models"}
 
 
 @pytest.mark.parametrize("page", PAGES)

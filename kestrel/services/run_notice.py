@@ -70,11 +70,18 @@ def picks_up_online(run: Settings, stored: Settings, follows_stored: bool) -> bo
     and the one gate for online sends lets it (the worker's own rule, Worker._online_now)."""
     if not follows_stored or stored.llm.mode not in ("hosted", "both"):
         return False
+    from kestrel.llm import credit
+    from kestrel.llm.client import tier_credit_hold
     from kestrel.llm.consent import online_send_held
 
     if online_send_held(stored) is not None:
         return False
-    return any(not _tier(run, t)[1] and _tier(stored, t)[1] for t in ("tier1", "tier2"))
+    has_holds = credit.any_held()
+    return any(
+        not _tier(run, tier)[1] and _tier(stored, tier)[1]
+        and (not has_holds or tier_credit_hold(stored, tier, read_only=True) is None)
+        for tier in ("tier1", "tier2")
+    )
 
 
 def describe_run(run: Settings) -> str:

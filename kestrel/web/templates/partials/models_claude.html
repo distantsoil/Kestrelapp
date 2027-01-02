@@ -1,0 +1,105 @@
+{% import "partials/local_only.html" as lo with context %}
+{% from "partials/hosted_disclosure.html" import subscription_disclosure with context %}
+{% from "partials/hosted_flow.html" import step_names %}
+{% from "partials/models_plan_scope.html" import account_details, model_picker, scope_picker %}
+{% set plan_steps = allow_plan_steps or request.query_params.get('steps') == '1' %}
+{% set scope_enabled = plan_steps and both_subscriptions %}
+{% set plan_step = selected_plan_step if selected_plan_step is defined and selected_plan_step is not none else request.query_params.get('step', '') %}
+{% set plan_step = plan_step if plan_steps and plan_step in step_names else '' %}
+{% set plan_query = 'steps=1' ~ ('&step=' ~ plan_step if plan_step else '') if plan_steps else '' %}
+{% macro action(op, stamp) %}
+<form method="post" hx-post="/models/online/claude{{ '?' ~ plan_query if plan_query else '' }}" hx-target="closest .mo-claude" hx-swap="outerHTML" hx-sync="closest .mo-claude:replace" hx-disabled-elt="find button">
+  <input type="hidden" name="op" value="{{ op }}">
+  <input type="hidden" name="stamp" value="{{ stamp }}">
+  {{ caller() }}
+</form>
+{% endmacro %}
+{% macro active_plan(plan) %}
+<p class="mo-msg is-good">Using Claude for all online steps{% if plan.selected %} · {{ plan.selected }}{% endif %}</p>
+{% endmacro %}
+<div class="mo-claude" data-testid="claude-login">
+  {% if is_local(request) %}
+  {% from "partials/plan_notices.html" import selection, allowance %}
+  {% if not (scope_enabled and claude.account and claude.current) %}<p class="k-muted">{% include "partials/claude_metadata.html" %}</p>{% endif %}
+  {% if claude.message %}<p class="mo-msg {{ 'is-good' if claude.ok else 'is-bad' }}" role="status">{{ claude.message }}</p>{% endif %}
+  {% if claude.apply %}
+  <form data-plan-apply hx-post="/models/online/claude{{ '?' ~ plan_query if plan_query else '' }}" hx-trigger="load" hx-target="closest .mo-claude" hx-swap="outerHTML">
+    <input type="hidden" name="op" value="apply">
+    <input type="hidden" name="stamp" value="{{ claude.apply }}">
+  </form>
+  {% elif claude.finish %}
+  <form data-plan-finish hx-post="/models/online/claude{{ '?' ~ plan_query if plan_query else '' }}" hx-trigger="every 2s" hx-target="closest .mo-claude"
+        hx-swap="outerHTML" hx-sync="closest .mo-claude:drop">
+    <input type="hidden" name="op" value="finish">
+    <input type="hidden" name="stamp" value="{{ claude.finish }}">
+  </form>
+  {% endif %}
+  {% if claude.account %}
+    {% if scope_enabled %}<p>Signed in</p>{% elif claude.message != "Connected to Claude Code." %}<p>Connected to Claude Code.</p>{% endif %}
+    {% if claude.held %}
+      <p class="mo-msg is-bad" role="status">Claude plan limit reached.</p>
+    {% elif not scope_enabled and claude.configured and claude.running %}
+      {{ active_plan(claude) }}
+    {% endif %}
+    <p class="k-muted">{{ allowance() }}</p>
+    {% call action('save', claude.save) %}
+    {% set chosen_model = claude.step_models.get(plan_step, '') if scope_enabled and plan_step else '' %}
+    {{ model_picker(claude.models, chosen_model if chosen_model in claude.models else claude.preferred, scope_enabled) }}
+    {% if scope_enabled %}{{ scope_picker(plan_step) }}{% endif %}
+    {% if not claude.current %}
+      <p>Online steps can send role text, profile details and relevant resume lines to Anthropic. Deeper reads still ask first.</p>
+      {{ subscription_disclosure(claude=true) }}
+      {% if not claude.first_enable %}
+        <div class="k-field"><label><input type="checkbox" name="ack" value="on" required> I understand what each online step sends and that the provider's retention rules apply.</label></div>
+      {% endif %}
+    {% endif %}
+    {% if not claude.enabled and not claude.first_enable %}
+      <p class="k-muted">Online models are off.</p>
+      <div class="k-field"><label><input type="checkbox" name="enable" value="on"{% if not claude.current %} required{% endif %}> Turn on online models.</label></div>
+    {% endif %}
+    {% if claude.first_enable and not claude.current %}
+      <input type="hidden" name="enable" value="on">
+      <button class="k-btn k-btn--primary" type="submit" name="ack" value="on">Accept and turn on online models</button>
+    {% elif claude.first_enable %}
+      <button class="k-btn k-btn--primary" type="submit" name="enable" value="on">Turn on online models</button>
+    {% else %}
+      <button class="k-btn" type="submit">{{ 'Save model choice' if claude.current else 'Approve and save' }}</button>
+    {% endif %}
+    {% endcall %}
+    {% if claude.configured and not claude.running and claude.enabled and claude.current %}
+      <p class="k-muted mo-note">To use these models for regular scoring, choose Online model in <a class="k-link" href="/settings#computer">Settings &gt; This computer</a>.</p>
+    {% endif %}
+    {% if scope_enabled %}
+    {% call account_details() %}
+      <p>Connected to Claude Code.</p>
+      {% if claude.current %}<p class="k-muted">{% include "partials/claude_metadata.html" %}</p>{% endif %}
+      {% if claude.configured and claude.running and not claude.held %}{{ active_plan(claude) }}{% endif %}
+      {% call action('disconnect', claude.disconnect) %}<button class="k-btn k-btn--quiet" type="submit">Disconnect Claude</button>{% endcall %}
+    {% endcall %}
+    {% else %}
+      {% call action('disconnect', claude.disconnect) %}<button class="k-btn k-btn--quiet" type="submit">Disconnect Claude</button>{% endcall %}
+    {% endif %}
+  {% elif claude.apply %}
+    <p role="status">Connecting Claude Code to Kestrel.</p>
+  {% else %}
+    <p class="k-muted">Claude Code opens your browser and keeps your sign-in on this computer. Signing in sends no job or resume. {{ selection() }}</p>
+    <p class="k-muted"><b>Claude plan</b> · {{ allowance() }}</p>
+    {% if claude.state == 'waiting' %}<p role="status"{% if not claude.finish %} data-plan-watch
+       hx-get="/models/claude?watch=1{{ '&' ~ plan_query if plan_query else '' }}" hx-trigger="focus from:window, every 2s"
+       hx-target="closest .mo-claude" hx-swap="outerHTML" hx-sync="closest .mo-claude:abort"{% endif %}>Finish signing in with Claude Code in your browser.</p>
+    {% elif claude.state == 'completed' and not claude.message %}<p role="status" class="mo-msg is-good">Claude Code reported a successful sign-in.</p>
+    {% elif claude.state == 'missing' %}<p role="status">Kestrel couldn't find Claude Code. <a class="k-link" href="https://code.claude.com/docs/en/setup" target="_blank" rel="noopener noreferrer">Install Claude Code</a> on this computer, then try again.</p>
+    {% elif claude.state == 'canceled' %}<p role="status">Kestrel stopped waiting for sign-in.</p>
+    {% elif claude.state == 'timeout' %}<p role="status">Sign-in timed out. Try again.</p>
+    {% elif claude.state == 'failed' %}<p role="status">Claude Code couldn't complete sign-in. Try again.</p>{% endif %}
+    {% if claude.state == 'waiting' %}
+      {% call action('cancel', claude.stamp) %}<button class="k-btn k-btn--sm" type="submit">Cancel sign-in</button>{% endcall %}
+    {% else %}
+      {% call action('start', claude.start) %}<button class="k-btn k-btn--sm" type="submit">Continue with Claude</button>{% endcall %}
+    {% endif %}
+    {% if claude.check and not claude.finish and claude.state in ('waiting', 'completed') %}
+      {% call action('finish', claude.check) %}<button class="k-btn k-btn--sm" type="submit">Check sign-in</button>{% endcall %}
+    {% endif %}
+  {% endif %}
+  {% else %}{{ lo.note(request) }}{% endif %}
+</div>

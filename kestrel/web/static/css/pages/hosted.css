@@ -212,3 +212,6 @@
 .ho-legacy { flex-wrap: wrap; align-items: center; }
 .ho-legacy__text { margin: 0; flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
 .ho-legacy__fix { margin: 0; flex: none; }
+
+.ho-form:not(:has(input[value="opencode-go"]:checked)) .ho-go-notice { display: none; }
+.ho-form:has(input[value="opencode-go"]:checked) :is(.ho-ack-unless-go, .ho-check:has(input[name="free_only"], input[name="allow_training"])) { display: none; }

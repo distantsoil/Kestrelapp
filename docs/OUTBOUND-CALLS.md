@@ -58,12 +58,20 @@ code audit the same day, which found more than the two exceptions first written 
 - **Indeed and Glassdoor** go through the JobSpy library, which sends its own headers (it presents
   itself as a web browser, and as Indeed's phone app) and does not check robots.txt.
 
-### AI providers (only after the person chooses an online model and approves what is sent)
+### AI providers
+
+Account actions send no job or resume. Sending work to an online model requires approval.
 
 | Purpose | Destination | Sent |
 |---|---|---|
-| Model calls | `openrouter.ai`, `api.openmodel.ai`, `api.anthropic.com`, `api.openai.com`, or a service address the person enters | What the approval screen lists for that step (role text, profile, and resume text only for Assess and Suggest) and the person's key. Only while online models are in use: switched on, the disclosure ticked as it reads now, and On this computer not chosen. Work already queued for an online model waits in the queue otherwise. A deeper read the person confirms for one role carries its own confirmation |
+| Continue with Claude | Installed Claude Code and the user's browser | Each new connection requests the installed client's browser login with Anthropic, even when the client already has a session. Kestrel checks subscription status and derives a local account identifier from the reported email and organization. No job or resume is sent during login. Kestrel does not read Claude credentials. |
+| Claude plan online steps (private review) | Installed Claude Code, which communicates with Anthropic | Kestrel checks the account again and gives the client the approved messages and output schema over standard input. The model and fixed options are command arguments. Claude Code may add the operating system version and working directory path to requests. The independent reviewer observed both with version 2.1.358. Replacing the default system prompt does not establish that this metadata is absent. Login, status and inference each use private system scratch space outside the usual profile directories. The status check immediately before inference shares its directory. Kestrel refuses to fall back to user temp settings. No API key fallback. The normal online disclosure, privacy checks and deeper-read confirmation apply. Plan limits and charges may apply. |
+| ChatGPT sign-in and sign-out | `auth.openai.com` | When you start sign-in, the browser sends a device identifier, requested permissions and authorization details. A deliberate retry after an identity-only grant asks the provider to show consent again. Kestrel checks identity, exchanges a one-time code, renews credentials when needed and requests revocation on sign-out. |
+| ChatGPT model list | `api.openai.com` | Your plan access token when you finish sign-in, choose Load models or Reload models, or explicitly switch all online steps to ChatGPT. No job or resume content. |
+| Online steps on a ChatGPT plan | `api.openai.com` | The plan access token and the approved information for each step. The same saved approval and online controls apply. Deeper reads require separate confirmation for this account. These requests use your Codex allowance and may use credits. |
+| Model calls with a key | `openrouter.ai`, `api.openmodel.ai`, `api.anthropic.com`, `api.openai.com`, or a service address the person enters | What the approval screen lists for that step and the person's key. Only while online models are in use: switched on, the disclosure ticked as it reads now, and On this computer not chosen. Work already queued for an online model waits in the queue otherwise. A deeper read the person confirms for one role carries its own confirmation |
 | Key check and model list | The same | The key only: the key check when it is saved; Settings > Online models' Test (the key check and model list) only while online models are in use; the model list when a picker opens, held about a day, only while online models are in use (switched on, the disclosure ticked, the run card not on Local) |
+| OpenCode Go (local review) | `opencode.ai` | Go key and Kestrel version for access and model checks. A fresh model check precedes each score. Chat adds a random session ID for one conversation and the information approved for that step. A repair of that conversation uses the same ID. Retention varies by model. OpenCode can bill the workspace balance beyond plan limits if Use balance is on. |
 | OpenRouter balance | `openrouter.ai` | The key only, about every 5 minutes, only while online models are in use with OpenRouter |
 
 Embeddings never go online; they run inside Kestrel.
@@ -95,7 +103,9 @@ Embeddings never go online; they run inside Kestrel.
   is refused there (D-LLM-15).
 - Kestrel's own server on `127.0.0.1`, which the window, the browser extension and the page-timing
   record talk to.
-- The MCP server and LAN access are off by default and accept connections; they never call out.
+- The MCP server and LAN access are off by default and accept incoming connections.
+  If you connect Claude Code, that app may send what it reads to Anthropic and can change
+  your lists. Kestrel's online scoring switch does not control the assistant connection.
 
 ## Local AI and Ollama
 
@@ -145,7 +155,10 @@ installer). `{*}` stands for a part that comes from the person, a posting or a s
 - `api.ashbyhq.com`: call. Ashby company boards.
 - `api.example.com`: reference. A placeholder shown in Settings.
 - `api.lever.co`: call. Lever company boards.
-- `api.openai.com`: call. OpenAI models, after approval.
+- `api.openai.com`: call. ChatGPT plan catalog on request and OpenAI models after approval.
+- `auth.openai.com`: call. ChatGPT account sign-in, signing keys, token exchange, renewal and revocation.
+- `chatgpt.com`: link. ChatGPT usage settings.
+- `opencode.ai`: call. Go membership, model list and chat. The key console and privacy links open in the browser only when clicked. Local review only.
 - `api.openmodel.ai`: call. OpenModel models, after approval.
 - `api.rippling.com`: call. Rippling company boards.
 - `api.sam.gov`: call. SAM.gov, consulting track, the person's own key.
@@ -175,6 +188,7 @@ installer). `{*}` stands for a part that comes from the person, a posting or a s
 - `ntfy.sh`: call. Phone notifications, only if set in the config file.
 - `ollama.com`: link. Ollama's download page (the command-line setup can also run Ollama's install script, after asking).
 - `openrouter.ai`: call. OpenRouter models and balance, after approval (and its key page link).
+- `code.claude.com`: link. Official Claude Code setup instructions when the installed client cannot be found.
 - `platform.claude.com`: link. Anthropic key page.
 - `platform.openai.com`: link. OpenAI key page.
 - `recruiting.paylocity.com`: call. Paylocity company boards.

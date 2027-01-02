@@ -371,9 +371,21 @@ def assess(settings: Settings, rows: dict[str, Any] | None = None) -> SetupState
     missing_derived = missing_derived + [n for n in stale if n not in missing_derived]
     verified, verified_detail = _verification(load_report())
     hosted_keys = {
-        name: bool(b.api_key) or prov.secret_present(b.api_key_env)
+        name: prov.credential_present(b, name)
         for name, b in prov.external_backends(settings).items()
     }
+    # An unrelated saved API key cannot make a signed-out plan usable in setup.
+    hosted_problem = hosted_mode_problem(settings)
+    if hosted_problem is None and any(
+        step.backend.startswith("chatgpt_") and not hosted_keys.get(step.backend)
+        for step in settings.llm.hosted_tiers.values()
+    ):
+        hosted_problem = "Sign in to the selected ChatGPT account in Models."
+    if hosted_problem is None and any(
+        step.backend.startswith("claude-plan-") and not hosted_keys.get(step.backend)
+        for step in settings.llm.hosted_tiers.values()
+    ):
+        hosted_problem = "Sign in to the selected Claude account in Models."
     state = SetupState(
         choice=choice,
         choice_explicit=explicit,
@@ -395,7 +407,7 @@ def assess(settings: Settings, rows: dict[str, Any] | None = None) -> SetupState
         verified_detail=verified_detail,
         hosted_keys=hosted_keys,
         hosted_acknowledged=consent.ticked(settings),
-        hosted_problem=hosted_mode_problem(settings),
+        hosted_problem=hosted_problem,
         profile_yml=(paths.config_dir() / "profile.yml").exists(),
         first_run=is_first_run(settings, rows),
         low_spec_warning=low_spec_warning(
@@ -605,7 +617,15 @@ def build_steps(st: SetupState, cat: profiles.ModelCatalog) -> list[StepState]:
 
     # 6. Hosted provider and key
     keys = [n for n, ok in st.hosted_keys.items() if ok]
-    key_line = ("key present for " + ", ".join(keys)) if keys else "no key yet"
+    saved_keys = [n for n in keys if not n.startswith(("chatgpt_", "claude-plan-"))]
+    key_line = ("key present for " + ", ".join(saved_keys)) if saved_keys else "no key yet"
+    if len(saved_keys) < len(keys):
+        plans = []
+        if any(key.startswith("claude-plan-") for key in keys):
+            plans.append("Claude signed in")
+        if any(key.startswith("chatgpt_") for key in keys):
+            plans.append("ChatGPT signed in")
+        key_line = ", ".join(plans + ([key_line] if saved_keys else []))
     if st.hosted_needed:
         hosted_ready = bool(keys) and st.hosted_problem is None
         status6 = "ok" if hosted_ready else "todo"

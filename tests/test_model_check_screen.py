@@ -10,6 +10,7 @@ import asyncio
 import html
 import json
 import re
+from datetime import date
 
 import pytest
 import respx
@@ -20,6 +21,7 @@ from kestrel.bench import check
 from kestrel.db.engine import get_sessionmaker
 from kestrel.db.models import Setting, Task
 from kestrel.llm.profiles import Hardware
+from kestrel.pinned_day import pinned_today
 from kestrel.services import hosted_models as hm
 from kestrel.services import setup_state as ss
 from tests.model_check_seed import seed_check, seed_labels
@@ -238,7 +240,8 @@ def test_a_recommended_change_leads_with_the_decision_and_names_both_models():
     client = _fresh_app()
     seed_labels(9)
     seed_check(changes=1)
-    page = client.get("/bench").text
+    with pinned_today(date(2026, 10, 25)):
+        page = client.get("/bench").text
     assert "Kestrel recommends one change." in page and "Everything else stays as it is." in page
     assert "Rating: switch from" in page and "gemma3:12b" in page
     assert ("Matches the answer key on 6 more roles in every 100, "
@@ -288,7 +291,8 @@ def test_earlier_checks_are_listed_with_their_date_in_words():
     seed_labels(9)
     seed_check(changes=0, at="2026-09-02T10:00:00+00:00")
     seed_check(changes=1, at="2026-10-12T10:00:00+00:00")
-    page = client.get("/bench").text
+    with pinned_today(date(2026, 10, 25)):
+        page = client.get("/bench").text
     history = page.split('data-testid="ck-history"')[1]
     assert "<b>Sep 2</b>" in history and "No changes recommended." in history
     assert "Earlier checks" in page and "Oct 12" not in history  # the newest is the result

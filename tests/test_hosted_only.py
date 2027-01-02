@@ -422,12 +422,18 @@ def _template_disclosure() -> str:
     turned into the format fields setup.py uses. The macro lives in hosted_disclosure.html,
     shared by Settings > Hosted and the onboarding model step (D-UI-30)."""
     tpl = Path(paths.web_templates_dir()) / "partials" / "hosted_disclosure.html"
-    text = as_written(tpl.read_text(encoding="utf-8"))
+    from jinja2 import Environment, StrictUndefined
+
+    # Compare the rendered BYOK branch. The same macro now also describes a plan.
+    template = Environment(autoescape=True, undefined=StrictUndefined).from_string(
+        tpl.read_text(encoding="utf-8"))
+    text = as_written(str(template.make_module({
+        "tier_sends": {tier: "{" + tier + "}" for tier in prov.HOSTED_TIERS},
+        "provider_reads": "{provider_reads}",
+    }).disclosure_text()))
     m = re.search(r'<p class="warnbox"[^>]*>(.*?)</p>', text, re.DOTALL)
     assert m, "the disclosure warnbox moved; update setup.HOSTED_DISCLOSURE and this test"
-    body = re.sub(r"\{\{\s*tier_sends\.(\w+)\s*\}\}", r"{\1}", m.group(1))
-    body = re.sub(r"\{\{\s*provider_reads\s*\}\}", "{provider_reads}", body)
-    body = html.unescape(re.sub(r"<[^>]+>", "", body))
+    body = html.unescape(re.sub(r"<[^>]+>", "", m.group(1)))
     return "\n".join(line.strip() for line in body.strip().splitlines() if line.strip())
 
 
@@ -605,3 +611,30 @@ def test_openmodel_rows_carry_the_protocol_and_refuse_a_mix(quiet):
     with pytest.raises(ValueError, match="share one"):
         setup_mod.shared_protocol({"tier1": m1, "tier2": m3})
     assert setup_mod.shared_protocol({"tier1": prov.ModelInfo(id="x/none")}) is None
+
+
+@respx.mock
+def test_go_dry_run_describes_actual_destinations_without_connecting(quiet):
+    from kestrel.llm import opencode_go as go
+
+    result = runner.invoke(root, ["setup", "--hosted", "--provider", go.PROVIDER, "--dry-run"])
+    assert result.exit_code == 0, result.output
+    assert go.NOTICE in result.output
+    assert f"GET {go.USAGE} (verify the key" in result.output
+    assert f"GET {go.MODELS} (list the eligible Go models" in result.output
+    assert not respx.calls
+    assert not paths.dotenv_path().exists() and not paths.db_path().exists()
+
+
+@respx.mock
+def test_go_setup_uses_authenticated_meter_and_eligible_json_models(quiet):
+    from kestrel.llm import opencode_go as go
+    from tests.test_opencode_go import KEY, MODEL, USAGE, _model
+
+    respx.get(go.USAGE).respond(json=USAGE)
+    respx.get(go.MODELS).respond(json={"data": [_model()]})
+    result = runner.invoke(root, ["setup", "--hosted", "--provider", go.PROVIDER],
+                           input=f"{KEY}\n\n\n\nyes\n")
+    assert result.exit_code == 0, result.output
+    assert KEY not in result.output and go.NOTICE in result.output
+    assert "tier1: opencode-go/" + MODEL in result.output

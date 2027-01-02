@@ -16,6 +16,8 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -104,21 +106,58 @@ def test_every_route_has_a_driver():
     assert len(routes) > 400  # the table really was read
 
 
+PLAN_SIGN_IN = {
+    "/models/online/chatgpt": "/models/chatgpt",
+    "/models/online/claude": "/models/claude",
+}
+
+
+def _drive_plan_sign_in(client, monkeypatch, binary):
+    """Make the route driver use real start forms and record both external handoff attempts."""
+    from kestrel.llm import chatgpt_auth, claude_cli
+    from kestrel.services import claude_login
+    from tests.test_contracts import _hidden, _soup
+
+    async def callback_server(*_args, **_kwargs):
+        socket = SimpleNamespace(getsockname=lambda: ("127.0.0.1", 8766))
+        return SimpleNamespace(sockets=[socket], close=lambda: None)
+
+    monkeypatch.setattr(chatgpt_auth.asyncio, "start_server", callback_server)
+    monkeypatch.setattr(claude_cli, "_executable", lambda: binary)
+    monkeypatch.setattr(claude_login, "_executable", lambda: binary)
+    monkeypatch.setattr(claude_login, "session", claude_login.Login())
+    generic = route_driver.request_parts
+
+    def form_for(route):
+        if route.path not in PLAN_SIGN_IN or "POST" not in route.methods:
+            return generic(route)
+        panel = _soup(client.get(PLAN_SIGN_IN[route.path]).text)
+        action = panel.select_one('form input[name="op"][value="start"]')
+        return {}, _hidden(action.find_parent("form")), None
+
+    monkeypatch.setattr(route_driver, "request_parts", form_for)
+
+
 # Sweeps every route and MCP tool (O(routes)): 46.5 s alone on the owner's Windows PC against
 # pyproject's 60 s default, which on Windows stops the xdist worker; same sizing as the contract
 # sweep it shares a recorder with (D-TEST-797).
 @pytest.mark.timeout(240)
-def test_no_route_sends_or_spawns_with_the_install_id(recorder, spawns):  # noqa: F811
+def test_no_route_sends_or_spawns_with_the_install_id(
+    recorder, spawns, monkeypatch, tmp_path,  # noqa: F811 - request the imported fixture
+):
     """Every route, every method, from this computer and with the ID shown on About: no request
     Kestrel makes, no process it starts and no browser it opens carries any form of the ID."""
     from starlette.testclient import TestClient
 
+    from kestrel.llm import chatgpt_auth
     from kestrel.web.app import build_app
 
     _fresh_db_with_planted_id()
     route_driver.seed()
     app = build_app(worker=False)
+    binary = tmp_path / "invented-claude"
     with TestClient(app, base_url="http://127.0.0.1", raise_server_exceptions=False) as c:
+        _drive_plan_sign_in(c, monkeypatch, binary)
         about = c.get("/about").text
         driven = route_driver.drive(c, app)
     routes = [x for x in route_driver.routes(app) if x[:2] not in route_driver.EXEMPT]
@@ -128,6 +167,11 @@ def test_no_route_sends_or_spawns_with_the_install_id(recorder, spawns):  # noqa
     # route_driver.UNSERVED with its reason and still answers that status (D-INST-18).
     assert (left := route_driver.unexplained(driven)) == [], left
     assert (stale := route_driver.stale_unserved(driven)) == [], stale
+    assert {d.path for d in driven if d.method == "POST" and d.served} >= set(PLAN_SIGN_IN)
+    calls = [json.loads(call) for call in spawns.calls]
+    assert any(call[0] == "browser" and urlsplit(call[1])._replace(query="").geturl()
+               == chatgpt_auth._AUTHORIZE for call in calls)
+    assert ["popen", str([str(binary), "auth", "login"])] in [call[:2] for call in calls]
     assert recorder.leaks(PLANTED) == []
     assert spawns.leaks(PLANTED) == []
     assert recorder.sockets == [] and recorder.lookups == [], (recorder.sockets, recorder.lookups)

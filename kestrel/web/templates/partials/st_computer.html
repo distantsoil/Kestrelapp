@@ -1,9 +1,13 @@
 {# This computer (D-UI-106): how Kestrel runs, the setup checklist, and the everyday options. #}
 {% import "partials/st_macros.html" as st with context %}
 {% include "partials/st_mode.html" %}
-<div id="st-chk-slot" hx-get="/settings/computer/checklist" hx-trigger="load" hx-swap="outerHTML">
+{% if choice == 'hosted' %}
+  {% with ck_choice = choice %}{% include "partials/st_checklist.html" %}{% endwith %}
+{% else %}
+<div id="st-chk-slot" hx-get="/settings/computer/checklist" hx-trigger="load, kestrel-setup-changed from:body" hx-swap="outerHTML" hx-sync="this:replace">
   <section class="k-card st-card" id="st-chk"><p class="st-dsm" role="status">Checking this computer…</p></section>
 </div>
+{% endif %}
 {# Ollama's speed settings (issue #181): read only until one of its buttons is pressed. #}
 <div id="ollama-env" hx-get="/setup/ollama-env" hx-trigger="load" hx-swap="outerHTML">
   <section class="k-card st-card oe"><p class="st-dsm" role="status">Checking Ollama's speed settings…</p></section>

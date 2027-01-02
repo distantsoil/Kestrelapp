@@ -75,6 +75,8 @@ def live():
 def both_live(request, monkeypatch):
     """`live` on each engine. `live` itself takes no arguments: other files call it directly."""
     if request.param == "webkit":
+        if sys.platform == "win32":
+            pytest.skip("WebKit is not run on Windows in this file (D-TEST-3327, #355)")
         monkeypatch.setattr(sys.modules[__name__], "launch_sync",
                             lambda p: _wrap_browser(p.webkit.launch()))
     yield from live.__wrapped__()

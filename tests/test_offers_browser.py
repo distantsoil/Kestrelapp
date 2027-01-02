@@ -11,6 +11,7 @@ a directory to also save a screenshot of every state."""
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -105,8 +106,10 @@ def live(monkeypatch):
 
 @pytest.fixture(params=["chromium", "webkit"])
 def live_both(monkeypatch, request):
-    """The same in each engine. WebKit not installed fails the test."""
+    """The same in each engine. WebKit is required on macOS and Linux."""
     if request.param == "webkit":
+        if sys.platform == "win32":
+            pytest.skip("WebKit is not run on Windows in this file (D-TEST-3327, #355)")
         monkeypatch.setitem(globals(), "launch_sync", lambda p: _wrap_browser(p.webkit.launch()))
     yield from live.__wrapped__(monkeypatch)
 

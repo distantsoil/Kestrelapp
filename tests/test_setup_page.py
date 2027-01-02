@@ -242,7 +242,14 @@ def _hosted_settings(monkeypatch, *, ack: bool = True, key: bool = True):
     return s
 
 
-def test_assess_hosted_only(quiet, monkeypatch):
+@pytest.mark.parametrize("go_key", [False, True])
+def test_assess_hosted_only(quiet, monkeypatch, go_key):
+    from kestrel.config import OPENCODE_GO_ENV
+    from tests.test_opencode_go import KEY
+
+    monkeypatch.delenv(OPENCODE_GO_ENV, raising=False)
+    if go_key:
+        consent.save_key(OPENCODE_GO_ENV, KEY)
     s = _hosted_settings(monkeypatch)
     st = ss.assess(s, {"llm.mode": "hosted", "setup.run_choice": "hosted"})
     assert st.choice == "hosted" and st.choice_explicit and not st.local_needed
@@ -259,6 +266,7 @@ def test_assess_hosted_only(quiet, monkeypatch):
         "openmodel": False,
         "anthropic": False,
         "openai": False,
+        "opencode-go": go_key,
     }
 
 

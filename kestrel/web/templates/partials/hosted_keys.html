@@ -21,6 +21,7 @@
     <div class="key-row-head">
       <b>{{ p.label }}</b>{% if pid in free_providers %} <span class="k-pill k-pill--good" data-testid="free-models-{{ pid }}">Free models available</span>{% endif %}
       <span class="k-muted ho-block" data-testid="key-status-{{ pid }}">{% if b.key_present %}Key saved{% if b.key_tail and is_local(request) %}, ends in <span class="mono">{{ b.key_tail }}</span>{% endif %}{% else %}No key saved{% endif %}</span>
+      {% if p.notice %}<p class="ho-small">{{ p.notice }}</p>{% endif %}
       <a href="{{ p.console }}" target="_blank" rel="noopener" class="ho-small">Get a key</a>
     </div>
     <div class="key-row-input">
