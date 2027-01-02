@@ -446,7 +446,7 @@ def test_settings_hosted_mode_flow(monkeypatch):
     body = client.get("/settings/hosted").text
     # #224: the run switch moved to Settings > This computer; a chip names the run mode.
     assert _run_mode(body) == "Kestrel runs on local models" and "Status: not acknowledged" in body
-    assert "Turn on online models" in body and "Not configured yet" in body
+    assert "Accept and turn on online models" in body and "Not configured yet" in body
     assert "may train on your inputs" in body and "first 1200 tokens" in body
     for tier in ("tier1", "tier2", "docsel", "frontier"):
         assert f'name="backend.{tier}"' in body
@@ -459,11 +459,11 @@ def test_settings_hosted_mode_flow(monkeypatch):
 
     # Turning it on without the acknowledgement is refused and writes nothing.
     r = client.post("/settings/hosted/mode", data={"action": "on", "ack": ["off"]})
-    assert "I understand" in r.text and "Status: not acknowledged" in r.text
+    assert "Accept and turn on online models" in r.text and "Status: not acknowledged" in r.text
     assert _db_settings().llm.hosted_mode.active is False
 
     # Acknowledged: enabled + acknowledged_at are written; the mode is still local.
-    r = client.post("/settings/hosted/mode", data={"action": "on", "ack": ["off", "on"]})
+    r = client.post("/settings/hosted/mode", data={"action": "on", "ack": "on"})
     assert r.status_code == 200 and "Disclosure acknowledged" in r.text
     st = _db_settings()
     assert st.llm.hosted_mode.enabled is True and st.llm.hosted_mode.acknowledged_at

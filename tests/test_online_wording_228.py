@@ -193,10 +193,11 @@ def test_the_kept_record_phrase_is_still_the_accepted_record():
     assert "tokens in hosted mode" in sends
 
 
-def test_the_consent_message_names_the_tick_and_button_the_page_shows():
-    """A message that names a control points at a real one (KF-040): ONLINE_CONSENT_HOW quotes
-    the tick label and the button of Settings > Online models as they read now."""
+def test_the_consent_message_names_the_approval_and_key_controls_the_page_shows():
+    """KF-040: the guidance names the acceptance button and the separate API key controls."""
     import html as _html
+
+    from bs4 import BeautifulSoup
 
     from kestrel.config import ONLINE_CONSENT_HOW
     from tests.test_run_switches_227 import _client
@@ -206,8 +207,14 @@ def test_the_consent_message_names_the_tick_and_button_the_page_shows():
     assert "tick I understand what each online step sends" in ONLINE_CONSENT_HOW
     assert "I understand what each online step sends and that the provider's retention rules " \
            "apply." in panel
-    assert "press Turn on online models" in ONLINE_CONSENT_HOW
-    assert "Turn on online models</button>" in panel
+    assert "press Accept and turn on online models" in ONLINE_CONSENT_HOW
+    assert "Accept and turn on online models</button>" in panel
+    forms = BeautifulSoup(panel, "html.parser")
+    assert forms.select_one('[data-testid="hosted-turn-on"] button[name="ack"]')["value"] == "on"
+    api_key = forms.select_one('form[hx-post="/settings/hosted/connect"]')
+    assert api_key.select_one('input[name="ack"][type="checkbox"]') is not None
+    assert "press Connect" in ONLINE_CONSENT_HOW
+    assert api_key.select_one('button[type="submit"]').get_text(strip=True) == "Connect"
 
 
 

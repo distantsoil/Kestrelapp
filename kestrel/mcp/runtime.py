@@ -46,6 +46,11 @@ def running() -> bool:
     return task is not None and not task.done()
 
 
+def running_on(port: int) -> bool:
+    """A saved port may have changed since startup. Offer only this server's port."""
+    return running() and _state["port"] == port
+
+
 def stopped_reason() -> str | None:
     """Why the server stopped without the operator asking, in plain words; None while it runs,
     or after the operator stopped it.

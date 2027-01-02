@@ -16,6 +16,8 @@ from typing import Any
 
 import httpx
 import structlog
+from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kestrel.config import RUN_CARD_KEYS, Settings
@@ -25,7 +27,7 @@ from kestrel.errors import classify_model_failure, is_model_failure
 from kestrel.llm import consent
 from kestrel.llm import providers as prov
 from kestrel.llm.service_name import service_name
-from kestrel.web.errors import fixed_reason
+from kestrel.web.errors import DB_BUSY_MESSAGE, fixed_reason
 
 log = structlog.get_logger()
 
@@ -120,6 +122,22 @@ CONSENT_ROWS = consent.CONSENT_ROWS
 CHANGED_MEANWHILE = ("The service was changed or removed while Connect was running. Open "
                      "Models again and connect it at the address shown there. Nothing was "
                      "approved, and no step was pointed at it.")
+SETTINGS_CHANGED = "The settings changed since you looked. Review them again."
+
+
+async def _option_writes(session: AsyncSession, backend: str, provider: str) -> dict[str, str]:
+    """Detect newer edits to the settings Connect can write alongside its model picks."""
+    if provider == "openrouter":
+        keys = ("llm.hosted_mode.free_only",
+                *consent.backend_option_row(backend, "data_collection", None))
+    elif provider == "openmodel":
+        keys = tuple(consent.backend_option_row(backend, "protocol", None))
+    else:
+        return {}
+    rows = await session.execute(
+        select(Setting.key, Setting.updated_at).where(Setting.key.in_(keys)),
+    )
+    return dict(rows.tuples().all())
 
 
 async def connect_provider(
@@ -142,13 +160,14 @@ async def connect_provider(
     from kestrel.services.other_service import is_service
 
     own = is_service(provider)
-    with private_values(api_key if own else ""):
+    protected = own or provider == "opencode-go"
+    with private_values(api_key if protected else ""):
         out = await _connect_provider(
             session, settings, provider=provider, api_key=api_key, acknowledged=acknowledged,
             free_only=free_only, switch=switch, profile=profile, allow_training=allow_training,
             standing_consent=standing_consent, shown_address=shown_address,
         )
-        if own:
+        if protected:
             out.headline, out.detail = redact(out.headline), redact(out.detail)
             if out.key is not None:
                 out.key = replace(out.key, detail=redact(out.key.detail))
@@ -171,6 +190,7 @@ async def _connect_provider(
 ) -> ConnectOutcome:
     """Run the connect. Commits the session on success; writes nothing on a refusal."""
     from kestrel import setup as setup_mod
+    from kestrel.services import hosted_models
     from kestrel.services.setting_overrides import load_settings_with_db
 
     value = api_key.strip()
@@ -179,8 +199,15 @@ async def _connect_provider(
     if preset is None or backend is None or not backend.api_key_env:
         return _refused(provider, "no_provider", "Choose a provider.")
     label, env = preset["label"], backend.api_key_env
-    if not value and not prov.secret_present(env):
+    saved_key = prov.secret_value(env)
+    if not value and not saved_key:
         return _refused(provider, "no_key", f"Paste your {label} API key.", label=label)
+    if provider == "opencode-go":
+        # Reuse only a current, enabled receipt. Check the live card again below.
+        if consent.may_send(consent.state_of(settings), "connect").allowed:
+            standing_consent = True
+        # OpenRouter settings have no effect on Go and cannot relax its privacy filter.
+        free_only = allow_training = False
     if standing_consent:
         # Before any request: with no ticked form, only online already in use may connect.
         why_not = await consent.connect_refusal_now(session, settings)
@@ -224,7 +251,9 @@ async def _connect_provider(
         # A pasted sentence or a key with a stray space: refused here in fixed words, before
         # any request, so the HTTP library's own text (which can carry the key) is never shown.
         return _refused(provider, "key_malformed", f"{shape}. Nothing was saved.", label=label)
-    candidate = backend.model_copy(update={"api_key": value}) if value else backend
+    routing = hosted_models.routing_state(settings)
+    options = await _option_writes(session, preset["backend"], backend.provider)
+    candidate = backend.model_copy(update={"api_key": value or backend.api_key or saved_key})
     key = await prov.verify_key(candidate, purpose="key_check")
     if not key.ok:
         kept = " Your saved key was not changed." if value else ""
@@ -247,9 +276,14 @@ async def _connect_provider(
             f"{why_list_failed} Nothing was saved.",
             label=label,
         )
-    from kestrel.services import hosted_models
+    if provider == "opencode-go" and not fit:
+        from kestrel.llm import opencode_go
 
+        return _refused(provider, "no_fitting_model", opencode_go.HELD, label=label)
     own = consent.service_stem(env) is not None
+    pool = prov.free_models(fit) if free_only else fit
+    picks = setup_mod.default_picks(pool, backend.provider)
+    ready = len(picks) >= len(setup_mod.PICK_TIERS)
     # One lock with Save all, Reset to default and an edit or Remove of a service of the
     # person's own, from the last look at the address to the commit: nothing is read, approved
     # or written here with another writer in between (D-UI-37605).
@@ -258,15 +292,33 @@ async def _connect_provider(
             # A service of the person's own was edited or removed while this ran: the key and the
             # tick were for the address shown, which is no longer its address.
             return _refused(provider, "address_changed", CHANGED_MEANWHILE, label=label)
+        if ready:
+            try:
+                # Re-read the saved route and approval inside the same SQLite
+                # writer lock that protects the commit.
+                conn = await session.connection()
+                await conn.exec_driver_sql("BEGIN IMMEDIATE")
+                live = await load_settings_with_db(session)
+                live_options = await _option_writes(session, preset["backend"], backend.provider)
+            except SQLAlchemyError:
+                await session.rollback()
+                return _refused(provider, "settings_busy", DB_BUSY_MESSAGE, label=label)
+            if (hosted_models.routing_state(live) != routing
+                    or live.llm.hosted_mode.free_only != settings.llm.hosted_mode.free_only
+                    or live_options != options):
+                await session.rollback()
+                return _refused(provider, "settings_changed", SETTINGS_CHANGED, label=label)
+        if prov.secret_value(env) != saved_key:
+            if ready:
+                await session.rollback()
+            return _refused(provider, "key_changed", SETTINGS_CHANGED, label=label)
         if value:
             try:
                 consent.save_key(env, value)
             except ValueError as exc:
                 return _refused(provider, "key_not_saved", str(exc), label=label)
         saved = "Key saved. " if value else ""
-        pool = prov.free_models(fit) if free_only else fit
-        picks = setup_mod.default_picks(pool, backend.provider)
-        if len(picks) < len(setup_mod.PICK_TIERS):
+        if not ready:
             why = (
                 "no free model here can honor a JSON schema (only OpenRouter reports prices, "
                 "and data collection deny can exclude every free model)"

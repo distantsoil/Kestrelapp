@@ -2,7 +2,7 @@
 
 The operator may plug hosted models into Kestrel with a key they own. Two uses, both off until
 turned on: Tier 3 escalation (per item, previewed and confirmed) and Hosted mode (any tier routed
-to a hosted backend after an informed, recorded acknowledgement; see SPEC 6.4). Four providers are
+to a hosted backend after an informed, recorded acknowledgement; see SPEC 6.4). Five providers are
 known by name, and any OpenAI-compatible chat-completions server works as `generic`:
 
   - openrouter  -> https://openrouter.ai/api/v1   chat-completions protocol, key check at /key,
@@ -16,6 +16,8 @@ known by name, and any OpenAI-compatible chat-completions server works as `gener
   - openai      -> https://api.openai.com/v1      the OpenAI API direct: chat completions with a
                    strict json_schema response_format and max_completion_tokens. The model list
                    carries no capability or price data, so non-chat families are filtered by id.
+  - opencode-go -> https://opencode.ai/inference/go   Go usage verifies access. The catalog
+                   controls eligibility for chat, including a fresh check before each score.
 
 What this module does NOT do (hard rule 1, CLAUDE.md Privacy): it never sends anything the
 operator has not opted in to, and never writes a key anywhere except the data-home `.env`.
@@ -26,8 +28,10 @@ Everything here that touches the network is async and is called only from the Se
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -37,7 +41,7 @@ import structlog
 from kestrel import paths
 from kestrel.config import BackendConfig, HostedModelCaps, Settings
 from kestrel.errors import UserFacingError
-from kestrel.llm import egress
+from kestrel.llm import chatgpt_plan, claude_plan, egress, opencode_go
 from kestrel.llm.client import ANTHROPIC_VERSION, raise_for_provider_status
 
 log = structlog.get_logger()
@@ -78,6 +82,15 @@ PRESETS: dict[str, dict[str, str]] = {
         "key_prefix": "sk-",
         "console": "https://platform.openai.com/api-keys",
         "privacy": "https://platform.openai.com/docs/guides/your-data",
+    },
+    opencode_go.PROVIDER: {
+        "backend": opencode_go.PROVIDER,
+        "label": "OpenCode Go",
+        "env": opencode_go.KEY_ENV,
+        "key_prefix": "oc_sk_",
+        "console": "https://opencode.ai/console",
+        "privacy": "https://opencode.ai/docs/console/go/#privacy",
+        "notice": opencode_go.NOTICE,
     },
 }
 
@@ -258,6 +271,15 @@ def write_secret(env_name: str, value: str) -> None:
     """Persist one secret to `<data home>/.env` and Kestrel's private key store. The file is the
     only place a key may live (CLAUDE.md); it is created 0600 where the platform honors modes. The
     value is never logged. An empty value removes the key."""
+    if value.startswith("oc_sk_") and any(
+        env_name == p["env"] and name != opencode_go.PROVIDER for name, p in PRESETS.items()
+    ):
+        raise SecretWriteError("Check the selected provider.")
+    if env_name == opencode_go.KEY_ENV and value:
+        try:
+            opencode_go.headers(value)
+        except ValueError:
+            raise SecretWriteError("Check the OpenCode Go key.") from None
     if not _ENV_NAME_RE.match(env_name):
         raise SecretWriteError("refusing to write an unsafe env var name")
     if any(ch in value for ch in "\r\n"):
@@ -315,7 +337,27 @@ def frontier_backend(settings: Settings) -> tuple[str, BackendConfig | None]:
 
 
 def external_backends(settings: Settings) -> dict[str, BackendConfig]:
-    return {name: b for name, b in settings.llm.backends.items() if b.external}
+    return {
+        name: b for name, b in settings.llm.backends.items()
+        if b.external and (name != opencode_go.PROVIDER or b.valid_go_backend())
+    }
+
+
+def credential_present(backend: BackendConfig, name: str) -> bool:
+    """Read local credential status only. Plan status is tied to this named account."""
+    if backend.provider == claude_plan.PROVIDER:
+        account_id = backend.claude_account()
+        return (account_id is not None and name == claude_plan.backend_name(account_id)
+                and claude_plan.connected(account_id))
+    if name.startswith(claude_plan.BACKEND_PREFIX):
+        return False
+    if backend.provider == "chatgpt":
+        account_id = backend.plan_account()
+        return (account_id is not None and name == chatgpt_plan.backend_name(account_id)
+                and chatgpt_plan.connected(account_id))
+    if name.startswith(chatgpt_plan.BACKEND_PREFIX):
+        return False
+    return bool(backend.api_key) or secret_present(backend.api_key_env)
 
 
 def provider_status(settings: Settings) -> ProviderStatus:
@@ -330,7 +372,7 @@ def provider_status(settings: Settings) -> ProviderStatus:
         base_url=backend.base_url,
         model=tcfg.model if tcfg else "",
         env_name=backend.api_key_env,
-        key_present=bool(backend.api_key) or secret_present(backend.api_key_env),
+        key_present=credential_present(backend, name),
     )
 
 
@@ -338,6 +380,10 @@ def _auth_headers(backend: BackendConfig) -> dict[str, str]:
     key = backend.api_key or ""
     if not key and backend.api_key_env:
         key = secret_value(backend.api_key_env)
+    if backend.provider == opencode_go.PROVIDER:
+        return opencode_go.headers(key)
+    if key.startswith("oc_sk_") and backend.provider in PRESETS:
+        raise ValueError("Check the selected provider.")
     if backend.provider == "anthropic":
         # The Claude API takes the key in x-api-key (a bearer is read as an OAuth token).
         return {"x-api-key": key, "anthropic-version": ANTHROPIC_VERSION, **backend.extra_headers}
@@ -345,6 +391,8 @@ def _auth_headers(backend: BackendConfig) -> dict[str, str]:
 
 
 def _models_url(backend: BackendConfig) -> str:
+    if backend.provider == opencode_go.PROVIDER:
+        return opencode_go.MODELS
     base = backend.base_url.rstrip("/")
     if backend.provider == "anthropic":
         # Paginated, 20 per page by default; the maximum page covers the whole catalog.
@@ -484,6 +532,8 @@ def _judged(backend: BackendConfig) -> BackendConfig | None:
     """The backend the door (egress.send) asks about for a key check or a read: `backend` when
     the request carries its saved key. A key typed into a form goes only to the address typed
     with it, before anything is saved, so that request is not asked about."""
+    if backend.provider == opencode_go.PROVIDER or backend.api_key_env == opencode_go.KEY_ENV:
+        return backend  # Even a candidate Go credential has a fixed destination.
     return None if backend.api_key else backend
 
 
@@ -514,6 +564,16 @@ async def verify_key(
     anything else, so a caller that forgets fails closed (#230 step 5b, D-ARCH-14)."""
     egress.check_purpose(purpose)
     provider = backend.provider
+    if provider == claude_plan.PROVIDER:
+        return KeyStatus(False, provider, claude_plan.ROUTE_HELD)
+    if provider == "chatgpt":
+        from kestrel.llm.chatgpt_auth import PlanError
+
+        try:
+            models = await list_models(backend, timeout=timeout, purpose=purpose)
+        except PlanError as exc:
+            return KeyStatus(False, provider, str(exc))
+        return KeyStatus(True, provider, f"ChatGPT connected; {len(models)} models listed")
     if not (backend.api_key or secret_present(backend.api_key_env)):
         from kestrel.llm import consent
 
@@ -527,7 +587,7 @@ async def verify_key(
     shape = key_shape_problem(backend.api_key or secret_value(backend.api_key_env or ""))
     if shape:
         return KeyStatus(False, provider, shape)
-    client = http or httpx.AsyncClient()
+    client = http or httpx.AsyncClient(trust_env=provider != opencode_go.PROVIDER)
     base = backend.base_url.rstrip("/")
     try:
         if provider == "openrouter":
@@ -546,10 +606,15 @@ async def verify_key(
                 limit_remaining_usd=_f(d.get("limit_remaining")),
                 is_free_tier=d.get("is_free_tier"),
             )
-        r = await egress.send(client, _models_url(backend), purpose=purpose, method="GET",
+        check = opencode_go.USAGE if provider == opencode_go.PROVIDER else _models_url(backend)
+        r = await egress.send(client, check, purpose=purpose, method="GET",
                               headers=_auth_headers(backend), request_timeout=timeout,
                               backend=_judged(backend), what=_WHAT)
         raise_for_provider_status(r)
+        if provider == opencode_go.PROVIDER:
+            if not opencode_go.valid_usage(r.json()):
+                return KeyStatus(False, provider, "unexpected provider response")
+            return KeyStatus(True, provider, "key accepted")
         n = len((r.json() or {}).get("data") or [])
         return KeyStatus(True, provider, f"key accepted; {n} models listed")
     except (UnicodeError, httpx.LocalProtocolError):
@@ -577,16 +642,75 @@ async def list_models(
     can show the provider's own message. `purpose` as verify_key's: without one it raises
     egress.NoPurpose before any client is built (#230 step 5b, D-ARCH-14)."""
     egress.check_purpose(purpose)
-    client = http or httpx.AsyncClient()
+    if backend.provider == claude_plan.PROVIDER:
+        # The native client selects aliases locally. No HTTP model-list endpoint.
+        return []
+    plan = backend.provider == "chatgpt"
+    account_id = backend.plan_account() if plan else None
+    if plan:
+        from kestrel.llm.chatgpt_auth import PlanError
+
+        if purpose != "key_check":
+            raise PlanError(chatgpt_plan.CATALOG_ACTION)
+        headers = await chatgpt_plan.request_headers(account_id, accept="application/json")
+        timeout = chatgpt_plan.bounded_timeout(timeout, chatgpt_plan.CATALOG_TIMEOUT)
+        # Keep the bearer credential on a direct, redirect-disabled client with known headers.
+        http = None
+    go = backend.provider == opencode_go.PROVIDER
+    client = http or httpx.AsyncClient(trust_env=not (plan or go))
     try:
-        r = await egress.send(client, _models_url(backend), purpose=purpose, method="GET",
-                              headers=_auth_headers(backend), request_timeout=timeout,
-                              backend=_judged(backend), what=_WHAT)
+        async with asyncio.timeout(timeout) if plan else nullcontext():
+            r = await egress.send(client, _models_url(backend), purpose=purpose, method="GET",
+                                  headers=headers if plan else _auth_headers(backend),
+                                  request_timeout=timeout, backend=_judged(backend), what=_WHAT)
+        if plan:
+            return [ModelInfo(id=slug, name=label, protocols=["responses"])
+                    for slug, label in chatgpt_plan.catalog(r).items()]
         raise_for_provider_status(r)
         data = (r.json() or {}).get("data") or []
+    except chatgpt_plan.PlanResponseError as exc:
+        from kestrel.llm.chatgpt_auth import PlanError
+
+        if isinstance(exc, chatgpt_plan.PlanAuthenticationError) and account_id is not None:
+            await chatgpt_plan.forget_rejected_access(account_id, headers["Authorization"])
+        if isinstance(exc, chatgpt_plan.PlanTemporaryError):
+            from kestrel.llm.chatgpt_auth import CatalogUnavailable
+
+            raise CatalogUnavailable(str(exc)) from None
+        raise PlanError(str(exc)) from None
+    except (TimeoutError, httpx.TransportError):
+        if plan:
+            from kestrel.llm.chatgpt_auth import CatalogUnavailable
+
+            raise CatalogUnavailable(chatgpt_plan.CATALOG_ERROR) from None
+        raise
+    except (httpx.HTTPError, RuntimeError):
+        if plan:
+            raise PlanError(chatgpt_plan.CATALOG_ERROR) from None
+        raise
     finally:
         if http is None:
             await client.aclose()
+    if go:
+        # Duplicate IDs make a model's privacy declaration ambiguous.
+        by_id: dict[str, ModelInfo] = {}
+        seen: set[str] = set()
+        for entry in data if isinstance(data, list) else []:
+            model = entry.get("id") if isinstance(entry, dict) else None
+            if not isinstance(model, str):
+                continue
+            if model in seen:
+                by_id.pop(model, None)
+                continue
+            seen.add(model)
+            if opencode_go.eligible(entry):
+                limit = entry.get("limit")
+                ctx = limit.get("context") if isinstance(limit, dict) else None
+                by_id[model] = ModelInfo(
+                    id=model, name=model, json_mode="json_object",
+                    context_length=ctx if type(ctx) is int and ctx > 0 else None,
+                )
+        return list(by_id.values())
     out: list[ModelInfo] = []
     for m in data:
         if not isinstance(m, dict) or not m.get("id"):
@@ -649,6 +773,8 @@ def models_fit_for_tier3(models: list[ModelInfo], backend: BackendConfig) -> lis
     the Messages protocol; OpenModel says which protocols a model speaks, and Tier 3 needs
     `responses`; OpenAI says nothing, so its (chat-only) list passes through. A model whose
     capability is unknown is kept, labeled unknown, never hidden."""
+    if backend.provider in ("chatgpt", claude_plan.PROVIDER):
+        return []
     if backend.provider == "openrouter":
         return list(models)
     if backend.provider == "anthropic":
@@ -701,6 +827,37 @@ def free_models(models: list[ModelInfo]) -> list[ModelInfo]:
 HOSTED_TIERS: tuple[str, ...] = ("tier1", "tier2", "tier3", "docsel", "trigger", FRONTIER_TIER)
 
 
+def online_assignments(settings: Settings) -> list[tuple[str, str]]:
+    """Destination and model per online step, independent of local tuning."""
+    llm = settings.llm
+    assignments = []
+    for name in HOSTED_TIERS:
+        step = (llm.tiers if name == FRONTIER_TIER else llm.hosted_tiers).get(name)
+        assignments.append((step.backend, step.model) if step else ("", ""))
+    return assignments
+
+
+def plan_step_assigned(settings: Settings, tier: str, *, confirmed: bool) -> bool:
+    """Only a selected online step, or the separately confirmed deeper read.
+
+    The client checks the account and model. The consent gate checks the approval's
+    type, and the seal must still reserve the exact transmission at the HTTP door.
+    """
+    from kestrel.config import BOTH_ONLINE_TIERS
+
+    if tier == FRONTIER_TIER:
+        return confirmed
+    if confirmed or tier not in HOSTED_TIERS:
+        return False
+    llm = settings.llm
+    if not (llm.mode == "hosted" or (llm.mode == "both" and tier in BOTH_ONLINE_TIERS)):
+        return False
+    active = llm.tiers.get(tier)
+    saved = llm.hosted_tiers.get(tier)
+    return (active is not None and saved is not None
+            and (active.backend, active.model) == (saved.backend, saved.model))
+
+
 @dataclass
 class TierStatus:
     """One row of the Settings > Hosted per-tier table and of the doctor's Hosted mode line."""
@@ -746,7 +903,7 @@ def assignment_status(settings: Settings) -> list[TierStatus]:
                 external=True,
                 provider=backend.provider,
                 env_name=backend.api_key_env,
-                key_present=bool(backend.api_key) or secret_present(backend.api_key_env),
+                key_present=credential_present(backend, tcfg.backend),
                 in_use=hosted_on or tier == FRONTIER_TIER,
             )
         )
@@ -776,7 +933,7 @@ def tier_status(settings: Settings) -> list[TierStatus]:
                 external=True,
                 provider=backend.provider,
                 env_name=backend.api_key_env,
-                key_present=bool(backend.api_key) or secret_present(backend.api_key_env),
+                key_present=credential_present(backend, tcfg.backend),
                 in_use=active or tier == FRONTIER_TIER,
             )
         )

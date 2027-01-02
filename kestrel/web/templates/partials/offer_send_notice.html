@@ -2,7 +2,7 @@
 {%- if route.online %}
 <div class="of-send" data-testid="of-send">
   <b>This draft is written by an online model</b>
-  <p class="k-muted">{{ route.provider }}, using your own credit. Model: {{ route.model }}.</p>
+  <p class="k-muted">{% from "partials/plan_notices.html" import provider as billed_provider %}{{ billed_provider(route) }} Model: {{ route.model }}.</p>
   <ul>
     <li data-testid="of-sends">{{ route.sends[:1]|upper }}{{ route.sends[1:] }}.</li>
     <li>For this draft that means {{ sends_line or route.draft_sends }}.</li>

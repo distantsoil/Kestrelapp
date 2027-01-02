@@ -12,6 +12,7 @@ directory, never the real one."""
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -21,6 +22,7 @@ from tests.browser import (
     LINES_JS,
     TIMER_PROBE_JS,
     assert_page_remounts_clean,
+    default_timeout_ms,
     launch_sync,
     wait_for_layout,
 )
@@ -679,3 +681,712 @@ def test_a_refused_about_you_save_shows_its_code(live, theme, width, monkeypatch
         assert not errors
     finally:
         ctx.close()
+
+
+@pytest.mark.parametrize("width,stacked,max_height", [
+    (390, True, float("inf")),
+    (1100, False, float("inf")),
+    (1280, False, float("inf")),
+    (2046, False, 63),
+], ids=["390", "1100", "1280", "2046"])
+def test_subscription_choices_in_the_wizard_are_separate_and_off_by_default(
+    live, width, stacked, max_height,
+):
+    theme = "dark" if width >= 1280 else "light"
+    ctx, page, errors = _open(live, theme, width, "models")
+    try:
+        if width == 2046:
+            page.set_viewport_size({"width": width, "height": 1248})
+        page.locator('[data-testid="ob-mode-hosted"]').click()
+        page.locator('[data-testid="ob-mode-hosted"][aria-checked=true]').wait_for()
+        accounts = page.locator('[data-testid="ob-accounts"]')
+        accounts.wait_for()
+        privacy = accounts.locator('[data-testid="subscription-privacy"]')
+        assert privacy.count() == 1
+        text = privacy.inner_text()
+        assert "suggest job titles, tailor your resume and draft cover letters" in text
+        assert "your full resume text" in text and "API key" not in text
+        wait_for_layout(page)
+        chatgpt = page.locator("#ob-pick-chatgpt")
+        claude = page.locator("#ob-pick-claude")
+        byok = page.locator('[data-testid="ob-online-card"]')
+        assert accounts.locator("[data-ob-account]").first.get_attribute("id") == "ob-pick-claude"
+        cards = accounts.locator(".ob-account")
+        assert cards.count() == 2
+        for dim in ("width", "height"):
+            size = cards.last.bounding_box()[dim]
+            assert cards.first.bounding_box()[dim] == pytest.approx(size, abs=1)
+        # Wrapped descriptions must not shift one provider's title down.
+        height = cards.first.bounding_box()["height"]
+        assert 62 <= height <= max_height
+        titles = cards.locator("b")
+        assert titles.evaluate_all("""els => els.every(el =>
+            getComputedStyle(el).fontSize === '16px' &&
+            Number(getComputedStyle(el).fontWeight) >= 700)""")
+        card_gap = cards.last.bounding_box()["y"] - cards.first.bounding_box()["y"]
+        title_gap = titles.last.bounding_box()["y"] - titles.first.bounding_box()["y"]
+        assert (card_gap > 0.5) is stacked
+        assert title_gap == pytest.approx(card_gap, abs=0.5)
+        captions = cards.locator(".ob-dsm")
+        assert captions.all_inner_texts() == ["Sign in with Claude", "Sign in with ChatGPT"]
+        original = captions.last.inner_text()
+        original_height = captions.last.bounding_box()["height"]
+        wrap_caption = width == 1100
+        if wrap_caption:
+            captions.last.evaluate("el => el.textContent += ' ' + el.textContent")
+        # Keep the unequal wrap regression even with matching, short captions.
+        wrapped_height = captions.last.bounding_box()["height"]
+        expected_base = captions.first.bounding_box()["height"] if wrap_caption else original_height
+        assert (wrapped_height > expected_base) is wrap_caption
+        assert titles.last.bounding_box()["y"] - titles.first.bounding_box()["y"] == pytest.approx(
+            cards.last.bounding_box()["y"] - cards.first.bounding_box()["y"], abs=0.5
+        )
+        captions.last.evaluate("(el, text) => el.textContent = text", original)
+        assert cards.evaluate_all(
+            "els => els.every(el => el.scrollHeight <= el.clientHeight + 1)"
+        )
+        for button in (claude, chatgpt):
+            assert button.get_attribute("type") == "radio"
+            assert not button.is_checked()
+            assert button.bounding_box()["y"] < byok.bounding_box()["y"]
+        assert accounts.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+        if width < 2046:
+            accounts.scroll_into_view_if_needed()
+        _shot(page, theme, width, "models", "-accounts")
+        cards.last.locator("b").click()
+        assert chatgpt.is_checked() and not claude.is_checked()
+        plan = page.locator('[data-testid="ob-chatgpt"] #models-chatgpt')
+        plan.wait_for()
+        assert "Continue with ChatGPT" in plan.inner_text()
+        assert "No job or resume is sent." in plan.inner_text()
+        assert "signing in selects this plan for all online steps" in plan.inner_text()
+        assert "operating system version" not in plan.inner_text()
+        assert not plan.locator('input[type="password"]').count()
+        plan.scroll_into_view_if_needed()
+        wait_for_layout(page)
+        start = plan.get_by_role("button", name="Continue with ChatGPT").bounding_box()
+        usage = plan.get_by_role("link", name="Manage usage in ChatGPT").bounding_box()
+        assert (usage["x"] >= start["x"] + start["width"] + 8
+                or usage["y"] >= start["y"] + start["height"] + 8)
+        assert plan.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+        _shot(page, theme, width, "models", "-chatgpt")
+        chatgpt.press("ArrowLeft")
+        assert claude.is_checked() and not chatgpt.is_checked()
+        assert not plan.is_visible()
+        panel = page.locator('[data-testid="ob-claude"] .mo-claude')
+        panel.wait_for()
+        assert "Sign in with Claude" in cards.first.inner_text()
+        assert "Continue with Claude" in panel.inner_text()
+        assert "Claude plan" in panel.inner_text()
+        assert "scoring stays off" not in panel.inner_text()
+        assert "signing in selects this plan for all online steps" in panel.inner_text()
+        assert "operating system version" in panel.inner_text()
+        assert "temporary folder outside your user profile" in panel.inner_text()
+        assert not panel.locator('#st-mcp, input[type="password"], [hx-get]').count()
+        assert "claude mcp add" not in panel.inner_text()
+        panel.scroll_into_view_if_needed()
+        _shot(page, theme, width, "models", "-claude")
+        claude.press("ArrowRight")
+        assert chatgpt.is_checked() and not panel.is_visible()
+        assert plan.is_visible()
+        assert page.locator('[data-testid="ob-next"]').is_disabled()
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize("width", [390, 1280, 2046])
+def test_go_notice_stays_above_the_key_until_provider_changes(live, width):
+    from kestrel.llm.opencode_go import NOTICE
+
+    theme = "light" if width == 390 else "dark"
+    ctx, page, errors = _open(live, theme, width, "models")
+    try:
+        if width == 2046:
+            page.set_viewport_size({"width": width, "height": 1248})
+        page.locator('[data-testid="ob-mode-hosted"]').click()
+        page.locator('[data-testid="ob-mode-hosted"][aria-checked=true]').wait_for()
+        wait_for_layout(page)
+        card = page.locator('[data-testid="ob-online-card"]')
+        notice = card.locator('[data-ob-notice="opencode-go"]')
+        assert not notice.is_visible()
+        go = card.locator('.ob-sv:has([value="opencode-go"])')
+        ribbon = card.locator(".ob-new")
+        assert ribbon.count() == 1 and ribbon.is_visible()
+        assert ribbon.text_content() == "New"
+        title = go.locator(".ob-svname").bounding_box()
+        assert go.locator(".ob-svname").evaluate("""el => {
+            const word = document.createRange();
+            word.setStart(el.firstChild, 0);
+            word.setEnd(el.firstChild, 'OpenCode'.length);
+            return word.toString() === 'OpenCode' && word.getClientRects().length === 1;
+        }""")
+        assert title["x"] + title["width"] <= ribbon.bounding_box()["x"]
+        go.locator(".ob-svname").click()
+        notice.wait_for()
+        assert NOTICE in notice.inner_text()
+        key = card.locator("#ob-key")
+        key.focus()
+        assert notice.is_visible() and not key.input_value()
+        assert notice.bounding_box()["y"] < key.bounding_box()["y"]
+        assert card.locator("#ob-ack").is_visible() and not card.locator("#ob-ack").is_checked()
+        assert card.locator("#ob-connect-btn").is_disabled()
+        assert card.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+        card.evaluate("el => el.scrollIntoView({block:'end', behavior:'instant'})")
+        wait_for_layout(page)
+        go.scroll_into_view_if_needed()
+        _shot(page, theme, width, "models", "-go")
+        key.fill("oc_sk_ExampleOnly")
+        card.locator('.ob-svname').first.click()
+        assert not key.input_value()
+        assert not notice.is_visible()
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize("entry", ["models", "wizard"])
+def test_one_click_begins_the_selected_browser_login(live, monkeypatch, entry):
+    from unittest.mock import Mock
+
+    from kestrel.llm import chatgpt_auth
+    from kestrel.services import claude_login
+
+    opened = []
+    monkeypatch.setattr(chatgpt_auth.webbrowser, "open", lambda url: opened.append(url) or True)
+    from kestrel.llm import claude_plan
+
+    monkeypatch.setattr(claude_plan, "current", lambda: None)
+    monkeypatch.setattr(claude_login, "session", claude_login.Login())
+    monkeypatch.setattr(claude_login, "_executable", lambda: Path("/synthetic/claude"))
+    process = Mock()
+    process.wait.return_value = 0
+    start = Mock(return_value=process)
+    monkeypatch.setattr(claude_login, "_spawn", start)
+    ctx, page, errors = _open(live, "dark", 1280, "models")
+    page.set_default_timeout(default_timeout_ms())
+    try:
+        if entry == "wizard":
+            page.locator('[data-testid="ob-mode-hosted"]').click()
+            page.locator('[data-testid="ob-mode-hosted"][aria-checked=true]').wait_for()
+            page.locator(".ob-account--claude b").click()
+            claude = page.locator("#ob-panel-claude")
+        else:
+            page.goto(live[0] + "/models")
+            claude = page.locator('[data-testid="models-claude"]')
+        button = claude.get_by_role("button", name="Continue with Claude")
+        button.wait_for()
+        assert not opened and not start.called
+        button.click()
+        claude.get_by_text("Claude Code reported a successful sign-in.").wait_for()
+        assert start.call_count == 1 and not opened
+        assert page.locator('[data-testid="ob-next"]:disabled').count() == int(entry == "wizard")
+        if entry == "wizard":
+            page.locator(".ob-account--chatgpt b").click()
+            chatgpt = page.locator("#ob-panel-chatgpt")
+        else:
+            chatgpt = page.locator('[data-testid="models-plan"]')
+        chatgpt.get_by_role("button", name="Continue with ChatGPT").click()
+        page.get_by_role("button", name="Cancel sign-in").wait_for()
+        assert len(opened) == 1 and opened[0].startswith("https://auth.openai.com/")
+        assert "agent_name_hint=Kestrel" in opened[0] and start.call_count == 1
+        page.get_by_role("button", name="Cancel sign-in").click()
+        page.locator("#models-chatgpt").get_by_text("Sign-in canceled.").wait_for()
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize("scenario,width", [
+    ("current-approval", 1280), ("first-approval", 390), ("leave-during-catalog", 1280),
+])
+def test_account_return_chooses_model_without_a_second_scope_choice(
+    live, monkeypatch, scenario, width,
+):
+    import asyncio
+    import threading
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from kestrel.config import HostedMode
+    from kestrel.llm import chatgpt_auth, chatgpt_plan
+    from kestrel.web.pages import models_ui
+    from tests.test_models_chatgpt import ACCOUNT, ACK, CATALOG, _assert_all_steps
+    from tests.test_models_chatgpt import _seed as seed_rows
+
+    approved = scenario != "first-approval"
+    login = SimpleNamespace(account=None, status="idle")
+
+    async def start():
+        login.status = "pending"
+        return "signed-in-generation"
+
+    monkeypatch.setattr(chatgpt_auth, "start", start)
+    monkeypatch.setattr(chatgpt_auth, "current", lambda: login.account)
+    monkeypatch.setattr(chatgpt_auth, "pending", lambda: login.status == "pending")
+    monkeypatch.setattr(chatgpt_auth, "generation", lambda: login.status)
+    monkeypatch.setattr(chatgpt_auth, "connected",
+                        lambda key: key == getattr(login.account, "id", None))
+    started, release = threading.Event(), threading.Event()
+
+    async def delayed_catalog(_account):
+        started.set()
+        assert await asyncio.to_thread(release.wait, 12)
+        return CATALOG
+
+    catalog = AsyncMock(
+        side_effect=delayed_catalog if scenario == "leave-during-catalog" else None,
+        return_value=CATALOG,
+    )
+    monkeypatch.setattr(chatgpt_plan, "list_models", catalog)
+    monkeypatch.setattr(models_ui, "_chatgpt_catalog", None)
+    if approved:
+        _in_thread(seed_rows, {consent.ENABLED_KEY: True, consent.ACKED_AT_KEY: ACK,
+                               consent.ACKED_TERMS_KEY: HostedMode().disclosure_terms()})
+    theme = "dark" if approved else "light"
+    ctx, page, errors = _open(live, theme, width, "models")
+    page.set_default_timeout(default_timeout_ms())
+    try:
+        page.locator('[data-testid="ob-mode-hosted"]').click()
+        page.locator('[data-testid="ob-mode-hosted"][aria-checked=true]').wait_for()
+        page.locator(".ob-account--chatgpt b").click()
+        card = page.locator("#ob-panel-chatgpt")
+        card.get_by_role("button", name="Continue with ChatGPT").click()
+        card.get_by_role("button", name="Cancel sign-in").wait_for()
+        assert not catalog.called
+        check = card.get_by_role("button", name="Check sign-in")
+        assert check.is_visible()
+        # The browser login can take several polls. A pending reply must not
+        # stop the next check or lose the originating panel's finish stamp.
+        for _ in range(2):
+            page.wait_for_event("response", predicate=lambda r:
+                                r.url.endswith("/models/online/chatgpt") and r.status == 204)
+        assert not catalog.called
+        with page.expect_response(lambda r: r.url.endswith("/models/online/chatgpt")
+                                  and r.status == 204):
+            check.click()
+        def restart_sign_in():
+            # An abandoned browser handoff must not silently choose a plan.
+            page.locator(".ob-account--claude b").click()
+            page.locator("#ob-panel-claude .mo-claude").wait_for()
+            assert not card.locator("[data-plan-finish]").count()
+            page.locator(".ob-account--chatgpt b").click()
+            card.get_by_role("button", name="Check sign-in").wait_for()
+            assert not catalog.called
+            login.status = "idle"
+            card.get_by_role("button", name="Check sign-in").click()
+            card.get_by_role("button", name="Continue with ChatGPT").click()
+            card.get_by_role("button", name="Cancel sign-in").wait_for()
+
+        def leave_during_catalog():
+            from tests.test_models_chatgpt import _rows
+
+            restart_sign_in()
+            before = {}
+            _in_thread(lambda: before.update(_rows()))
+            with page.expect_response(lambda r: r.url.endswith("/models/online/chatgpt")
+                                      and "op=finish" in (r.request.post_data or "")
+                                      and r.status == 200) as late:
+                login.account, login.status = ACCOUNT, "signed-in-generation"
+                assert started.wait(8)
+                card.get_by_text("Signed in to ChatGPT as", exact=False).wait_for()
+                assert "Waiting for ChatGPT sign-in" not in card.inner_text()
+                assert card.get_by_role("button", name="Load models").is_disabled()
+                _shot(page, theme, width, "models", "-catalog-pending")
+                page.locator(".ob-account--claude b").click()
+                page.locator("#ob-panel-claude .mo-claude").wait_for()
+                release.set()
+            assert "chatgpt-models-saved" not in late.value.headers.get("hx-trigger-after-swap", "")
+            wait_for_layout(page)
+            assert page.locator("#ob-pick-claude").is_checked()
+            assert page.locator('[data-testid="ob-next"]').is_disabled()
+            # Checking the old sign-in again may show models. Only an explicit
+            # save may now select one, even after returning to the old panel.
+            page.locator(".ob-account--chatgpt b").click()
+            card.get_by_role("button", name="Check sign-in").click()
+            card.get_by_role("button", name="Save model choice").wait_for()
+            assert not card.locator("[data-plan-apply]").count()
+            assert catalog.await_count == 1
+            after = {}
+            _in_thread(lambda: after.update(_rows()))
+            assert before == after
+
+        def verify_selected_plan():
+            page.locator('[data-testid="ob-next"]:enabled').wait_for()
+            _in_thread(_assert_all_steps, next(iter(CATALOG)))
+            assert catalog.await_count == 1
+            wait_for_layout(page)
+            notice = page.locator('[data-testid="ob-models-status"]')
+            assert "ChatGPT plan for all online steps" in notice.inner_text()
+            notice.evaluate("el => el.scrollIntoView({block:'center'})")
+            wait_for_layout(page)
+            _shot(page, theme, width, "models", "-signed-in")
+
+        def complete_with_current_approval():
+            restart_sign_in()
+            login.account, login.status = ACCOUNT, "signed-in-generation"
+            verify_selected_plan()
+
+        def complete_with_first_approval():
+            login.account, login.status = ACCOUNT, "signed-in-generation"
+            select = card.locator("#models-chatgpt-model")
+            select.wait_for()
+            assert select.input_value() == next(iter(CATALOG))
+            assert page.locator('[data-testid="ob-next"]').is_disabled()
+            assert card.locator('input[name="ack"]').count() == 0
+            assert card.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+            accept = card.get_by_role("button", name="Accept and turn on online models")
+            accept.evaluate("el => el.scrollIntoView({block:'center'})")
+            wait_for_layout(page)
+            turn_on = accept.bounding_box()
+            usage = card.get_by_role("link", name="Manage usage in ChatGPT").bounding_box()
+            assert usage["y"] >= turn_on["y"] + turn_on["height"] + 8
+            _shot(page, theme, width, "models", "-first-approval")
+            assert card.get_by_role("checkbox").count() == 0
+            accept.click()
+            verify_selected_plan()
+
+        complete = {
+            "current-approval": complete_with_current_approval,
+            "first-approval": complete_with_first_approval,
+            "leave-during-catalog": leave_during_catalog,
+        }
+        complete[scenario]()
+        assert not errors, errors
+    finally:
+        release.set()
+        ctx.close()
+
+
+@pytest.mark.parametrize("width,theme,approved", [
+    (1280, "dark", True), (390, "light", False),
+])
+def test_claude_account_applies_current_approval_from_setup(
+    live, monkeypatch, width, theme, approved,
+):
+    from pathlib import Path
+    from unittest.mock import Mock
+
+    from kestrel.config import HostedMode
+    from kestrel.llm import claude_plan, providers
+    from kestrel.services import claude_login
+    from tests.test_hosted_mode import _db_settings
+    from tests.test_models_chatgpt import ACK, _seed
+
+    account = "c" * 24
+    monkeypatch.setattr(claude_login, "session", claude_login.Login())
+    proc = Mock()
+    proc.wait.return_value = 0
+    start = Mock(return_value=proc)
+    monkeypatch.setattr(claude_login, "_executable", lambda: Path("/synthetic/claude"))
+    monkeypatch.setattr(claude_login, "_spawn", start)
+    monkeypatch.setattr(claude_plan, "current",
+                        lambda: account if approved or start.called else None)
+    if approved:
+        _in_thread(_seed, {consent.ENABLED_KEY: True, consent.ACKED_AT_KEY: ACK,
+                           consent.ACKED_TERMS_KEY: HostedMode().disclosure_terms()})
+
+    def verify():
+        settings = _db_settings()
+        assert consent.tick_current(settings)
+        assert set(providers.online_assignments(settings)) == {
+            (claude_plan.backend_name(account), "sonnet" if approved else "opus")}
+        assert settings.llm.mode == "hosted"
+
+    ctx, page, errors = _open(live, theme, width, "models")
+    page.set_default_timeout(default_timeout_ms())
+    try:
+        page.locator('[data-testid="ob-mode-hosted"]').click()
+        page.locator('[data-testid="ob-mode-hosted"][aria-checked=true]').wait_for()
+        page.locator(".ob-account--claude b").click()
+        panel = page.locator('#ob-panel-claude')
+        panel.get_by_role("button", name="Continue with Claude").click()
+        approval = panel.get_by_role("button", name="Accept and turn on online models")
+        next_step = page.get_by_test_id("ob-next")
+        ready = page.locator('[data-testid="ob-next"]:enabled')
+        (ready if approved else approval).wait_for()
+        assert start.call_count == 1
+        assert panel.get_by_role("checkbox").count() == 0
+        assert panel.locator('input[name="ack"]').count() == 0
+        assert next_step.is_disabled() is (not approved)
+        if not approved:
+            panel.locator('select[name="model"]').select_option("opus")
+            _shot(page, theme, width, "models", "-claude-approval")
+            approval.click()
+        status = page.locator('[data-testid="ob-models-status"]')
+        ready.wait_for()
+        _in_thread(verify)
+        start.assert_called_once()
+        assert "Claude plan for all online steps" in status.inner_text()
+        assert page.locator('[data-testid="ob-next"]').is_enabled()
+        status.evaluate("el => el.scrollIntoView({block:'center'})")
+        wait_for_layout(page)
+        _shot(page, theme, width, "models", "-claude-connected")
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+def test_chatgpt_browser_callback_after_wait_and_retry(live, monkeypatch):
+    """Two real browser tabs, the actual loopback listener, synthetic provider endpoints."""
+    from unittest.mock import AsyncMock
+
+    import httpx
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    from kestrel.config import HostedMode
+    from kestrel.llm import chatgpt_auth as auth
+    from kestrel.llm import chatgpt_plan
+    from kestrel.web.pages import models_ui
+    from tests.test_chatgpt_auth import _callback, _Provider
+    from tests.test_models_chatgpt import ACK, CATALOG, _seed
+
+    issuer = _Provider((rsa.generate_private_key(public_exponent=65537, key_size=2048),))
+
+    async def provider(url, form=None):
+        return await issuer.serve(httpx.Request("POST" if form else "GET", url, data=form))
+
+    catalog = AsyncMock(return_value=CATALOG)
+    monkeypatch.setattr(auth, "_http", provider)
+    monkeypatch.setattr(auth.webbrowser, "open", issuer.browser)
+    monkeypatch.setattr(chatgpt_plan, "list_models", catalog)
+    monkeypatch.setattr(models_ui, "_chatgpt_catalog", None)
+    _in_thread(_seed, {consent.ENABLED_KEY: True, consent.ACKED_AT_KEY: ACK,
+                       consent.ACKED_TERMS_KEY: HostedMode().disclosure_terms()})
+    ctx, page, errors = _open(live, "dark", 1280, "models")
+    page.set_default_timeout(default_timeout_ms())
+    try:
+        page.locator('[data-testid="ob-mode-hosted"]').click()
+        page.locator('[data-testid="ob-mode-hosted"][aria-checked=true]').wait_for()
+        page.locator(".ob-account--chatgpt b").click()
+        card = page.locator("#ob-panel-chatgpt")
+        for status, expected_message, expected_calls in (
+            (503, "(CG-05)", 0), (200, "ChatGPT sign-in finished", 1),
+        ):
+            issuer.form_status = status
+            card.get_by_role("button", name="Continue with ChatGPT").click()
+            card.get_by_role("button", name="Cancel sign-in").wait_for()
+            login = issuer.authorization[-1]
+            url = login["redirect_uri"][0]
+            assert url.startswith("http://127.0.0.1:")
+            tab = ctx.new_page()
+            page.wait_for_event("response", predicate=lambda r:
+                                r.url.endswith("/models/online/chatgpt") and r.status == 204)
+            tab.goto(url + "?" + _callback(login, scope=login["scope"][0]))
+            message = tab.locator("body").inner_text()
+            tab.close()
+            page.bring_to_front()
+            assert expected_message in message
+            if status == 503:
+                card.get_by_text("ChatGPT sign-in could not be completed.", exact=False).wait_for()
+            else:
+                page.locator('[data-testid="ob-models-status"]').get_by_text(
+                    "ChatGPT plan for all online steps", exact=False,
+                ).wait_for()
+            assert catalog.call_count == expected_calls
+            assert catalog.await_count == expected_calls
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize("theme,width", [("dark", 1280), ("light", 390)])
+def test_claude_switch_back_reads_status_without_applying_a_late_login(
+    live, monkeypatch, theme, width,
+):
+    import threading
+    from unittest.mock import Mock
+
+    from kestrel.llm import claude_plan
+    from kestrel.services import claude_login
+    from kestrel.web.pages import models_ui
+
+    signed_in, checking, release = (threading.Event() for _ in range(3))
+
+    def current():
+        checking.set()
+        assert release.wait(12)
+        return "c" * 24
+
+    proc = Mock()
+    proc.wait.side_effect = lambda timeout: 0 if signed_in.wait(timeout) else 1
+    proc.kill.side_effect = signed_in.set
+    launch = Mock(return_value=proc)
+    monkeypatch.setattr(claude_login, "session", claude_login.Login())
+    monkeypatch.setattr(claude_login, "_executable", lambda: Path("/synthetic/claude"))
+    monkeypatch.setattr(claude_login, "_spawn", launch)
+    monkeypatch.setattr(claude_plan, "current", current)
+    monkeypatch.setattr(models_ui, "_claude_link", None)
+    ctx, page, errors = _open(live, theme, width, "models")
+    page.set_default_timeout(default_timeout_ms())
+    try:
+        page.locator('[data-testid="ob-mode-hosted"]').click()
+        page.locator('[data-testid="ob-mode-hosted"][aria-checked=true]').wait_for()
+        choose = page.locator(".ob-account--claude b")
+        choose.click()
+        card = page.locator("#ob-panel-claude")
+        card.get_by_role("button", name="Continue with Claude").click()
+        card.get_by_role("button", name="Cancel sign-in").wait_for()
+        signed_in.set()
+        assert checking.wait(8)
+        with page.expect_response(lambda r: r.url.endswith("/models/online/claude")
+                                  and r.status == 200):
+            page.locator(".ob-account--chatgpt b").click()
+            assert card.is_hidden()
+            assert not card.locator("[data-plan-finish]").count()
+            release.set()
+        choose.click()
+        check = card.get_by_role("button", name="Check sign-in")
+        check.wait_for()
+        assert not card.get_by_role("button", name="Cancel sign-in").count()
+        assert not card.locator("[data-plan-apply]").count()
+        assert claude_plan.binding() is None
+        assert page.locator('[data-testid="ob-next"]').is_disabled()
+        check.evaluate("el => el.scrollIntoView({block:'center'})")
+        wait_for_layout(page)
+        _shot(page, theme, width, "models", "-claude-return")
+        check.click()
+        card.get_by_role("button", name="Accept and turn on online models").wait_for()
+        assert card.locator('input[name="ack"]').count() == 0
+        assert claude_plan.binding() == "c" * 24
+        launch.assert_called_once()
+        assert not errors, errors
+    finally:
+        release.set()
+        signed_in.set()
+        ctx.close()
+
+
+@pytest.mark.parametrize("close", [False, True])
+def test_models_refreshes_active_plan_after_save_and_signout(live, monkeypatch, close):
+    import asyncio
+    import threading
+    from types import SimpleNamespace
+
+    from playwright.sync_api import expect
+
+    from kestrel.config import HostedMode
+    from kestrel.llm import chatgpt_auth, chatgpt_plan, claude_plan, providers
+    from kestrel.web.pages import models_ui
+    from tests.browser import wait_for_app_ready
+    from tests.test_hosted_mode import _db_settings
+    from tests.test_models_chatgpt import ACK, CATALOG
+    from tests.test_models_chatgpt import _seed as seed_rows
+
+    chatgpt = chatgpt_auth.Account("3" * 24, "Synthetic ChatGPT account")
+    claude = "4" * 24
+    auth = SimpleNamespace(account=None if close else chatgpt, pending=False)
+    claude_name = claude_plan.backend_name(claude)
+    chatgpt_name = chatgpt_plan.backend_name(chatgpt.id)
+
+    entered, release = threading.Event(), threading.Event()
+
+    async def start():
+        auth.pending = True
+        return "signed-in"
+
+    async def catalog(_account):
+        if close:
+            entered.set()
+            await asyncio.to_thread(release.wait, 12)
+        return CATALOG
+
+    async def sign_out():
+        auth.account = None
+
+    monkeypatch.setattr(chatgpt_auth, "current", lambda: auth.account)
+    monkeypatch.setattr(chatgpt_auth, "start", start)
+    monkeypatch.setattr(chatgpt_auth, "pending", lambda: auth.pending)
+    monkeypatch.setattr(chatgpt_auth, "connected", lambda key: auth.account == chatgpt)
+    monkeypatch.setattr(chatgpt_auth, "generation", lambda: "signed-in" if auth.account else "out")
+    monkeypatch.setattr(chatgpt_auth, "sign_out", sign_out)
+    monkeypatch.setattr(chatgpt_plan, "list_models", catalog)
+    monkeypatch.setattr(claude_plan, "binding", lambda: claude)
+    monkeypatch.setattr(models_ui, "_chatgpt_catalog", None)
+
+    data = {
+        consent.CHOICE_KEY: "hosted",
+        consent.MODE_KEY: "hosted",
+        consent.ENABLED_KEY: True,
+        consent.ACKED_AT_KEY: ACK,
+        consent.ACKED_TERMS_KEY: HostedMode().disclosure_terms(),
+        f"llm.backends.{claude_name}": claude_plan.backend(claude).model_dump(by_alias=True),
+    }
+    for tier in providers.HOSTED_TIERS:
+        data.update(consent.assign_step_rows(tier, claude_name, "opus", online=True))
+    _in_thread(seed_rows, data)
+
+    context = live[1].new_context(viewport={"width": 1280, "height": 900})
+    try:
+        page = context.new_page()
+        page.set_default_timeout(default_timeout_ms())
+        page.goto(live[0] + "/models")
+        wait_for_app_ready(page)
+        table = page.get_by_test_id("mo-where-tier1")
+        claude_status = page.get_by_test_id("models-claude").get_by_text(
+            "Using Claude for all online steps", exact=False)
+        entry = page.get_by_test_id("mo-chatgpt-open")
+        expect(table).to_contain_text("Claude plan")
+        if close:
+            expect(claude_status).to_be_visible()
+        else:
+            expect(page.get_by_test_id("mo-use-claude")).to_have_attribute("aria-current", "true")
+        drawer = page.locator("#mo-online-body #models-chatgpt")
+        inline_panel = page.locator("#models-chatgpt-inline")
+
+        def close_during_catalog():
+            expect(entry).to_have_text("Continue with ChatGPT")
+            entry.click()
+            drawer.get_by_role("button", name="Cancel sign-in").wait_for()
+            auth.account, auth.pending = chatgpt, False
+            assert entered.wait(8)
+            overlay = page.locator("#mo-online-so")
+            overlay.get_by_role("button", name="Close", exact=True).click()
+            expect(overlay).to_be_hidden()
+            with page.expect_response(
+                lambda r: r.url.split("?", 1)[0].endswith("/models/online/chatgpt")
+                and "op=finish" in (r.request.post_data or ""),
+            ):
+                release.set()
+            expect(inline_panel).to_be_visible()
+            expect(table).to_contain_text("Claude plan")
+            expect(page.get_by_test_id("mo-use-claude")).to_have_attribute("aria-current", "true")
+
+            def verify_unchanged():
+                assert set(providers.online_assignments(_db_settings())) == {(claude_name, "opus")}
+
+            _in_thread(verify_unchanged)
+
+        def load_for_existing_account():
+            expect(inline_panel).to_be_visible()
+
+        open_model_choices = close_during_catalog if close else load_for_existing_account
+        open_model_choices()
+        details = inline_panel.locator("[data-mo-plan-details]")
+        if inline_panel.locator('select[name="model"]').count():
+            details.locator("summary").click()
+        inline_panel.get_by_role("button", name=re.compile(r"^(?:Re)?[Ll]oad models$")).click()
+        inline_panel.locator('select[name="model"]').select_option("synthetic-a")
+        with page.expect_response(lambda r: "/models/online/chatgpt?" in r.url
+                                  and "op=save" in (r.request.post_data or "")) as save:
+            inline_panel.get_by_role("button", name="Save model choice").click()
+        assert "Model saved for all online steps." in save.value.text()
+
+        def verify_save():
+            assert providers.online_assignments(_db_settings()) == [
+                (chatgpt_name, "synthetic-a")] * len(providers.HOSTED_TIERS)
+
+        _in_thread(verify_save)
+        expect(table).to_contain_text("ChatGPT plan")
+        expect(claude_status).to_have_count(0)
+
+        details.locator("summary").click()
+        with page.expect_response(lambda r: "/models/online/chatgpt?" in r.url
+                                  and "op=disconnect" in (r.request.post_data or "")) as signout:
+            inline_panel.get_by_role("button", name="Sign out").click()
+        assert "Signed out of ChatGPT." in signout.value.text()
+        expect(entry).to_have_text("Continue with ChatGPT")
+        expect(inline_panel).to_have_count(0)
+    finally:
+        release.set()
+        context.close()

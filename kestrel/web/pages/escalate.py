@@ -21,7 +21,7 @@ from kestrel.llm.service_name import service_name
 from kestrel.pipeline.tier3 import build_escalation_preview, transmit_escalation
 from kestrel.services.other_service import label as own_label
 from kestrel.services.setting_overrides import load_settings_with_db
-from kestrel.web.deps import sessionmaker
+from kestrel.web.deps import sessionmaker, templates
 from kestrel.web.fit import fit_word_for_verdict
 
 router = APIRouter()
@@ -42,8 +42,8 @@ async def escalate_preview(opp_id: int):
         )
     from kestrel.web.routes_pages import _cost_line
 
-    cost = _cost_line(preview.model, preview.prompt_tokens_estimate)
-    service = own_label(preview.provider) or service_name(preview.base_url)
+    cost = preview.plan_cost or _cost_line(preview.model, preview.prompt_tokens_estimate)
+    service = preview.plan_label or own_label(preview.provider) or service_name(preview.base_url)
 
     payload = "\n\n".join(f"[{m['role']}]\n{_esc(m['content'])}" for m in preview.messages)
     conf = (
@@ -69,6 +69,9 @@ async def escalate_preview(opp_id: int):
         f'<span class="mono">{_esc(preview.model)}</span>. '
         f"Confidential redaction: {('on' if preview.confidential else 'off')}.</p>"
     )
+    if preview.plan_label == "Claude plan":
+        metadata = templates().get_template("partials/claude_metadata.html").render()
+        summary += f'<p class="muted">{metadata}</p>'
     confirm_form = (
         ""
         if preview.unavailable
@@ -81,9 +84,10 @@ async def escalate_preview(opp_id: int):
             f'</form>'
         )
     )
+    title = "Deeper read" if preview.plan_label else "Deeper read with a stronger model"
     return HTMLResponse(
         f'<div class="panel" id="t3-preview">'
-        f"<h4>Deeper read with a stronger model: what would be sent</h4>{warn}{summary}"
+        f"<h4>{title}: what would be sent</h4>{warn}{summary}"
         f'<div class="muted">To <span class="mono">{_esc(preview.base_url)}</span> '
         f"&middot; model <span class=\"mono\">{_esc(preview.model)}</span> &middot; "
         f"about {preview.prompt_tokens_estimate} tokens in, {_esc(cost)} &middot; {conf}</div>"

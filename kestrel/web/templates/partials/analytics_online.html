@@ -6,7 +6,7 @@
 {% set actions = [{'label': 'Cancel', 'close': True}] %}
 {% if hosted and employer != 'held' %}{% set actions = [{'label': 'Cancel', 'close': True}, {'label': 'Send and rewrite', 'kind': 'primary', 'close': True, 'attrs': send_attrs, 'vals': {'confirmed': '1', 'model': model, 'dest': dest|default('')}}] %}{% endif %}
 {% call modal('an-online-dialog', 'Rewrite the summary with an online model?', actions, static=True) %}
-  <p class="k-muted">{{ provider }}{% if model %}, {{ model }}{% endif %}, using your own credit</p>
+  <p class="k-muted">{{ provider }}{% if model %}, {{ model }}{% endif %}{% if plan %}. {% from "partials/plan_notices.html" import allowance %}{{ allowance() }}{% else %}, using your own credit{% endif %}</p>
   <div class="an-send">
     <b>What will be sent</b>
     <ul>

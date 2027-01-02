@@ -71,7 +71,7 @@
   <div class="ob-ch" role="radiogroup" aria-label="Where Kestrel thinks">
     {% for value, label, icon, bullets in [
       ('local', 'On this computer', 'laptop', ['Free to use', 'Private when Ollama is set up as shipped', 'Needs a capable computer']),
-      ('hosted', 'Online model', 'cloud', ['Works on any computer', 'You pay the service per use', 'Shows what is sent first']),
+      ('hosted', 'Online model', 'cloud', ['Works on any computer', 'Use a subscription or a provider key', 'Shows what is sent first']),
       ('both', 'Both', 'both', ['This computer for most roles', 'Online for the hardest ones', 'Shows what is sent first']),
     ] %}
     {% set picked = st.choice_explicit and st.choice == value %}
@@ -90,7 +90,7 @@
 
   {% if st.choice_explicit %}
   <div class="ob-note{% if not models_ready %} ob-note--warn{% endif %}" data-testid="ob-models-status">{{ ui.icon('check' if models_ready else 'info') }}<div><b>{{ models_line }}.</b>
-    {% if not models_ready %}<span class="ob-dsm">You can continue while models finish. Until they are ready Kestrel can collect postings but not read or score them.</span>{% endif %}</div></div>
+    {% if not models_ready and not hint %}<span class="ob-dsm">You can continue while models finish. Until they are ready Kestrel can collect postings but not read or score them.</span>{% endif %}</div></div>
 
   {% if st.choice in ('local', 'both') %}
   <section class="k-card" data-testid="ob-local-card">
@@ -102,19 +102,54 @@
   {% endif %}
 
   {% if st.choice in ('hosted', 'both') %}
+  {% if is_local(request) %}
+  <section class="k-card" data-testid="ob-accounts">
+    {{ head('Use an existing subscription', 'cloud') }}
+  {% from "partials/plan_notices.html" import privacy %}{{ privacy() }}
+    <div class="ob-accounts" role="radiogroup" aria-label="Use an existing subscription">
+      {% for id, initials, label in [('claude', 'CL', 'Claude'), ('chatgpt', 'CG', 'ChatGPT')] %}
+      <label class="ob-account ob-account--{{ id }}">
+        <span class="ob-mono" aria-hidden="true">{{ initials }}</span>
+        <span><b>{{ label }}</b><span class="ob-dsm" id="ob-use-{{ id }}">Sign in with {{ label }}</span></span>
+        <input type="radio" name="subscription" value="{{ id }}" id="ob-pick-{{ id }}"
+               aria-label="{{ label }}" aria-describedby="ob-use-{{ id }}"
+               data-ob-account aria-controls="ob-panel-{{ id }}" autocomplete="off">
+      </label>
+      {% endfor %}
+    </div>
+    <div id="ob-panel-chatgpt" class="ob-account-panel" data-testid="ob-chatgpt" hidden
+         hx-get="/models/chatgpt" hx-trigger="change once from:#ob-pick-chatgpt, ob-read-login" hx-swap="innerHTML">
+      <a class="k-link" href="/models">Set up ChatGPT in Models</a>
+    </div>
+    <div id="ob-panel-claude" class="ob-account-panel" data-testid="ob-claude" hidden
+         hx-get="/models/claude" hx-trigger="change once from:#ob-pick-claude, ob-read-login" hx-swap="innerHTML">
+      <a class="k-link" href="/models">Set up Claude in Models</a>
+    </div>
+  </section>
+  {% endif %}
   {% set chosen = connect_provider or default_provider %}
   <section class="k-card" data-testid="ob-online-card">
-    {{ head('Connect an online model', 'cloud') }}
-    <p class="ob-dsm" data-testid="ob-byok"><b>Bring your own key.</b> Open an account with the service, create an API key (a long password for programs) and paste it here. Kestrel keeps the key on this computer and uses it only to call that service. The service bills you directly, often cents a day, and OpenRouter has free models. Kestrel never sees your bill and never sends the key anywhere else.</p>
+    {{ head('Bring your own key', 'key') }}
+    <p class="ob-dsm" data-testid="ob-byok">Open an account with the service, create an API key (a long password for programs) and paste it here. Kestrel keeps the key on this computer and uses it only to call that service. The service bills you directly. OpenRouter has free models. Kestrel never sees your bill and never sends the key anywhere else.</p>
     {% call lo.fence(request) %}
     <form id="ob-connect" hx-post="/onboarding/models/connect" hx-target="#ob-step" hx-swap="outerHTML" autocomplete="off"
           data-busy-text="Checking the key and choosing a model for each tier…" data-ob-connect>
       <div class="ob-svc" role="radiogroup" aria-label="Service">
         {% for p in presets %}
         <label class="ob-sv"><input type="radio" name="provider" value="{{ p.id }}" class="k-sr-only" data-ob-provider {% if p.key_saved %}data-saved{% endif %} {% if p.id == chosen %}checked{% endif %}>
-          <span class="ob-svbox"><span class="ob-mono">{{ p.label[:2] | upper }}</span><span class="ob-svname">{{ p.label }}</span>{% if p.free %}<span class="k-pill k-pill--good">Free models available</span>{% endif %}</span></label>
+          <span class="ob-svbox"><span class="ob-mono">{{ p.label[:2] | upper }}</span><span class="ob-svname">{{ p.label }}</span>
+            {% if p.free %}<span class="k-pill k-pill--good">Free models available</span>{% endif %}
+            {% if p.id == 'opencode-go' %}<span class="ob-new"><b>New</b></span>{% endif %}
+          </span></label>
         {% endfor %}
       </div>
+      {% for p in presets if p.notice %}
+      <div class="ob-note ob-service-notice" role="status" data-ob-notice="{{ p.id }}"{% if p.id != chosen %} hidden{% endif %}>
+        {{ ui.icon('shield') }}<div><b>{{ p.label }}</b><span class="ob-dsm">{{ p.notice }}</span>
+          {% if online_current %}<span class="ob-dsm" data-ob-current>Online approval is current.</span>{% endif %}
+        </div>
+      </div>
+      {% endfor %}
       <p class="ob-dsm ob-keylinks">Where to get a key (sign in, then open the page named):</p>
       <ul class="ob-keylinks" data-testid="ob-key-links">
         {% for p in presets %}
@@ -251,7 +286,7 @@
         <span class="ob-dsm">{{ ui.icon('info', 'k-ic--sm') }}Kestrel shows what it read, then the lines it will use. Nothing is saved until you approve it. Reading takes about a minute.</span>
       </div>
       <div class="ob-note{% if import_online %} ob-note--warn{% endif %}" data-testid="ob-import-where">{{ ui.icon('cloud' if import_online else 'laptop') }}<div>
-        {% if import_online %}<b>Reading runs online: {{ import_label }}.</b><span class="ob-dsm">Your whole resume text is sent to that service, under your key. Confidential mode hides your current employer only after you mark it; Kestrel says so before it sends.</span>
+        {% if import_online %}<b>Reading runs online: {{ import_label }}.</b><span class="ob-dsm">Your whole resume text is sent to that service{% if import_plan %}. {{ import_plan }}. {% from "partials/plan_notices.html" import allowance %}{{ allowance() }}{% else %}, under your key.{% endif %} Confidential mode hides your current employer only after you mark it; Kestrel says so before it sends.</span>
         {% else %}<b>Reading runs on this computer{% if import_label %}: {{ import_label }}{% endif %}.</b><span class="ob-dsm">Your resume does not leave it.</span>{% endif %}
       </div>
       </div>

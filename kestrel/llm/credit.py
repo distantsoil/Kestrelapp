@@ -51,6 +51,16 @@ class OutOfCredit(UserFacingError, RuntimeError):
 
 
 def credit_message(provider: str) -> str:
+    if provider == "claude-code":
+        return (
+            "Your Claude plan has reached a usage limit. Check usage in Claude. "
+            "When usage is available again, use Score again."
+        )
+    if provider == "chatgpt":
+        return (
+            "Your ChatGPT plan has reached a usage limit. Check Usage in ChatGPT. "
+            "When usage is available again, use Score again."
+        )
     name, page = PROVIDER_BILLING.get(provider, ("", ""))
     if not name:
         return (
@@ -117,14 +127,15 @@ def mark_out_of_credit(backend: str, provider: str, api_key: str) -> bool:
     return fresh
 
 
-def held_provider(backend: str, api_key: str) -> str | None:
+def held_provider(backend: str, api_key: str, *, read_only: bool = False) -> str | None:
     """The provider name if `backend` is on hold for this key, else None. A different key, or an
-    expired hold, releases it."""
+    expired hold, releases it unless inspecting a snapshot in read-only mode."""
     held = _HOLDS.get(backend)
     if held is None:
         return None
     if held.key != _digest(api_key) or _now() - held.at > HOLD_SECONDS:
-        _HOLDS.pop(backend, None)
+        if not read_only:
+            _HOLDS.pop(backend, None)
         return None
     return held.provider
 
@@ -151,6 +162,17 @@ def notices() -> list[str]:
         if _now() - held.at > HOLD_SECONDS:
             _HOLDS.pop(backend, None)
             continue
+        if held.provider == "claude-code":
+            from kestrel.llm import claude_plan
+
+            if not claude_plan.connected(backend.removeprefix(claude_plan.BACKEND_PREFIX)):
+                continue
+        if held.provider == "chatgpt":
+            from kestrel.llm import chatgpt_auth, chatgpt_plan
+
+            # Keep the old account's hold through sign-out, but hide it on other accounts.
+            if not chatgpt_auth.connected(backend.removeprefix(chatgpt_plan.BACKEND_PREFIX)):
+                continue
         msg = credit_message(held.provider)
         if msg not in out:
             out.append(msg)

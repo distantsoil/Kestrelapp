@@ -148,6 +148,8 @@ win32 | tests/test_left_out_reporting.py::test_the_diagnostics_bundle_names_ever
 win32 | tests/test_lost_input_browser.py::test_a_note_composed_by_an_input_method_as_its_box_arrives_is_saved | only Chromium's test protocol can compose text
 win32 | tests/test_lost_input_browser.py::test_a_press_never_acts_on_what_took_its_place | only Chromium's test protocol can hold a finger down
 win32 | tests/test_lost_input_browser.py::test_a_tap_on_a_row_drawn_again_still_opens_it | only Chromium's test protocol can hold a finger down
+win32 | tests/test_offers_browser.py::test_an_amount_kestrel_cannot_read_keeps_the_sheet_open | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_offers_browser.py::test_the_no_other_offer_line_is_shown_and_never_copied | WebKit is not run on Windows in this file (D-TEST-3327, #355)
 win32 | tests/test_ollama_env.py::test_a_rewrite_keeps_the_permission_bits_where_fchmod_exists | this system has no os.fchmod
 win32 | tests/test_ollama_env.py::test_a_symlink_loop_profile_blocks_and_never_crashes | this system cannot create a symlink
 win32 | tests/test_ollama_env.py::test_a_symlinked_profile_keeps_its_link | this system cannot create a symlink
@@ -155,6 +157,11 @@ win32 | tests/test_ollama_env.py::test_undo_keeps_an_empty_symlinked_dotfile | t
 win32 | tests/test_pipeline_view.py::test_new_today_starts_at_local_midnight_not_utc | TZ switching is POSIX only
 win32 | tests/test_platform.py::test_focus_failure_on_second_instance_never_raises | flock path is macOS/Linux
 win32 | tests/test_platform.py::test_lock_file_detects_a_second_instance_and_focuses_it | flock path is macOS/Linux
+win32 | tests/test_prep_browser.py::test_a_failed_practice_answer_is_still_in_the_box | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_prep_browser.py::test_a_skipped_question_keeps_the_text_typed_for_it | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_prep_browser.py::test_ending_the_session_keeps_the_answer_that_got_no_feedback | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_prep_browser.py::test_skip_waits_while_the_answer_is_judged | WebKit is not run on Windows in this file (D-TEST-3327, #355)
+win32 | tests/test_prep_browser.py::test_text_changed_while_the_answer_is_judged_is_in_the_review | WebKit is not run on Windows in this file (D-TEST-3327, #355)
 win32 | tests/test_profile_browser.py::test_a_box_clicked_at_the_foot_stays_above_the_rising_bar | WebKit is not run on Windows in this file (D-TEST-3327, #355)
 win32 | tests/test_profile_browser.py::test_a_click_in_the_focused_field_never_moves_the_page | WebKit is not run on Windows in this file (D-TEST-3327, #355)
 win32 | tests/test_profile_browser.py::test_a_field_focused_without_the_browser_scrolling_is_brought_above_the_bar | WebKit is not run on Windows in this file (D-TEST-3327, #355)
@@ -204,6 +211,7 @@ win32 | tests/test_reranker_signing.py::test_an_ml_folder_swapped_for_a_link_aft
 win32 | tests/test_reranker_signing.py::test_the_key_file_is_owner_only_on_posix | POSIX permission bits
 win32 | tests/test_restore_stopped.py::test_a_file_the_restore_refused_is_never_put_in_place_later | no links here: OSError
 win32 | tests/test_review_today_round.py::test_port_free_is_not_fooled_by_time_wait | SO_REUSEADDR is left alone on Windows
+win32 | tests/test_runs_browser.py::test_runs_and_today_name_the_online_service_beside_the_menu | WebKit is not run on Windows in this file (D-TEST-3327, #355)
 win32 | tests/test_runs_browser.py::test_this_run_only_asks_before_anything_goes_online | the menu is only there while idle
 win32 | tests/test_second_kestrel.py::test_a_disk_without_file_locks_is_named_not_a_running_kestrel | Windows holds a mutex, not a file lock
 win32 | tests/test_signing_recovery.py::test_a_link_at_the_temporary_name_is_never_written_through | this Windows account cannot create file symlinks (no administrator rights or Developer Mode)

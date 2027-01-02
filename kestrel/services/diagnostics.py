@@ -77,6 +77,7 @@ _TOKEN_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?i)x-api-key[\"']?\s*[:=]\s*[\"']?[A-Za-z0-9._~+/=-]{8,}"),
     re.compile(r"\bsk-[A-Za-z0-9_-]{8,}"),
     re.compile(r"\bom-[A-Za-z0-9_-]{8,}"),
+    re.compile(r"\boc_sk_[A-Za-z0-9._~+/=-]{8,}"),
 )
 
 # What the zip holds, in the order it is written. The About page and README.txt list exactly this.

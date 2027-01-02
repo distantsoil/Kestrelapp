@@ -307,7 +307,8 @@ _ALL: tuple[ErrorCode, ...] = (
         # Owner, item 84 (#228 N5); the title is a recorded rename (TITLE_RENAMES, D-ERR-940).
         "Nothing was sent: online models are off",
         "Kestrel sent nothing online because online models are off.",
-        "Turn on online models under Settings, Online models, or pick a model on this computer.",
+        "Choose Accept and turn on online models under Settings, Online models, or pick a model "
+        "on this computer.",
     ),
     _code(
         "ONL-007",
@@ -332,6 +333,27 @@ _ALL: tuple[ErrorCode, ...] = (
         "Kestrel refused to save what you entered as a key, so nothing was stored.",
         "Paste the key again on one line, with no extra characters, and save it again.",
         "0.7.8",
+    ),
+    _code(
+        "ONL-010",
+        "The subscription action could not be used",
+        "Kestrel could not read the action for the online subscription, so nothing changed.",
+        "Open the subscription controls again and retry.",
+        "0.7.9",
+    ),
+    _code(
+        "ONL-011",
+        "Your ChatGPT plan has reached a usage limit",
+        "The ChatGPT plan said its usage limit had been reached.",
+        "Check Usage in ChatGPT. When usage is available again, use Score again.",
+        "0.7.9",
+    ),
+    _code(
+        "ONL-012",
+        "Your Claude plan has reached a usage limit",
+        "Claude Code said the plan had reached its usage limit.",
+        "Check usage in Claude. When usage is available again, use Score again.",
+        "0.7.9",
     ),
     # ---- SRC, Job sources and searches.
     _code(

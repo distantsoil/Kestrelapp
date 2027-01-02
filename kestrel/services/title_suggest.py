@@ -231,6 +231,7 @@ class Outcome:
     out_of_credit: bool = False
     # The call could not reach the local engine: the task waits, its try given back.
     engine_unreachable: bool = False
+    refused_before_send: bool = False
 
 
 def _target_titles() -> list[str]:
@@ -366,6 +367,7 @@ async def generate(
         return Outcome(
             "error", error=result.error or "no reply", out_of_credit=result.out_of_credit,
             engine_unreachable=result.engine_unreachable,
+            refused_before_send=result.refused and not result.egressed,
         )
 
     # Retire waiting suggestions whose resume is no longer active (archived or gone), or that the
@@ -443,6 +445,16 @@ async def drain_title_suggestions(
         return 0  # Ollama is not answering or lacks the model: nothing leased, no try spent
     queue = TaskQueue(sm)
     wid = "pipeline-titles"
+
+    async def skip_unconfirmed(task: Task) -> bool:
+        # Use the same policy on entry and after a refused handoff. A stale
+        # task must let Suggest again collect a fresh confirmation.
+        if not await held_at_run_time(sm, settings, tier_of(PROMPT), task.payload):
+            return False
+        await _hold(sm)
+        await queue.complete(task.id, worker_id=wid)
+        return True
+
     done = 0
     while stop is None or not stop.is_set():
         if halted is not None and halted():
@@ -463,9 +475,7 @@ async def drain_title_suggestions(
             break
         # Tier 2 may have gone online since this was queued. A task without a confirmation for
         # the model configured now never sends (it needs a click on Suggest again).
-        if await held_at_run_time(sm, settings, tier_of(PROMPT), task.payload):
-            await _hold(sm)
-            await queue.complete(task.id, worker_id=wid)
+        if await skip_unconfirmed(task):
             continue
         beat = asyncio.create_task(_renew(queue, task.id, wid))
         try:
@@ -501,6 +511,8 @@ async def drain_title_suggestions(
             if await queue.hold_if_stopped(
                     task.id, getattr(client, "settings", settings), tier_of(PROMPT), worker_id=wid):
                 break  # the send was stopped, the task did not fail
+            if outcome.refused_before_send and await skip_unconfirmed(task):
+                continue
             await queue.fail(task.id, outcome.error or "error", worker_id=wid, retry=True,
                              engine_wait=outcome.engine_unreachable)
             await _record_failure(sm)

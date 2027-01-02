@@ -78,8 +78,7 @@ _HELP_RAW: dict[str, list[tuple[list[str], list[tuple[str, str]]]]] = {
         (["The AI model reads each role and scores your fit.",
           "It can run on this computer or online."],
          [("On this computer", "Free and private. Your computer does the work."),
-          ("Online model", "Uses your own key from a service you pick. You pay that service "
-           "for what you use.")]),
+          ("Online model", "Use a subscription or a provider key.")]),
         (["On this computer, nothing leaves it.", "Online only happens if you choose it."],
          [("Asking first", "Before anything goes to an online model, Kestrel tells you "
            "exactly what will be sent and waits for your yes."),
@@ -228,7 +227,12 @@ def models_status(
     if line.startswith("Online service connected") or line == "Local and online ready":
         t1 = settings.llm.hosted_tiers.get("tier1")
         t2 = settings.llm.hosted_tiers.get("tier2")
+        # Confirm the selected plan after sign-in refreshes the whole step.
         tiers = tiers_sentence(t1.model if t1 else None, t2.model if t2 else None)
+        if (t1 and t1.backend.startswith(("chatgpt_", "claude-plan-")) and st.choice == "hosted"
+                and set(prov.online_assignments(settings)) == {(t1.backend, t1.model)}):
+            plan = "Claude" if t1.backend.startswith("claude-plan-") else "ChatGPT"
+            tiers = f"{plan} plan for all online steps · {t1.model}"
         if connect_ok is False:
             line = f"{line}, using the earlier connection; this attempt changed nothing"
         if tiers:
@@ -245,7 +249,7 @@ def _section_saved(pstate: pe.ProfileState, track: str, section: str) -> bool:
 
 
 def models_done(st: ss.SetupState) -> bool:
-    """Step 2 is done when a way of running is chosen and, for Online or Both, a key is
+    """Step 2 is done when a way of running is chosen and, for Online or Both, a service is
     connected. Local models may still be downloading: the operator continues meanwhile."""
     if not st.choice_explicit:
         return False
@@ -372,11 +376,13 @@ def _hosted_ctx(settings) -> dict[str, Any]:
         presets.append({
             "id": pid, "label": p["label"], "console": p["console"],
             "key_prefix": p["key_prefix"], "free": pid in FREE_PROVIDERS,
+            "notice": p.get("notice"),
             "key_saved": bool(b.api_key) or prov.secret_present(b.api_key_env),
         })
     connected = [p["label"] for p in presets if p["key_saved"]]
     return {
         "presets": presets,
+        "online_current": consent.may_send(consent.state_of(settings), "connect").allowed,
         "tier_sends": _tier_sends(settings),
         "hosted_mode": settings.llm.hosted_mode,
         "connected_labels": connected,
@@ -469,7 +475,7 @@ def _hint(key: str, ctx: dict[str, Any]) -> str:
         if st is None or not st.choice_explicit:
             return "Choose how Kestrel should think first"
         if st.choice != "local" and not models_done(st):
-            return "Connect your key first"
+            return "Connect a scoring service first"
     elif key == "about":
         a = ctx.get("a") or {}
         if not a.get("first_name", "").strip():
@@ -533,8 +539,11 @@ async def _ctx(request: Request, key: str | None = None, **extra) -> dict[str, A
                 {"id": m.id, "name": m.name, "track": m.track, "kind": m.doc_kind}
                 for m in masters
             ]
+            from kestrel.llm.prompts import load_prompt
+            from kestrel.services.online_consent import plan_label
             from kestrel.web.pages.documents import _import_model_label
 
+            ctx["import_plan"] = plan_label(settings, load_prompt("resume_outline/v1").tier)
             label = await _import_model_label()
             ctx["import_label"] = label
             ctx["import_online"] = settings.llm.mode == "hosted" or "(online)" in label
@@ -639,7 +648,7 @@ async def _advance_problem(key: str, tracks: tuple[str, ...]) -> str | None:
         if not st.choice_explicit:
             return "Choose how Kestrel should think first. You can finish connecting later."
         if not models_done(st):
-            return "Connect your key first, or choose On this computer."
+            return "Connect a scoring service first, or choose On this computer."
     elif key == "about":
         pstate = pe.load_state()
         if pstate.problem:

@@ -171,6 +171,9 @@ class HostedOptions:
 
 # OWNER-ONLY DRAFT WORDING: the owner signs these off at the merge card (D-VRAM-3 round 10).
 # STEP_LINE prints the Models page's own step words (model_tasks.step_text) in the terminal.
+GO_MODEL_LIST = "GET {url} (list the eligible Go models, print the table)"
+GO_JSON_MODE = "JSON mode"
+HOSTED_HELP = "With --hosted: openrouter (default), openmodel, anthropic, openai or opencode-go."
 PULLING_FROM = "       pulling {tag} from {address}"
 STEP_LINE = "         {step}"
 OLLAMA_CLIENT_NOT_RUN = "{command}: not run; Kestrel asks Ollama directly"
@@ -856,11 +859,20 @@ def step_hosted(st: SetupState) -> bool:
     env = backend.api_key_env
     base = backend.base_url.rstrip("/")
     st.echo(OK, f"Provider: {label} ({backend_name} -> {base}); key from {env}")
+    if preset.get("notice"):
+        st.echo(OK, preset["notice"])
     if st.dry_run:
         st.would(f"prompt for the {label} API key and write it to {paths.dotenv_path()} as {env}")
-        check = f"{base}/key" if provider == "openrouter" else f"{base}/models"
+        if provider == "opencode-go":
+            from kestrel.llm import opencode_go
+
+            check = opencode_go.USAGE
+            listing = GO_MODEL_LIST.format(url=opencode_go.MODELS)
+        else:
+            check = f"{base}/key" if provider == "openrouter" else f"{base}/models"
+            listing = f"GET {base}/models (list the schema-capable models, print the table)"
         st.would(f"GET {check} (verify the key; sends nothing about you)")
-        st.would(f"GET {base}/models (list the schema-capable models, print the table)")
+        st.would(listing)
         st.would("choose a model per tier: " + ", ".join(PICK_TIERS) + " (--model overrides)")
         st.would("print the online models disclosure and require `yes`")
         st.would("kestrel db upgrade")
@@ -901,8 +913,9 @@ def step_hosted(st: SetupState) -> bool:
         return False
     # The setup table and its default picks are the models that honor a strict schema; a
     # JSON-mode or prompt-only model (D-UI-48) is the operator's own pick on the Models page.
+    # Go uses JSON mode throughout, with validation in Kestrel (D-HOSTED-40520).
     fit = [m for m in prov.models_fit_for_tier3(models, backend)
-           if m.json_mode in (None, "schema")]
+           if m.json_mode in (None, "schema") or provider == "opencode-go"]
     free = prov.free_models(fit)
     free_ids = {m.id for m in free}
     pool = free if st.hosted_opts.free else fit
@@ -916,6 +929,8 @@ def step_hosted(st: SetupState) -> bool:
         st.fail("Online models", detail)
         return False
     what = "free, schema-capable" if st.hosted_opts.free else "schema-capable"
+    if provider == "opencode-go":
+        what = GO_JSON_MODE
     st.echo(OK, f"{len(pool)} {what} models on {label} ({len(free)} free)")
     typer.echo(model_table(pool, free_ids))
     if provider == "openrouter":
@@ -1118,7 +1133,7 @@ def setup(
     provider: str | None = typer.Option(
         None,
         "--provider",
-        help="With --hosted: openrouter (default), openmodel, anthropic or openai.",
+        help=HOSTED_HELP,
     ),
     free: bool = typer.Option(
         False, "--free", help="With --hosted: offer only models priced at zero (OpenRouter)."

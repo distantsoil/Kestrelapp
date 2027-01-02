@@ -6,6 +6,7 @@ import pytest
 
 from kestrel.config import Region
 from kestrel.date_display import current_region, format_display
+from kestrel.pinned_day import pinned_today
 
 
 @pytest.mark.parametrize(("style", "expected"), [
@@ -102,7 +103,8 @@ def test_existing_screen_helpers_share_preferences_and_keep_default_words(custom
         assert short_date(stamp) == ("24/10/2026" if custom else "Oct 24")
         assert company_date(stamp, now=moment.replace(day=25)) == (
             "24/10/2026" if custom else "Oct 24")
-        assert date_words(stamp) == ("24/10/2026" if custom else "Oct 24")
+        with pinned_today(moment.date()):
+            assert date_words(stamp) == ("24/10/2026" if custom else "Oct 24")
         assert clock_label(stamp) == ("21:05" if custom else "9:05 PM")
         assert when_parts(stamp)["label"] == (
             "24/10/2026 · 21:05" if custom else "Sat, Oct 24 · 9:05 PM")

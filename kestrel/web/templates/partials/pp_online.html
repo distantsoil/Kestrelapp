@@ -10,7 +10,7 @@
   {'label': 'Stay on my computer', 'close': True},
   {'label': 'Use online model', 'kind': 'primary', 'close': True, 'attrs': go_attrs, 'vals': {'confirmed': '1', 'model': route.model if native else '', 'dest': route.dest if native else '', 'online_approval': route.approval_json|default('{}')}}
 ], static=True) %}
-  <p class="k-muted">{{ route.provider }}, using your own credit. Practice runs on your computer unless you confirm here.</p>
+  <p class="k-muted">{% from "partials/plan_notices.html" import provider as billed_provider %}{{ billed_provider(route) }} Practice runs on your computer unless you confirm here.</p>
   <div class="pp-send">
     <b>What will be sent</b>
     <ul>
@@ -39,7 +39,7 @@
 {% endcall %}
 {% else %}
 {% call ui.modal('pp-online', 'No online model is available', [{'label': 'Stay on my computer', 'close': True}], static=True) %}
-  <p data-testid="pp-online-none">{{ route.note or 'Turn on online models under Settings > Online models and add a key under Models to practice with an online model.' }}</p>
+  <p data-testid="pp-online-none">{{ route.note or 'Choose Accept and turn on online models under Settings > Online models and select an online model on Models to practice with one.' }}</p>
   <p class="k-muted">Practice keeps running on your computer. Nothing was sent.</p>
 {% endcall %}
 {% endif %}

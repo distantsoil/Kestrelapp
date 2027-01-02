@@ -180,9 +180,11 @@ async def models(request: Request):
     # the stored rows _load loaded, never from the request (D-PRIV-795).
     from kestrel.config import disclosure_reaccept_needed
     from kestrel.web.announcements import REVIEW_HREF, service_held_notice
+    from kestrel.web.pages.settings_computer import subscription_choices
 
     data["reaccept_href"] = REVIEW_HREF if disclosure_reaccept_needed(settings) else ""
     data["service_held"] = service_held_notice(settings)  # work waits for an own service
+    data["subscription_choice"] = subscription_choices(settings)
     ctx = {
         "title": "Models", "query": dict(request.query_params),
         "track": track, "since": since_days, "since_choices": _SINCE_CHOICES,

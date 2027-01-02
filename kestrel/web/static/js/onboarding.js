@@ -95,6 +95,21 @@
     $$('.ob-keylinks li', form).forEach(function (li) {
       li.hidden = !radio || li.getAttribute('data-provider') !== radio.value;
     });
+    var current = false;
+    $$('[data-ob-notice]', form).forEach(function (notice) {
+      notice.hidden = !radio || notice.getAttribute('data-ob-notice') !== radio.value;
+      if (!notice.hidden && $('[data-ob-current]', notice)) current = true;
+    });
+    if (ack) {
+      ack.disabled = current;
+      ack.closest('label').hidden = current;
+    }
+    if (more) more.hidden = !!radio && radio.value === 'opencode-go';
+    // A pasted key belongs to the selected provider. Never carry it into another form.
+    if (radio && key) {
+      if (key.dataset.provider && key.dataset.provider !== radio.value) key.value = '';
+      key.dataset.provider = radio.value;
+    }
     var saved = !!(radio && radio.hasAttribute('data-saved'));
     var pasted = key ? key.value.trim() : '';
     var typed = pasted.length;
@@ -105,7 +120,7 @@
       why = 'That is not a key: it has spaces or unusual characters';
     }
     else if (typed && typed < 8) why = 'That key looks too short';
-    else if (!ack || !ack.checked) why = 'Tick the box first';
+    else if (!current && (!ack || !ack.checked)) why = 'Tick the box first';
     else if (free && free.checked && !(train && train.checked) && radio && radio.value === 'openrouter') {
       // The server refuses this pair (free models are served by providers that keep prompts),
       // so say it before the click and open the box that holds the fix.
@@ -411,6 +426,44 @@
       gateState(); preview();
     }
   }
+  // Opening a panel only reads local status. Keep either form intact when switching.
+  function onAccountChoice(e) {
+    var picked = e.target.closest && e.target.closest('#ob-step [data-ob-account]');
+    if (!picked) return;
+    doc.querySelectorAll('#ob-step [data-ob-account]').forEach(function (radio) {
+      var panel = doc.getElementById(radio.getAttribute('aria-controls'));
+      panel.hidden = !radio.checked;
+      if (radio.checked && panel.hasAttribute('data-ob-read-login')) {
+        panel.removeAttribute('data-ob-read-login');
+        root.htmx.trigger(panel, 'ob-read-login');
+      }
+    });
+  }
+  // Leaving this sign-in panel withdraws automatic setup, even if its
+  // pending response arrives after the person moved to the other panel.
+  function stopHiddenLogin() {
+    doc.querySelectorAll('.ob-account-panel[hidden]').forEach(function (panel) {
+      var form = panel.querySelector('[data-plan-finish], [data-plan-apply]');
+      if (!form) return;
+      form.remove();
+      var check = panel.querySelector('[data-plan-check]');
+      // Return a waiting panel to local observation only. During discovery
+      // the account is already visible. Keep the manual refresh in that case.
+      if (panel.id === 'ob-panel-claude' || form.querySelector('[name="op"][value="check"]')) {
+        panel.setAttribute('data-ob-read-login', '');
+      } else if (check) {
+        check.hidden = false;
+      }
+    });
+  }
+  function ignoreAbandonedLogin(e) {
+    var request = e.detail.requestConfig;
+    var form = request && request.elt;
+    if (!form) return;
+    if (form.hasAttribute('data-plan-finish') && !form.isConnected) e.preventDefault();
+    if (form.hasAttribute('data-plan-watch') &&
+        (!form.isConnected || form.closest('.ob-account-panel[hidden]'))) e.preventDefault();
+  }
   function onChipAdd(e) {
     var add = e.target.closest && e.target.closest('[data-ob-chip-add]');
     if (!add) return;
@@ -480,6 +533,11 @@
       ctx.on(doc, 'htmx:beforeSwap', onSlideBeforeSwap);
       ctx.on(doc, 'htmx:afterSwap', onSlideSwap);
       ctx.on(doc, 'change', onRemoteMode);
+      ctx.on(doc, 'change', onAccountChoice);
+      ctx.on(doc, 'change', stopHiddenLogin);
+      ctx.on(doc, 'htmx:beforeRequest', ignoreAbandonedLogin);
+      ctx.on(doc, 'htmx:beforeSwap', ignoreAbandonedLogin);
+      ctx.on(doc, 'htmx:afterSwap', stopHiddenLogin);
       ctx.on(doc, 'click', onChipAdd);
       ctx.on(doc, 'keydown', onArmKey, true);
       ctx.on(doc, 'click', onArmClick, true);

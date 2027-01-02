@@ -321,8 +321,9 @@ def test_model_step_needs_a_choice_then_connects_hosted_with_a_mocked_verify(mon
         assert url in r.text
     assert _progress(r.text)["models"] == "todo"
     assert "No provider connected" in r.text
-    # Online needs a connected key before Next, in the hint and on the server.
-    assert "Connect your key first" in r.text
+    # Online needs a scoring service before Next, in the hint and on the server.
+    assert 'data-testid="ob-next-hint">Connect a scoring service first</span>' in r.text
+    assert "You can continue while models finish" not in r.text
     r2 = c.post("/onboarding/next", data={"step": "models"}, headers=HX)
     assert _step(r2.text) == "models" and 'data-testid="ob-nav-problem"' in r2.text
     # The consent states what is sent, from the tier sends, never hand-written.
@@ -385,8 +386,9 @@ def test_both_shows_the_local_box_the_online_card_and_where_each_step_runs():
     for tid in ("ob-local-card", "ob-online-card", "ob-flow"):
         assert f'data-testid="{tid}"' in r.text, tid
     assert "Quick sort" in r.text and "Deep read" in r.text
-    # Both needs the key too before Next.
-    assert "Connect your key first" in r.text
+    # Both needs an online service too before Next.
+    assert 'data-testid="ob-next-hint">Connect a scoring service first</span>' in r.text
+    assert "You can continue while models finish" not in r.text
     mode_both = r.text.split('data-testid="ob-mode-both"')[0].rsplit("<button", 1)[-1]
     assert 'aria-checked="true"' in mode_both
 
@@ -1254,3 +1256,53 @@ def test_a_refusal_before_anything_was_saved_keeps_its_code(monkeypatch):
                data={"target_titles": "Operations Analyst", "remote_ok": "on"}, headers=HX)
     assert _step(r.text) == "wants"
     assert 'data-testid="error-code" href="/help#dat-006">Code DAT-006</a>' in r.text
+
+
+def test_assistant_and_plan_in_setup_keep_distinct_permissions():
+    c = _app()
+    _jump("models", visited=["welcome"])
+    first = c.get("/onboarding").text
+    assert 'data-testid="ob-claude"' not in first and "/settings/mcp" not in first
+    assert 'data-testid="ob-chatgpt"' not in first
+    assert 'data-on="0"' in c.get("/settings/mcp").text
+    online = c.post("/onboarding/models/mode", data={"mode": "hosted"}, headers=HX).text
+    assert 'data-testid="ob-chatgpt"' in online
+    assert 'hx-get="/models/chatgpt"' in online and 'chatgpt-models-saved from:body' in online
+    assert 'data-testid="ob-claude"' in online and 'data-testid="ob-byok"' in online
+    for mode in ("hosted", "both"):
+        step = c.post("/onboarding/models/mode", data={"mode": mode}, headers=HX).text
+        group = step.index('data-testid="ob-accounts"')
+        byok = step.index('data-testid="ob-online-card"')
+        assert step.index('data-testid="ob-models-status"') < group < byok
+        assert step.count('data-testid="ob-claude"') == 1
+        assert "/settings/mcp" not in step and "st-mcp" not in step
+        assert step.index('id="ob-pick-claude"') < step.index('id="ob-pick-chatgpt"')
+        assert "<b>Claude</b>" in step[group:byok]
+        assert "<b>ChatGPT</b>" in step[group:byok]
+        for label in ("Claude", "ChatGPT"):
+            assert f'id="ob-use-{label.lower()}">Sign in with {label}</span>' in step[group:byok]
+        assert step[group:byok].count('type="radio" name="subscription"') == 2
+        assert "checked" not in step[group:byok]
+        for account in ("chatgpt", "claude"):
+            assert f'aria-controls="ob-panel-{account}"' in step[group:byok]
+            assert f'data-testid="ob-{account}"' in step[group:byok]
+        assert "Bring your own key" in step[byok:]
+    c.post("/onboarding/models/mode", data={"mode": "hosted"}, headers=HX)
+    assert 'data-on="0"' in c.get("/settings/mcp").text
+    c.post("/settings/mcp", data={"enabled": "1"})
+    blocked = c.post("/onboarding/next", data={"step": "models"}, headers=HX)
+    assert _step(blocked.text) == "models"
+    assert "Connect a scoring service first" in blocked.text
+    assert 'data-on="1"' in c.get("/settings/mcp").text
+    local = c.post("/onboarding/models/mode", data={"mode": "local"}, headers=HX).text
+    assert 'data-testid="ob-claude"' not in local and 'data-testid="ob-chatgpt"' not in local
+
+
+def test_claude_subscription_does_not_request_assistant_access():
+    c = _app()
+    for path in ("/models", "/models/online?open=1"):
+        body = c.get(path).text
+        assert "Claude plan" in body
+        assert "privacy/st-mcp" not in body and "Set up Claude Code" not in body
+        assert "Claude Code can read your roles" not in body
+    assert 'data-on="0"' in c.get("/settings/mcp").text

@@ -148,6 +148,17 @@ def _provider_label(settings: Settings, tier: str) -> str:
         or "the online service"
 
 
+def plan_label(settings: Settings, tier: str) -> str:
+    """Identify billing by the step's actual backend, never a user-supplied display name."""
+    step = settings.llm.tiers.get(tier)
+    backend = settings.llm.backends.get(step.backend) if step else None
+    if backend and backend.claude_account():
+        return "Claude plan"
+    if backend and backend.plan_account():
+        return "ChatGPT plan"
+    return ""
+
+
 async def online_route(
     session: AsyncSession, settings: Settings, tier: str, *, this_send: str = "",
     reask: bool = False, sends: str = "",
@@ -181,7 +192,7 @@ async def online_route(
         "tier": tier,
         "model": consent.configured_model(settings, tier),
         "dest": consent.destination_id(settings, tier),
-        "provider": _provider_label(settings, tier),
+        "provider": _provider_label(settings, tier), "plan": plan_label(settings, tier),
         "sends": sends[:1].upper() + sends[1:],
         "this_send": this_send,
         "reask": reask,
@@ -203,7 +214,7 @@ def step_disclosures(settings: Settings, tiers: Iterable[str]) -> list[dict[str,
         sends = terms.get(tier, "")
         out.append({
             "tier": tier, "label": STEP_LABELS.get(tier, tier),
-            "provider": _provider_label(settings, tier),
+            "provider": _provider_label(settings, tier), "plan": plan_label(settings, tier),
             "model": consent.configured_model(settings, tier),
             "sends": sends[:1].upper() + sends[1:],
         })

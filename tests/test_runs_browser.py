@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 
@@ -1299,6 +1300,9 @@ def test_runs_and_today_name_the_online_service_beside_the_menu(
 ):
     """OpenRouter read "Frontier key", our own id for it; a service of the person's own keeps
     the name the person gave it."""
+    if engine == "webkit" and sys.platform == "win32":
+        pytest.skip("WebKit is not run on Windows in this file (D-TEST-3327, #355)")
+
     from kestrel.db.models import Setting
     from kestrel.llm import consent, providers
     from kestrel.services import hosted_balance

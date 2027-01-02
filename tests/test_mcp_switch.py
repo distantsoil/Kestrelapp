@@ -500,3 +500,27 @@ def test_an_in_use_report_the_os_explains_otherwise_fails_the_test(monkeypatch, 
     monkeypatch.setattr(runtime, "start", says_in_use)
     with pytest.raises(pytest.fail.Exception, match=f"errno {code}"):
         asyncio.run(_start_on_a_free_port())
+
+
+def test_claude_setup_is_local_explicit_and_requires_the_live_saved_port(monkeypatch):
+    """A stale address could point Claude Code at a different program on this computer."""
+    _fresh()
+    with _client() as c:
+        off = c.get("/settings/mcp").text
+        assert "Use your Claude subscription in Claude Code." in off
+        assert "Kestrel’s online scoring switch does not control this connection." in off
+        assert "claude mcp add" not in off
+        assert _row() is None
+        waiting = c.post("/settings/mcp", data={"enabled": "1"}).text
+        assert "claude mcp add" not in waiting
+        monkeypatch.setattr(runtime, "running", lambda: True)
+        monkeypatch.setitem(runtime._state, "port", 9111)
+        assert "claude mcp add" not in c.get("/settings/mcp").text
+        monkeypatch.setitem(runtime._state, "port", 9110)
+        ready = c.get("/settings/mcp").text
+        assert "claude auth login" in ready
+        connect = "claude mcp add --scope local --transport sse kestrel http://127.0.0.1:9110/sse"
+        assert connect in ready
+        assert "claude mcp remove --scope local kestrel" in ready
+        assert "get_shortlist" in ready and "get_opportunity" in ready
+        assert "claude mcp add" not in c.post("/settings/mcp", data={}).text

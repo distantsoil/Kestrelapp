@@ -24,7 +24,7 @@
         <div class="cards">
           {% for value, label, blurb in [
             ('local', 'Local', 'Models on this machine through Ollama. Nothing leaves it. Recommended with an NVIDIA GPU with 12 GB of VRAM, or Apple silicon with 16 GB; slower machines can still choose it.'),
-            ('hosted', 'Online model', 'Every step on a provider you choose under your own key: OpenRouter (free models available), OpenModel, Anthropic or OpenAI. No Ollama, no downloads. You read and accept what each tier sends.'),
+            ('hosted', 'Online model', 'Use a subscription or a provider key. No Ollama, no downloads. You read and accept what each tier sends.'),
             ('both', 'Both', 'Local models for daily runs, an online set ready to switch to per run or for Tier 3. Steps 2 to 6 all apply.'),
           ] %}
           {% call lo.fence(request) %}

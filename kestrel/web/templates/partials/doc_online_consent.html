@@ -5,7 +5,7 @@
   {% set actions = actions + [{'label': action, 'kind': 'primary', 'attrs': send_attrs, 'vals': {'confirmed': '1', 'model': route.model, 'dest': route.dest}}] %}
 {% endif %}
 {% call ui.modal(dialog_id, action ~ ' with an online model?', actions, static=True) %}
-  <p class="k-muted">{{ route.provider }}, using your own credit. This action would use <b>{{ route.model }}</b>, for this run only.</p>
+  <p class="k-muted">{% from "partials/plan_notices.html" import provider as billed_provider %}{{ billed_provider(route) }} This action would use <b>{{ route.model }}</b>, for this run only.</p>
   <div class="doc-online-send">
     <b>What will be sent</b>
     <ul>

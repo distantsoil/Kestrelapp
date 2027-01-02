@@ -17,6 +17,7 @@ from pydantic import BaseModel, ValidationError
 
 from kestrel.errors import SendStop, classify_model_failure
 from kestrel.llm import engine_cycle
+from kestrel.llm.chatgpt_plan import PlanAuthenticationError
 from kestrel.llm.client import (
     LLMClient,
     ModelDeclined,
@@ -600,6 +601,12 @@ async def run_guarded(
                 prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
                 latency_ms=latency, cost_usd=cost,
             )
+        except PlanAuthenticationError as exc:
+            return GuardResult(
+                ok=False, error=str(exc), egressed=True,
+                prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
+                latency_ms=latency, cost_usd=cost,
+            )
         except Exception as exc:  # request/transport error: not a quarantine, the caller can retry
             if isinstance(exc, SealRefused):
                 # The door refused a request its seal does not cover: nothing left on this
@@ -739,6 +746,12 @@ async def run_guarded(
     except OutOfCredit as exc:
         return GuardResult(
             ok=False, raw=first_content, error=str(exc), out_of_credit=True, egressed=True,
+            prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
+            latency_ms=latency, cost_usd=cost,
+        )
+    except PlanAuthenticationError as exc:
+        return GuardResult(
+            ok=False, raw=first_content, error=str(exc), egressed=True,
             prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
             latency_ms=latency, cost_usd=cost,
         )

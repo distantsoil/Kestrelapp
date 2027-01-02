@@ -29,6 +29,7 @@ from kestrel.config import Settings
 from kestrel.db.models import Evaluation, FrontierTransmission, Opportunity, Org, Source
 from kestrel.errors import DURING_SEND_FIELD, failure_record
 from kestrel.ingest.tokens import count_tokens
+from kestrel.llm import chatgpt_plan, claude_plan, providers
 from kestrel.llm.client import LLMClient
 from kestrel.llm.consent import EscalationApproval
 from kestrel.llm.guard import run_guarded
@@ -84,6 +85,9 @@ class EscalationPreview:
     # The send plan's seal for `messages` (kestrel/llm/seal.py, #230 step 7): made here by the
     # plan that read Confidential mode, bound to the reserved row by transmit_escalation.
     seal: Any = None
+    # A shared API host is insufficient to show which allowance the send uses.
+    plan_label: str | None = None
+    plan_cost: str | None = None
 
 
 @dataclass
@@ -137,18 +141,21 @@ async def _forget_codebook(session: AsyncSession, opp_id: int) -> None:
         await session.delete(row)
 
 
-def _canonical(model: str, base_url: str, messages: list[dict], token_map: str = "") -> str:
+def _canonical(model: str, base_url: str, messages: list[dict], token_map: str = "",
+               *, plan: str = "") -> str:
     return json.dumps(
         {"model": model, "base_url": base_url, "messages": messages,
+         **({"plan": plan} if plan else {}),
          **({"token_map": token_map} if token_map else {})},
         sort_keys=True,
         ensure_ascii=False,
     )
 
 
-def _token_of(model: str, base_url: str, messages: list[dict], token_map: str = "") -> str:
+def _token_of(model: str, base_url: str, messages: list[dict], token_map: str = "",
+              *, plan: str = "") -> str:
     return hashlib.sha256(
-        _canonical(model, base_url, messages, token_map).encode("utf-8")).hexdigest()
+        _canonical(model, base_url, messages, token_map, plan=plan).encode("utf-8")).hexdigest()
 
 
 def _versions(settings: Settings) -> dict[str, str]:
@@ -232,8 +239,13 @@ async def build_escalation_preview(
 
     # The plan seals exactly the payload the person is shown, coded with the kept codes.
     messages, seal = plan.seal(messages, book=book)
+    # An API key and multiple plan accounts can share the same URL and model.
+    # Bind the preview to the account without changing existing API-key receipts.
+    claude = backend is not None and backend.provider == claude_plan.PROVIDER
+    on_plan = claude or (backend is not None and backend.provider == "chatgpt")
     token = _token_of(model, base_url, messages,
-                      json.dumps(book.to_json(), ensure_ascii=False) if book else "")
+                      json.dumps(book.to_json(), ensure_ascii=False) if book else "",
+                      plan=backend_name if on_plan else "")
     est = sum(count_tokens(m["content"]) for m in messages)
 
     # Only claim "redacted" when a redaction map actually exists; confidential mode with an empty
@@ -254,6 +266,22 @@ async def build_escalation_preview(
             "employer under Settings > Privacy and access); refusing to transmit the employer "
             "unredacted"
         )
+    elif claude or backend_name.startswith(claude_plan.BACKEND_PREFIX):
+        account_id = backend.claude_account()
+        if not account_id or not providers.credential_present(backend, backend_name):
+            unavailable = claude_plan.SIGN_IN
+        elif not claude_plan.valid_model(model):
+            unavailable = claude_plan.ROUTE_HELD
+        elif claude_plan.plan_hold(account_id):
+            unavailable = "Claude plan limit reached."
+    elif on_plan or backend_name.startswith(chatgpt_plan.BACKEND_PREFIX):
+        account_id = backend.plan_account()
+        if not account_id or not providers.credential_present(backend, backend_name):
+            unavailable = chatgpt_plan.SIGN_IN
+        elif not chatgpt_plan.valid_model(model):
+            unavailable = chatgpt_plan.ROUTE_HELD
+        elif chatgpt_plan.plan_hold(account_id):
+            unavailable = "ChatGPT plan limit reached."
     elif backend.api_key_env and not _has_key(backend.api_key_env) and not backend.api_key:
         unavailable = (
             f"No {_PROVIDER_NAMES.get(backend.provider, backend_name)} key is saved; add it in "
@@ -269,6 +297,9 @@ async def build_escalation_preview(
         messages=messages,
         prompt_tokens_estimate=est,
         confirmation_token=token,
+        plan_label=("Claude plan" if claude else "ChatGPT plan") if on_plan else None,
+        plan_cost=("Uses your Claude allowance and may use credits" if claude
+                   else "Uses your Codex allowance and may use credits" if on_plan else None),
         unavailable=unavailable,
         mapping=book,
         correction_ids=stated_correction_ids(corrections),

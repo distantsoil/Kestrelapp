@@ -5,6 +5,7 @@
 {% import "partials/st_macros.html" as st with context %}
 <section class="k-card st-card" id="st-mcp" data-testid="st-mcp">
  <div id="mcp-switch" data-testid="mcp-switch" data-on="{{ '1' if mcp_enabled else '0' }}">
+  <p class="st-sub" data-testid="claude-notice">{% include "partials/models_claude_notice.html" %}</p>
   <form hx-post="/settings/mcp" hx-target="#st-mcp" hx-swap="outerHTML" hx-trigger="change">
     {% call st.head('Connect an AI assistant (MCP)', 'plug') %}
       <span class="k-pill k-pill--good" {% if not mcp_enabled %}hidden{% endif %}>On</span>
@@ -18,6 +19,19 @@
   {% if mcp_turned_off_note %}<p class="st-note st-note--bad" role="status" data-testid="mcp-turned-off">{{ mcp_turned_off_note }}</p>{% endif %}
   {% if mcp_safe_mode %}<p class="st-note st-note--bad" data-testid="mcp-safe-mode">Kestrel started with optional features off this time, so the assistant connection is not running. Restart Kestrel to turn them back on.</p>{% endif %}
   {% if mcp_message %}<p class="st-note st-note--{{ 'good' if mcp_ok else 'bad' }}" role="status" data-testid="mcp-message">{{ mcp_message }}</p>{% endif %}
+  {% if mcp_enabled and mcp_on_saved_port and not mcp_safe_mode and is_local(request) %}
+  <details class="st-det" data-testid="claude-connect">
+    <summary>Connect from Claude Code</summary>
+    <p class="st-dsm">On this computer, open a terminal in a folder you trust. Run these commands one at a time. Choose your Claude subscription when you sign in. The connection applies to this folder.</p>
+    {% set add = 'claude mcp add --scope local --transport sse kestrel ' ~ mcp_address.local %}
+    {% for command in ['claude auth login', add, 'claude'] %}
+      <div class="st-addr"><code>{{ command }}</code>
+        <button type="button" class="k-btn k-btn--sm" data-st-copy="{{ command }}" aria-label="Copy {{ command }}">{{ st.sic('copy', 'k-ic--sm') }}Copy</button></div>
+    {% endfor %}
+    <p class="st-dsm">In Claude Code, use <code>/mcp</code> to check that kestrel lists <code>get_shortlist</code> and <code>get_opportunity</code>. Choose a model with <code>/model</code>. Try asking “Compare the roles on my Kestrel shortlist without making changes.”</p>
+    <p class="st-dsm">To disconnect, turn off the assistant switch here. In the same folder, run <code>claude mcp remove --scope local kestrel</code> to remove the saved connection.</p>
+  </details>
+  {% endif %}
   {% if mcp_enabled %}
   <div class="st-pan">
     <div class="st-kind">Address to paste into the assistant: this computer only</div>

@@ -702,7 +702,64 @@ step ("Picked up where you left off"). Steps:
    sent" box, and Connect (the same connect service as Settings > This computer). Local: install
    the local AI helper, models download in the background and the operator may continue while
    they finish; Kestrel keeps trying if a download fails. Next needs a choice (and a connected
-   key for Online).
+   account for Online). For review (D-HOSTED-40517, D-HOSTED-40521), the Online model
+   and Both choices show an existing subscription section above Bring your own key.
+   Show equal radio cards labeled Claude and ChatGPT in that order, neither selected.
+   Use “Sign in with Claude” and “Sign in with ChatGPT” as the captions in both
+   modes (D-UI-40527). Keep account-specific details in the selected notice.
+   Selection opens that account's notice without signing in or changing any approval.
+   The radio controls which setup panel is visible. Switching panels does not disconnect
+   an account or choose a scoring model.
+   OpenCode Go is the fifth Bring your own key choice (D-HOSTED-40520). Keep the
+   approved access, session, retention and balance notice visible above the key until
+   the provider changes. Reuse a current enabled online approval. Never infer consent
+   from a key, a selected card or account sign-in.
+   Follow D-HOSTED-40526. ChatGPT uses the Models disclosure. One Continue action
+   starts sign-in and model discovery. With current enabled approval, the returning
+   user sees the plan and model in the setup status. No second scope choice. Keep
+   first approval and resuming a pause explicit. Leaving the panel while waiting
+   removes the automatic finish action. A late catalog response cannot select
+   ChatGPT after the user switches to Claude. Starting Claude login elsewhere
+   also cancels an earlier automatic choice (D-HOSTED-40528). A status read
+   cannot select a plan. Closing the Models drawer while waiting ends automatic
+   setup too. Keep the scoring table, active plan and sign-in controls current
+   after switching or signing out, without a page reload (D-HOSTED-40534).
+   The Claude card is for browser OAuth with a
+   Claude subscription. Setup and Models never lead to the assistant switch. Identity
+   alone, a missing plan entitlement or a running MCP server cannot enable scoring.
+   In the local review (D-HOSTED-40532), Continue with Claude always asks
+   the installed client for its own browser login. Do not adopt a previously
+   signed-in account on a click or after a failure. Only the active returning panel
+   can complete the choice. Show the actual result and allow cancellation.
+   With current enabled approval, select the account's previous supported
+   model or Sonnet for all online steps. The user can select Opus or Haiku
+   in Models. As with ChatGPT, show the disclosure for first or stale approval,
+   keep paused work paused and retain separate confirmation for a deeper read.
+   Keep normal local steps local. Disconnect from Kestrel without signing out of
+   Claude Code. Do not send users through a sample workflow or assistant setup.
+   D-HOSTED-40532 keeps both subscriptions under the existing online approval.
+   Use the owner-approved private introduction and provider details, including
+   Claude Code's operating system and temporary folder disclosure. Explain
+   resume-based title suggestions and writing alongside matching. On return
+   to the active ChatGPT form, focus, polling and Check sign-in can continue
+   the same attempt. Outside that form a status check is read-only. Append
+   only a fixed stage reference to the local browser failure response.
+   D-HOSTED-40533 shows the verified account during ChatGPT discovery. After
+   leaving and returning to a pending Claude panel, show refreshed local status
+   and require an explicit action to resume. Clear everything and cancellation
+   invalidate any unconsumed Claude result, including a delayed Apply form.
+   D-HOSTED-40535 covers a hard reload or reopening a waiting panel in Models
+   or setup. Refresh the visible panel from local status on window focus and
+   while waiting. Stop when the browser login ends. Do not discover models,
+   inspect Claude Code credentials, bind an account or select a plan on that read.
+   Preserve explicit continuation controls for the returning user.
+   For plan approval, group the short disclosure by step in Models and setup.
+   Keep the full wording accessible in the Full disclosure fold. Presentation does
+   not change the acceptance record or the data permitted to leave the machine
+   (D-HOSTED-40543).
+   For first approval, Accept and turn on online models records the current
+   disclosure and enables online models in one explicit action. The existing
+   confirmation for individual requests still applies (D-HOSTED-40545).
 3. **About you**: first name (required, so Kestrel can greet by it), last name, email and city
    (these fill the top of the resume and stay on this computer), and "What are you looking for?":
    Employment, Consulting and contract work, or both (at least one). Headline, phone and
@@ -2015,11 +2072,18 @@ below the list becomes a top bar so the help cards stay on the right. Each secti
    private, needs a capable computer), Online model (fast, you pay the service per use, asks
    before sending), Both (local for most roles, online for the deep read, asks before going
    online), with one line of detected hardware and "Recommended" moved by it. Choosing Online or
-   Both reveals key entry inline: provider (OpenRouter, OpenModel, Anthropic, OpenAI, or any
-   compatible service), key with Show, and Test key; it uses the same key store as Models
+   Both reveals the signed-in Claude and ChatGPT accounts above Online model (BYOK).
+   When both accounts are signed in, a separate Online subscription control selects
+   which plan serves all online steps. Opening an account panel only changes the view.
+   Models also offers an all-steps choice for each plan and a Use both action that
+   opens per-step model choices for the two accounts. Keep both sign-ins and each
+   plan's last model (D-HOSTED-40544). The BYOK section starts
+   collapsed when a subscription is selected and opens on request. It offers
+   OpenRouter, OpenModel, Anthropic, OpenAI, OpenCode Go, or a compatible service,
+   a key with Show, and Test key. It uses the same key store as Models
    ("Keys stay on this computer. Manage more on Models."). The earlier Local, Hosted or Both
-   System tab content is here, in plain words. *Setup checklist* (not needed while using only an
-   online model): four buttons in order, Install the engine, Download models (resumable, with
+   System tab content is here, in plain words. *Setup checklist* (shown only for On this
+   computer and Both, D-HOSTED-40542): four buttons in order, Install the engine, Download models (resumable, with
    progress and "Pause now and resume on a faster network"), Tune them for Kestrel (builds the
    derived `num_ctx` models, SPEC.md §8.2), Check everything works; a hardware profile choice in
    plain words (never `cpu_8gb` or raw model tags, which appear only behind Show details with the
@@ -2395,6 +2459,13 @@ the cloud." and "Turn it on, copy the address, and paste it into the assistant's
 Then restart the assistant." and "It never applies, emails or messages anyone for you. Turn it
 off to cut the connection." Behind Show details: Change port (1024 to 65535, "Use a number from
 1024 to 65535." otherwise). The "It can" list matches the tool set below and must be kept in step with it.
+
+**Claude Code (local review, D-MCP-40518 amended by D-HOSTED-40521).** The optional
+assistant connection lives in Privacy and access. Show the notice before the switch.
+Only on this computer and for a running, enabled server at its configured port, show
+how to connect from the user's own Claude Code session using local scope and SSE.
+Check the tool list there. The user chooses what to ask Claude Code and can remove
+the connection. Kestrel does not run the commands or collect credentials.
 
 **Read tools**
 

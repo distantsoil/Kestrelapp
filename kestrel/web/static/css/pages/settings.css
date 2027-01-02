@@ -211,13 +211,19 @@ html.st-rm *, html.st-rm *::before, html.st-rm *::after { animation: none !impor
 .st-free__act { margin-top: 8px; }
 .st-pan { border: 1px solid var(--tint-info-line); background: var(--tint-info);
   border-radius: var(--r-lg); padding: 14px 16px; margin: 2px; }
+.st-byok > summary { display: flex; align-items: center; justify-content: space-between; }
+.st-byok[open] > summary .k-ic { transform: rotate(180deg); }
+.st-plan-choice { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
+.st-plan-choice .k-field { margin: 0; }
 .st-tiles { display: flex; gap: 8px; flex-wrap: wrap; }
 .st-tile { display: flex; align-items: center; gap: 8px; border: 1.5px solid var(--line);
   background: var(--paper); border-radius: var(--r-md); padding: 7px 12px; font: inherit;
   font-weight: 700; font-size: 13.5px; color: var(--ink); cursor: pointer; white-space: nowrap;
   flex: 1 1 130px; min-width: 0; transition: border-color var(--dur-1), background var(--dur-1); }
 .st-tile:hover { border-color: var(--brand); }
-.st-tile.is-on { border-color: var(--brand); box-shadow: 0 0 0 2px var(--soft); }
+.st-tile.is-on, .st-tile[aria-pressed="true"] {
+  border-color: var(--brand); box-shadow: 0 0 0 2px var(--soft);
+}
 .st-tile:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 .st-svc-label { display: inline-block; white-space: nowrap; }
 .st-mono { flex: none; width: 26px; height: 26px; border-radius: var(--r-sm); display: grid; place-items: center;

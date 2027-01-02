@@ -522,7 +522,7 @@ def _operator_profile_tracks() -> set[str] | None:
 
 def _hosted_key_missing(settings) -> str | None:
     """The env var name of a hosted backend with no key, when hosted mode is on. None otherwise."""
-    from kestrel.llm.providers import secret_present
+    from kestrel.llm.providers import credential_present
 
     llm = settings.llm
     if not llm.hosted_mode.enabled:
@@ -531,7 +531,11 @@ def _hosted_key_missing(settings) -> str | None:
         backend = llm.backends.get(tier.backend)
         if backend is None or not backend.external:
             continue
-        if not (backend.api_key or secret_present(backend.api_key_env)):
+        if not credential_present(backend, tier.backend):
+            if getattr(backend, "provider", None) == "chatgpt":
+                return "ChatGPT"
+            if getattr(backend, "provider", None) == "claude-code":
+                return "Claude"
             return backend.api_key_env or tier.backend
     return None
 
@@ -701,7 +705,15 @@ async def system_asks(
         )
 
     env = _hosted_key_missing(settings)
-    if env:
+    if env in ("ChatGPT", "Claude"):
+        asks.append(
+            _ask(
+                "hosted_key", f"Reconnect your {env} plan",
+                "Sign in to the account you chose for online scoring.",
+                "/models", "Sign in", 2,
+            )
+        )
+    elif env:
         asks.append(
             _ask(
                 "hosted_key", "Add the online model key",

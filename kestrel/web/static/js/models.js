@@ -55,10 +55,47 @@
   }
   function onKeyDown(e) { if (e.key === 'Escape') closeMenus(); }
 
+  function showPlanSteps(e) {
+    var link = e.target.closest && e.target.closest('[data-mo-use-both]');
+    if (!link) return;
+    doc.querySelectorAll('#mo-plan-controls [data-mo-plan-scope]').forEach(function (details) {
+      details.open = true;
+      var step = details.querySelector('select[name="tier"]');
+      if (step && step.value === 'all') step.value = '';
+    });
+  }
+
+  // Closing a drawer leaves it mounted. Withdraw automatic setup, including
+  // a discovery response that arrives after the drawer has reopened.
+  function closePlan(e) {
+    var drawer = e.target;
+    if (drawer.id !== 'mo-online-so') return;
+    var pending = drawer.querySelectorAll('[data-plan-finish], [data-plan-apply]');
+    pending.forEach(function (form) { form.remove(); });
+    // Login may have succeeded without applying a model (paused or awaiting
+    // approval). The next entry should read that account, never start it again.
+    if (pending.length || drawer.querySelector('#models-chatgpt')) {
+      root.htmx.trigger(doc.body, 'mo-plan-closed');
+    }
+  }
+
+  function guardContinuation(e) {
+    var request = e.detail.requestConfig;
+    var form = request && request.elt;
+    if (!form || !form.matches('[data-plan-finish], [data-plan-apply], [data-plan-watch]')) return;
+    if (!form.isConnected || form.closest('#mo-online-so[aria-hidden="true"]')) {
+      e.preventDefault();
+    }
+  }
+
   root.KUI.page.define('models', {
     mount: function (main, ctx) {
+      ctx.on(doc, 'k-closed', closePlan);
+      ctx.on(doc, 'htmx:beforeRequest', guardContinuation);
+      ctx.on(doc, 'htmx:beforeSwap', guardContinuation);
       ctx.on(doc, 'click', onSortClick);
       ctx.on(doc, 'click', onMenuClick);
+      ctx.on(doc, 'click', showPlanSteps);
       ctx.on(doc, 'keydown', onKeyDown);
       ctx.on(root, 'scroll', closeMenus, true);
       ctx.onUnmount(closeMenus);  // an open row menu is fixed to the viewport: it goes with the page

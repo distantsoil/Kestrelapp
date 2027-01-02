@@ -4,9 +4,9 @@ At a narrow window the Thinking step's help aside (sticky) lay over the model ca
 mouse click on "On this computer" landed on a neighbour while the keyboard still worked. For every
 step and every width below, the element at the center of each visible control (button, link,
 field, a card that acts as a button) must be that control or one of its descendants, and a real
-click on a model card must select it. The widths are ten fixed ones plus, for every container-query
-breakpoint onboarding.css declares, the breakpoint and the pixel on each side of it, read from the
-stylesheet so a new breakpoint is covered the day it is added.
+click on a model card must select it. The widths are ten fixed ones plus the breakpoints and both
+adjacent pixels for the wizard's unnamed container queries. The named API-key provider tile
+query is measured against the tile itself.
 
 One page per theme and step is resized through the widths (a page per width cost minutes).
 
@@ -186,6 +186,29 @@ def test_no_text_of_a_mode_card_is_cut_off_at_any_width(live, theme):
         ctx.close()
 
 
+def test_key_provider_breakpoint_uses_the_tile_width(live):
+    ctx, page, errors = _open(live, "light", 1280, "models")
+    try:
+        page.get_by_test_id("ob-mode-hosted").click()
+        tile = page.get_by_test_id("ob-online-card").locator('.ob-sv:has([value="openrouter"])')
+        for width, padding in ((191, "7px"), (192, "7px"), (193, "12px")):
+            name, measured, inset = tile.evaluate("""(el, width) => {
+                el.style.width = width + 'px';
+                const box = el.querySelector('.ob-svbox');
+                return [
+                    getComputedStyle(el).containerName,
+                    el.clientWidth,
+                    getComputedStyle(box).paddingInlineStart,
+                ];
+            }""", width)
+            assert name == "ob-provider-tile"
+            assert measured == width
+            assert inset == padding, (width, inset)
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
 _LAYOUT = """() => { const cols = e => getComputedStyle(e).gridTemplateColumns.split(' ').length;
   const pane = document.querySelector('.ob-pane');
   return {help: getComputedStyle(document.querySelector('.ob-help')).position,
@@ -314,7 +337,7 @@ _TEXT_CUT = """() => {
 @pytest.mark.parametrize("step", STEPS)
 def test_no_text_in_the_wizard_is_cut_off_or_runs_into_other_text(live, theme, step):
     """The owner's rule (item 99): the onboarding screens are clean from 320 px up. Checked at the
-    ten widths and every breakpoint plus and minus one pixel (320 to 1680 at least)."""
+    ten widths and each wizard breakpoint plus and minus one pixel (320 to 1680 at least)."""
     ctx, page, errors = _open(live, theme, 1280, step)
     try:
         found = {}

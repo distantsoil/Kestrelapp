@@ -784,9 +784,18 @@ def readout(payload: dict[str, Any]) -> dict[str, Any]:
         state = {"dot": "idle", "word": "Idle", "rail": "worker", "href": None,
                  "text": text, "title": label}
     mode = payload.get("settings_mode") or payload.get("mode")
-    if credit_notes:
+    if credit_notes and credit_notes[0] == credit.credit_message("chatgpt"):
+        engine = {"dot": "warn", "rail": "credit", "text": credit_notes[0],
+                  "href": "/models", "title": "Manage usage in ChatGPT"}
+    elif credit_notes and credit_notes[0] == credit.credit_message("claude-code"):
+        engine = {"dot": "warn", "rail": "credit", "text": credit_notes[0],
+                  "href": "/models", "title": "Manage usage in Claude"}
+    elif credit_notes:
         engine = {"dot": "warn", "rail": "credit", "text": credit_notes[0],
                   "href": "/settings#hosted", "title": "Your online model key is out of credit"}
+    elif mode in ("hosted", "both") and hosted.get("plan"):
+        engine = {"dot": hosted["state"], "rail": "engine", "text": hosted["label"],
+                  "href": "/models", "title": hosted["label"]}
     elif model and model.get("lan") and mode != "hosted":
         engine = {"dot": "good", "rail": "engine",
                   "text": model["lan"][0].upper() + model["lan"][1:], "href": None,
@@ -820,6 +829,14 @@ def _hosted_row(settings: Settings) -> dict[str, Any]:
     from kestrel.llm import providers as prov
 
     external = prov.external_backends(settings)
+    step = settings.llm.tiers.get("tier2")
+    selected = external.get(step.backend) if step else None
+    if step and selected and selected.provider in ("chatgpt", "claude-code"):
+        label = "Claude" if selected.provider == "claude-code" else "ChatGPT"
+        ready = prov.credential_present(selected, step.backend)
+        return {"state": "good" if ready else "warn", "provider": label,
+                "label": f"Using {label} plan" if ready else f"{label} plan needs sign-in",
+                "key_present": False, "plan": True}
     present = [
         name for name, b in external.items()
         if bool(b.api_key) or prov.secret_present(b.api_key_env)
@@ -957,8 +974,8 @@ async def _status_payload(s: AsyncSession, *, probe: bool = True) -> dict[str, A
                          "message": (run_notice.TO_ONLINE_MESSAGE if to_online
                                      else run_notice.message(run_settings))}
     scan = await _scan_row(s)
-    hosted = _hosted_row(settings)
-    balance = await _balance_row(s, settings)
+    hosted = _hosted_row(shown)
+    balance = None if hosted.get("plan") else await _balance_row(s, settings)
     counts = await _nav_counts(s)
     scanning = await scan_state(s, activity)
     next_run = await _next_run(s)

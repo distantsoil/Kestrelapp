@@ -917,7 +917,9 @@ def test_describe_last_has_its_own_line_for_each_way_a_pass_can_end():
     assert "—" not in "".join(lines.values())
 
 
-def test_the_card_says_what_the_last_pass_did_whatever_the_list_holds(web):
+def test_the_card_says_what_the_last_pass_did_whatever_the_list_holds(web, monkeypatch):
+    monkeypatch.setattr(ts, "utcnow_iso", lambda: "2026-10-24T12:00:00+00:00")
+
     async def seed(sm):
         await _seed_master(sm)
         await _run(sm)

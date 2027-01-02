@@ -222,10 +222,13 @@ async def analytics_online_dialog(request: Request):
         settings = await load_settings_with_db(s)
         employer = await _employer_state(s, settings)
     tcfg = settings.llm.tiers.get("tier2")
-    provider = (tcfg.backend if tcfg else None) or "the online service"
+    from kestrel.services.online_consent import plan_label
+
+    plan = plan_label(settings, "tier2")
+    provider = plan or (tcfg.backend if tcfg else None) or "the online service"
     sends = settings.llm.hosted_mode.disclosure_terms()["sends"]["tier2"]
     ctx = {
-        "track": track, "range": range_key, "provider": provider,
+        "track": track, "range": range_key, "provider": provider, "plan": plan,
         "model": tcfg.model if tcfg else "",
         "dest": destination_id(settings, "tier2"),
         "sends": sends[:1].upper() + sends[1:], "employer": employer,

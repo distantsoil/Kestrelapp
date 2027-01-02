@@ -9,7 +9,7 @@
         data-busy-text="Picking with {{ route.model }}. This can take a minute." data-tl-pickform>
     <div class="k-modal__body">
       {% if route.online %}
-      <p>{{ route.provider }} will choose which of your wordings fits this role, using your own credit. Model: <b>{{ route.model }}</b>.</p>
+      <p>{{ route.provider }} will choose which of your wordings fits this role{% if route.plan %}. {% from "partials/plan_notices.html" import allowance %}{{ allowance() }}{% else %}, using your own credit.{% endif %} Model: <b>{{ route.model }}</b>.</p>
       <ul class="tl-asklist">
         <li data-testid="tl-sends">Sends {{ route.sends }}.</li>
         <li>For this pick that means {{ route.pick_sends }}.</li>

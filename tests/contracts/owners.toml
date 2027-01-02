@@ -21,11 +21,12 @@ owner = "none: each site builds its own (LLMClient._new_client in kestrel/llm/cl
 planned = "kestrel/llm/egress.py, step 5 (5a under LLMClient.complete and embed, 5b the other request sites)"
 
 [clients.sites]
-# 48 sites in 28 files
+# 49 sites in 29 files
 "kestrel/cli.py" = 7
 "kestrel/desktop/mac_menu.py" = 1
 "kestrel/desktop/shell.py" = 5
 "kestrel/ingest/http.py" = 2
+"kestrel/llm/chatgpt_auth.py" = 1
 "kestrel/llm/client.py" = 1
 "kestrel/llm/egress.py" = 2
 "kestrel/llm/providers.py" = 2
@@ -77,6 +78,7 @@ planned = "kestrel/llm/egress.py owns kind model, step 5b (then a hard test, mem
 "kestrel/desktop/shell.py::focus_running_instance" = "local-self"
 "kestrel/ingest/http.py::HttpClient.__init__" = "source"
 "kestrel/ingest/http.py::HttpClient._public_request" = "source"
+"kestrel/llm/chatgpt_auth.py::_http" = "model"
 "kestrel/llm/client.py::LLMClient._new_client" = "model"
 "kestrel/llm/egress.py::send_sync" = "local"
 "kestrel/llm/providers.py::list_models" = "model"
@@ -110,7 +112,7 @@ planned = "kestrel/llm/egress.py owns kind model, step 5b (then a hard test, mem
 [outbound.counts]
 "local" = 7
 "local-self" = 7
-"model" = 29
+"model" = 30
 "other" = 2
 "source" = 2
 
@@ -178,7 +180,7 @@ owner = "kestrel/services/setup_state.py (the two rules), kestrel/services/onlin
 planned = "kestrel/llm/consent.py, step 4; call sites retargeted in step 9"
 
 [consent_checks.sites]
-# 222 sites in 70 files
+# 224 sites in 70 files
 "kestrel/analytics/progress.py" = 1
 "kestrel/analytics/summary.py" = 1
 "kestrel/bench/check.py" = 4
@@ -195,7 +197,7 @@ planned = "kestrel/llm/consent.py, step 4; call sites retargeted in step 9"
 "kestrel/interview/stories.py" = 1
 "kestrel/interview/story_task.py" = 3
 "kestrel/learning/correction_lines.py" = 1
-"kestrel/llm/client.py" = 1
+"kestrel/llm/client.py" = 2  # Also guard the Go privacy lookup before scoring.
 "kestrel/llm/consent.py" = 13
 "kestrel/llm/egress.py" = 1
 "kestrel/negotiation/scripts.py" = 1
@@ -217,7 +219,7 @@ planned = "kestrel/llm/consent.py, step 4; call sites retargeted in step 9"
 "kestrel/services/onboarding.py" = 1
 "kestrel/services/online_consent.py" = 10
 "kestrel/services/resume_suggest.py" = 3
-"kestrel/services/run_notice.py" = 1
+"kestrel/services/run_notice.py" = 3  # Online hold, any credit hold, read-only tier hold.
 "kestrel/services/setting_overrides.py" = 1
 "kestrel/services/setup_state.py" = 5
 "kestrel/services/title_suggest.py" = 2
@@ -227,7 +229,7 @@ planned = "kestrel/llm/consent.py, step 4; call sites retargeted in step 9"
 "kestrel/web/pages/bench.py" = 5
 "kestrel/web/pages/documents.py" = 8
 "kestrel/web/pages/mock.py" = 11
-"kestrel/web/pages/models_ui.py" = 2
+"kestrel/web/pages/models_ui.py" = 3
 "kestrel/web/pages/needs_try.py" = 4
 "kestrel/web/pages/offers.py" = 2
 "kestrel/web/pages/orgs.py" = 4
@@ -239,7 +241,7 @@ planned = "kestrel/llm/consent.py, step 4; call sites retargeted in step 9"
 "kestrel/web/pages/role.py" = 9
 "kestrel/web/pages/runs_page.py" = 4
 "kestrel/web/pages/settings.py" = 8
-"kestrel/web/pages/settings_computer.py" = 4
+"kestrel/web/pages/settings_computer.py" = 5  # The checklist also reads the saved run choice.
 "kestrel/web/pages/sources.py" = 4
 "kestrel/web/pages/sources_ui.py" = 2
 "kestrel/web/pages/stories.py" = 1

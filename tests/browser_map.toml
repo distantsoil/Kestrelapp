@@ -604,6 +604,14 @@ patterns = [
 ]
 files = ["test_onboarding_browser.py", "test_onboarding_hit_browser.py", "test_busy_idle_browser.py", "test_model_codes_browser.py"]
 
+# ---- Shared subscription notices --------------------------------------------------------------
+[[rule]]
+patterns = [
+  "kestrel/web/templates/partials/claude_metadata.html",
+  "kestrel/web/templates/partials/plan_notices.html",
+]
+files = ["test_onboarding_browser.py", "test_consent_dialogs_browser.py"]
+
 # ---- Resume import source (#305) ---------------------------------------------------------------
 [[rule]]
 patterns = ["kestrel/web/static/js/import-source.js"]

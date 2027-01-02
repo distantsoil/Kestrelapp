@@ -103,18 +103,17 @@ def test_the_sidebar_names_a_shipped_service_never_by_its_id(backend, shown):
 
 
 def test_the_deeper_read_text_names_the_service(monkeypatch):
-    from types import SimpleNamespace
-
+    from kestrel.pipeline.tier3 import EscalationPreview
     from kestrel.web.pages import escalate
     from tests.test_settings_page import _client
 
     _named()
 
     async def preview(s, settings, opp_id):
-        return SimpleNamespace(
-            error=None, model="custom-chat", prompt_tokens_estimate=10, base_url=URL,
+        return EscalationPreview(
+            opportunity_id=opp_id, model="custom-chat", prompt_tokens_estimate=10, base_url=URL,
             provider="other", messages=[{"role": "user", "content": "x"}], confidential=False,
-            unavailable=None, confirmation_token="invented")
+            confirmation_token="invented")
 
     monkeypatch.setattr(escalate, "build_escalation_preview", preview)
     with _client() as c:
@@ -454,6 +453,7 @@ async def test_an_edit_while_connect_writes_waits_and_leaves_online_models_off(s
     """The edit lands between Connect's last check and its commit. Whichever is last, no step
     is left ticked for a service at an address nobody approved."""
     from kestrel.services import hosted_connect, hosted_models
+    from kestrel.services.setting_overrides import load_settings_with_db
 
     monkeypatch.setattr(hosted_models, "STATE_LOCK", asyncio.Lock())
     _old_install()
@@ -471,7 +471,7 @@ async def test_an_edit_while_connect_writes_waits_and_leaves_online_models_off(s
             {"id": "custom-chat", "context_length": 128000}]})
         async with sm() as s:
             out = await hosted_connect.connect_provider(
-                s, _settings(), provider="other", api_key="", acknowledged=True,
+                s, await load_settings_with_db(s), provider="other", api_key="", acknowledged=True,
                 free_only=False, switch=True, profile=None, shown_address=URL)
     assert out.ok, out.detail
     assert (await edits[0])["ok"]

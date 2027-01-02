@@ -17,6 +17,7 @@ wording; the page never says it for an online tier."""
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 from datetime import UTC, datetime
 from typing import Any
@@ -24,8 +25,9 @@ from typing import Any
 import structlog
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, Response
+from sqlalchemy.exc import SQLAlchemyError
 
-from kestrel.config import hosted_mode_problem
+from kestrel.config import Settings, hosted_mode_problem
 from kestrel.db.models import Setting
 from kestrel.llm import consent, profiles
 from kestrel.llm import providers as prov
@@ -35,7 +37,7 @@ from kestrel.services.setting_overrides import load_settings_with_db
 from kestrel.web import settings_io as io
 from kestrel.web.auth import LOCAL_ONLY
 from kestrel.web.deps import CLOSE_TO_TRAY_KEY, sessionmaker, templates
-from kestrel.web.errors import plain_error
+from kestrel.web.errors import DB_BUSY_MESSAGE, code_headers, plain_error
 from kestrel.web.pages.settings_roles import trigger
 
 log = structlog.get_logger()
@@ -101,6 +103,33 @@ def _own_ctx(own_id: str = "") -> dict:
     }
 
 
+def subscription_choices(settings: Settings) -> dict:
+    from kestrel.llm import chatgpt_plan, claude_plan
+    from kestrel.web.pages import models_ui
+
+    account, pending, generation = models_ui._chatgpt_state()
+    claude_id = claude_plan.binding()
+    chatgpt_id = account.id if account and not pending else None
+    connections = {"claude": claude_id, "chatgpt": chatgpt_id}
+    stamp = ""
+    selected = ""
+    if claude_id and chatgpt_id:
+        stamp = models_ui._chatgpt_form_stamp(
+            "subscription-choice", models_ui._plan_routing_stamp(settings), connections,
+            generation,
+        )
+        assigned = {backend for backend, _ in prov.online_assignments(settings)}
+        claude_name = claude_plan.backend_name(claude_id)
+        chatgpt_name = chatgpt_plan.backend_name(chatgpt_id)
+        if assigned == {claude_name}:
+            selected = "claude"
+        elif assigned == {chatgpt_name}:
+            selected = "chatgpt"
+        elif {claude_name, chatgpt_name} <= assigned:
+            selected = "both"
+    return {"connections": connections, "stamp": stamp, "selected": selected}
+
+
 async def mode_ctx(*, message: str = "", ok: bool = True, key_result: dict | None = None,
                    selected: str = "", free_message: str = "", free_ok: bool = True,
                    free_form: dict | None = None, own_id: str = "") -> dict:
@@ -120,11 +149,14 @@ async def mode_ctx(*, message: str = "", ok: bool = True, key_result: dict | Non
     problem = hosted_mode_problem(settings) if choice in ("hosted", "both") else None
     from kestrel.web import hosted_flow
 
+    flow = hosted_flow.facts(settings)
     return {
         # The "What leaves this machine" picture and the step list below it (#274).
-        "flow": hosted_flow.facts(settings),
+        "flow": flow,
         "modes": MODES, "choice": choice, "explicit": explicit, "providers": providers,
         "selected": sel, "online_problem": problem, "steps": STEPS,
+        "subscription_choice": subscription_choices(settings),
+        "byok_open": not flow["using_plan"] or bool(selected or key_result or free_message),
         "mode_message": message, "mode_ok": ok, "key_result": key_result,
         # Free models only (OpenRouter): the saved choice, or the ticks of a refused save.
         "free_on": (free_form["free_only"] if free_form
@@ -167,6 +199,77 @@ def _mode_card(request: Request, ctx: dict, headers: dict | None = None, *,
 async def mode_card(request: Request):
     # Also what the card fetches again after Undo, which changes the steps back too.
     return _mode_card(request, await mode_ctx(), setup=True)
+
+
+async def _select_subscription(plan: str, stamp: str) -> tuple[bool, str]:
+    from kestrel.llm import chatgpt_auth, chatgpt_plan, claude_plan
+    from kestrel.services import hosted_models as hm
+    from kestrel.services.hosted_connect import SETTINGS_CHANGED
+    from kestrel.web.pages import models_ui
+
+    async with sessionmaker()() as s:
+        settings = await load_settings_with_db(s)
+    choice = subscription_choices(settings)
+    account = choice["connections"].get(plan)
+    if not account or not choice["stamp"] or not hmac.compare_digest(stamp, choice["stamp"]):
+        return False, SETTINGS_CHANGED
+    if not consent.tick_current(settings):
+        return False, "Accept the online models disclosure before saving."
+
+    if plan == "claude":
+        adapter, models = claude_plan, claude_plan.MODELS
+        default = claude_plan.DEFAULT_MODEL
+    else:
+        adapter = chatgpt_plan
+        try:
+            models = await chatgpt_plan.list_models(account)
+        except chatgpt_auth.PlanError as exc:
+            return False, str(exc)  # Authored PlanError from the subscription catalog.
+        if not models:
+            return False, chatgpt_plan.PERMISSION
+        default = next(iter(models))
+
+    async with models_ui._chatgpt_lock, hm.STATE_LOCK, sessionmaker()() as s:
+        try:
+            conn = await s.connection()
+            await conn.exec_driver_sql("BEGIN IMMEDIATE")
+            settings = await load_settings_with_db(s)
+            if subscription_choices(settings)["stamp"] != stamp:
+                return False, SETTINGS_CHANGED
+            name = adapter.backend_name(account)
+            model = models_ui._preferred_plan_model(
+                settings, prov.online_assignments(settings), name, account, models, default,
+            )
+            await models_ui._store_plan_assignments(s, settings, name, adapter.backend(account),
+                                                    model)
+            if subscription_choices(settings)["stamp"] != stamp:
+                await s.rollback()
+                return False, SETTINGS_CHANGED
+            await s.commit()
+        except SQLAlchemyError:
+            return False, DB_BUSY_MESSAGE
+    return True, "Model saved for all online steps."
+
+
+@router.post("/settings/computer/subscription", response_class=HTMLResponse,
+             dependencies=[LOCAL_ONLY])
+async def subscription_save(request: Request):
+    form = await request.form()
+    plan, stamp = str(form.get("plan", "")), str(form.get("stamp", ""))
+    if plan not in ("claude", "chatgpt") or not stamp.isascii():
+        return HTMLResponse("Choose a model first.", status_code=400,
+                            headers=code_headers("ONL-010"))
+    ok, message = await _select_subscription(plan, stamp)
+    if form.get("surface") != "models":
+        return _mode_card(request, await mode_ctx(message=message, ok=ok))
+    async with sessionmaker()() as s:
+        settings = await load_settings_with_db(s)
+    return templates().TemplateResponse(
+        request, "partials/models_plan_choice.html",
+        {"subscription_choice": subscription_choices(settings), "plan_message": message,
+         "plan_ok": ok},
+        headers={"HX-Trigger-After-Swap": "chatgpt-models-saved"} if ok else {},
+    )
 
 
 _SAID = {
@@ -374,8 +477,13 @@ CHOOSE_SETUP = "Choose your computer's setup first, in the list below."
 
 
 async def checklist_ctx(message: str = "", ok: bool = True) -> dict:
-    from kestrel.web.pages.setup import action_ctx, models_snapshot, setup_state
+    from kestrel.web.pages.setup import _rows, action_ctx, models_snapshot, setup_state
 
+    async with sessionmaker()() as s:
+        settings = await load_settings_with_db(s)
+        choice, _ = consent.run_choice(settings, await _rows(s))
+    if choice == "hosted":
+        return {"ck_choice": choice}
     st = await setup_state()
     snap = await models_snapshot()
     act = action_ctx(snap)

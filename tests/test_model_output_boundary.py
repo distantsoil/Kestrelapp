@@ -322,6 +322,8 @@ FETCH_SITES: dict[str, str] = {
     "paths of each protocol; the one place a prompt leaves, and it sends no tool (guard 1)",
     "kestrel/llm/providers.py": "an online service's key check and model list at its saved "
     "address",
+    "kestrel/llm/chatgpt_auth.py": "fixed ChatGPT token, revocation and signing-key endpoints "
+    "passed by the authentication adapter, checked again by egress, with redirects off",
     "kestrel/llm/egress.py": "the model transport's doorway: the saved backend address and the "
     "fixed protocol paths chosen by LLMClient; it sends no tool (guard 1)",
 }
@@ -332,6 +334,9 @@ FETCH_SITES: dict[str, str] = {
 # function's own Request parameter (D-TEST-1012). Anything else, in that function or file, is
 # still flagged.
 INBOUND_READS: dict[str, tuple[str, str]] = {
+    "kestrel/web/pages/models_chatgpt_form.py": (
+        "action_form", "incoming local form body, capped at 512 bytes while reading",
+    ),
     "kestrel/web/pages/settings_prefs.py": (
         "_bounded_body",
         "incoming request body, no outbound request: the cap is checked while it is read",
@@ -792,9 +797,12 @@ def test_the_inbound_body_read_is_excused_for_that_one_call_only():
         assert (ROOT / path).is_file() and len(why) > 20
 
 
-def test_the_diagnostics_body_read_is_excused_for_that_one_call_only():
-    rel = "kestrel/ui_events.py"
-    head = "async def _read_capped(request: Request):\n"
+@pytest.mark.parametrize(("rel", "reader"), [
+    ("kestrel/ui_events.py", "_read_capped"),
+    ("kestrel/web/pages/models_chatgpt_form.py", "action_form"),
+])
+def test_the_local_form_body_read_is_excused_for_that_one_call_only(rel, reader):
+    head = f"async def {reader}(request: Request):\n"
     read = "    async for c in request.stream():\n        pass\n"
     assert _flagged(head + read, rel) == []
     # an outbound call in the same file or function stays flagged, so does a second read of

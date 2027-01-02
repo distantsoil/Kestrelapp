@@ -244,7 +244,7 @@
       "area": "ONL",
       "title": "Nothing was sent: online models are off",
       "what_happened": "Kestrel sent nothing online because online models are off.",
-      "what_to_do": "Turn on online models under Settings, Online models, or pick a model on this computer."
+      "what_to_do": "Choose Accept and turn on online models under Settings, Online models, or pick a model on this computer."
     },
     {
       "code": "ONL-007",
@@ -266,6 +266,27 @@
       "title": "The key was not saved",
       "what_happened": "Kestrel refused to save what you entered as a key, so nothing was stored.",
       "what_to_do": "Paste the key again on one line, with no extra characters, and save it again."
+    },
+    {
+      "code": "ONL-010",
+      "area": "ONL",
+      "title": "The subscription action could not be used",
+      "what_happened": "Kestrel could not read the action for the online subscription, so nothing changed.",
+      "what_to_do": "Open the subscription controls again and retry."
+    },
+    {
+      "code": "ONL-011",
+      "area": "ONL",
+      "title": "Your ChatGPT plan has reached a usage limit",
+      "what_happened": "The ChatGPT plan said its usage limit had been reached.",
+      "what_to_do": "Check Usage in ChatGPT. When usage is available again, use Score again."
+    },
+    {
+      "code": "ONL-012",
+      "area": "ONL",
+      "title": "Your Claude plan has reached a usage limit",
+      "what_happened": "Claude Code said the plan had reached its usage limit.",
+      "what_to_do": "Check usage in Claude. When usage is available again, use Score again."
     },
     {
       "code": "SRC-001",

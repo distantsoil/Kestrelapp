@@ -194,11 +194,11 @@ def test_a_backup_with_the_row_restores_it_and_the_guard_follows(tmp_path):
 def test_the_diagnostics_file_holds_the_limit_only_where_it_already_did():
     """`settings.redacted.yml` already dumps every setting; the limit is a plain integer there
     and appears nowhere else in the bundle's summary or doctor members."""
-    from kestrel.config import Settings
+    from kestrel.config import load_settings
     from kestrel.services.diagnostics import redacted_settings_yaml
 
-    s = Settings().model_copy(update={"docs": Settings().docs.model_copy(
-        update={"max_pages": 4})})
+    current = load_settings()
+    s = current.model_copy(update={"docs": current.docs.model_copy(update={"max_pages": 4})})
     dumped = yaml.safe_load(redacted_settings_yaml(s))
     assert dumped["settings"]["docs"] == {"max_pages": 4}
     assert isinstance(dumped["settings"]["docs"]["max_pages"], int)
@@ -366,11 +366,11 @@ def test_a_value_that_loaded_as_a_positive_whole_number_loads_as_the_same_number
 
 @pytest.mark.parametrize("value", [3.0, "3.0", "3", 3, 10, 7.0, "07"])
 def test_a_whole_number_stays_as_typed_in_settings_and_in_diagnostics(value):
-    from kestrel.config import Settings
+    from kestrel.config import load_settings
     from kestrel.services.diagnostics import redacted_settings_yaml
 
     expect = int(float(value))
-    s = Settings().model_copy(update={"docs": _docs_from(value)})
+    s = load_settings().model_copy(update={"docs": _docs_from(value)})
     assert s.docs.max_pages == expect
     assert yaml.safe_load(redacted_settings_yaml(s))["settings"]["docs"] == {"max_pages": expect}
 

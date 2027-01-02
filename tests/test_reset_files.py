@@ -130,3 +130,37 @@ def test_a_database_that_cannot_be_rewritten_is_reported_and_the_rows_are_still_
         r = c.post("/onboarding/restart", data=RESET, follow_redirects=False)
         assert "reset_files_in_use" in r.headers["location"]
     assert _run(lambda s: s.scalar(select(func.count(Opportunity.id)))) == 0
+
+
+@pytest.mark.parametrize("keep_keys", [True, False])
+def test_clear_everything_forgets_the_plan_even_if_keeping_api_keys(keep_keys):
+    _seed()
+    folder = paths.secrets_dir()
+    plan = folder / "chatgpt_plan.json"
+    interrupted = folder / ".chatgpt_plan-unfinished"
+    claude = folder / "claude_plan"
+    for record in (plan, interrupted, claude):
+        record.write_bytes(b"invented-account")
+    removed, _, failed = reset._clear_files(keep_keys)
+    assert not failed and "data/secrets/chatgpt_plan.json" in removed
+    assert not plan.exists() and not interrupted.exists()
+    assert not claude.exists() and "data/secrets/claude_plan" in removed
+    assert (folder / "model_signing.key").read_bytes() == b"invented"
+    assert paths.dotenv_path().exists() == keep_keys
+
+
+def test_clear_everything_cancels_a_pending_sign_in(monkeypatch):
+    from kestrel.llm import chatgpt_auth
+    from tests.test_pursuit_board import _fresh
+
+    monkeypatch.setattr(chatgpt_auth.webbrowser, "open", lambda url: True)
+    with _fresh() as c:
+        c.portal.call(chatgpt_auth.start)
+        try:
+            assert chatgpt_auth.pending()
+            r = c.post("/onboarding/restart", data=RESET, follow_redirects=False)
+            assert r.headers["location"] == "/onboarding"
+            assert not chatgpt_auth.pending()
+            assert not (paths.secrets_dir() / "chatgpt_plan.json").exists()
+        finally:
+            c.portal.call(chatgpt_auth.cancel)

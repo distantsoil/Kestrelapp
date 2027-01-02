@@ -836,6 +836,7 @@ async def _mode_cards(session: AsyncSession, settings: Settings) -> dict:
         "hosted_models": {r.tier: r.model for r in hosted_rows},
         "hosted_providers": sorted(providers),
         "assignment_rows": assignments,
+        "billing": hosted_flow.billing_types(settings),
         # The steps whose calls go to an online service NOW, by the rules the client itself
         # applies before a request (the step's backend is external and the one send gate is
         # open; the provider is not held as out of credit, D-PRIV-893), never by the mode row:
@@ -862,7 +863,7 @@ async def _mode_cards(session: AsyncSession, settings: Settings) -> dict:
         "local_run_sending": [
             t for t in prov.HOSTED_TIERS
             if t != prov.FRONTIER_TIER and tier_is_hosted(local, t)
-            and tier_credit_hold(local, t) is None
+            and tier_credit_hold(local, t, read_only=True) is None
         ],
         # The model beside it, for the warning that names such a row on any step (D-PRIV-892).
         "own_models": {
@@ -878,14 +879,14 @@ async def _hosted_ctx(session: AsyncSession, settings: Settings, **extra) -> dic
     status = prov.provider_status(settings)
     backends = {
         name: {
-            "label": next(
+            "label": backend_label(name) if b.provider in ("chatgpt", "claude-code") else next(
                 (p["label"] for p in prov.presets(settings).values() if p["backend"] == name), name
             ),
             "provider": b.provider,
             "protocol": b.protocol,
             "base_url": b.base_url,
             "env": b.api_key_env,
-            "key_present": bool(b.api_key) or prov.secret_present(b.api_key_env),
+            "key_present": prov.credential_present(b, name),
             "key_tail": key_tail(b),
             "inline_key": bool(b.api_key),
             "hosted": b.hosted,
@@ -911,6 +912,7 @@ async def _hosted_ctx(session: AsyncSession, settings: Settings, **extra) -> dic
     return {
         "hosted": status,
         "hosted_backends": backends,
+        "go_current": consent.may_send(consent.state_of(settings), "connect").allowed,
         "effort_levels": prov.EFFORT_LEVELS,
         "presets": prov.presets(settings),
         "preset_order": [*provider_order(), *(p for p in prov.presets(settings)
@@ -1215,8 +1217,7 @@ async def hosted_connect(request: Request):
             profile=_active_profile_name(),
             allow_training="on" in form.getlist("allow_training"),
         )
-        if out.ok:
-            settings = await load_settings_with_db(s)
+        settings = await load_settings_with_db(s)
         extra = {"key": out.key} if out.key is not None else {}
         ctx = await _hosted_ctx(
             s,
@@ -1282,8 +1283,7 @@ async def hosted_mode_toggle(request: Request):
             if "on" not in form.getlist("ack"):
                 ctx = await _hosted_ctx(
                     s, settings, ok=False,
-                    message="Tick \"I understand\" after reading the disclosure to turn on "
-                    "online models.",
+                    message="Read the disclosure, then choose Accept and turn on online models.",
                 )
                 return _hosted_partial(request, ctx)
             now = utcnow_iso()
@@ -1500,6 +1500,9 @@ async def hosted_save_tiers(request: Request):
                 continue
             if backend_name not in externals:
                 problems.append(f"{tier_label(tier)}: unknown online service {backend_name!r}")
+                continue
+            if externals[backend_name].provider in ("chatgpt", "claude-code"):
+                problems.append(f"Choose the {backend_label(backend_name)} model in Models.")
                 continue
             if not model:
                 problems.append(f"{tier_label(tier)}: a model id is required")
@@ -1731,7 +1734,7 @@ async def hosted_save_model(request: Request):
     async with STATE_LOCK, sessionmaker()() as s:
         settings = await load_settings_with_db(s)
         backend = prov.external_backends(settings).get(backend_name)
-        if backend is None or not model:
+        if backend is None or backend.provider in ("chatgpt", "claude-code") or not model:
             ctx = await _hosted_ctx(
                 s, settings, message="Pick an external backend and a model id.", ok=False
             )
@@ -1813,6 +1816,7 @@ async def _mcp_ctx(s: AsyncSession, *, message: str | None = None, ok: bool = Tr
         "mcp_port": settings.mcp.port,
         "mcp_address": mcp_runtime.address(settings.mcp.port, bind_all),
         "mcp_running": mcp_runtime.running(),
+        "mcp_on_saved_port": mcp_runtime.running_on(settings.mcp.port),
         "mcp_stopped_reason": mcp_runtime.stopped_reason(),
         "mcp_stopped_detail": mcp_runtime.stopped_detail(),
         "mcp_live": mcp_runtime.is_live(),

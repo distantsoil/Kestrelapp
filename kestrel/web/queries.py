@@ -1746,6 +1746,8 @@ def provider_display(base_url: str | None, backend: str | None) -> str:
         return f"{own} ({base_url})" if base_url else own
 
     host = (urlsplit(base_url or "").hostname or "").lower()
+    if host == "opencode.ai" and urlsplit(base_url or "").path.startswith("/inference/go/"):
+        return "OpenCode Go"
     for needle, label in _PROVIDER_HOSTS:
         if needle in host:
             return label

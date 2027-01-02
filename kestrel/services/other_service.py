@@ -125,6 +125,10 @@ def backend_label(name: str | None, *, address: bool = False) -> str:
     when `address`, for a text that asks before sending), anything else by `name` itself."""
     from kestrel.llm import providers as prov
 
+    if name and re.fullmatch(r"chatgpt_[0-9a-f]{24}", name):
+        return "ChatGPT plan"
+    if name and re.fullmatch(r"claude-plan-[0-9a-f]{24}", name):
+        return "Claude plan"
     shipped = next(
         (str(p["label"]) for p in prov.PRESETS.values() if p["backend"] == name), None)
     return shipped or label(name, address=address) or name or ""

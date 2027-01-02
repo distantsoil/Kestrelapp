@@ -22,7 +22,7 @@ def steps_sending(settings: Any) -> list[str]:
     return [
         t for t in prov.HOSTED_TIERS
         if t != prov.FRONTIER_TIER and tier_is_hosted(settings, t)
-        and tier_credit_hold(settings, t) is None
+        and tier_credit_hold(settings, t, read_only=True) is None
     ]
 
 
@@ -45,6 +45,17 @@ def steps_blocked(settings: Any) -> list[str]:
     ]
 
 
+def billing_types(settings: Any) -> dict[str, bool]:
+    """Include both configured and currently active routes, never just a saved credential."""
+    names = [step.backend for steps in (settings.llm.hosted_tiers, settings.llm.tiers)
+             for tier, step in steps.items() if tier in prov.HOSTED_TIERS]
+    types = {backend.provider for name in names
+             if (backend := settings.llm.backends.get(name)) and backend.external}
+    plans = types & {"chatgpt", "claude-code"}
+    return {"claude": "claude-code" in plans, "chatgpt": "chatgpt" in plans,
+            "using_plan": bool(plans), "mixed": bool(plans and types - plans)}
+
+
 def facts(settings: Any) -> dict[str, Any]:
     """What the picture is drawn from, for a page that does not already decide it (This
     computer). The Online models panel decides the same names from the same values in its own
@@ -57,6 +68,7 @@ def facts(settings: Any) -> dict[str, Any]:
     sending = steps_sending(settings)
     rows = prov.assignment_status(settings)
     return {
+        **billing_types(settings),
         "runs_online": bool(sending),
         "online_on": online_on,
         "sending": online_on and not held_by,

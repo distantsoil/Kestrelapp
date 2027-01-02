@@ -1257,7 +1257,7 @@
    "provider_requests": 0,
    "requests": [],
    "shown": [
-    "Online models are off. To turn them on, under Settings > Online models (linked from Settings > This computer), read what is sent, tick I understand what each online step sends and press Turn on online models, or Connect if no provider is set up yet."
+    "Online models are off. To turn them on, under Settings > Online models (linked from Settings > This computer), read what is sent, then press Accept and turn on online models. To connect with an API key, tick I understand what each online step sends and press Connect."
    ]
   },
   "tick_stale": {
@@ -1267,7 +1267,7 @@
    "provider_requests": 0,
    "requests": [],
    "shown": [
-    "Online models are off. To turn them on, under Settings > Online models (linked from Settings > This computer), read what is sent, tick I understand what each online step sends and press Turn on online models, or Connect if no provider is set up yet."
+    "Online models are off. To turn them on, under Settings > Online models (linked from Settings > This computer), read what is sent, then press Accept and turn on online models. To connect with an API key, tick I understand what each online step sends and press Connect."
    ]
   }
  },
@@ -1943,7 +1943,7 @@
    "provider_requests": 0,
    "requests": [],
    "shown": [
-    "Nothing was sent. Online models are off. To turn them on, under Settings > Online models (linked from Settings > This computer), read what is sent, tick I understand what each online step sends and press Turn on online models, or Connect if no provider is set up yet."
+    "Nothing was sent. Online models are off. To turn them on, under Settings > Online models (linked from Settings > This computer), read what is sent, then press Accept and turn on online models. To connect with an API key, tick I understand what each online step sends and press Connect."
    ]
   },
   "on_no_card_no_key": {
@@ -1986,7 +1986,7 @@
    "provider_requests": 0,
    "requests": [],
    "shown": [
-    "Nothing was sent. Online models are off. To turn them on, under Settings > Online models (linked from Settings > This computer), read what is sent, tick I understand what each online step sends and press Turn on online models, or Connect if no provider is set up yet."
+    "Nothing was sent. Online models are off. To turn them on, under Settings > Online models (linked from Settings > This computer), read what is sent, then press Accept and turn on online models. To connect with an API key, tick I understand what each online step sends and press Connect."
    ]
   },
   "tick_stale": {

@@ -2,6 +2,17 @@
 
 All notable changes to Kestrel are listed here, newest first. The format follows Keep a Changelog.
 
+## [Unreleased]
+
+### Added
+
+- **Sign in with an existing subscription.** Connect Claude or ChatGPT from setup or Models. Use either plan for online steps, or choose a model for each step when both accounts are connected.
+- **OpenCode Go API keys.** Add an OpenCode Go key alongside the other online providers.
+
+### Security
+
+- Protect the temporary marker Kestrel uses to recognize a rejected ChatGPT session.
+
 ## [0.7.9] - 2026-12-30
 
 ### In short

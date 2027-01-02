@@ -78,8 +78,8 @@ def run_choice(settings: Settings, rows: dict[str, Any]) -> tuple[str, bool]:
     if mode == "hosted":
         return "hosted", False
     configured = ticked(settings) and any(
-        bool(b.api_key) or prov.secret_present(b.api_key_env)
-        for b in prov.external_backends(settings).values()
+        prov.credential_present(b, name)
+        for name, b in prov.external_backends(settings).items()
     )
     return ("both" if configured else "local"), False
 
@@ -174,7 +174,8 @@ def may_send(state: OnlineState, purpose: str, *, approval: object | None = None
       default Local counts). A card with no saved choice does not refuse it; #283 changed the
       provider reads only (#230 step 3 review round 1).
     - escalation: a confirmed deeper read; allowed when its approval is passed.
-    - key_check: always; the request may carry only the key (D-PRIV-820).
+    - key_check: credential-only requests, including the fixed ChatGPT authorization,
+      revocation and catalog endpoints (D-PRIV-820, D-HOSTED-40517). No work content.
     - local: always; the address is this computer or the local network (D-LLM-15).
 
     Unreadable rows refuse inference and provider reads (when unsure, nothing goes)."""
@@ -296,10 +297,12 @@ async def _write_row(session: AsyncSession, key: str, value: Any, *, stamp: bool
             row.updated_at = utcnow_iso()
 
 
-async def turn_on(session: AsyncSession, now: str, terms: dict[str, Any]) -> None:
-    """Turn online models on in `session` (not committed). Only after the tick was checked."""
+async def turn_on(
+    session: AsyncSession, now: str, terms: dict[str, Any], *, resume: bool = False,
+) -> None:
+    """Turn online models on after checking approval. Resuming preserves the receipt."""
     for key, value in turn_on_rows(now, terms).items():
-        await _write_row(session, key, value)
+        await _write_row(session, key, value, stamp=not resume)
 
 
 async def turn_off(session: AsyncSession) -> None:
@@ -525,12 +528,26 @@ def withdraw_service(key_env: str) -> None:
 
 
 def service_held(backend: Any, *, confirmed: bool = False) -> str | None:
-    """Why nothing may be sent to `backend` now, or None. Only a service of the person's own is
-    judged (its key name says which); any other backend answers None. Read from the private
+    """Why nothing may be sent to `backend` now, or None. A plan needs the active account.
+    A service of the person's own is identified by key name. Read from the private
     store at this moment, never from the settings a client was built with: the saved address
     must be the backend's address, so a request after a remove or an edit is not sent, and the
     address must be the accepted one unless the person `confirmed` this send item by item.
     A service with no acceptance on record is held."""
+    if getattr(backend, "provider", None) == "claude-code":
+        from kestrel.llm import claude_plan
+
+        account = backend.claude_account()
+        if not account or not claude_plan.connected(account):
+            return claude_plan.SIGN_IN
+        return None
+    if getattr(backend, "provider", None) == "chatgpt":
+        from kestrel.llm import chatgpt_auth
+
+        account = getattr(backend, "chatgpt_account_id", None)
+        if not account or not chatgpt_auth.connected(account):
+            return "Sign in to the selected ChatGPT account in Models."
+        return None
     key_env = getattr(backend, "api_key_env", None)
     stem = service_stem(key_env)
     if stem is None:
@@ -586,6 +603,8 @@ def own_service_refusal(backend: Any, what: str, *, confirmed: bool) -> str | No
     why = service_held(backend, confirmed=confirmed)
     if why is None:
         return None
+    if getattr(backend, "provider", None) in ("chatgpt", "claude-code"):
+        return f"Nothing was sent. {why}"
     return f"{what} is a service of your own that cannot be sent to now ({why}); nothing was sent"
 
 
@@ -644,6 +663,43 @@ def state_now(
     return {k: v for k, v in found}
 
 
+def plan_route_current(settings: Settings, tier: str, name: str, model: str) -> bool:
+    """Check the saved step, including a deeper read, after login or token refresh.
+
+    Use one snapshot with no event-loop handoff between this check and the seal's last
+    look. Account-backed plans need a saved backend too. Go uses a fixed
+    shipped preset and needs only the two assignment rows.
+    A bare, settings-only client has no stored assignment to reload (D-PRIV-798).
+    """
+    step = settings.llm.tiers.get(tier)
+    backend = settings.llm.backends.get(name)
+    if not step or not backend or (step.backend, step.model) != (name, model):
+        return False
+    if settings.llm.hosted_mode._run_card is None:
+        return True
+    from kestrel.db.engine import make_sync_engine
+
+    expected = assign_step_rows(tier, name, model, online=True)
+    key = f"llm.backends.{name}"
+    try:
+        db = paths.db_path()
+        if not db.is_file():
+            return False
+        engine = make_sync_engine(db)
+        try:
+            with engine.connect() as conn:
+                rows = state_now(conn, (*expected, key))
+        finally:
+            engine.dispose()
+        if not all(rows.get(k) == v for k, v in expected.items()):
+            return False
+        if backend.provider == "opencode-go" and key not in rows:
+            return name == "opencode-go" and backend.valid_go_backend()
+        return type(backend).model_validate(rows.get(key)) == backend
+    except (SQLAlchemyError, OSError, ValueError, TypeError):
+        return False
+
+
 def _stored_online_rows() -> dict[str, Any] | None:
     """The Hosted mode rows and the run card rows, read now with a plain sync engine (the
     caller runs it in a thread; no shared engine, so no event loop is involved). None when there
@@ -668,25 +724,28 @@ def _stored_online_rows() -> dict[str, Any] | None:
         engine.dispose()
 
 
-async def inference_now(settings: Settings) -> Decision:
+async def inference_now(settings: Settings, *, require_provider_read: bool = False) -> Decision:
     """`may_send`'s inference purpose, judged on what the setting rows hold at this moment
     instead of on what `settings` held when it was loaded. The client asks this immediately
     before every request to an online provider, so a repair or a retry made after the person
     chose On this computer (or switched online off) is not sent on the strength of an earlier
     check (D-PRIV-798 round 2). A database that cannot be read holds the send."""
+    # A pre-send catalog check is a provider read too. It needs a saved non-local
+    # card even for a confirmed deeper read. The final inference check stays separate.
+    purpose = "provider_read" if require_provider_read else "inference"
     hosted = settings.llm.hosted_mode
     if not isinstance(hosted, HostedMode):
-        return may_send(state_of(settings), "inference")
+        return may_send(state_of(settings), purpose)
     try:
         rows = await asyncio.to_thread(_stored_online_rows)
     except (SQLAlchemyError, OSError) as exc:
         log.warning("online_state_unreadable", error=type(exc).__name__)
-        return may_send(UNREADABLE_STATE, "inference")
+        return may_send(UNREADABLE_STATE, purpose)
     if rows is None:
-        return may_send(state_of(settings), "inference")
+        return may_send(state_of(settings), purpose)
     live = hosted_mode_from_rows(hosted, rows)
     now = settings.model_copy(update={"llm": settings.llm.model_copy(update={"hosted_mode": live})})
-    return may_send(state_of(now), "inference")
+    return may_send(state_of(now), purpose)
 
 
 async def online_send_held_now(settings: Settings) -> str | None:

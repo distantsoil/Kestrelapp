@@ -681,7 +681,14 @@ async def _worker_loop(stop: asyncio.Event) -> None:
                         # a one-run mode the person named stays as asked (#240).
                         follows = run_follows_stored_choice(request)
                         try:
-                            settings = await load_settings_with_db(s, mode=requested)
+                            if follows and requested == "local":
+                                # Keep the stored fallback reason for an implicit Local run.
+                                settings = await load_settings_with_db(s)
+                                if settings.llm.mode != "local":
+                                    # Start on the queued mode even if stored approval returned.
+                                    settings = await load_settings_with_db(s, mode="local")
+                            else:
+                                settings = await load_settings_with_db(s, mode=requested)
                         except HostedModeError as exc:
                             log.warning("run_mode_unavailable", requested=requested,
                                         reason=str(exc))
@@ -1676,6 +1683,12 @@ def build_app(*, worker: bool = True, scheduler: bool = False) -> FastAPI:
             # Step 0 (#163 A4, design 3a): a restore or reset in its unit finishes first, at most
             # MAINTENANCE_QUIT_WAIT_S; one still waiting for the loops refuses at once.
             maintenance_done = True
+            try:
+                from kestrel.services import claude_login
+
+                claude_login.session.reset()
+            except Exception as exc:  # noqa: BLE001 - never skip worker shutdown
+                log.warning("shutdown_step_failed", step="claude-login", error=type(exc).__name__)
             try:
                 maintenance_done = await maintenance.on_shutdown()
             except Exception as exc:  # noqa: BLE001 - one failed step must not stop the rest of the shutdown

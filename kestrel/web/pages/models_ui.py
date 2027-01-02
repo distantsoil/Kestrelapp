@@ -9,6 +9,10 @@ the Change model drawer and the speed setting. Each swaps its own section in pla
   POST /models/download          Download what is missing, then tune it automatically
   POST /models/download/pause    Pause (a later Resume continues where it stopped)
   POST /models/online/key        Test, Save or Remove a provider key (never echoed back)
+  GET  /models/claude            Local Claude Code login and connection status
+  POST /models/online/claude     Explicit account, login continuation or model selection action
+  GET  /models/chatgpt           Local ChatGPT account status and saved model choice
+  POST /models/online/chatgpt    Explicit account, catalog or model selection action
   GET  /models/change/{tier}     the Change model drawer body
   POST /models/change/{tier}     Save a pick (local, or online after the operator confirmed)
   POST /models/change/{tier}/undo | /reset
@@ -21,8 +25,12 @@ only the key."""
 from __future__ import annotations
 
 import asyncio
+import hmac
+import json
 import re
 import secrets
+from contextlib import nullcontext
+from dataclasses import dataclass, replace
 from typing import Any
 
 import structlog
@@ -30,16 +38,24 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse
 from pydantic import ValidationError
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kestrel import netloc
-from kestrel.config import Concurrency, Settings
+from kestrel.config import (
+    BackendConfig,
+    Concurrency,
+    Settings,
+    disclosure_summary,
+    ever_ticked,
+    switched_on,
+)
 from kestrel.date_display import format_display
 from kestrel.db.models import Run, Setting
 from kestrel.llm import consent, egress, profiles
 from kestrel.llm import providers as prov
+from kestrel.services import claude_login, lan_servers
 from kestrel.services import hosted_models as hm
-from kestrel.services import lan_servers
 from kestrel.services import model_tasks as mt
 from kestrel.services import setup_state as ss
 from kestrel.services.setting_overrides import load_settings_with_db
@@ -47,7 +63,8 @@ from kestrel.web import bench_view
 from kestrel.web import models_view as mv
 from kestrel.web.auth import LOCAL_ONLY, request_is_local
 from kestrel.web.deps import sessionmaker, templates
-from kestrel.web.errors import fixed_reason, plain_error
+from kestrel.web.errors import code_headers, fixed_reason, plain_error
+from kestrel.web.pages.models_chatgpt_form import action_form
 
 log = structlog.get_logger()
 router = APIRouter()
@@ -286,6 +303,16 @@ async def download_pause(request: Request):
 
 
 # ================================================================================ online key
+def _disclosure_view(settings: Settings) -> dict[str, Any]:
+    mode = settings.llm.hosted_mode
+    terms = mode.disclosure_terms()
+    return {
+        "tier_sends": terms["sends"],
+        "provider_reads": terms["provider_reads"],
+        "disclosure_summary_data": disclosure_summary(mode),
+    }
+
+
 def _preset_id(provider: str, settings: Settings) -> str | None:
     return provider if provider in prov.presets(settings) else None
 
@@ -309,16 +336,25 @@ def online_view(settings: Settings, message: str = "", ok: bool = True, open_: b
         providers.append({
             "id": pid, "label": preset["label"], "saved": saved, "console": preset["console"],
             "mono": preset["label"][:1].upper(), "prefix": preset["key_prefix"],
+            "notice": preset.get("notice"),
         })
     connected = [p for p in providers if p["saved"]]
+    key_backends = {p["backend"] for p in prov.presets(settings).values()}
+    assigned = [name for name, _ in prov.online_assignments(settings)]
     return {
         "on_providers": providers, "on_connected": connected,
+        "on_all_plan": bool(assigned) and all(
+            name not in key_backends and name in externals
+            and externals[name].provider in ("claude-code", "chatgpt") for name in assigned
+        ),
+        "claude": _claude_context(settings),
+        "chatgpt_entry": lambda: _chatgpt_entry(settings),
         "on_waiting": service_held_notice(settings) is not None,  # its work waits for the person
         "on_message": message, "on_ok": ok, "on_open": open_,
         # The person's own services that have an address (issue 321): each gets its own
         # Connect form, which names it and shows the address the tick is for.
         "on_services": [s for s in own_services() if s.address and s.id in externals],
-        "tier_sends": settings.llm.hosted_mode.disclosure_terms()["sends"],
+        **_disclosure_view(settings),
     }
 
 
@@ -404,6 +440,655 @@ async def online(request: Request):
     ctx = await online_ctx(open_=request.query_params.get("open") == "1")
     ctx["on_selected"] = ""
     return _frag(request, "models_online.html", ctx)
+
+
+# ======================================================================= ChatGPT plan
+_CHATGPT_CHANGED = "This ChatGPT setup changed. Review the current selections and try again."
+_CHATGPT_KEY = secrets.token_bytes(32)
+_chatgpt_lock = asyncio.Lock()
+_chatgpt_catalog_lock = asyncio.Lock()
+_chatgpt_start_epoch = ""
+_claude_start_epoch = ""
+
+
+@dataclass(frozen=True)
+class _ChatGPTCatalog:
+    account: str
+    generation: str
+    revision: str
+    models: dict[str, str]
+
+
+_chatgpt_catalog: _ChatGPTCatalog | None = None
+
+
+def _chatgpt_state():
+    from kestrel.llm import chatgpt_auth
+
+    return chatgpt_auth.current(), chatgpt_auth.pending(), chatgpt_auth.generation()
+
+
+def _chatgpt_form_stamp(*parts: Any) -> str:
+    state = json.dumps(parts, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hmac.digest(_CHATGPT_KEY, state, "sha256").hex()
+
+
+def _chatgpt_entry(settings: Settings) -> str:
+    """The local Models page can start a first login directly after showing the notice."""
+    ctx = _chatgpt_context(settings)
+    if ctx["cg_account"] or ctx["cg_pending"]:
+        return ""
+    return ctx["cg_account_stamp"]
+
+
+def _plan_routing_stamp(settings: Settings) -> str:
+    return _chatgpt_form_stamp("routes", *hm.routing_state(settings))
+
+
+def _plan_is_running(settings: Settings) -> bool:
+    return settings.llm.mode == "hosted" and consent.online_send_held(settings) is None
+
+
+def _preferred_plan_model(
+    settings: Settings, assigned: list[tuple[str, str]], name: str,
+    account: str | None, models: dict[str, str], default: str,
+) -> str:
+    """Active assignments win. Never carry a model across accounts or trust an old catalog."""
+    if not account or not name or not models:
+        return default
+    for backend, model in assigned:
+        if backend == name and model in models:
+            return model
+    saved = settings.llm.backends.get(name)
+    if saved and (saved.plan_account() or saved.claude_account()) == account:
+        previous = saved.last_plan_model
+        if previous and previous in models:
+            return previous
+    return default
+
+
+def _assigned_plan_models(assigned: list[tuple[str, str]], backend_name: str) -> dict[str, str]:
+    return {
+        tier: model for tier, (backend, model) in zip(prov.HOSTED_TIERS, assigned, strict=True)
+        if backend == backend_name and model
+    }
+
+
+def _both_subscriptions_signed_in() -> bool:
+    from kestrel.llm import claude_plan
+
+    account, pending, _ = _chatgpt_state()
+    return bool(claude_plan.binding() and account and not pending)
+
+
+def _chatgpt_context(settings: Settings) -> dict[str, Any]:
+    from kestrel.llm import chatgpt_auth, chatgpt_plan
+
+    account, pending, generation = _chatgpt_state()
+    account_id = account.id if account else ""
+    catalog = _chatgpt_catalog
+    if catalog and (catalog.account, catalog.generation) != (account_id, generation):
+        catalog = None
+    assigned = prov.online_assignments(settings)
+    name = chatgpt_plan.backend_name(account_id) if account else ""
+    configured = bool(name) and all(backend == name for backend, _ in assigned)
+    # A login begun before another provider was selected or approval changed
+    # cannot replace the newer choice when the browser finally returns.
+    routing = _plan_routing_stamp(settings)
+    account_stamp = _chatgpt_form_stamp("account", account_id, pending, generation,
+                                        routing if not (account or pending) else "")
+    catalog_stamp = _chatgpt_form_stamp(
+        "catalog", account_stamp, catalog.revision if catalog else "",
+    )
+    save_stamp = _chatgpt_form_stamp("save", catalog_stamp, routing)
+    # A later Claude login in another panel or window supersedes automatic
+    # selection only. Manual changes remain explicit independent actions.
+    intent = _chatgpt_form_stamp("intent", routing, _claude_start_epoch,
+                                 claude_login.session.last_start())
+    models = catalog.models if catalog else {}
+    preferred = _preferred_plan_model(settings, assigned, name, account_id, models,
+                                      next(iter(models), ""))
+    previous_account = not account and not pending and chatgpt_auth.has_registration()
+    return {
+        "cg_account": account_id, "cg_label": account.label if account else "",
+        "cg_pending": pending, "cg_error": chatgpt_auth.last_error(),
+        "cg_previous_account": previous_account,
+        "cg_usage_held": bool(account and chatgpt_plan.plan_hold(account_id)),
+        "cg_generation": generation, "cg_account_stamp": account_stamp,
+        "cg_revision": _chatgpt_catalog.revision if _chatgpt_catalog else "",
+        "cg_catalog_stamp": catalog_stamp, "cg_save_stamp": save_stamp,
+        "cg_intent": intent, "cg_models": models, "cg_preferred": preferred,
+        "cg_step_models": _assigned_plan_models(assigned, name) if name else {},
+        "cg_finish_allowed": catalog is None,
+        "cg_configured": configured,
+        "cg_selected": assigned[0][1] if configured and len(set(assigned)) == 1 else "",
+        "cg_current": consent.tick_current(settings), "cg_enabled": switched_on(settings),
+        "cg_first_enable": not switched_on(settings) and not ever_ticked(settings),
+        "cg_running": _plan_is_running(settings),
+        **_disclosure_view(settings),
+    }
+
+
+def _chatgpt_fragment(
+    request: Request, ctx: dict, message: str = "", *, ok: bool = True, step: str | None = None,
+):
+    response = _frag(request, "models_chatgpt.html", {
+        **ctx, "cg_message": message, "cg_ok": ok, "selected_plan_step": step,
+        "both_subscriptions": request.query_params.get("steps") == "1"
+        and _both_subscriptions_signed_in(),
+    })
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@dataclass(frozen=True)
+class _ClaudeLink:
+    revision: str
+    routing: str
+    login_start: str = ""
+    account: str = ""
+
+
+_claude_link: _ClaudeLink | None = None
+_CLAUDE_CHANGED = "This Claude setup changed. Review it and try again."
+
+
+def _claude_link_stamp(link: _ClaudeLink, operation: str) -> str:
+    return _chatgpt_form_stamp("claude-link", operation, link.revision, link.account)
+
+
+def _claude_context(settings: Settings) -> dict[str, Any]:
+    from kestrel.llm import claude_plan
+
+    login = claude_login.session.snapshot()
+    account = claude_plan.binding()
+    name = claude_plan.backend_name(account) if account else ""
+    assigned = prov.online_assignments(settings)
+    configured = bool(name) and all(backend == name for backend, _ in assigned)
+    models = claude_plan.MODELS
+    selected = models.get(assigned[0][1], "") if configured and len(set(assigned)) == 1 else ""
+    preferred = _preferred_plan_model(settings, assigned, name, account, models,
+                                      claude_plan.DEFAULT_MODEL)
+    routing = _chatgpt_form_stamp(
+        "claude-routes", _plan_routing_stamp(settings), account, _chatgpt_start_epoch,
+    )
+    link = _claude_link
+    if not link or link.routing != routing:
+        link = None
+    check = ""
+    if link and link.login_start and link.login_start == claude_login.session.last_start():
+        check = _claude_link_stamp(link, "finish")
+    return {
+        **login,
+        "account": account, "models": models, "preferred": preferred, "routing": routing,
+        "step_models": _assigned_plan_models(assigned, name) if name else {},
+        "start": _chatgpt_form_stamp("claude-start", login["stamp"], routing, _claude_start_epoch),
+        "save": _chatgpt_form_stamp("claude-save", routing, _claude_start_epoch),
+        "disconnect": _chatgpt_form_stamp("claude-disconnect", account, _claude_start_epoch),
+        "check": check,
+        "current": consent.tick_current(settings), "enabled": switched_on(settings),
+        "first_enable": not switched_on(settings) and not ever_ticked(settings),
+        "configured": configured,
+        "selected": selected,
+        "held": bool(account and claude_plan.plan_hold(account)),
+        "running": _plan_is_running(settings),
+    }
+
+
+def _claude_fragment(request: Request, settings: Settings, *, message: str = "", ok: bool = True,
+                     continuation: str = "", step: str | None = None) -> HTMLResponse:
+    ctx = _claude_context(settings)
+    link = _claude_link
+    if continuation and link and link.routing == ctx["routing"]:
+        ctx[continuation] = _claude_link_stamp(link, continuation)
+    elif continuation:
+        message, ok = _CLAUDE_CHANGED, False
+    response = _frag(request, "models_claude.html", {
+        "claude": {**ctx, "message": message, "ok": ok},
+        "selected_plan_step": step,
+        "both_subscriptions": request.query_params.get("steps") == "1"
+        and _both_subscriptions_signed_in(),
+        **_disclosure_view(settings),
+    })
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@router.get("/models/claude", response_class=HTMLResponse, dependencies=[LOCAL_ONLY])
+async def claude_status(request: Request):
+    if (request.query_params.get("watch") == "1"
+            and claude_login.session.snapshot()["state"] == "waiting"):
+        return HTMLResponse(status_code=204, headers={"Cache-Control": "no-store"})
+    async with sessionmaker()() as session:
+        return _claude_fragment(request, await load_settings_with_db(session))
+
+
+def _valid_claude_account(account: object) -> bool:
+    return isinstance(account, str) and re.fullmatch(r"[0-9a-f]{24}", account) is not None
+
+
+async def _claude_continue(ctx: dict, op: str, stamp: str) -> tuple[str, str]:
+    from kestrel.llm import claude_plan
+
+    global _claude_link, _claude_start_epoch
+    if op == "start":
+        if ctx["account"] or ctx["state"] == "waiting" or not hmac.compare_digest(
+            stamp, ctx["start"],
+        ):
+            return "", _CLAUDE_CHANGED
+        _claude_start_epoch = secrets.token_hex(16)
+        link = _ClaudeLink(_claude_start_epoch, ctx["routing"])
+        # A local CLI session is not a new sign-in. Always request the client's
+        # browser login. Only a successful return may identify an account.
+        await asyncio.to_thread(claude_login.session.act, "start", ctx["stamp"])
+        _claude_link = replace(link, login_start=claude_login.session.last_start())
+        if claude_login.session.snapshot()["state"] in ("waiting", "completed"):
+            return "finish", ""
+        return "", ""
+    if not ctx["check"] or not hmac.compare_digest(stamp, ctx["check"]):
+        return "", _CLAUDE_CHANGED
+    if ctx["state"] == "waiting":
+        return "wait", ""
+    if ctx["state"] != "completed" or _claude_link is None:
+        return "", ""
+    link = _claude_link
+    # A returned panel can manually resume an already verified result. The
+    # apply handler still rechecks this same account and login before saving.
+    if link.account:
+        return "apply", ""
+    _claude_link = None
+    account = await asyncio.to_thread(claude_plan.current)
+    if not _valid_claude_account(account):
+        return "", "Claude Code reported a successful sign-in. Check your Claude Code account."
+    _claude_link = replace(link, account=account)
+    return "apply", ""
+
+
+async def _claude_save(session: AsyncSession, settings: Settings, ctx: dict,
+                       form: dict[str, str]) -> tuple[bool, str, bool]:
+    from kestrel.db.base import utcnow_iso
+    from kestrel.llm import claude_plan
+
+    global _claude_link, _claude_start_epoch
+    mode = settings.llm.hosted_mode
+    account, model = ctx["account"], form.get("model")
+    step = form.get("tier")
+    if form["op"] == "apply":
+        link = _claude_link
+        if (not link or not link.account or link.routing != ctx["routing"]
+                or not claude_login.session.completed(link.login_start)
+                or not hmac.compare_digest(form["stamp"], _claude_link_stamp(link, "apply"))):
+            return False, _CLAUDE_CHANGED, False
+        _claude_link = None
+        account = link.account
+        model = _preferred_plan_model(
+            settings, prov.online_assignments(settings), claude_plan.backend_name(account),
+            account, ctx["models"], claude_plan.DEFAULT_MODEL,
+        )
+        await asyncio.to_thread(claude_plan.connect, account)
+        if not (ctx["current"] and ctx["enabled"]) or claude_plan.plan_hold(account):
+            return True, "Connected to Claude Code.", False
+    else:
+        if not account or not hmac.compare_digest(form["stamp"], ctx["save"]):
+            return False, _CLAUDE_CHANGED, False
+        if step and not _both_subscriptions_signed_in():
+            return False, _CLAUDE_CHANGED, False
+        if model is None or model not in ctx["models"]:
+            return False, "Choose a Claude model from the list.", False
+        if not ctx["current"] and form.get("ack") != "on":
+            return False, "Accept the online models disclosure before saving.", False
+        if not ctx["current"] and not ctx["enabled"] and form.get("enable") != "on":
+            return False, "Choose to turn on online models before saving this approval.", False
+        if not ctx["current"]:
+            await consent.turn_on(session, utcnow_iso(), mode.disclosure_terms())
+        elif not ctx["enabled"] and form.get("enable") == "on":
+            receipt = mode.current_receipt()
+            if receipt is None:
+                return False, _CLAUDE_CHANGED, False
+            await consent.turn_on(session, *receipt, resume=True)
+        _claude_start_epoch = secrets.token_hex(16)
+    await _store_plan_assignments(session, settings, claude_plan.backend_name(account),
+                                  claude_plan.backend(account), model, step=step)
+    await session.commit()
+    return True, "Model saved." if step else "Claude model saved for all online steps.", True
+
+
+@router.post("/models/online/claude", response_class=HTMLResponse, dependencies=[LOCAL_ONLY])
+async def claude_action(request: Request):
+    from kestrel.llm import claude_plan
+
+    global _claude_link, _claude_start_epoch
+    try:
+        form = await action_form(request)
+        if form["op"] not in ("start", "cancel", "finish", "apply", "save", "disconnect"):
+            raise ValueError
+    except ValueError:
+        return HTMLResponse("Invalid Claude action.", status_code=400,
+                            headers=code_headers("ONL-010"))
+    op, stamp = form["op"], form["stamp"]
+    continuation = ""
+    refresh = False
+    async with _chatgpt_lock, sessionmaker()() as session:
+        try:
+            if op in ("apply", "save"):
+                if op == "apply" and _claude_link and hmac.compare_digest(
+                    stamp, _claude_link_stamp(_claude_link, "apply"),
+                ):
+                    # A late form after Clear everything must not even probe the CLI.
+                    account = None
+                    if claude_login.session.completed(_claude_link.login_start):
+                        account = await asyncio.to_thread(claude_plan.current)
+                    if account != _claude_link.account:
+                        _claude_link = None
+                        settings = await load_settings_with_db(session)
+                        return _claude_fragment(request, settings, message=_CLAUDE_CHANGED,
+                                                ok=False)
+                async with hm.STATE_LOCK:
+                    conn = await session.connection()
+                    await conn.exec_driver_sql("BEGIN IMMEDIATE")
+                    settings = await load_settings_with_db(session)
+                    ok, message, refresh = await _claude_save(
+                        session, settings, _claude_context(settings), form,
+                    )
+                    if session.in_transaction():
+                        await session.rollback()
+            else:
+                settings = await load_settings_with_db(session)
+                ctx = _claude_context(settings)
+                if op in ("start", "finish"):
+                    continuation, message = await _claude_continue(ctx, op, stamp)
+                    if continuation == "wait":
+                        return HTMLResponse(status_code=204)
+                    ok = not message
+                elif (op == "cancel" and _claude_link is not None
+                      and await asyncio.to_thread(claude_login.session.cancel, stamp)):
+                    _claude_link = None
+                    ok, message = True, ""
+                elif op == "disconnect" and ctx["account"] and hmac.compare_digest(
+                    stamp, ctx["disconnect"],
+                ):
+                    await asyncio.to_thread(claude_plan.disconnect)
+                    _claude_link = None
+                    _claude_start_epoch = secrets.token_hex(16)
+                    ok, message = True, "Disconnected from Kestrel."
+                    refresh = True
+                else:
+                    ok, message = False, _CLAUDE_CHANGED
+        except (OSError, SQLAlchemyError):
+            await session.rollback()
+            ok, message = False, "Could not complete the Claude setup. Try again."
+        fresh = await load_settings_with_db(session)
+        response = _claude_fragment(request, fresh, message=message, ok=ok,
+                                     continuation=continuation,
+                                     step=form.get("tier", "") if op == "save" else None)
+        if ok and refresh:
+            response.headers["HX-Trigger-After-Swap"] = "chatgpt-models-saved"
+        return response
+
+
+@router.get("/models/chatgpt", response_class=HTMLResponse, dependencies=[LOCAL_ONLY])
+async def chatgpt_status(request: Request):
+    from kestrel.llm import chatgpt_auth
+
+    if request.query_params.get("watch") == "1" and chatgpt_auth.pending():
+        return HTMLResponse(status_code=204, headers={"Cache-Control": "no-store"})
+    async with sessionmaker()() as session:
+        return _chatgpt_fragment(request, _chatgpt_context(await load_settings_with_db(session)))
+
+
+async def _plan_local_embedding(session: AsyncSession, settings: Settings) -> None:
+    active = profiles.load_active_profile()
+    if active is None or active.profile != profiles.HOSTED_PROFILE:
+        return
+    # The shipped Ollama route is the only default that needs replacing here. Keep a different
+    # YAML or environment choice, and even an explicitly saved copy of that default.
+    embed = settings.llm.tiers.get("embed")
+    if embed and (embed.backend, embed.model) != ("local", "nomic-embed-text"):
+        return
+    keys = consent.step_keys("embed", online=False)
+    if await session.run_sync(consent.state_now, keys):
+        return
+    route = profiles.embed_route(active.profile)
+    if route:
+        await consent.assign_step(session, "embed", *route, online=False, stamp=False)
+
+
+async def _remember_previous_plan(session: AsyncSession, settings: Settings, target: str) -> None:
+    """Older review builds stored the chosen model only in the step assignments."""
+    assignments = set(prov.online_assignments(settings))
+    if len(assignments) != 1:
+        return
+    previous, model = assignments.pop()
+    backend = settings.llm.backends.get(previous)
+    if (previous == target or not backend or backend.last_plan_model is not None
+            or not (backend.plan_account() or backend.claude_account())
+            or not model or len(model) > 128):
+        return
+    row = await session.get(Setting, f"llm.backends.{previous}")
+    if row and isinstance(row.value, dict):
+        await consent.save_backend(session, previous, {**row.value, "last_plan_model": model})
+
+
+async def _store_plan_assignments(session: AsyncSession, settings: Settings, name: str,
+                                  backend: BackendConfig, model: str, *,
+                                  step: str | None = None) -> None:
+    data = backend.model_dump(by_alias=True, mode="json", exclude_none=True)
+    if step:
+        configured = settings.llm.backends.get(name)
+        if configured and configured.last_plan_model:
+            data["last_plan_model"] = configured.last_plan_model
+    else:
+        await _remember_previous_plan(session, settings, name)
+        data["last_plan_model"] = model
+    saved = await session.get(Setting, f"llm.backends.{name}")
+    if saved is None or saved.value != data:
+        await consent.save_backend(session, name, data)
+    for tier in (step,) if step else prov.HOSTED_TIERS:
+        await consent.assign_step(session, tier, name, model, online=True, stamp=False)
+    if step:
+        return
+    await _plan_local_embedding(session, settings)
+    await session.flush()
+    fresh = await load_settings_with_db(session)
+    rows = await session.run_sync(consent.state_now, (consent.MODE_KEY, consent.CHOICE_KEY))
+    await ss.apply_pending_hosted_mode(session, fresh, rows)
+
+
+async def _save_chatgpt_model(session: AsyncSession, settings: Settings, ctx: dict,
+                              form: dict[str, str]) -> tuple[bool, str]:
+    from kestrel.db.base import utcnow_iso
+    from kestrel.llm import chatgpt_plan
+
+    global _chatgpt_catalog
+    model = form["model"]
+    step = form.get("tier")
+    if step and not _both_subscriptions_signed_in():
+        return False, _CHATGPT_CHANGED
+    if model not in ctx["cg_models"] or _chatgpt_catalog is None:
+        return False, "Choose a model from the current list."
+    current, enabled = ctx["cg_current"], ctx["cg_enabled"]
+    if not current and "ack" not in form:
+        return False, "Accept the online models disclosure before saving."
+    if not current and not enabled and "enable" not in form:
+        return False, "Choose to turn on online models before saving this approval."
+    # Spend both the manual and automatic form stamps before any await.
+    # Reconnecting the same account may leave every persisted route identical.
+    _chatgpt_catalog = replace(_chatgpt_catalog, revision=secrets.token_hex(16))
+    mode = settings.llm.hosted_mode
+    if not current:
+        await consent.turn_on(session, utcnow_iso(), mode.disclosure_terms())
+    elif not enabled and "enable" in form:
+        receipt = mode.current_receipt()
+        if receipt is None:
+            return False, _CHATGPT_CHANGED
+        await consent.turn_on(session, *receipt, resume=True)
+
+    account = ctx["cg_account"]
+    await _store_plan_assignments(session, settings, chatgpt_plan.backend_name(account),
+                                  chatgpt_plan.backend(account), model, step=step)
+    active, pending, generation = _chatgpt_state()
+    if not active or pending or (active.id, generation) != (account, ctx["cg_generation"]):
+        await session.rollback()
+        return False, _CHATGPT_CHANGED
+    await session.commit()
+    return True, "Model saved." if step else "Model saved for all online steps."
+
+
+async def _chatgpt_account_action(op: str, ctx: dict) -> tuple[bool, str]:
+    from kestrel.llm import chatgpt_auth, chatgpt_plan
+
+    global _chatgpt_catalog, _chatgpt_start_epoch
+    account, pending = ctx["cg_account"], ctx["cg_pending"]
+    if op in ("start", "different") and not account and not pending:
+        if op == "different":
+            if not ctx["cg_previous_account"]:
+                return False, _CHATGPT_CHANGED
+            _chatgpt_start_epoch = secrets.token_hex(16)
+            revision = await chatgpt_auth.start(new_account=True)
+        else:
+            _chatgpt_start_epoch = secrets.token_hex(16)
+            revision = await chatgpt_auth.start()
+        if revision:
+            ctx["cg_finish"] = _chatgpt_form_stamp("finish", revision, ctx["cg_intent"])
+        return True, ""
+    if op == "cancel" and pending:
+        await chatgpt_auth.cancel()
+        return True, "Sign-in canceled."
+    if op == "disconnect" and account:
+        await chatgpt_auth.sign_out()
+        _chatgpt_catalog = None
+        return True, "Signed out of ChatGPT."
+    if op == "load" and account and not pending:
+        # Invalidate old forms before the first network wait. Serialize the reservation
+        # with Save through its commit, but allow sign-out during discovery.
+        async with _chatgpt_lock:
+            current_revision = _chatgpt_catalog.revision if _chatgpt_catalog else ""
+            if ctx["cg_revision"] != current_revision:
+                return False, _CHATGPT_CHANGED
+            pending_list = _ChatGPTCatalog(account, ctx["cg_generation"], secrets.token_hex(16), {})
+            _chatgpt_catalog = pending_list
+        try:
+            models = await chatgpt_plan.list_models(account)
+        except chatgpt_auth.CatalogUnavailable:
+            # Only a transient failure can retain the previously confirmed list.
+            if _chatgpt_catalog is pending_list:
+                _chatgpt_catalog = replace(pending_list, models=ctx["cg_models"])
+            raise
+        active, pending, generation = _chatgpt_state()
+        if not active or pending or (active.id, generation) != (account, ctx["cg_generation"]):
+            return False, _CHATGPT_CHANGED
+        if not models:
+            return False, "No ChatGPT models were available. Try loading the list again."
+        _chatgpt_catalog = replace(pending_list, models=models)
+        return True, ""
+    return False, _CHATGPT_CHANGED
+
+
+async def _finish_plan_login(request: Request, stamp: str, *, check_only: bool):
+    """Continue only the explicit start POST, never a page view or a status read."""
+    from kestrel.llm import chatgpt_auth
+
+    # A previous account's discovery may still be winding down after sign-out.
+    # Reading this login's status needs no network lock. Discovery rechecks the stamp.
+    async with nullcontext() if check_only else _chatgpt_catalog_lock:
+        async with sessionmaker()() as session:
+            ctx = _chatgpt_context(await load_settings_with_db(session))
+        if ctx["cg_pending"]:
+            return HTMLResponse(status_code=204)
+        if not ctx["cg_account"]:
+            return _chatgpt_fragment(request, ctx)
+        expected = _chatgpt_form_stamp("finish", ctx["cg_generation"], ctx["cg_intent"])
+        if not ctx["cg_finish_allowed"] or not hmac.compare_digest(stamp, expected):
+            return _chatgpt_fragment(request, ctx, _CHATGPT_CHANGED, ok=False)
+        if check_only:
+            # Show the verified account before discovery can block on the network.
+            # Only the still-active panel continues with this same bound intent.
+            ctx["cg_discover"] = expected
+            return _chatgpt_fragment(request, ctx)
+        # Consume the attempt before awaiting the provider. Never hold a database
+        # writer across the request. Sign-out remains available during discovery.
+        try:
+            ok, message = await _chatgpt_account_action("load", ctx)
+        except chatgpt_auth.PlanError as exc:
+            ok, message = False, str(exc)  # Authored PlanError from sign-in catalog discovery.
+        async with sessionmaker()() as session:
+            fresh = _chatgpt_context(await load_settings_with_db(session))
+        if not ok:
+            return _chatgpt_fragment(request, fresh, message, ok=False)
+        if any(fresh[k] != ctx[k] for k in ("cg_intent", "cg_account", "cg_generation")):
+            return _chatgpt_fragment(request, fresh, _CHATGPT_CHANGED, ok=False)
+        # Catalog discovery can outlive the initiating panel. Only the still
+        # active form may carry this continuation back to the local save route.
+        if _can_apply_plan(fresh):
+            fresh["cg_apply"] = _apply_stamp(fresh)
+        return _chatgpt_fragment(request, fresh)
+
+
+def _can_apply_plan(ctx: dict) -> bool:
+    return bool(ctx["cg_account"] and not ctx["cg_pending"] and ctx["cg_preferred"]
+                and ctx["cg_current"] and ctx["cg_enabled"] and not ctx["cg_usage_held"])
+
+
+def _apply_stamp(ctx: dict) -> str:
+    return _chatgpt_form_stamp("apply", ctx["cg_save_stamp"], ctx["cg_intent"])
+
+
+@router.post("/models/online/chatgpt", response_class=HTMLResponse, dependencies=[LOCAL_ONLY])
+async def chatgpt_action(request: Request):
+    from kestrel.llm import chatgpt_auth
+
+    try:
+        form = await action_form(request)
+    except ValueError:
+        return HTMLResponse("Invalid ChatGPT action.", status_code=400,
+                            headers=code_headers("ONL-010"))
+    op = form["op"]
+    if op in ("check", "finish"):
+        return await _finish_plan_login(request, form["stamp"], check_only=op == "check")
+    # Sign-out must stay available during a catalog read. The catalog compares the account
+    # generation again after the provider answers, even if the same identity reconnects.
+    lock = _chatgpt_catalog_lock if op == "load" else _chatgpt_lock
+    async with lock, sessionmaker()() as session:
+        if op in ("save", "apply"):
+            async with hm.STATE_LOCK:
+                try:
+                    # Consent controls elsewhere can write concurrently. Read the settings only
+                    # after obtaining SQLite's writer lock, and hold it through the commit.
+                    conn = await session.connection()
+                    await conn.exec_driver_sql("BEGIN IMMEDIATE")
+                    settings = await load_settings_with_db(session)
+                    ctx = _chatgpt_context(settings)
+                    if op == "apply":
+                        if not _can_apply_plan(ctx) or not hmac.compare_digest(
+                            form["stamp"], _apply_stamp(ctx),
+                        ):
+                            return _chatgpt_fragment(request, ctx, _CHATGPT_CHANGED, ok=False)
+                        form = {"model": ctx["cg_preferred"]}
+                    elif not hmac.compare_digest(form["stamp"], ctx["cg_save_stamp"]):
+                        return _chatgpt_fragment(request, ctx, _CHATGPT_CHANGED, ok=False)
+                    ok, message = await _save_chatgpt_model(session, settings, ctx, form)
+                except SQLAlchemyError:
+                    await session.rollback()
+                    ok, message = False, "Could not save the ChatGPT model. Try again."
+        else:
+            settings = await load_settings_with_db(session)
+            ctx = _chatgpt_context(settings)
+            key = "cg_catalog_stamp" if op == "load" else "cg_account_stamp"
+            if not hmac.compare_digest(form["stamp"], ctx[key]):
+                return _chatgpt_fragment(request, ctx, _CHATGPT_CHANGED, ok=False)
+            try:
+                ok, message = await _chatgpt_account_action(op, ctx)
+            except chatgpt_auth.PlanError as exc:
+                ok, message = False, str(exc)  # Authored PlanError from Models account actions.
+        finish = ctx.get("cg_finish") if ok and op in ("start", "different") else None
+        ctx = _chatgpt_context(await load_settings_with_db(session))
+        ctx["cg_finish"] = finish
+        response = _chatgpt_fragment(
+            request, ctx, message, ok=ok, step=form.get("tier", "") if op == "save" else None,
+        )
+        if ok and op in ("save", "apply", "disconnect"):
+            response.headers["HX-Trigger-After-Swap"] = "chatgpt-models-saved"
+        return response
 
 
 # ======================================================================= servers on your network
@@ -565,6 +1250,9 @@ def connected_backend(settings: Settings) -> tuple[str, Any] | None:
         return bool(backend.api_key) or prov.secret_present(backend.api_key_env)
 
     found = hm.catalog_backend(settings)
+    if found is not None and found[0].startswith("chatgpt_"):
+        # A plan has its own picker. Never offer another saved key as its model list.
+        return None
     if found is not None and has_key(found[1]):
         return found
     for name, backend in prov.external_backends(settings).items():
@@ -1151,6 +1839,8 @@ async def page_ctx(rows: list, settings: Settings, track: str) -> dict[str, Any]
         v["step"] for v in ((history[0].get("steps") if history else None) or []) if v.get("change")
     }
     step_name = {"tier1": "quick_screen", "tier2": "rating", "tier3": "deeper_read"}
+    plan_ui = {"chatgpt": ("ChatGPT plan", "/models/chatgpt"),
+               "claude-code": ("Claude plan", "/models/claude")}
     steps = []
     for st in mv.STEPS:
         key = st["key"]
@@ -1164,12 +1854,17 @@ async def page_ctx(rows: list, settings: Settings, track: str) -> dict[str, Any]
         backend = settings.llm.backends.get(cfg.backend) if cfg else None
         online = mv.run_where(state.choice, key, bool(backend and backend.external))
         shown = cfg
-        if key == "tier3" and online and "frontier" in settings.llm.tiers:
-            shown = settings.llm.tiers["frontier"]
+        row["plan_step"] = key
+        if key == "tier3" and online and prov.FRONTIER_TIER in settings.llm.tiers:
+            shown = settings.llm.tiers[prov.FRONTIER_TIER]
+            backend = settings.llm.backends.get(shown.backend)
+            row["plan_step"] = prov.FRONTIER_TIER
         base = prof.models.for_tier(key)
         loc = backend.location if backend is not None else netloc.THIS_COMPUTER
         row["where"] = ("Online" if online else "This computer" if loc != netloc.LOCAL_NETWORK
                         else "On another computer on your network")
+        if online and backend and (plan := plan_ui.get(backend.provider)):
+            row["where"], row["plan"] = plan
         row["where_host"] = (netloc.host_of(backend.base_url) or "") if (
             backend is not None and loc == netloc.LOCAL_NETWORK and not online) else ""
         tr = tier_rows.get(key)
@@ -1235,6 +1930,8 @@ async def page_ctx(rows: list, settings: Settings, track: str) -> dict[str, Any]
         "profile_name": state.profile,
         **await health_ctx(), **await downloads_ctx(),
         **online_view(settings), "on_selected": "",
+        **_chatgpt_context(settings),
+        "both_subscriptions": _both_subscriptions_signed_in(),
         **await network_ctx(settings),
     }
     return ctx

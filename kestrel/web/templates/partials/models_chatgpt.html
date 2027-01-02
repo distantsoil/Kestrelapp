@@ -1,0 +1,125 @@
+{% from "partials/hosted_disclosure.html" import subscription_disclosure with context %}
+{% from "partials/hosted_flow.html" import step_names %}
+{% from "partials/models_plan_scope.html" import account_details, model_picker, scope_picker %}
+{% from "partials/plan_notices.html" import allowance %}
+{% set inline_panel = chatgpt_panel_inline or request.query_params.get('panel') == 'inline' %}
+{% set panel_id = 'models-chatgpt-inline' if inline_panel else 'models-chatgpt' %}
+{% set plan_steps = allow_plan_steps or request.query_params.get('steps') == '1' %}
+{% set scope_enabled = plan_steps and both_subscriptions %}
+{% set paired_card = inline_panel and scope_enabled and cg_label and not (cg_pending or cg_finish) %}
+{% set plan_step = selected_plan_step if selected_plan_step is defined and selected_plan_step is not none else request.query_params.get('step', '') %}
+{% set plan_step = plan_step if plan_steps and plan_step in step_names else '' %}
+{% set plan_args = (['panel=inline'] if inline_panel else []) + (['steps=1'] if plan_steps else []) + (['step=' ~ plan_step] if plan_step else []) %}
+{% set plan_query = plan_args|join('&') %}
+{% set plan_suffix = '?' ~ plan_query if plan_args else '' %}
+{% macro action(op, stamp) %}
+<form method="post" hx-post="/models/online/chatgpt{{ plan_suffix }}" hx-target="closest [data-chatgpt-panel]" hx-swap="outerHTML" hx-disabled-elt="find button"{% if op == 'cancel' %} hx-sync="closest [data-chatgpt-panel]:replace"{% endif %}>
+  <input type="hidden" name="op" value="{{ op }}">
+  <input type="hidden" name="stamp" value="{{ stamp }}">
+  {{ caller() }}
+</form>
+{% endmacro %}
+{% set usage_link %}<a class="{{ 'k-btn k-btn--primary' if cg_usage_held else 'k-link' }}" href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">Manage usage in ChatGPT</a>{% endset %}
+{% set active_plan %}<p class="mo-msg is-good">Using ChatGPT plan for all online steps{% if cg_selected %} · {{ cg_selected }}{% endif %}</p>{% endset %}
+<section id="{{ panel_id }}"{% if paired_card %} class="mo-plan-connected"{% endif %} aria-labelledby="{{ panel_id }}-title" data-testid="models-chatgpt" data-chatgpt-panel>
+  {% if not inline_panel %}<h3 id="{{ panel_id }}-title">ChatGPT plan</h3>{% endif %}
+  {% if cg_message or cg_error %}
+  <p class="mo-msg {{ 'is-good' if cg_message and cg_ok else 'is-bad' }}" role="status"{% if not cg_message or not cg_ok %} data-k-refused{% endif %}>{{ cg_message or cg_error }}</p>
+  {% endif %}
+  {% if cg_apply %}
+    <form data-plan-apply hx-post="/models/online/chatgpt{{ plan_suffix }}" hx-trigger="load"
+          hx-target="closest [data-chatgpt-panel]" hx-swap="outerHTML">
+      <input type="hidden" name="op" value="apply">
+      <input type="hidden" name="stamp" value="{{ cg_apply }}">
+    </form>
+  {% endif %}
+  {% if cg_pending or cg_finish %}
+    <p role="status"{% if not cg_finish %} data-plan-watch hx-get="/models/chatgpt?watch=1{{ '&' ~ plan_query if plan_query else '' }}"
+       hx-trigger="focus from:window, every 2s" hx-target="closest [data-chatgpt-panel]"
+       hx-swap="outerHTML" hx-sync="closest [data-chatgpt-panel]:abort"{% endif %}>Waiting for ChatGPT sign-in. Finish in your browser.</p>
+    <div class="mo-actions">
+      {% if cg_finish %}
+      <form data-plan-finish method="post" hx-post="/models/online/chatgpt{{ plan_suffix }}"
+            hx-trigger="submit, focus from:window, every 1s" hx-target="closest [data-chatgpt-panel]"
+            hx-swap="outerHTML" hx-sync="closest [data-chatgpt-panel]:drop">
+        <input type="hidden" name="op" value="check">
+        <input type="hidden" name="stamp" value="{{ cg_finish }}">
+        <button class="k-btn" type="submit">Check sign-in</button>
+      </form>
+      {% endif %}
+      <button data-plan-check{% if cg_finish %} hidden{% endif %} type="button" class="k-btn" hx-get="/models/chatgpt{{ plan_suffix }}" hx-target="closest [data-chatgpt-panel]" hx-swap="outerHTML">Check sign-in</button>
+      {% call action('cancel', cg_account_stamp) %}<button class="k-btn" type="submit">Cancel sign-in</button>{% endcall %}
+    </div>
+  {% elif cg_label %}
+    {% if paired_card %}<p>Signed in</p>{% else %}<p>Signed in to ChatGPT as <b>{{ cg_label }}</b>.</p>{% endif %}
+    {% if not paired_card and cg_configured and cg_running and not cg_usage_held %}{{ active_plan }}{% endif %}
+    {% if cg_usage_held %}<p class="mo-msg is-bad" role="status">ChatGPT plan limit reached.</p>{% endif %}
+    <p class="k-muted">{{ allowance() }}</p>
+    {% set catalog_control %}
+      {% if cg_discover %}
+      <form data-plan-finish method="post" hx-post="/models/online/chatgpt{{ plan_suffix }}"
+            hx-trigger="load, submit" hx-target="closest [data-chatgpt-panel]" hx-swap="outerHTML"
+            hx-sync="closest [data-chatgpt-panel]:drop" hx-disabled-elt="find button">
+        <input type="hidden" name="op" value="finish">
+        <input type="hidden" name="stamp" value="{{ cg_discover }}">
+        <button class="k-btn" type="submit">Load models</button>
+      </form>
+      <button data-plan-check hidden type="button" class="k-btn" hx-get="/models/chatgpt{{ plan_suffix }}" hx-target="closest [data-chatgpt-panel]" hx-swap="outerHTML">Check sign-in</button>
+      {% else %}
+      {% call action('load', cg_catalog_stamp) %}<button class="k-btn" type="submit">{{ 'Reload models' if cg_models else 'Load models' }}</button>{% endcall %}
+      {% endif %}
+    {% endset %}
+    {% set sign_out %}
+      {% call action('disconnect', cg_account_stamp) %}<button class="k-btn k-btn--quiet" type="submit">Sign out</button>{% endcall %}
+    {% endset %}
+    {% if not paired_card or not cg_models %}
+    <div class="mo-actions">{{ catalog_control }}{% if not paired_card %}{{ sign_out }}{% endif %}</div>
+    {% endif %}
+    {% if cg_models %}
+      {% call action('save', cg_save_stamp) %}
+      {% set chosen_model = cg_step_models.get(plan_step, '') if scope_enabled and plan_step else '' %}
+      {{ model_picker(cg_models, chosen_model if chosen_model in cg_models else cg_preferred, scope_enabled, panel_id ~ '-model') }}
+      {% if scope_enabled %}{{ scope_picker(plan_step) }}{% endif %}
+      {% if cg_current and not paired_card %}<p class="k-muted">Online approval is current.</p>{% endif %}
+      {% if not cg_current %}
+        <p class="k-muted">This approval applies to regular online processing with your configured providers.</p>
+        <p>Online steps can send role text, profile details and relevant resume lines to OpenAI. Deeper reads still ask first.</p>
+        {{ subscription_disclosure(chatgpt=true) }}
+        {% if not cg_first_enable %}
+          <div class="k-field"><label><input type="checkbox" name="ack" value="on" required> I understand what each online step sends and that the provider's retention rules apply.</label></div>
+        {% endif %}
+      {% endif %}
+      {% if not cg_enabled and not cg_first_enable %}
+        <p class="k-muted">Online models are off.</p>
+        <div class="k-field"><label><input type="checkbox" name="enable" value="on"{% if not cg_current %} required{% endif %}> Turn on online models. This also applies to other saved online selections.</label></div>
+      {% endif %}
+      {% if cg_first_enable and not cg_current %}
+        <input type="hidden" name="enable" value="on">
+        <button class="k-btn k-btn--primary" type="submit" name="ack" value="on">Accept and turn on online models</button>
+      {% elif cg_first_enable %}
+        <button class="k-btn k-btn--primary" type="submit" name="enable" value="on">Turn on online models</button>
+      {% else %}
+        <button class="k-btn" type="submit">{{ 'Save model choice' if cg_current else 'Approve and save' }}</button>
+      {% endif %}
+      {% endcall %}
+    {% endif %}
+    {% if cg_configured and not cg_running and cg_enabled and cg_current %}<p class="k-muted mo-note">To use these models for regular scoring, choose Online model in <a class="k-link" href="/settings#computer">Settings &gt; This computer</a>.</p>{% endif %}
+    {% if paired_card %}
+    {% call account_details() %}
+      <p>Signed in to ChatGPT as <b>{{ cg_label }}</b>.</p>
+      {% if cg_configured and cg_running and not cg_usage_held %}{{ active_plan }}{% endif %}
+      <div class="mo-actions">{% if cg_models %}{{ catalog_control }}{% endif %}{{ sign_out }}{{ usage_link }}</div>
+    {% endcall %}
+    {% endif %}
+  {% else %}
+    <p>{% include "partials/models_plan_notice.html" %}</p>
+    <div class="mo-actions">
+      {% call action('start', cg_account_stamp) %}<button class="k-btn" type="submit">Continue with ChatGPT</button>{% endcall %}
+      {% if cg_previous_account %}
+      {% call action('different', cg_account_stamp) %}<button class="k-btn k-btn--quiet" type="submit">Use a different account</button>{% endcall %}
+      {% endif %}
+      {{ usage_link }}
+    </div>
+  {% endif %}
+  {% if not paired_card and (cg_pending or cg_label) %}<p class="mo-note">{{ usage_link }}</p>{% endif %}
+</section>

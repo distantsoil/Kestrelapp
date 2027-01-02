@@ -10,6 +10,7 @@
    form (no script) that returns to /sources or Today. Styles: static/css/pages/surfaces.css. #}
 {% from "partials/model_picker.html" import model_select with context %}
 {% from "ui/macros.html" import icon as kicon %}
+{% from "partials/plan_notices.html" import cost %}
 {% from "partials/online_ask.html" import ask_box, ask_handles, ask_heading, ask_sends, full_review_choices %}
 {# Context: Sources passes `source` (one search); Today's Scan now (D-UI-72) passes form_action,
    form_target, heading, cancel_href, scope_note and `searches` instead. #}
@@ -93,7 +94,7 @@
       <div class="sf-stack sf-confirm" data-sf-confirm tabindex="-1" data-testid="run-now-confirm" hidden>
         <div class="sf-card sf-card--warn sf-what">
           <b>{{ ask_heading(asks) }}</b>
-          <div class="sf-ln" data-sf-ask="{{ full_review_choices(asks) }}">{{ kicon('check') }}<span>Model: <b data-sf-model></b>, using your own key.</span></div>
+          <div class="sf-ln" data-sf-ask="{{ full_review_choices(asks) }}">{{ kicon('check') }}<span>Model: <b data-sf-model></b>.</span></div>
           <div class="sf-ln">{{ kicon('check') }}<span data-testid="run-now-sends">{{ ask_sends(asks, 'run-now-sends') }}</span></div>
           {% if consent.employer == 'hidden' %}
           <div class="sf-ln">{{ kicon('lock') }}<span data-testid="run-now-employer">Confidential mode is on: your current employer is hidden before anything is sent.</span></div>
@@ -101,7 +102,7 @@
           <div class="sf-ln">{{ kicon('alert') }}<span data-testid="run-now-employer-held"><b>This send will be held.</b> Confidential mode is on and no current employer is chosen, so Kestrel will not send it. <a class="sf-a" href="/settings">Choose your employer in Settings</a>, then try again.</span></div>
           {% endif %}
           <div class="sf-ln">{{ kicon('x') }}<span>Not sent: your name, contact details and your resume file.</span></div>
-          <div class="sf-ln">{{ kicon('clock') }}<span>Cost: charged to your own key{% if consent.credit %}. {{ consent.credit }}{% endif %}, for each role it scores.</span></div>
+          <div class="sf-ln">{{ kicon('clock') }}<span>{% for choice, a in asks.items() %}<span data-sf-ask="{{ choice }}">{{ cost(a.steps, consent.credit, each=true) }}</span>{% endfor %}</span></div>
           <span class="sf-small sf-muted">{{ ask_handles(asks) }}{% set ns = namespace(free=current_free|default(false)) %}{% for st in (asks.usual.steps if asks.usual else []) if (st.model|string|lower).endswith(':free') %}{% set ns.free = true %}{% endfor %}{% for m in hosted_models or [] %}{% if (m.id|string|lower).endswith(':free') %}{% set ns.free = true %}{% endif %}{% endfor %}{% if ns.free %}, and a free model may use it for training{% endif %}.</span>
         </div>
       </div>

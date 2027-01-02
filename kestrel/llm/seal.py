@@ -38,8 +38,9 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import secrets
 from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from sqlalchemy.exc import SQLAlchemyError
@@ -153,6 +154,10 @@ class Seal:
     reservation: Reservation | None = None
     codes_schema: bool = True
     again: Callable[[], str | None] | None = None
+    # Independent of text, account and device. cover() carries it across repairs
+    # of this plan, even when a worker shares one client across many roles.
+    conversation_id: str = field(default_factory=lambda: secrets.token_hex(16),
+                                 repr=False, compare=False)
 
     def problem(self, messages: list[dict]) -> str | None:
         """Why these messages may not be handed on under this seal, or None: the plan refused,

@@ -125,12 +125,13 @@ def test_onboarding_model_step_names_no_key_file_and_lists_openrouter_first():
     _jump("models")
     r = c.post("/onboarding/models/mode", data={"mode": "hosted"}, headers=HX)
     _assert_no_key_plumbing(r.text)
-    ids = re.findall(r'<li data-provider="([a-z]+)"', r.text)
+    ids = re.findall(r'<li data-provider="([a-z][a-z-]*)"', r.text)
     assert ids[0] == "openrouter" and len(ids) == len(prov.PRESETS)
+    assert set(ids) == set(prov.PRESETS)
     assert 'data-testid="free-models-openrouter"' in r.text
     first_li = r.text.split('<li data-provider="openrouter">')[1].split("</li>")[0]
     assert "Free models available" in first_li
-    radios = re.findall(r'name="provider" value="([a-z]+)"', r.text)
+    radios = re.findall(r'name="provider" value="([a-z][a-z-]*)"', r.text)
     assert radios[0] == "openrouter"
     assert r.text.count("Free models available") == 2  # the key list and the radio, nowhere else
 
@@ -138,10 +139,10 @@ def test_onboarding_model_step_names_no_key_file_and_lists_openrouter_first():
 def test_settings_hosted_lists_openrouter_first_with_free_models(monkeypatch):
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     body = _fresh_app().get("/settings/hosted").text
-    rows = re.findall(r'<form class="key-row" data-provider="([a-z]+)"', body)
+    rows = re.findall(r'<form class="key-row" data-provider="([a-z][a-z-]*)"', body)
     assert rows[0] == "openrouter" and set(rows) == set(prov.PRESETS)
     connect = body.split('data-testid="hosted-connect"')[1]
-    radios = re.findall(r'name="provider" value="([a-z]+)"', connect)
+    radios = re.findall(r'name="provider" value="([a-z][a-z-]*)"', connect)
     assert radios[0] == "openrouter"
     assert 'data-testid="free-models-openrouter"' in body
     assert "free-models-openai" not in body

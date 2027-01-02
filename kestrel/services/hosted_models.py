@@ -32,7 +32,7 @@ import structlog
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from kestrel.config import BackendConfig, HostedModelCaps, Settings
+from kestrel.config import BackendConfig, HostedModelCaps, Settings, ever_ticked, switched_on
 from kestrel.db.base import utcnow_iso
 from kestrel.db.models import Setting
 from kestrel.errors import UserFacingError
@@ -118,6 +118,16 @@ class TierRow:
 
 
 # ------------------------------------------------------------------------------- classification
+def routing_state(settings: Settings) -> tuple[object, ...]:
+    """The saved choice a model-connection flow may still complete against."""
+    mode = settings.llm.hosted_mode
+    return (
+        mode.disclosure_terms(), switched_on(settings), ever_ticked(settings),
+        mode.current_receipt(), mode._run_card or {}, settings.llm.mode,
+        prov.online_assignments(settings),
+    )
+
+
 def is_free(m: prov.ModelInfo) -> bool:
     """Free when the id is OpenRouter's `:free` variant or both prices are listed as zero.
     Unknown pricing is never free (providers.free_models)."""
@@ -231,6 +241,14 @@ async def fetch_models(
     with the saved key, so only this computer may ask for or see it (#155)."""
     if viewer.is_remote():
         raise ModelListError("Only this computer can list the online models.")
+    if backend.provider == "claude-code":
+        from kestrel.llm.claude_plan import ROUTE_HELD
+
+        raise ModelListError(ROUTE_HELD)
+    if backend.provider == "chatgpt":
+        from kestrel.llm.chatgpt_plan import CATALOG_ACTION
+
+        raise ModelListError(CATALOG_ACTION)
     if not (backend.api_key or prov.secret_present(backend.api_key_env)):
         raise ModelListError(
             f"No key is saved for {name} ({backend.api_key_env}). Connect under Settings > "
